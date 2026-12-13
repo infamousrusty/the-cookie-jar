@@ -6,7 +6,7 @@ name: Dependency audit
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   schedule:
     # Weekly, so newly disclosed CVEs surface even without a code change.
