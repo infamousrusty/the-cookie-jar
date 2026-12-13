@@ -108,6 +108,25 @@ git push origin origin/dev:main   # requires a main-ruleset bypass actor
 After this the **Promote** entry appears in Actions and the normal flow takes
 over. This is only needed the first time the promotion tooling is introduced.
 
+**One-time bootstrap (first install only).** GitHub only shows a
+`workflow_dispatch` workflow's **Run workflow** button once the workflow file
+exists on the repository's **default branch** (`main`). The promotion workflows
+are added on `dev` and reach `main` only via promotion — a chicken-and-egg: the
+buttons cannot appear until the workflows are on `main`, and the workflows are
+what would put them there. Break the loop once with a single fast-forward of
+`main` to the reviewed `dev` tip (a true fast-forward, not a force, so it only
+advances `main` to already-reviewed commits and keeps all three branches on
+identical SHAs):
+
+```bash
+git fetch origin
+git push origin origin/dev:main   # requires a main-ruleset bypass actor
+```
+
+After this, both promotion workflows are present on `main`, the **Run workflow**
+buttons appear, and the normal `dev → staging → main` flow takes over. This is
+only needed the first time the workflows are introduced.
+
 ## 2. Branch-protection rulesets (apply in Settings → Rules → Rulesets)
 
 Create one ruleset per protected branch. Recommended for **`main`** (apply the
