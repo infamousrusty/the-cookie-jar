@@ -78,13 +78,38 @@ review check — uses the workflow's default `GITHUB_TOKEN` with read-only scope
 requests** with no `Checks` permission: reading check-runs with the App token
 would otherwise `403` ("Resource not accessible by integration").
 
-The green gate requires exactly the **source branch's required status checks**
-(read from its branch rules, with a baked-in fallback list), i.e. the same
-contract that gates a merge into that branch. It deliberately does **not** gate
-on every check-run on the commit: that would also count advisory runs off the
-merge path (e.g. the external-link check) and the Promote workflow's own
-check-run, which lands on the promoted commit because the workflow runs from
-`main` — so a blanket gate would be stricter than merge and would gate on itself.
+The green gate requires exactly the **trunk's (`dev`'s) required status checks**
+(read from `dev`'s branch rules, with a baked-in fallback list) for **both**
+directions — the per-commit CI contract every commit clears before it lands on
+`dev`. `dev`'s set is used even for `staging → main` on purpose: every promoted
+commit originates on `dev` and `staging`/`main` are fast-forward mirrors of a
+`dev` commit, so "did this SHA pass CI" is exactly "did `dev`'s required checks
+pass on it". The `staging`/`main` rulesets additionally require PR-scoped or
+environment-gated contexts (`Dependency review`, which is `pull_request`-only;
+`Analyze`/CodeQL and `HACS validation`, gated off on a private repo) that can
+**never** produce a check-run on a push-promoted SHA — gating a promotion on them
+would make it structurally unpassable. Those are enforced where they apply (PRs
+into `dev`) and by the rulesets for any non-bypass path; they are not per-commit
+CI. **To change the promotion bar, change `dev`'s required checks** — keep that
+the single source of truth. The gate also deliberately does **not** gate on
+every check-run on the commit: that would count advisory runs off the merge path
+(e.g. the external-link check) and the Promote workflow's own check-run, which
+lands on the promoted commit because the workflow runs from `main` — so a blanket
+gate would be stricter than merge and would gate on itself.
+
+For the gate to find those check-runs, the required CI workflows must have
+**actually run on the promoted commit's SHA**. A squash-merge into `dev` creates
+a brand-new commit whose SHA never existed during the PR, so the PR's own
+check-runs (attached to the PR head SHA) do not carry over. The required CI
+workflows therefore trigger on **`push:` to `main` and `dev`** (not only on
+`pull_request`), so every commit that lands on `dev` is validated on its own SHA.
+Because `staging` and `main` are fast-forward mirrors of a `dev` commit, that
+SHA already carries its green check-runs when it reaches them — check-runs are
+keyed by SHA, not branch — so re-running CI on `staging`/`main` pushes would be
+redundant and is intentionally omitted. **Operational consequence:** after
+merging into `dev`, wait for the `dev` push CI to go green before dispatching
+Promote; until it finishes the gate reports the checks as pending/missing and
+(correctly) refuses.
 
 **Owner setup for the promotion App (one-time):**
 
