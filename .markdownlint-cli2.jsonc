@@ -6,7 +6,8 @@
     "MD033": false,   // inline HTML — used in some docs/badges
     "MD041": false,   // first line need not be a top-level heading (front matter)
     "MD024": { "siblings_only": true }, // repeated headings OK across sections
-    "MD046": { "style": "fenced" }       // fenced code blocks only
+    "MD046": { "style": "fenced" },      // fenced code blocks only
+    "MD060": false   // table pipe spacing — cosmetic; not enforced
   },
   "globs": [
     "**/*.md"

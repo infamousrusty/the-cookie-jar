@@ -32,3 +32,6 @@ coverage.xml
 htmlcov/
 .ruff_cache/
 .mypy_cache/
+
+# MkDocs build output
+site/

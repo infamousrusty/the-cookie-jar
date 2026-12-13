@@ -7,11 +7,13 @@ set -euo pipefail
 CONFIG_PATH=/data/options.json
 get() { jq -r ".$1" "$CONFIG_PATH"; }
 
-export TRANSPORT="$(get transport)"
-export NODE_ID="$(get node_id)"
-export MQTT_HOST="$(get mqtt_host)"
-export MQTT_PORT="$(get mqtt_port)"
-export MQTT_USERNAME="$(get mqtt_username)"
+# Assign then export separately so a failing `get` is not masked (SC2155).
+TRANSPORT="$(get transport)"
+NODE_ID="$(get node_id)"
+MQTT_HOST="$(get mqtt_host)"
+MQTT_PORT="$(get mqtt_port)"
+MQTT_USERNAME="$(get mqtt_username)"
+export TRANSPORT NODE_ID MQTT_HOST MQTT_PORT MQTT_USERNAME
 export WEBUI_PORT=8099
 
 # Secrets: MQTT_PASSWORD and MAC_HASH_KEY are injected by the Supervisor from
@@ -23,7 +25,7 @@ export MQTT_CA_CERT="${MQTT_CA_CERT:-/ssl/mqtt-ca.crt}"
 if [ "$(get attacks_enabled)" = "true" ]; then export ATTACKS_ENABLED=true; fi
 export AUDIT_LOG=/config/biscuit-audit.log
 
-cat > /data/bridge.toml <<EOF
+cat >/data/bridge.toml <<EOF
 transport = "${TRANSPORT}"
 
 [ble]
