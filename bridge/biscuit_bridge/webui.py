@@ -18,6 +18,7 @@ import logging
 
 from aiohttp import web
 
+from . import webui_app
 from .catalogue import CATALOGUE
 
 log = logging.getLogger("biscuit_bridge.webui")
@@ -211,6 +212,11 @@ def build_app(runner) -> web.Application:
             web.post("/api/command", command),
         ]
     )
+
+    # The unified admin UI is mounted as an isolated sub-app under /app/ so its
+    # strict Content-Security-Policy applies only to it, leaving this legacy
+    # index (which still uses inline handlers) untouched until it is retired.
+    app.add_subapp("/app/", webui_app.build_shell_app(runner))
     return app
 
 
