@@ -73,6 +73,23 @@ node:
 If GitHub Advanced Security is enabled (or the repo made public), the
 Dependency Review Action adds a third, PR-diff gate on top of this.
 
+> **Why the OSV-Scanner CLI, not the two marketplace OSV actions.** Upstream
+> OSV-Scanner ships two reusable workflows — `osv-scanner-reusable.yml` (full
+> scan, on push/schedule/release) and `osv-scanner-reusable-pr.yml`
+> (PR-differential). We use **neither**; we run the pinned OSV-Scanner **CLI
+> binary** (digest-verified) in the `osv-scanner` job of `dependency-audit.yml`.
+> That one job already provides both trigger modes the pair would give you — it
+> runs on `pull_request`, weekly `schedule`, and `push` to `main` — and adds two
+> things the stock workflows do not: a **digest-pinned** binary (not just a
+> ref-pinned action) and **risk tiering** (blocking on shipped deps, advisory on
+> the toolchain). The stock workflows also upload SARIF via
+> `github/codeql-action/upload-sarif`, which needs **code scanning (GHAS on a
+> private repo)** and so would not work here anyway. **Do not enable the two
+> marketplace OSV actions** — they would duplicate coverage, add an extra
+> supply-chain dependency to pin, and partly no-op on this private repo. Because
+> OSV runs as a CLI download (`curl`), it is **not** a `uses:` action and needs
+> **no entry in the Actions allow-list** (§1b of the setup walkthrough).
+
 ## Current status against the standard
 
 | Control | State |

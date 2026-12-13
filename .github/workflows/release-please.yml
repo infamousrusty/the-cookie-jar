@@ -1,7 +1,11 @@
-# Release automation (changelog + versioning). On pushes to main, release-please
-# maintains a release PR from Conventional Commits; merging it tags vX.Y.Z and
-# creates the GitHub Release, which triggers release.yml to attach artefacts.
-# See docs/security/governance.md §4.
+# Release automation (changelog + versioning + artefacts). On pushes to main,
+# release-please maintains a release PR from Conventional Commits. Merging it
+# creates a DRAFT GitHub Release (no git tag yet); the gated `artefacts` job then
+# builds the assets, attaches them to the draft, verifies them, and publishes the
+# release — which is the moment the vX.Y.Z tag is created. Draft-then-publish is
+# required so the pipeline works with GitHub release immutability enabled
+# (assets cannot be added to an already-published release). See
+# docs/security/governance.md §4.
 name: Release Please
 
 on:
@@ -18,15 +22,112 @@ concurrency:
 
 jobs:
   release-please:
-    name: Maintain release PR / tag
+    name: Maintain release PR / draft release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write        # create tags/releases and the changelog commit
+      contents: write        # create the draft release and the changelog commit
       pull-requests: write    # open/update the release PR
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
       - name: Release Please
+        id: release
         uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  artefacts:
+    name: Build, checksum, SBOM, provenance & publish
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Approval + scoped secrets gate. The `production` environment's
+    # deployment-branch rules (main + v*) gate this job; add required reviewers
+    # once the repo supports them (docs/security/governance.md §3).
+    environment: production
+    permissions:
+      contents: write        # upload assets to and publish the draft release
+      id-token: write         # keyless signing for provenance
+      attestations: write     # record build provenance (SLSA L2 aim)
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout released commit
+        # A draft release has no git tag yet, so build from the released commit
+        # SHA (the release PR merge commit on main), not from the tag.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify released commit is on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Released commit is not an ancestor of main; releases are cut from main only."
+            exit 1
+          fi
+
+      - name: Build artefacts
+        run: |
+          version="${TAG#v}"
+          mkdir -p dist
+          # Home Assistant custom integration (manual / HACS install).
+          ( cd custom_components && zip -r -X \
+              "../dist/biscuit_recon-${version}.zip" biscuit_recon \
+              -x '*/__pycache__/*' )
+          # Bridge source tarball (reproducible, from the released tree).
+          git archive --format=tar.gz --prefix="biscuit-bridge-${version}/" \
+              -o "dist/biscuit-bridge-${version}.tar.gz" HEAD -- bridge
+          ( cd dist && sha256sum ./* > SHA256SUMS )
+          cat dist/SHA256SUMS
+
+      - name: SBOM (CycloneDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: dist/biscuit-sbom.cdx.json
+          upload-artifact: false
+
+      - name: SBOM (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/biscuit-sbom.spdx.json
+          upload-artifact: false
+
+      - name: Build provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/biscuit_recon-*.zip
+            dist/biscuit-bridge-*.tar.gz
+
+      - name: Attach artefacts to the draft release
+        # gh resolves the draft by its stored tag name even though the git tag
+        # ref does not exist yet. --clobber makes re-runs idempotent.
+        run: gh release upload "$TAG" dist/* --clobber
+
+      - name: Verify the draft has the expected assets
+        run: |
+          count="$(gh release view "$TAG" --json assets --jq '.assets | length')"
+          echo "Draft $TAG has $count assets."
+          # zip + tarball + SHA256SUMS + CycloneDX SBOM + SPDX SBOM = 5.
+          if [ "$count" -lt 5 ]; then
+            echo "::error::Expected at least 5 assets on $TAG, found $count. Not publishing."
+            exit 1
+          fi
+
+      - name: Publish the release
+        # Flipping draft=false publishes the release and creates the vX.Y.Z tag.
+        # With immutability enabled this freezes the tag and assets permanently.
+        run: gh release edit "$TAG" --draft=false

@@ -13,19 +13,35 @@ Do it in one sitting, in this order:
 
 ## Read first — two things that bite if skipped
 
-1. **Create the `production` environment with a required reviewer *before* the
-   first release.** `release.yml` binds its artefact job to `production`. If the
-   environment does not exist when a release first runs, GitHub **auto-creates
-   it unprotected**, and the approval gate silently never applied. Do step 4
-   before step 5, always.
+1. **Create the `production` environment *before* the first release**, with its
+   deployment-branch restriction set. The `artefacts` job in
+   `release-please.yml` binds to `production`; if the environment does not exist
+   when a release first runs, GitHub **auto-creates it unprotected**, so the
+   `main`/`v*` restriction (the control that actually bites on your plan)
+   silently never applied. Do step 4 before step 5, always.
+
+   > **Required reviewers / Wait timer are not available on a private repo on
+   > Free/Pro/Team** — they need the repo to be **public** (any plan) or
+   > **GitHub Enterprise** for private. On a private solo repo you will see only
+   > *Deployment branches and tags*, *Secrets* and *Variables* — no
+   > "Deployment protection rules" section. That is expected, and it matters
+   > little solo (you would only be approving your own deploy). The meaningful
+   > production controls you *do* have are the **`main`/`v*` deployment-branch
+   > restriction** plus the **required status checks** on `main` (§3). Making the
+   > repo public (§1c) is the clean unlock for the reviewer gate *and* the
+   > GHAS/HACS/CodeQL checks.
 
 2. **Single-maintainer residual-review risk.** GitHub does not let you approve
    your own pull request. So while you are the only maintainer, a required
-   approval count of **1 would block every one of your own merges**. The
-   workable best-practice posture is **required PR + required status checks +
-   conversation resolution, with 0 required approvals** — you still cannot push
-   to a protected branch directly, every change still goes through a PR, and
-   every gate still runs. Raise approvals to 1 and turn on Code Owner review the
+   approval count of **1 — or requiring Code Owner review when you are the sole
+   code owner — would block every one of your own merges** (nobody else can
+   approve). The workable best-practice posture is **required PR + required
+   status checks + conversation resolution, with 0 required approvals and Code
+   Owner review off** — you still cannot push to a protected branch directly,
+   every change still goes through a PR, and every gate still runs. (If you want
+   to keep Code Owner review on, you must add yourself to the ruleset **bypass
+   list** so you can still merge — but that weakens the gate; 0-approvals is
+   cleaner.) Raise approvals to 1 and turn on Code Owner review the
    day a second maintainer exists (noted at each step below). This gap is a
    recorded, accepted risk.
 
@@ -314,18 +330,29 @@ first** (see "Read first").
 
 | Environment | Required reviewers | Wait timer | Deployment branches & tags | Secrets scoped here |
 | --- | --- | --- | --- | --- |
-| `production` | **Yes — add yourself** | optional (e.g. 0–10 min) | **Selected**: `main` only, plus tag pattern `v*` | release-signing / production-only secrets |
-| `staging` | optional | none | **Selected**: `staging` only | staging-scoped secrets |
+| `production` | yourself — **if available** (see note) | optional (e.g. 0–10 min), same availability | **Selected**: `main` only, plus tag pattern `v*` | release-signing / production-only secrets |
+| `staging` | optional, same availability | none | **Selected**: `staging` only | staging-scoped secrets |
 | `development` | none | none | **Selected**: `dev` only | dev-only / none |
+
+> **Availability caveat.** **Required reviewers** and **Wait timer** only exist
+> on a **public** repo (any plan) or **GitHub Enterprise** for private. On a
+> private Free/Pro/Team repo the environment page shows only *Deployment branches
+> and tags*, *Secrets* and *Variables* — there is **no** protection-rules /
+> reviewers section, and that is expected, not a misconfiguration. The
+> deployment-branch restriction below works on every plan and is the control
+> that matters here; the required status checks on `main` (§3) are the other
+> half. Public (§1c) unlocks reviewers.
 
 For each: **Deployment branches and tags → Selected branches and tags → Add
 rule**, and add the branch (and for `production`, also **Add tag rule** `v*`).
-This is what stops a release job running from anywhere but `main`/a release tag.
+This is what stops a release job running from anywhere but `main`/a release tag,
+and it is available on all plans.
 
 **Secrets placement (least privilege):** put any release-signing or
-production-publishing secret on **`production` only**. `release.yml` requests
-`id-token: write` / `attestations: write` for keyless provenance, so it needs no
-long-lived signing secret today — only add one if you introduce extra signing.
+production-publishing secret on **`production` only**. The `artefacts` job in
+`release-please.yml` requests `id-token: write` / `attestations: write` for
+keyless provenance, so it needs no long-lived signing secret today — only add
+one if you introduce extra signing.
 Never place a production secret at repo level (it would be readable by every
 workflow, including PR runs).
 
@@ -344,13 +371,32 @@ git commit --allow-empty \
 git push
 ```
 
-`release-please` opens a release PR for exactly `v1.0.0-alpha.1`. Merge it →
-the pre-release tag and GitHub Release are created → `release.yml` runs behind
-the `production` approval and attaches `SHA256SUMS`, both SBOMs (CycloneDX +
-SPDX) and the build-provenance attestation. Subsequent `feat`/`fix` commits
-auto-bump `-alpha.2`, `-alpha.3`…; set `"prerelease": false` in
-`release-please-config.json` when you are ready for the stable `1.0.0`. Full
-detail in [governance.md §4a](governance.md).
+`release-please` opens a release PR for exactly `v1.0.0-alpha.1`. Merge it → a
+**draft** pre-release is created (no tag yet) → the `artefacts` job in
+`release-please.yml` runs behind the `production` deployment gate, attaches
+`SHA256SUMS`, both SBOMs (CycloneDX + SPDX) and the build-provenance attestation
+to the draft, verifies them, and then **publishes** the release — which is when
+the `v1.0.0-alpha.1` tag is created. If that job fails, use **"Re-run failed
+jobs"** (not a whole-workflow re-run) to retry against the same draft.
+Subsequent `feat`/`fix` commits auto-bump `-alpha.2`, `-alpha.3`…; set
+`"prerelease": false` in `release-please-config.json` when you are ready for the
+stable `1.0.0`. Full detail in [governance.md §4a](governance.md).
+
+> **Do this first run with release immutability OFF.** The pipeline has not run
+> end-to-end before; keep the first alpha recoverable. Once you have confirmed
+> `v1.0.0-alpha.1` published with all its assets, turn immutability on.
+
+---
+
+### 5a. Enable release immutability (after `v1.0.0-alpha.1` is confirmed)
+
+**Settings → General → Releases → Immutable releases → on.** From the next
+release (`v1.0.0-alpha.2`) onward, every **published** release's tag and assets
+are frozen permanently — a strong supply-chain guarantee. The pipeline is built
+for this: it attaches everything while the release is a **draft** and publishes
+as the last step, so no asset is ever added to an already-published release
+(which immutability rejects with **HTTP 422**). Rationale and the full sequence
+are in [governance.md §4b](governance.md).
 
 ---
 
@@ -362,8 +408,14 @@ detail in [governance.md §4a](governance.md).
 - [ ] §2: `dev` and `staging` exist, branched from `main`.
 - [ ] §3: three rulesets **Active**; a test PR shows every baseline check as
       **Required**; a direct `git push origin main` is rejected.
-- [ ] §4: `production` exists with you as a required reviewer and `main`/`v*`
-      deployment restriction — **before** any release runs.
+- [ ] §4: `production` exists with the `main`/`v*` deployment restriction —
+      **before** any release runs (add yourself as a required reviewer too if
+      your plan offers it; on private Free/Pro/Team it won't appear — see §4).
+- [ ] §5: first alpha cut with immutability **off**; published release shows
+      the zip, bridge tarball, `SHA256SUMS`, both SBOMs and the provenance
+      attestation.
+- [ ] §5a: release immutability turned **on** after `v1.0.0-alpha.1` is
+      confirmed good.
 - [ ] §1c (on going public): GHAS, secret scanning + push protection,
       Dependabot alerts/updates, private vulnerability reporting all on; then
       add the three public-only checks to each ruleset (§3c).
