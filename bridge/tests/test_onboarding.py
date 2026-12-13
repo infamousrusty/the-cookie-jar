@@ -3,9 +3,13 @@
 import pytest
 
 from biscuit_bridge.onboarding import (
+    UNPROVISIONED_SERIAL,
+    extract_firmware,
     extract_serial,
     normalise_serial,
+    normalise_version,
     serials_match,
+    versions_match,
 )
 
 
@@ -55,3 +59,44 @@ def test_extract_serial(obj, expected):
 def test_extract_serial_priority_order():
     # 'serial' wins over later candidates when several are present.
     assert extract_serial({"device_id": "D1", "serial": "S1"}) == "S1"
+
+
+def test_unprovisioned_serial_is_a_literal_match():
+    # A device that reports "Not provisioned" matches a user who enters it.
+    assert serials_match(UNPROVISIONED_SERIAL, "not provisioned")
+    assert extract_serial({"serial": UNPROVISIONED_SERIAL}) == UNPROVISIONED_SERIAL
+
+
+# -- firmware version -------------------------------------------------------
+
+@pytest.mark.parametrize("value,expected", [
+    (None, ""),
+    ("", ""),
+    ("v1.7.52", "1.7.52"),
+    ("V1.7.52", "1.7.52"),
+    ("1.7.52", "1.7.52"),
+    (" v1.7.52 ", "1.7.52"),
+])
+def test_normalise_version(value, expected):
+    assert normalise_version(value) == expected
+
+
+def test_versions_match_ignores_leading_v_and_space():
+    assert versions_match("v1.7.52", "1.7.52")
+    assert versions_match("1.7.52", "V1.7.52")
+    assert not versions_match("1.7.52", "1.7.53")
+    assert not versions_match("", "")
+    assert not versions_match(None, "1.7.52")
+
+
+@pytest.mark.parametrize("obj,expected", [
+    ({"firmware": "v1.7.52"}, "v1.7.52"),
+    ({"firmware_version": "1.7.52"}, "1.7.52"),
+    ({"fw": "1.7.52"}, "1.7.52"),
+    ({"version": "1.7.52"}, "1.7.52"),
+    ({"device": {"firmware": "1.7.52"}}, "1.7.52"),
+    ({"nope": "x"}, None),
+    ({"firmware": True}, None),  # bool is not a version
+])
+def test_extract_firmware(obj, expected):
+    assert extract_firmware(obj) == expected

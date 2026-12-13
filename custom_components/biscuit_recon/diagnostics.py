@@ -14,7 +14,13 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_ADDRESS, OPT_ATTACKS_ENABLED, OPT_REGION
+from .const import (
+    CONF_ADDRESS,
+    CONF_CLAIM_BY_MAC,
+    CONF_FIRMWARE,
+    OPT_ATTACKS_ENABLED,
+    OPT_REGION,
+)
 from .coordinator import BiscuitConnection
 from .core import legal
 from .legal_store import AcceptanceLedger
@@ -46,6 +52,10 @@ async def async_get_config_entry_diagnostics(
         "entry": {
             "options": dict(entry.options),
             "version": entry.version,
+        },
+        "onboarding": {
+            "firmware": entry.data.get(CONF_FIRMWARE),
+            "claim_by_mac": bool(entry.data.get(CONF_CLAIM_BY_MAC, False)),
         },
         "health": conn.health_snapshot(),
         "interlock": {

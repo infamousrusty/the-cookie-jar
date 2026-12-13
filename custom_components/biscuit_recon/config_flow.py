@@ -21,6 +21,8 @@ from homeassistant.core import callback
 
 from .const import (
     CONF_ADDRESS,
+    CONF_CLAIM_BY_MAC,
+    CONF_FIRMWARE,
     CONF_SERIAL,
     DEFAULT_MIN_RSSI,
     DOMAIN,
@@ -29,9 +31,9 @@ from .const import (
     OPT_MIN_RSSI,
     OPT_REGION,
 )
-from .coordinator import SerialUnavailable, async_read_serial
+from .coordinator import async_probe_device
 from .core import legal
-from .core.onboarding import serials_match
+from .core.onboarding import serials_match, versions_match
 from .legal_store import (
     AcceptanceLedger,
     append_audit_line,
@@ -82,39 +84,71 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_claim(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Claim a Biscuit by its serial.
+        """Claim a Biscuit, verified against the device over GATT.
 
-        The BLE MAC is always visible and is the stable identifier (unique_id);
-        the serial is the claim secret. We connect, read the serial the device
-        exposes over GATT, and only complete setup if it matches what the user
-        entered. Fails closed: if we cannot connect or read a serial, setup is
-        refused rather than letting an unverified device be added.
+        The BLE MAC is always visible and is the stable identifier (unique_id).
+        Setup completes only when the device-reported values match what the user
+        entered, verified on connect:
+
+          * Firmware version — always required and verified (a second factor
+            that works even when the serial is weak or absent).
+          * Serial — verified too, UNLESS the user ticks "claim by MAC" for a
+            device with no real serial (it reports "Not provisioned"). That
+            opt-in is explicit, never silent.
+
+        Fails closed: cannot connect, or a required value the device does not
+        expose, refuses setup rather than adding an unverified device.
         """
         address = self._discovered_address or ""
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            entered = str(user_input.get(CONF_SERIAL, "")).strip()
-            if not entered:
+            entered_serial = str(user_input.get(CONF_SERIAL, "")).strip()
+            entered_fw = str(user_input.get(CONF_FIRMWARE, "")).strip()
+            claim_by_mac = bool(user_input.get(CONF_CLAIM_BY_MAC, False))
+
+            if not entered_fw:
+                errors["base"] = "firmware_required"
+            elif not claim_by_mac and not entered_serial:
                 errors["base"] = "serial_required"
             else:
                 try:
-                    device_serial = await async_read_serial(self.hass, address)
-                except SerialUnavailable:
-                    errors["base"] = "serial_unavailable"
-                except Exception:
+                    probe = await async_probe_device(self.hass, address)
+                except Exception:  # connection/transport issues
+                    probe = None
                     errors["base"] = "cannot_connect"
-                else:
-                    if serials_match(entered, device_serial):
-                        return self.async_create_entry(
-                            title=self._discovered_name or "Biscuit",
-                            data={CONF_ADDRESS: address, CONF_SERIAL: device_serial},
-                        )
-                    errors["base"] = "serial_mismatch"
+
+                if probe is not None:
+                    if not probe.firmware:
+                        errors["base"] = "firmware_unavailable"
+                    elif not versions_match(entered_fw, probe.firmware):
+                        errors["base"] = "firmware_mismatch"
+                    elif not claim_by_mac:
+                        if not probe.serial:
+                            errors["base"] = "serial_unavailable"
+                        elif not serials_match(entered_serial, probe.serial):
+                            errors["base"] = "serial_mismatch"
+
+                if probe is not None and not errors:
+                    return self.async_create_entry(
+                        title=self._discovered_name or "Biscuit",
+                        data={
+                            CONF_ADDRESS: address,
+                            CONF_SERIAL: probe.serial or entered_serial or "",
+                            CONF_FIRMWARE: probe.firmware,
+                            CONF_CLAIM_BY_MAC: claim_by_mac,
+                        },
+                    )
 
         return self.async_show_form(
             step_id="claim",
-            data_schema=vol.Schema({vol.Required(CONF_SERIAL): str}),
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_FIRMWARE): str,
+                    vol.Optional(CONF_SERIAL, default=""): str,
+                    vol.Required(CONF_CLAIM_BY_MAC, default=False): bool,
+                }
+            ),
             errors=errors,
             description_placeholders={
                 "name": self._discovered_name or "Biscuit",

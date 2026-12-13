@@ -106,9 +106,9 @@ See [onboarding.md](onboarding.md) for the full model.
 1. **Flash** your node with its respective flashing tool (factory Biscuits ship
    flashed; DIY/XIAO ESP32-C5 nodes use the Biscuit firmware flasher). For a
    recon node you can use `esphome/biscuit-recon-node.yaml`.
-2. **Read the serial.** Add the device in the **Biscuit app first** and note its
-   **serial number** (and BLE MAC). DIY devices may not have a factory serial
-   until this step.
+2. **Read the device details.** Add the device in the **Biscuit app first** and
+   note its **firmware version** (e.g. `v1.7.52`) and **serial number** (and BLE
+   MAC). DIY units often show **Serial: `Not provisioned`**.
 3. **Disconnect** the Biscuit app — only one BLE central may talk to a Biscuit
    at a time, so the app must be disconnected before Home Assistant can connect.
 
@@ -117,16 +117,17 @@ See [onboarding.md](onboarding.md) for the full model.
 1. Power the Biscuit on near a proxy or the local adapter; its BLE service is
    auto-discovered under **Settings → Devices & services** (or use **Add
    integration → Biscuit Recon → by address**).
-2. **Configure** the discovered **Biscuit** → **enter its serial number**. HA
-   connects, reads the serial the device reports over GATT, and completes setup
-   only if it matches.
-3. A device (showing its serial for identification) with sensors (Link, Scan
-   state, Last BT/AP, **Last seen**, **Connection path**) and a **Connectivity**
-   binary sensor is created.
+2. **Configure** the discovered **Biscuit** → enter the **firmware version**
+   (always required), and the **serial** — or, if the device shows
+   `Not provisioned`, tick **Claim by MAC** and leave the serial blank. HA
+   connects, reads the values over GATT, and completes setup only if they match.
+3. A device (showing its firmware and serial for identification) with sensors
+   (Link, Scan state, Last BT/AP, **Last seen**, **Connection path**) and a
+   **Connectivity** binary sensor is created.
 
 If the claim fails with *could not connect*, the Biscuit is out of range or the
-phone app is still connected. If it reports *no readable serial*, see
-[onboarding.md](onboarding.md).
+phone app is still connected. For *firmware/serial mismatch* or *not readable*,
+see [onboarding.md](onboarding.md).
 
 **Add-on (Path C):** open the ingress web UI, pick the Biscuit from the device
 list, and connect.

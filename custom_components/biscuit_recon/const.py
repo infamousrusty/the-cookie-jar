@@ -9,12 +9,16 @@ RSP_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26a9"
 STATUS_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26aa"
 SETTINGS_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26ab"
 
-# Standard Bluetooth Device Information Service — Serial Number String (0x2A25).
-# Tried as a fallback source for the device serial during claim-based onboarding.
-DIS_SERIAL_CHAR = "00002a25-0000-1000-8000-00805f9b34fb"
+# Standard Bluetooth Device Information Service characteristics, tried as
+# fallback sources during claim-based onboarding.
+DIS_SERIAL_CHAR = "00002a25-0000-1000-8000-00805f9b34fb"      # Serial Number String
+DIS_FIRMWARE_CHAR = "00002a26-0000-1000-8000-00805f9b34fb"    # Firmware Revision String
+DIS_SOFTWARE_CHAR = "00002a28-0000-1000-8000-00805f9b34fb"    # Software Revision String
 
-# Config-entry data key for the verified serial captured at onboarding.
+# Config-entry data keys captured/verified at onboarding.
 CONF_SERIAL = "serial"
+CONF_FIRMWARE = "firmware"
+CONF_CLAIM_BY_MAC = "claim_by_mac"
 
 # Config/option keys
 CONF_ADDRESS = "address"

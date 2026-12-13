@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CONF_ADDRESS, CONF_SERIAL, DOMAIN
+from .const import CONF_ADDRESS, CONF_FIRMWARE, CONF_SERIAL, DOMAIN
 from .coordinator import BiscuitConnection
 
 
@@ -52,6 +52,7 @@ class _BiscuitSensor(SensorEntity):
             manufacturer="BiscuitProject",
             model="Biscuit (BLE)",
             serial_number=entry.data.get(CONF_SERIAL),
+            sw_version=entry.data.get(CONF_FIRMWARE),
         )
 
     async def async_added_to_hass(self) -> None:

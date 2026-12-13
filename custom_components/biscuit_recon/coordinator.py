@@ -16,6 +16,7 @@ import logging
 import time
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant, callback
@@ -23,14 +24,16 @@ from homeassistant.core import HomeAssistant, callback
 from .const import (
     CMD_CHAR,
     DEFAULT_MIN_RSSI,
+    DIS_FIRMWARE_CHAR,
     DIS_SERIAL_CHAR,
+    DIS_SOFTWARE_CHAR,
     RSP_CHAR,
     SETTINGS_CHAR,
     STALE_AFTER_SECONDS,
     STATUS_CHAR,
 )
 from .core.identity import MacMode, is_locally_administered, pseudonymise
-from .core.onboarding import extract_serial
+from .core.onboarding import extract_firmware, extract_serial
 from .core.parser import (
     APObservation,
     BTObservation,
@@ -43,24 +46,43 @@ from .core.parser import (
 _LOGGER = logging.getLogger(__name__)
 
 
-class SerialUnavailable(RuntimeError):
-    """The device connected but exposed no readable serial — fail closed."""
+@dataclass
+class DeviceProbe:
+    """What a connect-time probe could read from a Biscuit over GATT.
+
+    Either field may be None if the device does not expose it (e.g. a DIY unit
+    with no provisioned serial). Onboarding decides what to do with that.
+    """
+
+    serial: str | None = None
+    firmware: str | None = None
 
 
-async def async_read_serial(hass: HomeAssistant, address: str) -> str:
-    """Connect to a Biscuit and read the serial it exposes over GATT.
+async def _read_text(client, char: str) -> str | None:
+    try:
+        raw = await client.read_gatt_char(char)
+    except Exception:  # characteristic may be absent
+        return None
+    text = bytes(raw).decode("utf-8", "replace").strip()
+    return text or None
 
-    Used by the claim-based onboarding flow to verify the serial the user
-    entered. Tries the documented Status characteristic (JSON health), then the
-    Settings characteristic (JSON config), then the standard DIS Serial Number
-    characteristic. Fails **closed**: if it cannot connect or finds no serial, it
-    raises, and onboarding refuses to complete rather than letting an unverified
-    device be claimed.
 
-    NOTE: the exact Biscuit serial location is not fixed in the public protocol;
-    this reads the documented read characteristics and the standard DIS slot and
-    extracts via onboarding.extract_serial. Confirm against hardware and pin the
-    source (see docs/onboarding.md).
+async def async_probe_device(hass: HomeAssistant, address: str) -> DeviceProbe:
+    """Connect to a Biscuit once and read the serial and firmware it exposes.
+
+    Used by claim-based onboarding to verify what the user entered. Reads the
+    documented Status ("JSON health") then Settings ("JSON config")
+    characteristics, extracting serial/firmware from their JSON, and falls back
+    to the standard DIS Serial/Firmware/Software characteristics. Raises
+    ConnectionError if the device can't be reached; otherwise returns a
+    DeviceProbe whose fields are None when the device exposes nothing — the
+    caller fails closed on a missing required factor.
+
+    NOTE: the exact GATT location of the serial/firmware on a Biscuit is not
+    fixed in the public protocol; this tries the documented read characteristics
+    and the standard DIS slots. Confirm against hardware and pin the source
+    (see docs/onboarding.md). This is the only step not grounded in the
+    confirmed protocol.
     """
     from bleak_retry_connector import (
         BleakClientWithServiceCache,
@@ -75,34 +97,32 @@ async def async_read_serial(hass: HomeAssistant, address: str) -> str:
     client = await establish_connection(
         BleakClientWithServiceCache, ble_device, address
     )
+    serial: str | None = None
+    firmware: str | None = None
     try:
         # Documented JSON characteristics first.
         for char in (STATUS_CHAR, SETTINGS_CHAR):
-            try:
-                raw = await client.read_gatt_char(char)
-            except Exception:
+            text = await _read_text(client, char)
+            if not text:
                 continue
             try:
-                obj = json.loads(bytes(raw).decode("utf-8", "replace"))
+                obj = json.loads(text)
             except (ValueError, TypeError):
                 continue
-            serial = extract_serial(obj)
-            if serial:
-                return serial
-        # Standard Device Information Service serial as a fallback.
-        try:
-            raw = await client.read_gatt_char(DIS_SERIAL_CHAR)
-            serial = bytes(raw).decode("utf-8", "replace").strip()
-            if serial:
-                return serial
-        except Exception:
-            pass
+            serial = serial or extract_serial(obj)
+            firmware = firmware or extract_firmware(obj)
+        # Standard Device Information Service as a fallback for each field.
+        if serial is None:
+            serial = await _read_text(client, DIS_SERIAL_CHAR)
+        if firmware is None:
+            firmware = await _read_text(client, DIS_FIRMWARE_CHAR) \
+                or await _read_text(client, DIS_SOFTWARE_CHAR)
     finally:
         try:
             await client.disconnect()
         except Exception:
             pass
-    raise SerialUnavailable(f"no readable serial exposed by {address}")
+    return DeviceProbe(serial=serial, firmware=firmware)
 
 
 class BiscuitConnection:

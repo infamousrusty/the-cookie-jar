@@ -38,6 +38,24 @@ SERIAL_KEY_CANDIDATES: tuple[str, ...] = (
     "device_id",
 )
 
+# Candidate JSON keys that may carry the firmware version, in priority order.
+FIRMWARE_KEY_CANDIDATES: tuple[str, ...] = (
+    "firmware",
+    "firmware_version",
+    "firmwareversion",
+    "fw",
+    "fw_version",
+    "fwversion",
+    "version",
+    "ver",
+)
+
+# The literal a Biscuit reports when it has no provisioned serial (DIY units,
+# e.g. the Xiao Biscuit). It is a valid literal to enter/match, but it is NOT
+# device-unique, so the firmware factor and/or an explicit claim-by-MAC carry
+# the real assurance for such devices.
+UNPROVISIONED_SERIAL = "Not provisioned"
+
 
 def normalise_serial(value: str | None) -> str:
     """Canonical form for comparing serials: trimmed, inner whitespace removed,
@@ -54,25 +72,51 @@ def serials_match(entered: str | None, device: str | None) -> bool:
     return bool(a) and a == b
 
 
-def extract_serial(obj: Any) -> str | None:
-    """Pull a serial out of a parsed Status/Settings JSON object.
+def normalise_version(value: str | None) -> str:
+    """Canonical form for firmware versions: trimmed, a leading 'v'/'V' dropped,
+    inner whitespace removed, upper-cased. So 'v1.7.52' and '1.7.52' match."""
+    if not value:
+        return ""
+    v = "".join(str(value).split())
+    if v[:1] in ("v", "V"):
+        v = v[1:]
+    return v.upper()
 
-    Searches the known candidate keys (case-insensitive) at the top level and
-    one level of nesting. Returns the first non-empty string/number value, or
-    None if nothing plausible is found.
-    """
+
+def versions_match(entered: str | None, device: str | None) -> bool:
+    """True only if both firmware versions are present and equal in canonical
+    form (a leading 'v' and whitespace are ignored)."""
+    a = normalise_version(entered)
+    b = normalise_version(device)
+    return bool(a) and a == b
+
+
+def _extract_field(obj: Any, candidates: tuple[str, ...]) -> str | None:
+    """Pull the first matching candidate key's scalar value out of a parsed JSON
+    object, searching the top level then one level of nesting."""
     if not isinstance(obj, dict):
         return None
     lowered = {str(k).lower(): v for k, v in obj.items()}
-    for key in SERIAL_KEY_CANDIDATES:
+    for key in candidates:
         if key in lowered:
             val = lowered[key]
-            if isinstance(val, (str, int)) and str(val).strip():
+            if isinstance(val, bool):
+                continue
+            if isinstance(val, (str, int, float)) and str(val).strip():
                 return str(val).strip()
-    # one level of nesting (e.g. {"device": {"serial": ...}})
     for val in obj.values():
         if isinstance(val, dict):
-            found = extract_serial(val)
+            found = _extract_field(val, candidates)
             if found:
                 return found
     return None
+
+
+def extract_serial(obj: Any) -> str | None:
+    """Pull a serial out of a parsed Status/Settings JSON object (or None)."""
+    return _extract_field(obj, SERIAL_KEY_CANDIDATES)
+
+
+def extract_firmware(obj: Any) -> str | None:
+    """Pull a firmware version out of a parsed Status/Settings JSON object."""
+    return _extract_field(obj, FIRMWARE_KEY_CANDIDATES)

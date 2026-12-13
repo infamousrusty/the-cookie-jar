@@ -4,8 +4,12 @@
     "step": {
       "claim": {
         "title": "Claim Biscuit \"{name}\"",
-        "description": "To add this Biscuit ({address}) you must enter its SERIAL number. Get the serial by adding the device in the Biscuit app first, then disconnect the app (only one connection at a time). Home Assistant will connect, read the serial the device reports, and only add it if it matches — so an in-range Biscuit can't be claimed without its serial. The BLE MAC above is used to identify the endpoint.",
-        "data": { "serial": "Serial number" }
+        "description": "To add this Biscuit ({address}), enter the details shown on its page in the Biscuit app, then disconnect the app (only one connection at a time). Home Assistant connects and verifies them against the device.\n\n- Firmware version is always required (e.g. v1.7.52).\n- Serial number: enter it if the device has one. If the app shows \"Not provisioned\" (common on DIY units), tick \"Claim by MAC\" instead and leave the serial blank.\n\nThe BLE MAC above identifies the endpoint.",
+        "data": {
+          "firmware": "Firmware version (required)",
+          "serial": "Serial number",
+          "claim_by_mac": "Claim by MAC (device has no real serial)"
+        }
       },
       "user": {
         "title": "Add Biscuit by address",
@@ -14,9 +18,12 @@
       }
     },
     "error": {
-      "serial_required": "Enter the device serial number to claim this Biscuit.",
+      "firmware_required": "Enter the firmware version shown in the Biscuit app (e.g. v1.7.52).",
+      "firmware_mismatch": "The firmware version did not match the one the device reports. Check the version in the Biscuit app.",
+      "firmware_unavailable": "Connected, but the device did not expose a readable firmware version, so it cannot be verified. See docs/onboarding.md.",
+      "serial_required": "Enter the device serial number, or tick \"Claim by MAC\" if the device has no real serial.",
       "serial_mismatch": "The serial did not match the one the device reports. Check the serial in the Biscuit app and that you are claiming the right device.",
-      "serial_unavailable": "Connected, but the device did not expose a readable serial, so it cannot be verified. See docs/onboarding.md.",
+      "serial_unavailable": "Connected, but the device did not expose a readable serial. If the app shows \"Not provisioned\", tick \"Claim by MAC\" instead.",
       "cannot_connect": "Could not connect to the Biscuit. Make sure it is in range of an adapter/proxy and the phone app is disconnected, then try again."
     },
     "abort": {
