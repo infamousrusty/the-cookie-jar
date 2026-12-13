@@ -15,11 +15,11 @@ own estate, a documented security engagement, or permitted research. Read
 ## What's here
 
 ```
-docs/            architecture, MQTT schema, provisioning/OTA, security, compliance
+docs/            architecture, BLE protocol reference, MQTT schema, provisioning/OTA, security, compliance
 homeassistant/   Mosquitto (TLS) config + ACLs, HA config/package, dashboard
 esphome/         Route 1: dedicated ESPHome recon node (bluetooth_proxy, GPS, control)
-bridge/          Route 2: UART->MQTT bridge for stock-firmware units (Python, tested)
-addon/           Home Assistant add-on wrapper for the bridge
+bridge/          Route 2: BLE<->MQTT bridge for stock-firmware units (Python, tested)
+addon/           Home Assistant add-on wrapper for the bridge (device-management UI)
 firmware/        (existing) static firmware analysis this design is grounded in
 ```
 
@@ -29,12 +29,16 @@ firmware/        (existing) static firmware analysis this design is grounded in
   board with ESPHome. It becomes a first-class HA Bluetooth Proxy + BLE scanner
   with GPS and HA-controllable active scanning. Cleanest, best-supported path;
   you give up the Biscuit tool on that unit.
-- **Route 2 — UART→MQTT bridge** (`bridge/`): keep stock Biscuit firmware; a
-  passive tap reads the WROOM's `DATA:BT:` observation stream and republishes it
-  to HA over MQTT/TLS with discovery. Keeps the Biscuit tool intact.
+- **Route 2 — BLE↔MQTT bridge** (`bridge/`): keep stock Biscuit firmware. The
+  bridge connects to a Biscuit over its **publicly documented BLE GATT protocol**
+  (the one the Biscuit Manager app uses), runs Wi-Fi (2.4/5 GHz) and Bluetooth
+  scans, and republishes observations to HA over MQTT/TLS with discovery. An
+  **add-on web UI** lets a user see, select and manage devices. Keeps the Biscuit
+  tool intact.
 
-See [`docs/architecture.md`](docs/architecture.md) for the full design and the
-verified-vs-assumed split.
+See [`docs/architecture.md`](docs/architecture.md) for the full design and
+[`docs/biscuit-ble-protocol.md`](docs/biscuit-ble-protocol.md) for the confirmed
+command grammar and its sources.
 
 ## Quick start
 
@@ -59,13 +63,15 @@ verified-vs-assumed split.
   trust boundary; every node is treated as an untrusted host.
 - **Data minimisation by default.** MAC hashing/truncation, RSSI floor, short
   retention — observations are personal data.
-- **Honest about unknowns.** Observation parsing is proven from the firmware;
-  the UART **command** framing is not, so the bridge refuses to inject guessed
-  frames until it is verified on hardware.
+- **Honest about unknowns.** The bridge emits only the Biscuit's *documented*
+  BLE commands. Firmware functions outside that surface (GPS/GPX, 802.15.4,
+  offensive modes) are not driven from here — no guessed frames.
 
 ## Status
 
-First increment. Working and tested: the bridge parser + data-minimisation
-logic (`cd bridge && python -m pytest`). Reference configs for the broker, HA,
-ESPHome and the add-on are in place. Open items (UART command framing, ESP32-C5
-ESPHome support, board pin-outs) are tracked in the docs.
+Working and tested: the bridge's parser, command translation, data minimisation
+and web UI (`cd bridge && python -m pytest` → 54 tests). Node control uses the
+confirmed BLE GATT grammar (`docs/biscuit-ble-protocol.md`). Reference configs
+for the broker, HA, ESPHome and the add-on are in place. Open items — an
+end-to-end run needs a BLE adapter + a live Biscuit; ESP32-C5 ESPHome support
+and board pin-outs still to confirm on hardware — are tracked in the docs.

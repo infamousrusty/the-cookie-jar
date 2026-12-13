@@ -1,26 +1,72 @@
-"""Entry point: wire the UART reader to the MQTT publisher.
+"""Entry point: run the BLE<->MQTT bridge (and optional web UI).
 
     python -m biscuit_bridge --config /config/bridge.toml
 
-Runs until SIGINT/SIGTERM, then marks the node offline cleanly.
+Transport "ble" (default) uses the Biscuit's documented GATT control surface for
+both observation and control. Transport "uart" runs the optional passive
+inter-MCU tap for observation only. Runs until SIGINT/SIGTERM.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import signal
 import sys
+import threading
 
 from . import __version__
-from .commands import CommandContext, handle_command
 from .config import load
-from .identity import MacMode, is_locally_administered, pseudonymise
-from .mqtt_publisher import MqttPublisher, slugify
-from .parser import BTObservation, ErrorFrame, Telemetry, Unknown, parse_line
-from .uart_reader import UartReader
+from .mqtt_publisher import MqttPublisher
+from .runner import Runner
 
 log = logging.getLogger("biscuit_bridge")
+
+
+async def _amain(cfg) -> int:
+    pub = MqttPublisher(cfg)
+    runner = Runner(cfg, pub)
+
+    # Optional web UI (add-on device management view).
+    aiorunner = None
+    if cfg.webui.enabled:
+        try:
+            from . import webui
+            aiorunner = await webui.start(runner, cfg.webui.host, cfg.webui.port)
+        except Exception as exc:  # web UI is best-effort, not critical
+            log.warning("web UI failed to start: %s", exc)
+
+    # Optional UART passive tap feeding the same line handler.
+    uart_thread = None
+    if cfg.transport == "uart":
+        from .uart_reader import UartReader
+        reader = UartReader(cfg.serial)
+
+        def _pump():
+            reader.read_lines(runner._on_line)  # noqa: SLF001
+
+        uart_thread = threading.Thread(target=_pump, daemon=True)
+        uart_thread.start()
+
+    loop = asyncio.get_running_loop()
+
+    def _shutdown():
+        log.info("shutting down")
+        runner.stop()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _shutdown)
+        except NotImplementedError:  # pragma: no cover - non-unix
+            pass
+
+    try:
+        await runner.run()
+    finally:
+        if aiorunner is not None:
+            await aiorunner.cleanup()
+    return 0
 
 
 def main(argv=None) -> int:
@@ -36,69 +82,11 @@ def main(argv=None) -> int:
     )
 
     cfg = load(args.config)
-    log.info("starting bridge for node %s", cfg.node.node_id)
-
-    pub = MqttPublisher(cfg)
-    reader = UartReader(cfg.serial)
-
-    # mutable runtime state the command handler can adjust
-    state = {"min_rssi": cfg.privacy.min_rssi}
-
-    ctx = CommandContext(
-        allow_uart_write=False,
-        set_min_rssi=lambda v: state.__setitem__("min_rssi", v),
-        reannounce=pub._publish_discovery,  # noqa: SLF001 - intentional internal call
-    )
-
-    def on_command(payload: dict) -> None:
-        result = handle_command(payload, ctx)
-        log.info("command %s -> %s", payload.get("command"), result.get("ok"))
-        pub.publish_command_result(result)
-
-    pub.set_command_handler(on_command)
-
-    unknown_count = 0
-
-    def on_line(line: str) -> None:
-        nonlocal unknown_count
-        result = parse_line(line)
-        if isinstance(result, BTObservation):
-            if result.rssi < state["min_rssi"]:
-                return
-            if cfg.privacy.drop_randomised and is_locally_administered(result.mac):
-                return
-            display_id = pseudonymise(
-                result.mac, cfg.privacy.mac_mode, cfg.privacy.mac_hash_key
-            )
-            pub.publish_observation(result, display_id)
-        elif isinstance(result, Telemetry):
-            pub.publish_telemetry(result)
-        elif isinstance(result, ErrorFrame):
-            log.warning("firmware error frame: %s", result.error)
-        elif isinstance(result, Unknown):
-            unknown_count += 1
-            if unknown_count % 100 == 1:
-                log.debug("unparsed line (%s): %r", result.reason, result.line[:80])
-
-    stopping = {"flag": False}
-
-    def shutdown(signum, frame):
-        if stopping["flag"]:
-            return
-        stopping["flag"] = True
-        log.info("shutting down")
-        reader.stop()
-        pub.disconnect()
-
-    signal.signal(signal.SIGINT, shutdown)
-    signal.signal(signal.SIGTERM, shutdown)
-
-    pub.connect()
+    log.info("starting bridge for node %s (transport=%s)", cfg.node.node_id, cfg.transport)
     try:
-        reader.read_lines(on_line)
+        return asyncio.run(_amain(cfg))
     except KeyboardInterrupt:
-        shutdown(None, None)
-    return 0
+        return 0
 
 
 if __name__ == "__main__":

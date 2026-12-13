@@ -28,6 +28,26 @@ class SerialConfig:
 
 
 @dataclass
+class BleConfig:
+    # How often to re-scan for Biscuit devices in range (seconds).
+    discover_interval: float = 30.0
+    discover_timeout: float = 8.0
+    # Optionally auto-connect to a specific device on start (BLE address).
+    auto_connect: Optional[str] = None
+    # Seconds of inactivity after which an idle connection is dropped so the
+    # phone app / another host can take the single allowed central slot.
+    idle_disconnect: float = 0.0  # 0 = never auto-disconnect
+
+
+@dataclass
+class WebUiConfig:
+    enabled: bool = True
+    # Bind to all interfaces inside the add-on; HA ingress fronts it.
+    host: str = "0.0.0.0"
+    port: int = 8099
+
+
+@dataclass
 class MqttConfig:
     host: str = "homeassistant.local"
     port: int = 8883
@@ -68,12 +88,20 @@ class NodeConfig:
 
 @dataclass
 class BridgeConfig:
+    # Primary transport to the Biscuit. "ble" uses the documented GATT control
+    # surface (observe + control); "uart" is the optional passive inter-MCU tap
+    # (observe only). Default BLE.
+    transport: str = "ble"
     serial: SerialConfig = field(default_factory=SerialConfig)
+    ble: BleConfig = field(default_factory=BleConfig)
     mqtt: MqttConfig = field(default_factory=MqttConfig)
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
     node: NodeConfig = field(default_factory=NodeConfig)
+    webui: WebUiConfig = field(default_factory=WebUiConfig)
 
     def validate(self) -> None:
+        if self.transport not in ("ble", "uart"):
+            raise ValueError("transport must be 'ble' or 'uart'")
         if self.mqtt.tls and not self.mqtt.ca_cert:
             raise ValueError(
                 "mqtt.tls is enabled but no ca_cert was supplied; refusing to "
@@ -110,12 +138,28 @@ def load(path: Optional[str] = None) -> BridgeConfig:
             data = tomllib.load(fh)
 
     cfg = BridgeConfig()
+    cfg.transport = os.environ.get("TRANSPORT", data.get("transport", cfg.transport)).strip().lower()
 
     s = data.get("serial", {})
     cfg.serial = SerialConfig(
         port=os.environ.get("SERIAL_PORT", s.get("port", cfg.serial.port)),
         baud=int(os.environ.get("SERIAL_BAUD", s.get("baud", cfg.serial.baud))),
         reconnect_max=float(s.get("reconnect_max", cfg.serial.reconnect_max)),
+    )
+
+    b = data.get("ble", {})
+    cfg.ble = BleConfig(
+        discover_interval=float(b.get("discover_interval", cfg.ble.discover_interval)),
+        discover_timeout=float(b.get("discover_timeout", cfg.ble.discover_timeout)),
+        auto_connect=os.environ.get("BLE_AUTO_CONNECT", b.get("auto_connect")) or None,
+        idle_disconnect=float(b.get("idle_disconnect", cfg.ble.idle_disconnect)),
+    )
+
+    w = data.get("webui", {})
+    cfg.webui = WebUiConfig(
+        enabled=bool(w.get("enabled", cfg.webui.enabled)),
+        host=w.get("host", cfg.webui.host),
+        port=int(os.environ.get("WEBUI_PORT", w.get("port", cfg.webui.port))),
     )
 
     m = data.get("mqtt", {})

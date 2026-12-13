@@ -24,25 +24,37 @@ ESP-NOW mesh's shared static key.
              ▼                                                        ▼
    ┌──────────────────────┐                        ┌──────────────────────────┐
    │ Route 1: ESPHome node │                        │ Route 2: stock Biscuit +  │
-   │ (reflashed DIY/C5/XIAO)│                        │ UART->MQTT bridge         │
-   │ • bluetooth_proxy      │                        │ • taps WROOM DATA:BT:     │
-   │ • esp32_ble_tracker    │                        │ • parses + minimises      │
-   │ • GPS, status LED      │                        │ • republishes to MQTT     │
-   │ • HA switches/buttons  │                        │ • stock firmware intact   │
+   │ (reflashed DIY/C5/XIAO)│                        │ BLE<->MQTT bridge         │
+   │ • bluetooth_proxy      │                        │ • BLE GATT control surface│
+   │ • esp32_ble_tracker    │                        │ • scanap/scanall/sniffbt  │
+   │ • GPS, status LED      │                        │ • parses + minimises      │
+   │ • HA switches/buttons  │                        │ • republishes to MQTT     │
+   │                        │                        │ • add-on UI: list/select  │
    └──────────────────────┘                        └──────────────────────────┘
+                                                      stock firmware intact
 ```
+
+**Node control surface (Route 2):** the Biscuit's **publicly documented BLE
+GATT protocol** (what the Biscuit Manager app uses). The bridge is a BLE central
+that connects to a chosen Biscuit, subscribes to notifications, issues the
+confirmed `CMD:` commands, parses the `DATA:`/`RSP:`/`STATUS:`/`ERROR:`/`TIME:`
+stream, and republishes to MQTT. See `biscuit-ble-protocol.md`. An add-on web UI
+lets a user see, select and manage devices. (An optional passive inter-MCU UART
+tap remains available for observation only.)
 
 ## 2. The two node routes
 
 Both routes are in this repo; they are complementary, not exclusive.
 
-| | **Route 1 — ESPHome node** (`esphome/`) | **Route 2 — UART→MQTT bridge** (`bridge/`) |
+| | **Route 1 — ESPHome node** (`esphome/`) | **Route 2 — BLE↔MQTT bridge** (`bridge/`) |
 |---|---|---|
 | Firmware | Reflash the unit with ESPHome | Keep stock Biscuit firmware |
+| Node link | — (HA native API) | BLE GATT (documented Biscuit protocol) |
 | HA transport | Encrypted native API (+ optional MQTT) | MQTT over TLS |
+| Control | HA switches/buttons | HA commands + add-on UI → `CMD:` over BLE |
 | Gives up | The Biscuit tool on that unit | Nothing |
-| Best for | A clean, maintained HA Bluetooth Proxy / recon node | Preserving the Biscuit tool while still feeding HA |
-| Maturity | Fully supported on classic ESP32; **verify ESP32-C5** | Observation parsing proven; **UART command framing to confirm** |
+| Best for | A clean, maintained HA Bluetooth Proxy / recon node | Preserving the Biscuit tool while observing + controlling from HA |
+| Maturity | Fully supported on classic ESP32; **verify ESP32-C5** | **Command grammar confirmed** (documented); needs a BLE adapter + live-device test |
 
 Recommended starting posture: run **Route 1** on a dedicated node for reliable
 HA Bluetooth coverage, and **Route 2** on any unit you want to keep as a Biscuit
@@ -65,29 +77,40 @@ Design decisions trace back to the firmware analysis in
 - C5 is dual-band 2.4/5 GHz Wi-Fi 6; it also carries an 802.15.4 PHY time-shared
   with Wi-Fi.
 
+**Verified from vendor/3rd-party documentation (see `biscuit-ble-protocol.md`):**
+- The **BLE GATT control grammar** — service/characteristic UUIDs, the
+  `CMD:<command>:[params]` syntax, the confirmed commands
+  (`scanap`/`scanall`/`sniffbt:type=all`/`stopscan`), the `DATA:`/`RSP:`/
+  `STATUS:`/`ERROR:`/`TIME:` response prefixes, and the one-central rule. This
+  is the documented 3rd-party integration surface the Manager app uses, so
+  Route 2 controls the device over BLE with confirmed commands — no guessing.
+
 **Inferred / to confirm on hardware:**
 - ESP-NOW mesh keyed by a single hard-coded PSK (`BiscuitNode2026`) — strong
   string adjacency, not disassembly-confirmed. **Treated as untrusted either
   way** (see `security.md`).
-- Exact UART **command** grammar (the record/telemetry formats are known; the
-  command framing is not fully recovered). Route 2 therefore does not inject
-  guessed frames by default.
+- `DATA:STA:` station-record field semantics (documented to exist via
+  `scanall`, but field order not fixed publicly) — raw fields preserved.
 - Board pin-outs (LED/GPS/UART pins are compile-time constants). Confirm from
   the board schematic before wiring; the ESPHome `substitutions` carry
   placeholders.
+- Whether undocumented firmware functions (GPS/GPX, 802.15.4, offensive modes)
+  are reachable over the BLE surface — not emitted until a documented command
+  exists for each.
 
 ## 4. Data flow
 
-1. A node observes an RF event (BLE advertisement, Classic BT device, Wi-Fi AP,
-   GPS fix).
-2. **Route 1:** ESPHome forwards it via the native API / bluetooth_proxy.
-   **Route 2:** the WROOM writes a `DATA:BT:` line; the bridge parses it, applies
-   data minimisation (hash/truncate MAC, RSSI floor), and publishes JSON to MQTT.
+1. The operator (HA dashboard or the add-on UI) selects a Biscuit and starts a
+   scan. Route 2 writes the confirmed `CMD:` over BLE; Route 1 toggles an
+   ESPHome switch.
+2. The device streams observations. **Route 1:** ESPHome forwards BLE adverts via
+   the native API / bluetooth_proxy. **Route 2:** the Biscuit emits
+   `DATA:AP:`/`DATA:STA:`/`DATA:BT:` lines; the bridge parses them, applies data
+   minimisation (hash/truncate MAC, RSSI floor), and publishes JSON to MQTT.
 3. HAOS creates/updates entities via MQTT discovery and stores a short history
    (retention-limited in `recorder`).
-4. The operator issues a command from the HA dashboard; it is published to the
-   node's `cmd` topic (Route 2) or invoked as an ESPHome switch/button (Route 1).
-5. The node services the command and (Route 2) replies on `cmd/result`.
+4. Command acknowledgements come back on `cmd/result`; scan/connection state is
+   published to retained topics and reflected in the add-on UI.
 
 ## 5. Scope and lawful use
 

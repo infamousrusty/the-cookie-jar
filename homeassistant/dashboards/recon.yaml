@@ -12,22 +12,33 @@ views:
         entities:
           - entity: input_select.biscuit_target_node
           - entity: input_number.biscuit_min_rssi
-          - entity: script.biscuit_ping_node
           - entity: script.biscuit_set_rssi_floor
-          - entity: script.biscuit_reannounce
+          - entity: script.biscuit_discover
+          - entity: script.biscuit_start_wifi_scan
+          - entity: script.biscuit_start_bt_scan
+          - entity: script.biscuit_stop_scan
           - entity: sensor.biscuit_last_command_result
 
       - type: entities
-        title: Node links
+        title: Node links & state
         entities:
           - entity: binary_sensor.biscuit_node_01_link
+          - entity: sensor.biscuit_node_01_connected
+          - entity: sensor.biscuit_node_01_scan
           - entity: binary_sensor.biscuit_node_02_link
 
       - type: glance
         title: Last observations
         entities:
           - entity: sensor.biscuit_node_01_bt
+          - entity: sensor.biscuit_node_01_ap
           - entity: sensor.biscuit_node_02_bt
+
+      - type: markdown
+        content: >
+          **Device management** (see, select, connect, start/stop scans) is in
+          the **Biscuit Recon Bridge** add-on panel. These controls mirror the
+          same commands over MQTT.
 
       - type: markdown
         content: >

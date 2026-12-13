@@ -1,67 +1,74 @@
-# Biscuit UART → MQTT bridge
+# Biscuit BLE ↔ MQTT bridge
 
-A passive tap that reads the Biscuit **WROOM → C5** inter-MCU UART stream and
-republishes observations to Home Assistant over **MQTT (TLS)**, with MQTT
-discovery so entities appear automatically. It keeps the **stock Biscuit
-firmware intact** — nothing is reflashed.
+Connects to a Biscuit over its **publicly documented BLE GATT protocol** (the
+same one the Biscuit Manager app uses), runs scans, and republishes observations
+to Home Assistant over **MQTT (TLS)** with discovery. Keeps the **stock Biscuit
+firmware intact** — nothing is reflashed. Ships an **add-on web UI** to see,
+select and manage devices.
 
-This is route 2 of the three Home Assistant integration routes identified in the
-firmware analysis (`firmware/c5-eval/biscuit_bluetooth_haos_report.md`). Route 1
-(a dedicated ESPHome node) lives in `../esphome/`.
+This is route 2 of the integration options (see `../docs/architecture.md`).
+Route 1 (a dedicated ESPHome node) lives in `../esphome/`.
 
-## What it does today
+## What it does
 
-- Parses the observed `DATA:BT:<name>,<mac>,<rssi>,<type>` records and the
-  `{"v":1,...}` JSON telemetry/error frames. **Verified** record format;
-  robust against a desynced or hostile stream (never raises, bounds memory).
-- Applies **data minimisation** before anything leaves the node: MAC hashing
-  (keyed BLAKE2b), OUI truncation, RSSI floor, optional dropping of randomised
-  MACs. See `../docs/legal-compliance.md`.
-- Publishes to a defined topic tree with Home Assistant discovery and a Last
-  Will (`offline`) so a dead bridge shows as offline. See
-  `../docs/mqtt-topics.md`.
-- Accepts HA → node commands it can service locally (ping, status, set RSSI
-  floor, re-announce). **Does not** inject guessed frames onto the UART:
-  firmware command framing is unverified, so write-to-UART is gated off by
-  default. See `biscuit_bridge/commands.py`.
+- **BLE transport** (`ble_transport.py`): discovers Biscuit devices by service
+  UUID, connects, subscribes to the Response characteristic, answers
+  `TIME:REQUEST:`, and writes `CMD:` commands. Only one central at a time.
+- **Observability across bands**: `CMD:scanap:` / `CMD:scanall:` (Wi-Fi 2.4 **and**
+  5 GHz, with band labelling) and `CMD:sniffbt:type=all` (BLE + Classic). Parses
+  `DATA:AP:`/`DATA:STA:`/`DATA:BT:` + `RSP:`/`STATUS:`/`ERROR:`/`TIME:`.
+- **Remote control**: HA (via MQTT `cmd`) or the web UI issues validated,
+  documented commands — connect/disconnect, start Wi-Fi/BT scan, stop. Confirmed
+  grammar (`../docs/biscuit-ble-protocol.md`); undocumented/offensive commands
+  are rejected.
+- **Data minimisation** before anything leaves the node: keyed-hash / truncate
+  MAC, RSSI floor, optional drop of randomised MACs (`identity.py`).
+- **MQTT + discovery** with a Last Will, device list, and connection/scan state
+  (`../docs/mqtt-topics.md`).
+- **Add-on web UI** (`webui.py`): device list, Connect, start/stop scans, live
+  counts — served behind Home Assistant ingress.
 
-## Install (standalone)
+## Install (standalone, needs a Bluetooth adapter)
 
 ```bash
 cd bridge
 python -m venv venv && . venv/bin/activate
 pip install -r requirements.txt
-cp config.example.toml bridge.toml   # edit for your node/broker
-export MQTT_PASSWORD='…'              # never commit secrets
+cp config.example.toml bridge.toml       # edit for your node/broker
+export MQTT_PASSWORD='…'
 export MAC_HASH_KEY="$(openssl rand -hex 32)"
 python -m biscuit_bridge --config bridge.toml
+# web UI on http://localhost:8099
 ```
 
-For an always-on host use `systemd/biscuit-bridge.service`. For Home Assistant
-OS, build the add-on in `../addon/` (wraps this image).
+On Linux confirm a working BLE adapter with `hciconfig` (look for `UP RUNNING`).
+For Home Assistant OS, build the add-on in `../addon/`. For an always-on Linux
+host use `systemd/biscuit-bridge.service`.
 
 ## Tests
 
 ```bash
 cd bridge
 pip install -r requirements.txt pytest
-python -m pytest -q
+python -m pytest -q        # 54 tests: parser, commands, identity, web UI
 ```
 
-Tests cover the parser and the identity/minimisation logic and need no hardware.
+Tests need no hardware or network. The BLE transport itself requires a real
+adapter + a Biscuit to exercise end-to-end; the logic around it is unit-tested.
 
-## Hardware wiring (to confirm on a live unit)
+## Transports
 
-The bridge expects a serial device presenting the WROOM→C5 line stream. The
-cleanest tap is a USB-UART adapter on the WROOM TX line (read-only). Exact pins
-are **not** recoverable from the firmware image (compile-time constants); take
-them from the board schematic / a logic-analyser capture before wiring. See
-`../docs/provisioning-ota.md`.
+- `transport = "ble"` (default): observe **and** control over the documented
+  GATT surface.
+- `transport = "uart"`: optional passive inter-MCU tap (observe only), for a
+  wired `DATA:BT:` tap. Pins are not in the firmware image — confirm from the
+  schematic (`../docs/provisioning-ota.md`).
 
 ## Known limits / next steps
 
-- UART **command** framing is unverified — only observation parsing is proven
-  from the firmware. Confirm with a logic analyser before enabling
-  `allow_uart_write`.
-- Wi-Fi observation records (Wigle CSV path) are not parsed yet; the topic slot
-  exists (`observation/wifi`) for when they are added.
+- Needs a BLE adapter and a live Biscuit for an end-to-end run (not testable in
+  CI without hardware).
+- Only the documented command set is emitted. GPS/GPX, 802.15.4 and offensive
+  modes exist in firmware but aren't in the documented BLE surface, so they are
+  not controlled from here yet.
+- One BLE central per Biscuit: close the phone app; one bridge per device.

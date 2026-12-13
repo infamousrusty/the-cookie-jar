@@ -10,7 +10,11 @@ Authoritative topic layout for the fleet. All topics are rooted at
 | `biscuit/<node_id>/status` | node→HA | 1 | yes | `online` / `offline` (LWT sets `offline`) |
 | `biscuit/<node_id>/telemetry` | node→HA | 0 | yes | JSON: link + MCU health (`c5Connected`, `wroomHeap`, `c5Heap`, `temperatureC`, …) |
 | `biscuit/<node_id>/observation/bt` | node→HA | 0 | no | JSON: one BLE/Classic observation |
-| `biscuit/<node_id>/observation/wifi` | node→HA | 0 | no | JSON: one Wi-Fi observation (reserved; not emitted yet) |
+| `biscuit/<node_id>/observation/ap` | node→HA | 0 | no | JSON: one Wi-Fi AP observation |
+| `biscuit/<node_id>/observation/sta` | node→HA | 0 | no | JSON: one Wi-Fi station observation |
+| `biscuit/<node_id>/devices` | node→HA | 1 | yes | JSON: Biscuit devices discovered in range |
+| `biscuit/<node_id>/connected` | node→HA | 1 | yes | BLE address of the connected Biscuit (or empty) |
+| `biscuit/<node_id>/scan` | node→HA | 1 | yes | scan state: `idle` / `wifi` / `bt` |
 | `biscuit/<node_id>/cmd` | HA→node | 1 | no | JSON command (see below) |
 | `biscuit/<node_id>/cmd/result` | node→HA | 1 | no | JSON command acknowledgement |
 
@@ -30,6 +34,35 @@ Authoritative topic layout for the fleet. All topics are rooted at
 a keyed BLAKE2b digest (stable within a deployment, broken by rotating the key);
 in `truncated` mode it is the OUI only. See `legal-compliance.md`.
 
+### Wi-Fi AP observation payload
+
+```json
+{
+  "ssid": "ExampleNet",
+  "bssid": "AA:BB:CC:00:11:22",
+  "channel": 149,
+  "band": "5GHz",                 // derived: 5GHz (ch 32–177) else 2.4GHz
+  "rssi": -43,
+  "security": "[WPA2_WPA3_PSK]",
+  "ts": "2026-12-13T07:00:00.000+00:00"
+}
+```
+
+### Wi-Fi station observation payload
+
+```json
+{ "mac": "11:22:33:44:55:66", "rssi": -60, "fields": ["…"], "ts": "…" }
+```
+
+Station field semantics are not fixed in the public protocol, so the raw
+`fields` are preserved and `mac`/`rssi` are best-effort.
+
+### Devices / connection / scan state
+
+- `devices`: `{"devices":[{"address":"AA:BB:…","name":"Biscuit","rssi":-50}]}`
+- `connected`: the BLE address of the Biscuit currently connected, or empty.
+- `scan`: `idle` | `wifi` | `bt`.
+
 ### Telemetry payload
 
 Passed through from the node's `{"v":1,...}` frame, e.g.:
@@ -42,41 +75,46 @@ Passed through from the node's `{"v":1,...}` frame, e.g.:
 
 Published to `biscuit/<node_id>/cmd`:
 
-| `command` | Args | Serviced by | Status |
-|---|---|---|---|
-| `ping` | — | bridge (local) | ✅ works today |
-| `get_status` | — | bridge (local) | ✅ works today |
-| `set_min_rssi` | `value` (dBm, −120…0) | bridge (local) | ✅ works today |
-| `reannounce` | — | bridge (local) | ✅ works today |
-| `scan_start` / `scan_stop` | — | UART write | ⛔ gated — framing unverified |
-| `set_channel` | `channel` | UART write | ⛔ gated — framing unverified |
-| `set_role` | `role` | UART write | ⛔ gated — framing unverified |
+| `command` | Args | Bucket | Biscuit CMD | Status |
+|---|---|---|---|---|
+| `discover` | — | conn | — (BLE scan) | ✅ |
+| `connect` | `address` | conn | — | ✅ |
+| `disconnect` | — | conn | — | ✅ |
+| `start_wifi_scan` | `mode` = `ap`\|`all` | device | `CMD:scanap:` / `CMD:scanall:` | ✅ confirmed |
+| `start_bt_scan` | `type` = `all` | device | `CMD:sniffbt:type=all` | ✅ confirmed |
+| `stop_scan` | — | device | `CMD:stopscan:` | ✅ confirmed |
+| `set_min_rssi` | `value` (−120…0) | local | — | ✅ |
+| `ping` / `get_status` | — | local | — | ✅ |
+| `reannounce` | — | local | — | ✅ |
+
+Device (scan) commands require a connected Biscuit; if none is connected they
+return `{"ok":false,"error":"not_connected"}`. Unknown or undocumented commands
+(e.g. `deauth`, `wardrive`) are rejected with `unknown_command` — the bridge
+emits only the documented `CMD:` grammar (see `biscuit-ble-protocol.md`).
 
 Example:
 
 ```json
-{"command":"set_min_rssi","value":-90}
+{"command":"start_wifi_scan","mode":"all"}
 ```
 
 Result on `biscuit/<node_id>/cmd/result`:
 
 ```json
-{"ok":true,"command":"set_min_rssi","value":-90}
+{"ok":true,"command":"start_wifi_scan","sent":"CMD:scanall:"}
 ```
-
-UART-write commands return `{"ok":false,"error":"uart_write_disabled"}` until an
-operator enables `allow_uart_write` **after** confirming the framing on
-hardware. The bridge never injects guessed frames onto the inter-MCU bus.
 
 ## Home Assistant discovery
 
 Each node publishes retained discovery configs under the HA discovery prefix
 (default `homeassistant`):
 
-- `homeassistant/sensor/biscuit_<node_id>/bt/config` — "Last BT observation"
-  (state = `id`, attributes = full observation JSON).
+- `homeassistant/sensor/biscuit_<node_id>/bt/config` — "Last BT observation".
+- `homeassistant/sensor/biscuit_<node_id>/ap/config` — "Last Wi-Fi AP".
+- `homeassistant/sensor/biscuit_<node_id>/connected/config` — "Connected Biscuit".
+- `homeassistant/sensor/biscuit_<node_id>/scan/config` — "Scan state".
 - `homeassistant/binary_sensor/biscuit_<node_id>/link/config` — "Node link"
   (connectivity, driven by the LWT `status` topic).
 
 Route 1 (ESPHome) nodes create their own entities via the native API; the MQTT
-discovery entries above are produced by the Route 2 bridge.
+discovery entries above are produced by the Route 2 (BLE↔MQTT) bridge.

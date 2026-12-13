@@ -52,6 +52,47 @@ script:
           qos: 1
           payload: '{"command":"reannounce"}'
 
+  biscuit_discover:
+    alias: Biscuit - discover devices in range
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: '{"command":"discover"}'
+
+  biscuit_start_wifi_scan:
+    alias: Biscuit - start Wi-Fi scan
+    fields:
+      mode:
+        description: "ap (APs only) or all (APs + stations)"
+        example: "all"
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: >-
+            {"command":"start_wifi_scan","mode":"{{ mode | default('ap') }}"}
+
+  biscuit_start_bt_scan:
+    alias: Biscuit - start Bluetooth scan
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: '{"command":"start_bt_scan"}'
+
+  biscuit_stop_scan:
+    alias: Biscuit - stop scan
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: '{"command":"stop_scan"}'
+
 # Surface the last command result as a sensor for feedback in the UI.
 mqtt:
   sensor:

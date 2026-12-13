@@ -27,7 +27,7 @@ from typing import Optional
 import paho.mqtt.client as mqtt
 
 from .config import BridgeConfig
-from .parser import BTObservation, Telemetry
+from .parser import APObservation, BTObservation, STAObservation, Telemetry
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
@@ -113,6 +113,55 @@ class MqttPublisher:
             qos=0,
         )
 
+    def publish_ap(self, obs: APObservation) -> None:
+        self._client.publish(
+            f"{self.base}/observation/ap",
+            json.dumps(
+                {
+                    "ssid": obs.ssid,
+                    "bssid": obs.bssid,
+                    "channel": obs.channel,
+                    "band": obs.band,
+                    "rssi": obs.rssi,
+                    "security": obs.security,
+                    "ts": obs.observed_at,
+                }
+            ),
+            qos=0,
+        )
+
+    def publish_sta(self, obs: STAObservation) -> None:
+        self._client.publish(
+            f"{self.base}/observation/sta",
+            json.dumps(
+                {
+                    "mac": obs.mac,
+                    "rssi": obs.rssi,
+                    "fields": list(obs.fields),
+                    "ts": obs.observed_at,
+                }
+            ),
+            qos=0,
+        )
+
+    def publish_devices(self, devices: list) -> None:
+        """Retained list of Biscuit devices discovered in range."""
+        self._client.publish(
+            f"{self.base}/devices",
+            json.dumps({"devices": devices}),
+            qos=1,
+            retain=True,
+        )
+
+    def publish_connected(self, address: str) -> None:
+        self._client.publish(
+            f"{self.base}/connected", address or "", qos=1, retain=True
+        )
+
+    def publish_scan_state(self, state: str) -> None:
+        # state in {"idle","wifi","bt"}
+        self._client.publish(f"{self.base}/scan", state, qos=1, retain=True)
+
     def publish_telemetry(self, tel: Telemetry) -> None:
         self._client.publish(
             f"{self.base}/telemetry", json.dumps(tel.raw), qos=0, retain=True
@@ -144,6 +193,56 @@ class MqttPublisher:
                     "state_topic": f"{self.base}/observation/bt",
                     "value_template": "{{ value_json.id }}",
                     "json_attributes_topic": f"{self.base}/observation/bt",
+                    "availability_topic": self.status_topic,
+                    "device": device,
+                }
+            ),
+            qos=1,
+            retain=True,
+        )
+
+        # Last Wi-Fi AP observation.
+        self._client.publish(
+            f"{dp}/sensor/biscuit_{node_slug}/ap/config",
+            json.dumps(
+                {
+                    "name": "Last Wi-Fi AP",
+                    "unique_id": f"biscuit_{node_slug}_ap",
+                    "state_topic": f"{self.base}/observation/ap",
+                    "value_template": "{{ value_json.ssid | default('(hidden)') }}",
+                    "json_attributes_topic": f"{self.base}/observation/ap",
+                    "availability_topic": self.status_topic,
+                    "device": device,
+                }
+            ),
+            qos=1,
+            retain=True,
+        )
+
+        # Currently connected Biscuit device (BLE address or empty).
+        self._client.publish(
+            f"{dp}/sensor/biscuit_{node_slug}/connected/config",
+            json.dumps(
+                {
+                    "name": "Connected Biscuit",
+                    "unique_id": f"biscuit_{node_slug}_connected",
+                    "state_topic": f"{self.base}/connected",
+                    "availability_topic": self.status_topic,
+                    "device": device,
+                }
+            ),
+            qos=1,
+            retain=True,
+        )
+
+        # Scan state (idle / wifi / bt).
+        self._client.publish(
+            f"{dp}/sensor/biscuit_{node_slug}/scan/config",
+            json.dumps(
+                {
+                    "name": "Scan state",
+                    "unique_id": f"biscuit_{node_slug}_scan",
+                    "state_topic": f"{self.base}/scan",
                     "availability_topic": self.status_topic,
                     "device": device,
                 }

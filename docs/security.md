@@ -31,9 +31,16 @@ encrypted API, with per-node credentials.
   per node, rotate and revoke.
 - **Config refuses to run insecurely** — the bridge aborts if TLS is on without
   a CA cert, and forbids disabling certificate verification (`bridge/biscuit_bridge/config.py`).
-- **Command allow-list + UART-write gate** — unknown commands rejected; writes
-  to the inter-MCU UART disabled until the framing is verified
-  (`bridge/biscuit_bridge/commands.py`).
+- **Command allow-list, documented grammar only** — the bridge emits only the
+  Biscuit's documented `CMD:` commands; unknown or undocumented/offensive
+  commands (deauth, spoof, wardrive, …) are rejected, never translated to a
+  frame (`bridge/biscuit_bridge/commands.py`, `docs/biscuit-ble-protocol.md`).
+- **BLE control constraints** — the Biscuit's GATT link is unauthenticated/
+  unencrypted until bonded, and only one central may connect at a time. Treat
+  BLE as a local, physical-proximity control plane: site the node where only
+  trusted parties are in BLE range, don't expose its control over the air, and
+  keep the authenticated trust boundary at the MQTT/TLS broker between the node
+  host and HA.
 - **Untrusted input handling** — advertised device names are treated as hostile:
   the parser never raises, bounds memory on a desynced stream, and names are
   slugified before use in any topic/id (`parser.py`, `mqtt_publisher.slugify`).
@@ -61,4 +68,4 @@ encrypted API, with per-node credentials.
 - [ ] ESPHome `api` encryption key and `ota` password set per node in `secrets.yaml`.
 - [ ] `recorder.purge_keep_days` set to your lawful retention period.
 - [ ] HAOS host on a trusted network segment / VLAN; broker not exposed to WAN.
-- [ ] `allow_uart_write` left **off** until UART command framing is verified.
+- [ ] Node sited so only trusted parties are within BLE range of its control plane.
