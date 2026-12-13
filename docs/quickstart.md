@@ -1,0 +1,169 @@
+# Quick start — install & deploy on Home Assistant
+
+An end-to-end walkthrough for getting a Biscuit onto Home Assistant (HA). It
+covers the two deployment paths, how to choose between them, installing, pairing
+a Biscuit, and the first-run legal interlock.
+
+> Scope and lawful use: scanning/observation is the default. Offensive
+> countermeasures are gated by three interlocks (see
+> [legal-interlock.md](legal-interlock.md)). Deploy only within an authorised,
+> lawful scope — see [legal-compliance.md](legal-compliance.md).
+
+## 1. Choose your path: adapter vs proxy-only
+
+There are two ways to reach a Biscuit from HA. **You do not need a Bluetooth
+adapter on the HA host** — a proxy-only deployment is first-class.
+
+```mermaid
+flowchart TD
+    Q0{"Does the HA host have a<br/>working Bluetooth adapter?"}
+    Q0 -- "No" --> PROXY["Proxy-only path"]
+    Q0 -- "Yes" --> Q1{"Want native HA entities,<br/>or the fleet bridge + web UI + MQTT?"}
+    Q1 -- "Native HA entities" --> INTEG["Custom integration<br/>(local adapter)"]
+    Q1 -- "Fleet bridge / web UI / MQTT" --> ADDON["Add-on<br/>(Biscuit Recon Bridge)"]
+    PROXY --> INTEG2["Custom integration<br/>+ ESPHome Bluetooth Proxy"]
+
+    classDef pick fill:#1f6feb22,stroke:#1f6feb,color:#c9d1d9;
+    class INTEG,INTEG2,ADDON pick;
+```
+
+| Path | Needs host BT adapter? | Install | Best for |
+|------|------------------------|---------|----------|
+| **Proxy-only** (recommended where you have ESPHome proxies) | No | Custom integration `biscuit_recon` + an ESPHome Bluetooth Proxy node | Distributed coverage, no host radio, native HA device + entities |
+| **Local adapter — integration** | Yes | Custom integration `biscuit_recon` | A single host with its own adapter, native HA entities |
+| **Local adapter — add-on** | Yes | Add-on `Biscuit Recon Bridge` | Fleet model with the bridge web UI and MQTT topic tree |
+
+## 2. Topology
+
+### Proxy-only / local-adapter via the custom integration
+
+```mermaid
+flowchart LR
+    B1(["Biscuit #1"]) -. BLE GATT .-> P1["ESPHome<br/>Bluetooth Proxy"]
+    B2(["Biscuit #2"]) -. BLE GATT .-> P1
+    B3(["Biscuit #3"]) -. BLE GATT .-> HCI["Local adapter<br/>(optional)"]
+    P1 -- "active connection<br/>(Wi-Fi/LAN)" --> HA
+    HCI --> HA
+    subgraph HA["Home Assistant"]
+        INT["biscuit_recon<br/>custom integration"]
+        DEV["Device + sensors,<br/>connectivity, diagnostics"]
+        INT --> DEV
+    end
+```
+
+### Add-on (local adapter) via BLE→MQTT bridge
+
+```mermaid
+flowchart LR
+    B(["Biscuit"]) -. BLE GATT .-> ADDON
+    subgraph HOST["HA host (with Bluetooth adapter)"]
+        ADDON["Biscuit Recon Bridge add-on<br/>(BLE ⇄ MQTT, web UI via ingress)"]
+    end
+    ADDON -- "MQTT (TLS)" --> BROKER["Mosquitto broker"]
+    BROKER --> HA["Home Assistant<br/>(MQTT discovery entities)"]
+```
+
+## 3. Install
+
+### Path A — Proxy-only (custom integration + ESPHome proxy)
+
+1. **Flash an ESPHome Bluetooth Proxy.** Use `esphome/bluetooth-proxy-node.yaml`
+   (or any ESP32 Bluetooth Proxy) and adopt it in HA. Place it within BLE range
+   of your Biscuits. Confirm HA's **Settings → Devices & services → Bluetooth**
+   shows the proxy as a scanner.
+2. **Install the integration.** Copy `custom_components/biscuit_recon/` into your
+   HA `config/custom_components/` directory (or install via HACS as a custom
+   repository once published), then restart HA.
+3. Continue at [§4 Pair a Biscuit](#4-pair-claim-a-biscuit).
+
+### Path B — Local adapter, custom integration
+
+1. Ensure the HA host's Bluetooth adapter is enabled (**Settings → Devices &
+   services → Bluetooth**).
+2. Install the integration as in Path A step 2, and restart HA.
+3. Continue at [§4 Pair a Biscuit](#4-pair-claim-a-biscuit).
+
+### Path C — Add-on (local adapter, bridge + MQTT)
+
+1. The HA host must have a working Bluetooth adapter.
+2. Put the `addon/` directory under `/addons` on HAOS (or publish it as an
+   add-on repository), then install **Biscuit Recon Bridge** from
+   **Settings → Add-ons**.
+3. Configure the add-on options (MQTT broker + TLS CA, `node_id`, privacy mode,
+   and the `[legal]` region). Start the add-on; the web UI is available via the
+   ingress panel.
+4. Entities appear via MQTT discovery. See [mqtt-topics.md](mqtt-topics.md).
+
+## 4. Pair (claim) a Biscuit
+
+Adding a Biscuit is a **claim**: you must know the device's serial number, which
+Home Assistant verifies against the device before setup completes. In-range
+Biscuits can appear as discovered, but one can't be added without its serial.
+See [onboarding.md](onboarding.md) for the full model.
+
+**Prerequisites (do these first):**
+
+1. **Flash** your node with its respective flashing tool (factory Biscuits ship
+   flashed; DIY/XIAO ESP32-C5 nodes use the Biscuit firmware flasher). For a
+   recon node you can use `esphome/biscuit-recon-node.yaml`.
+2. **Read the device details.** Add the device in the **Biscuit app first** and
+   note its **firmware version** (e.g. `v1.7.52`) and **serial number** (and BLE
+   MAC). DIY units often show **Serial: `Not provisioned`**.
+3. **Disconnect** the Biscuit app — only one BLE central may talk to a Biscuit
+   at a time, so the app must be disconnected before Home Assistant can connect.
+
+**Claim in Home Assistant (Paths A/B):**
+
+1. Power the Biscuit on near a proxy or the local adapter; its BLE service is
+   auto-discovered under **Settings → Devices & services** (or use **Add
+   integration → Biscuit Recon → by address**).
+2. **Configure** the discovered **Biscuit** → enter the **firmware version**
+   (always required), and the **serial** — or, if the device shows
+   `Not provisioned`, tick **Claim by MAC** and leave the serial blank. HA
+   connects, reads the values over GATT, and completes setup only if they match.
+3. A device (showing its firmware and serial for identification) with sensors
+   (Link, Scan state, Last BT/AP, **Last seen**, **Connection path**) and a
+   **Connectivity** binary sensor is created.
+
+If the claim fails with *could not connect*, the Biscuit is out of range or the
+phone app is still connected. For *firmware/serial mismatch* or *not readable*,
+see [onboarding.md](onboarding.md).
+
+**Add-on (Path C):** open the ingress web UI, pick the Biscuit from the device
+list, and connect.
+
+## 5. First run — accept the terms (only needed for offensive features)
+
+Scanning works immediately. **Offensive countermeasures** require the
+[three interlocks](legal-interlock.md). On first use for a device:
+
+- **Integration:** **Settings → Devices & services → Biscuit Recon →
+  Configure** → turn on *Enable attack commands* → you are shown the terms of
+  use for your region. Enter who is accepting and tick accept. This records a
+  permanent, auditable acceptance for that device.
+- **Add-on:** run
+  `python -m biscuit_bridge.accept_terms --accept --by "<name/role>"` inside the
+  add-on, then set `[attacks].enabled = true`.
+
+After that, every offensive command still needs its per-command confirmation.
+
+## 6. Verify health (avoid misconfiguration)
+
+- The device's **Connectivity** binary sensor is `connected` when the Biscuit is
+  reachable and recently seen; it goes `disconnected` if the Biscuit drops —
+  this is how a proxy-only deployment notices a node going away.
+- **Last seen** shows when data last arrived; **Connection path** shows whether
+  it is reached via a proxy or a local adapter, and which scanner.
+- Download **diagnostics** from the device page (personal data redacted) for
+  troubleshooting.
+
+## Common misconfigurations
+
+| Symptom | Likely cause | Fix |
+|--------|--------------|-----|
+| Biscuit never discovered | No proxy/adapter in range, or phone app holds the single BLE central | Add a proxy in range; disconnect the phone app |
+| Connects then drops repeatedly | Proxy out of range / overloaded | Add/rebalance proxies; check **Connection path** |
+| Attack command refused `terms_not_accepted` | First-run terms not accepted for this device | Accept the terms (see §5) |
+| Attack refused `attacks_disabled` | Master switch off | Enable it (requires terms first) |
+| Attack refused `attack_requires_confirm` | Missing/incorrect per-command confirm | Pass `confirm` equal to the command key |
+| MQTT entities missing (add-on) | Broker/TLS misconfig | Check CA cert and broker reachability; see [security.md](security.md) |

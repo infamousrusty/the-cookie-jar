@@ -96,6 +96,9 @@ omit = [
     "*/runner.py",
     "*/config.py",
     "*/__main__.py",
+    # Interactive CLI entrypoint (argparse + input()); like __main__.py it is an
+    # entrypoint, not pure logic. Its pure parts live in legal.py/acceptance.py.
+    "*/accept_terms.py",
 ]
 
 [tool.coverage.report]

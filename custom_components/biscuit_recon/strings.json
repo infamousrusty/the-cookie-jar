@@ -2,14 +2,29 @@
   "config": {
     "flow_title": "{name}",
     "step": {
-      "confirm": {
-        "title": "Add Biscuit",
-        "description": "Add the Biscuit \"{name}\" ({address})? It can be reached through any adapter or Bluetooth proxy."
+      "claim": {
+        "title": "Claim Biscuit \"{name}\"",
+        "description": "To add this Biscuit ({address}), enter the details shown on its page in the Biscuit app, then disconnect the app (only one connection at a time). Home Assistant connects and verifies them against the device.\n\n- Firmware version is always required (e.g. v1.7.52).\n- Serial number: enter it if the device has one. If the app shows \"Not provisioned\" (common on DIY units), tick \"Claim by MAC\" instead and leave the serial blank.\n\nThe BLE MAC above identifies the endpoint.",
+        "data": {
+          "firmware": "Firmware version (required)",
+          "serial": "Serial number",
+          "claim_by_mac": "Claim by MAC (device has no real serial)"
+        }
       },
       "user": {
         "title": "Add Biscuit by address",
+        "description": "Enter the Biscuit's BLE address. You will then be asked for its serial number to claim it.",
         "data": { "address": "BLE address" }
       }
+    },
+    "error": {
+      "firmware_required": "Enter the firmware version shown in the Biscuit app (e.g. v1.7.52).",
+      "firmware_mismatch": "The firmware version did not match the one the device reports. Check the version in the Biscuit app.",
+      "firmware_unavailable": "Connected, but the device did not expose a readable firmware version, so it cannot be verified. See docs/onboarding.md.",
+      "serial_required": "Enter the device serial number, or tick \"Claim by MAC\" if the device has no real serial.",
+      "serial_mismatch": "The serial did not match the one the device reports. Check the serial in the Biscuit app and that you are claiming the right device.",
+      "serial_unavailable": "Connected, but the device did not expose a readable serial. If the app shows \"Not provisioned\", tick \"Claim by MAC\" instead.",
+      "cannot_connect": "Could not connect to the Biscuit. Make sure it is in range of an adapter/proxy and the phone app is disconnected, then try again."
     },
     "abort": {
       "already_configured": "This Biscuit is already configured."
@@ -19,12 +34,37 @@
     "step": {
       "init": {
         "title": "Biscuit options",
+        "description": "Offensive commands are gated by three interlocks: a one-time terms acceptance (per device), this master switch, and a per-command confirmation. Enabling attacks here will require you to read and accept the terms of use for your region if you have not already.",
         "data": {
           "attacks_enabled": "Enable attack commands (authorised use only)",
+          "region": "Legal region (terms of use)",
           "mac_mode": "MAC handling (data minimisation)",
           "min_rssi": "RSSI floor (dBm)"
         }
+      },
+      "terms": {
+        "title": "Terms of use — offensive countermeasures ({region})",
+        "description": "First-run legal acknowledgement for device {device} (terms version {version}). Read the terms below in full. Enter who is accepting and tick the box to record a permanent, auditable acceptance. This is required once before attack commands can be armed for this device; the per-command confirmation still applies every time.\n\n---\n\n{terms}",
+        "data": {
+          "accepted_by": "Accepted by (your name / role)",
+          "accept": "I have read and accept these terms of use"
+        }
       }
+    },
+    "error": {
+      "must_accept": "You must tick the box to accept the terms before attack commands can be enabled.",
+      "accepted_by_required": "Enter who is accepting the terms (a name or role), for the audit record.",
+      "terms_hash_mismatch": "The terms text does not match its verified version and cannot be accepted. This is a packaging error — do not edit the terms files in place."
+    }
+  },
+  "services": {
+    "run_command": {
+      "name": "Run Biscuit command",
+      "description": "Run a documented Biscuit command by catalogue key."
+    },
+    "stop_scan": {
+      "name": "Stop scan",
+      "description": "Stop the current scan on a Biscuit."
     }
   }
 }

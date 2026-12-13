@@ -6,7 +6,16 @@
 # a test (tests/test_core_sync.py) fails if the copies drift.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for f in parser.py catalogue.py commands.py identity.py; do
+for f in parser.py catalogue.py commands.py identity.py legal.py onboarding.py; do
   cp "bridge/biscuit_bridge/$f" "custom_components/biscuit_recon/core/$f"
 done
 echo "core synced to custom_components/biscuit_recon/core/"
+
+# The first-run terms text is the single source of truth under legal/terms/.
+# The HA integration must be self-contained, so it vendors byte-identical copies
+# (it displays them in its config flow). test_core_sync.py guards against drift.
+VENDOR_TERMS="custom_components/biscuit_recon/legal/terms"
+rm -rf "$VENDOR_TERMS"
+mkdir -p "$VENDOR_TERMS"
+cp -R legal/terms/. "$VENDOR_TERMS/"
+echo "terms synced to $VENDOR_TERMS/"

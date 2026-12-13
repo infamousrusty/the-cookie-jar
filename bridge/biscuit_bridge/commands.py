@@ -48,15 +48,25 @@ class CommandPlan:
     is_attack: bool = False  # offensive capability
 
 
-def plan(payload: dict, attacks_enabled: bool = False) -> CommandPlan:
+def plan(
+    payload: dict, attacks_enabled: bool = False, *, terms_accepted: bool = False
+) -> CommandPlan:
     """Validate an HA command dict and return an execution plan.
 
     Raises CommandError on anything unknown or malformed, so the caller can
     reply with a clear error and never acts on an unvalidated command.
 
-    ``attacks_enabled`` is the deployment master switch. Attack commands are
-    refused unless it is True AND the payload carries an explicit, matching
-    confirmation (``confirm`` == the command key). Both are required, by design.
+    Offensive commands are gated by **three independent interlocks**, all
+    required (defence in depth):
+
+      * ``terms_accepted`` — the first-run legal acknowledgement has been
+        recorded for this device (see ``legal.py``). The caller resolves this
+        from its immutable acceptance ledger before calling.
+      * ``attacks_enabled`` — the deployment master switch.
+      * an explicit per-invocation ``confirm`` that echoes the command key.
+
+    None of the three alone is sufficient. The checks are evaluated in that
+    order so the most fundamental (legal authority) is reported first.
     """
     if not isinstance(payload, dict):
         raise CommandError("payload_not_object")
@@ -65,7 +75,7 @@ def plan(payload: dict, attacks_enabled: bool = False) -> CommandPlan:
         raise CommandError("missing_command")
 
     if command == "run":
-        return _plan_run(payload, attacks_enabled)
+        return _plan_run(payload, attacks_enabled, terms_accepted=terms_accepted)
     if command in DEVICE_COMMANDS:
         return CommandPlan(
             bucket="device", command=command, ble_command=_to_ble_command(command, payload)
@@ -81,7 +91,7 @@ def plan(payload: dict, attacks_enabled: bool = False) -> CommandPlan:
     raise CommandError("unknown_command")
 
 
-def _plan_run(payload: dict, attacks_enabled: bool) -> CommandPlan:
+def _plan_run(payload: dict, attacks_enabled: bool, *, terms_accepted: bool = False) -> CommandPlan:
     key = str(payload.get("key", "")).strip()
     spec = INDEX.get(key)
     if spec is None:
@@ -92,8 +102,11 @@ def _plan_run(payload: dict, attacks_enabled: bool) -> CommandPlan:
         raise CommandError("args_required")
 
     if spec.attack:
-        # Defence in depth: master switch AND an explicit per-invocation confirm
-        # that must echo the exact command key. Neither alone is enough.
+        # Defence in depth: first-run terms acceptance AND the master switch AND
+        # an explicit per-invocation confirm that must echo the exact command
+        # key. None of the three alone is enough.
+        if not terms_accepted:
+            raise CommandError("terms_not_accepted")
         if not attacks_enabled:
             raise CommandError("attacks_disabled")
         if str(payload.get("confirm", "")) != spec.key:

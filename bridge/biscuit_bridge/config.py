@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .identity import MacMode
+from .legal import normalise_region
 
 
 @dataclass
@@ -58,6 +59,21 @@ class AttacksConfig:
     # Append-only audit log of every attack/sensitive command invocation
     # (allowed or refused). Required by the owner's handling rules.
     audit_log: str = "/config/biscuit-audit.log"
+
+
+@dataclass
+class LegalConfig:
+    # First-run legal interlock. require_acceptance gates offensive commands on a
+    # recorded, current terms acceptance for this node (the first of the three
+    # interlocks). Keep it True; turning it off removes a legal control.
+    require_acceptance: bool = True
+    # Region whose terms variant applies (see legal.REGIONS / normalise_region).
+    # Accepts a region code, country code, or locale; defaults to the safe
+    # fallback until the operator sets it.
+    region: str = "international"
+    # Append-only, tamper-evident ledger of acceptances. Keep it on persistent
+    # storage; ship it to WORM/append-only storage for high-assurance use.
+    acceptance_log: str = "/config/biscuit-acceptance.jsonl"
 
 
 @dataclass
@@ -112,6 +128,7 @@ class BridgeConfig:
     node: NodeConfig = field(default_factory=NodeConfig)
     webui: WebUiConfig = field(default_factory=WebUiConfig)
     attacks: AttacksConfig = field(default_factory=AttacksConfig)
+    legal: LegalConfig = field(default_factory=LegalConfig)
 
     def validate(self) -> None:
         if self.transport not in ("ble", "uart"):
@@ -184,6 +201,19 @@ def load(path: str | None = None) -> BridgeConfig:
         if env_enabled is not None
         else bool(a.get("enabled", cfg.attacks.enabled)),
         audit_log=os.environ.get("AUDIT_LOG", a.get("audit_log", cfg.attacks.audit_log)),
+    )
+
+    lg = data.get("legal", {})
+    env_region = os.environ.get("LEGAL_REGION", lg.get("region", cfg.legal.region))
+    env_require = os.environ.get("REQUIRE_ACCEPTANCE")
+    cfg.legal = LegalConfig(
+        require_acceptance=(env_require.lower() in ("1", "true", "yes"))
+        if env_require is not None
+        else bool(lg.get("require_acceptance", cfg.legal.require_acceptance)),
+        region=normalise_region(env_region),
+        acceptance_log=os.environ.get(
+            "ACCEPTANCE_LOG", lg.get("acceptance_log", cfg.legal.acceptance_log)
+        ),
     )
 
     m = data.get("mqtt", {})
