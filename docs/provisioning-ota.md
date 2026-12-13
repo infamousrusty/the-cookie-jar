@@ -3,6 +3,7 @@
 ## 1. Node identity
 
 Each node has a stable `node_id` (e.g. `node-01`) used as:
+
 - the MQTT topic root (`biscuit/node-01/…`),
 - the MQTT username and client-cert CN (`biscuit-node-01`),
 - the ESPHome device name (Route 1).
@@ -24,6 +25,7 @@ route). A CSV/markdown table in your ops repo is sufficient at this scale.
 5. First flash over USB; subsequent updates over the air.
 
 ### OTA (Route 1)
+
 ESPHome native OTA is **authenticated** (password) and integrity-checked, and
 HA shows update availability per node. This is materially better than the stock
 firmware's unsigned OTA — prefer it for any unit you can reflash.
@@ -41,6 +43,7 @@ firmware's unsigned OTA — prefer it for any unit you can reflash.
 3. Issue the node its MQTT credentials + client cert (see Mosquitto README).
 
 ### OTA / updates (Route 2)
+
 - The **bridge** itself updates like any add-on/container (pull a new image).
 - The **stock Biscuit firmware** updates through the vendor's own OTA. Note from
   the analysis: vendor OTA is integrity-only (SHA-256, no code signing) and a

@@ -26,7 +26,7 @@ is enforced at each phase.
 
 ## Layout and versioning
 
-```
+```text
 legal/terms/<region>/v<N>.md
 ```
 

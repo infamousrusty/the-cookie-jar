@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 
 from .const import (
     AUDIT_LOG_FILENAME,
@@ -73,7 +74,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # but don't fail setup if it isn't reachable this instant.
     try:
         await conn.async_connect()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _LOGGER.warning("initial connect to %s deferred: %s", address, exc)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -93,10 +94,18 @@ async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-def _audit(hass: HomeAssistant, entry: ConfigEntry, *, command: str, ble: str,
-           is_attack: bool, ok: bool, detail: str) -> None:
+def _audit(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    *,
+    command: str,
+    ble: str,
+    is_attack: bool,
+    ok: bool,
+    detail: str,
+) -> None:
     record = {
-        "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
         "address": entry.data.get(CONF_ADDRESS),
         "command": command,
         "ble": ble,
@@ -108,7 +117,7 @@ def _audit(hass: HomeAssistant, entry: ConfigEntry, *, command: str, ble: str,
     try:
         with open(hass.config.path(AUDIT_LOG_FILENAME), "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _LOGGER.error("audit write failed: %s", exc)
     _LOGGER.warning("AUDIT %s", line)
 
@@ -153,16 +162,31 @@ def _async_register_services(hass: HomeAssistant) -> None:
         except CommandError as exc:
             spec = INDEX.get(call.data["key"])
             if spec is not None and spec.audited:
-                _audit(hass, entry, command=spec.key, ble="(refused)",
-                       is_attack=spec.attack, ok=False, detail=str(exc))
+                _audit(
+                    hass,
+                    entry,
+                    command=spec.key,
+                    ble="(refused)",
+                    is_attack=spec.attack,
+                    ok=False,
+                    detail=str(exc),
+                )
             raise HomeAssistantError(f"command refused: {exc}") from exc
 
         if p.audit:
-            _audit(hass, entry, command=p.command, ble=p.ble_command,
-                   is_attack=p.is_attack, ok=True, detail="sent")
+            _audit(
+                hass,
+                entry,
+                command=p.command,
+                ble=p.ble_command,
+                is_attack=p.is_attack,
+                ok=True,
+                detail="sent",
+            )
         if p.is_attack:
-            _LOGGER.warning("ATTACK command sent to %s: %s",
-                            entry.data.get(CONF_ADDRESS), p.ble_command)
+            _LOGGER.warning(
+                "ATTACK command sent to %s: %s", entry.data.get(CONF_ADDRESS), p.ble_command
+            )
         await conn.async_send(p.ble_command)
         spec = INDEX.get(p.command)
         if spec is not None:

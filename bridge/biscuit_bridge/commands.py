@@ -22,8 +22,8 @@ Design choices:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Optional
 
 from .catalogue import INDEX, build_cmd
 
@@ -40,12 +40,12 @@ class CommandError(ValueError):
 
 @dataclass
 class CommandPlan:
-    bucket: str                 # "device" | "conn" | "local" | "attack"
-    command: str                # the HA command name / catalogue key
-    ble_command: Optional[str] = None   # the Biscuit CMD string, for device/attack
-    args: Optional[dict] = None          # validated args
-    audit: bool = False                  # must be written to the audit log
-    is_attack: bool = False              # offensive capability
+    bucket: str  # "device" | "conn" | "local" | "attack"
+    command: str  # the HA command name / catalogue key
+    ble_command: str | None = None  # the Biscuit CMD string, for device/attack
+    args: dict | None = None  # validated args
+    audit: bool = False  # must be written to the audit log
+    is_attack: bool = False  # offensive capability
 
 
 def plan(payload: dict, attacks_enabled: bool = False, *,
@@ -76,14 +76,17 @@ def plan(payload: dict, attacks_enabled: bool = False, *,
     if command == "run":
         return _plan_run(payload, attacks_enabled, terms_accepted=terms_accepted)
     if command in DEVICE_COMMANDS:
-        return CommandPlan(bucket="device", command=command,
-                           ble_command=_to_ble_command(command, payload))
+        return CommandPlan(
+            bucket="device", command=command, ble_command=_to_ble_command(command, payload)
+        )
     if command in CONN_COMMANDS:
-        return CommandPlan(bucket="conn", command=command,
-                           args=_validate_conn_args(command, payload))
+        return CommandPlan(
+            bucket="conn", command=command, args=_validate_conn_args(command, payload)
+        )
     if command in LOCAL_COMMANDS:
-        return CommandPlan(bucket="local", command=command,
-                           args=_validate_local_args(command, payload))
+        return CommandPlan(
+            bucket="local", command=command, args=_validate_local_args(command, payload)
+        )
     raise CommandError("unknown_command")
 
 
@@ -155,7 +158,7 @@ def _validate_local_args(command: str, payload: dict) -> dict:
         try:
             value = int(payload["value"])
         except (KeyError, ValueError, TypeError):
-            raise CommandError("bad_value")
+            raise CommandError("bad_value") from None
         if not (-120 <= value <= 0):
             raise CommandError("out_of_range")
         return {"value": value}
@@ -164,9 +167,6 @@ def _validate_local_args(command: str, payload: dict) -> dict:
 
 def _looks_like_ble_address(addr: str) -> bool:
     # Colon-separated MAC, or a dash/hex UUID (macOS CoreBluetooth identifier).
-    import re
     if re.match(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$", addr):
         return True
-    if re.match(r"^[0-9A-Fa-f-]{32,40}$", addr):
-        return True
-    return False
+    return bool(re.match(r"^[0-9A-Fa-f-]{32,40}$", addr))

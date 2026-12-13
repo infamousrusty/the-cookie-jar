@@ -15,7 +15,7 @@ import json
 import logging
 import time
 from collections import Counter
-from typing import Callable, Optional
+from collections.abc import Callable
 
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant, callback
@@ -29,8 +29,8 @@ from .const import (
     STALE_AFTER_SECONDS,
     STATUS_CHAR,
 )
-from .core.onboarding import extract_serial
 from .core.identity import MacMode, is_locally_administered, pseudonymise
+from .core.onboarding import extract_serial
 from .core.parser import (
     APObservation,
     BTObservation,
@@ -80,7 +80,7 @@ async def async_read_serial(hass: HomeAssistant, address: str) -> str:
         for char in (STATUS_CHAR, SETTINGS_CHAR):
             try:
                 raw = await client.read_gatt_char(char)
-            except Exception:  # noqa: BLE001 - characteristic may be absent
+            except Exception:
                 continue
             try:
                 obj = json.loads(bytes(raw).decode("utf-8", "replace"))
@@ -95,12 +95,12 @@ async def async_read_serial(hass: HomeAssistant, address: str) -> str:
             serial = bytes(raw).decode("utf-8", "replace").strip()
             if serial:
                 return serial
-        except Exception:  # noqa: BLE001 - DIS may be absent
+        except Exception:
             pass
     finally:
         try:
             await client.disconnect()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     raise SerialUnavailable(f"no readable serial exposed by {address}")
 
@@ -131,12 +131,12 @@ class BiscuitConnection:
         self.connected = False
         self.scan_state = "idle"
         self.counts: Counter = Counter()
-        self.last_bt: Optional[dict] = None
-        self.last_ap: Optional[dict] = None
+        self.last_bt: dict | None = None
+        self.last_ap: dict | None = None
         self.last_error: str = ""
 
         # self-diagnostics / health (surfaced to HA device health)
-        self.last_seen: Optional[float] = None       # monotonic-ish wall clock
+        self.last_seen: float | None = None       # monotonic-ish wall clock
         self.connection_path: str = "unknown"        # "proxy" | "local" | "unknown"
         self.connection_source: str = ""             # scanner/proxy name
         self.connect_failures = 0
@@ -205,7 +205,7 @@ class BiscuitConnection:
             devices = bluetooth.async_scanner_devices_by_address(
                 self.hass, self.address, connectable=True
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             return
         if not devices:
             return
@@ -227,12 +227,12 @@ class BiscuitConnection:
         if self._client is not None:
             try:
                 await self._client.stop_notify(RSP_CHAR)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # best-effort: link may already be gone
+                _LOGGER.debug("stop_notify during disconnect failed: %s", exc)
             try:
                 await self._client.disconnect()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # best-effort cleanup
+                _LOGGER.debug("disconnect failed: %s", exc)
         self._client = None
         self.connected = False
         self.scan_state = "idle"
@@ -294,8 +294,8 @@ class BiscuitConnection:
         iso = now[:-2] + ":" + now[-2:]
         try:
             await self.async_send(f"TIME:SYNC:{iso}:")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # time sync is best-effort, not fatal
+            _LOGGER.debug("time sync send failed: %s", exc)
 
     def set_scan_state(self, state: str) -> None:
         self.scan_state = state
@@ -303,7 +303,7 @@ class BiscuitConnection:
 
     # -- health / self-diagnostics --------------------------------------
 
-    def seconds_since_seen(self) -> Optional[float]:
+    def seconds_since_seen(self) -> float | None:
         """Seconds since any data was last received, or None if never."""
         if self.last_seen is None:
             return None

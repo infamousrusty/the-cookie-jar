@@ -30,8 +30,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Optional, Sequence
 
 # Bump when the *format or semantics* of an acceptance record change (not when
 # the terms wording changes — that is the per-region terms version).
@@ -131,7 +131,7 @@ _UK_EU_COUNTRIES = frozenset({
 })
 
 
-def normalise_region(value: Optional[str]) -> str:
+def normalise_region(value: str | None) -> str:
     """Map a region code, country code, or locale to a supported region.
 
     Accepts a direct region key (``uk_eu``/``us``/``international``), an ISO
@@ -235,7 +235,7 @@ def last_hash(entries: Sequence[dict]) -> str:
     """The hash to link the next appended entry to (genesis if empty)."""
     if not entries:
         return GENESIS_HASH
-    return entries[-1].get("record_hash", GENESIS_HASH)
+    return str(entries[-1].get("record_hash", GENESIS_HASH))
 
 
 def is_accepted(
@@ -243,7 +243,7 @@ def is_accepted(
     device_id: str,
     region: str,
     *,
-    version: Optional[int] = None,
+    version: int | None = None,
     require_hash_match: bool = True,
 ) -> bool:
     """True if ``entries`` contains a valid acceptance for this device+region.

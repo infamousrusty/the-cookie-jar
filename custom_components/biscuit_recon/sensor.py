@@ -8,7 +8,7 @@ stay available so they can report the dropout itself.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
@@ -150,7 +150,7 @@ class BiscuitLastSeenSensor(_BiscuitSensor):
     def native_value(self):
         if self._conn.last_seen is None:
             return None
-        return datetime.fromtimestamp(self._conn.last_seen, tz=timezone.utc)
+        return datetime.fromtimestamp(self._conn.last_seen, tz=UTC)
 
     @property
     def extra_state_attributes(self) -> dict:

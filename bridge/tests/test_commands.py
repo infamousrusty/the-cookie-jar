@@ -4,8 +4,8 @@ import pytest
 
 from biscuit_bridge.commands import CommandError, plan
 
-
 # -- device (BLE) commands: confirmed grammar ------------------------------
+
 
 def test_start_wifi_scan_ap():
     p = plan({"command": "start_wifi_scan", "mode": "ap"})
@@ -58,6 +58,7 @@ def test_undocumented_commands_are_unknown(name):
 
 # -- connection commands ---------------------------------------------------
 
+
 def test_connect_requires_valid_address():
     p = plan({"command": "connect", "address": "AA:BB:CC:DD:EE:FF"})
     assert p.bucket == "conn"
@@ -76,6 +77,7 @@ def test_discover_and_disconnect():
 
 
 # -- local commands --------------------------------------------------------
+
 
 def test_set_min_rssi_valid_and_invalid():
     assert plan({"command": "set_min_rssi", "value": -90}).args["value"] == -90

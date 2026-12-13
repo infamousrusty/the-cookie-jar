@@ -1,6 +1,7 @@
 """Tests for the pure claim-based onboarding helpers (serial verification)."""
 
 import pytest
+
 from biscuit_bridge.onboarding import (
     extract_serial,
     normalise_serial,

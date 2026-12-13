@@ -1,0 +1,14 @@
+# Developer / CI tooling, pinned for reproducible local and CI runs.
+# Bump deliberately (Dependabot proposes updates; review before merging).
+# Install:  pip install -r requirements-dev.txt
+#
+# Runtime deps for the bridge are in bridge/requirements.txt and are installed
+# alongside these so mypy and the tests can import the package.
+
+ruff==0.17.7           # linter + formatter
+mypy==2.4.1            # static type analysis
+bandit[toml]==1.9.4    # Python security (SAST)
+pytest==9.2.0          # unit test runner
+pytest-cov==7.1.0      # coverage plug-in
+yamllint==1.38.0       # YAML style/validation
+zizmor==1.33.1         # GitHub Actions security auditing

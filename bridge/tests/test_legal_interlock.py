@@ -6,6 +6,7 @@ evaluated.
 """
 
 import pytest
+
 from biscuit_bridge.commands import CommandError, plan
 
 ATK = {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"}

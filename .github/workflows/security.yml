@@ -1,0 +1,88 @@
+# Stage 05/06: security analysis independent of functional testing.
+# Priority 1 baseline: secret scanning (Gitleaks) + Python SAST (Bandit).
+#
+# NOTE: this repository is private. Uploading SARIF to GitHub code scanning,
+# CodeQL, native secret scanning and the Dependency Review Action all require
+# GitHub Advanced Security on private repos. These gate via tool exit codes and
+# retained artefacts instead, which work without GHAS. CodeQL/Semgrep and
+# code-scanning integration are added in the Priority 2 follow-up and/or once
+# GHAS is enabled or the repository is made public (see SECURITY.md).
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly scheduled scan so newly disclosed issues surface without a push.
+    - cron: "27 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: Secret scan (Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history so the whole git log is scanned, not just the tip.
+          fetch-depth: 0
+      # Run the pinned, checksum-verified Gitleaks binary directly rather than
+      # the Action: no GitHub API calls, so it needs no write token and works on
+      # a private repo. Bump GITLEAKS_VERSION + GITLEAKS_SHA256 together.
+      - name: Install Gitleaks
+        env:
+          GITLEAKS_VERSION: "8.24.3"
+          GITLEAKS_SHA256: "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c"
+        run: |
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL "$url" -o gitleaks.tar.gz
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks
+          sudo install gitleaks /usr/local/bin/gitleaks
+          rm -f gitleaks.tar.gz gitleaks
+          gitleaks version
+      - name: Gitleaks scan (git history)
+        run: gitleaks git --redact --no-banner .
+
+  bandit:
+    name: Python SAST (Bandit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install Bandit
+        run: pip install "$(grep -E '^bandit' requirements-dev.txt | awk '{print $1}')"
+      - name: Bandit scan (human-readable log)
+        run: bandit -r bridge/biscuit_bridge custom_components/biscuit_recon -c pyproject.toml
+      - name: Bandit SARIF
+        if: ${{ always() }}
+        run: |
+          bandit -r bridge/biscuit_bridge custom_components/biscuit_recon \
+            -c pyproject.toml -f sarif -o bandit.sarif || true
+      - name: Upload Bandit SARIF (artefact)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bandit-sarif
+          path: bandit.sarif
+          retention-days: 30
+          if-no-files-found: ignore

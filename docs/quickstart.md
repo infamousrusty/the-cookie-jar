@@ -74,14 +74,14 @@ flowchart LR
 2. **Install the integration.** Copy `custom_components/biscuit_recon/` into your
    HA `config/custom_components/` directory (or install via HACS as a custom
    repository once published), then restart HA.
-3. Continue at [§4 Pair a Biscuit](#4-pair-a-biscuit).
+3. Continue at [§4 Pair a Biscuit](#4-pair-claim-a-biscuit).
 
 ### Path B — Local adapter, custom integration
 
 1. Ensure the HA host's Bluetooth adapter is enabled (**Settings → Devices &
    services → Bluetooth**).
 2. Install the integration as in Path A step 2, and restart HA.
-3. Continue at [§4 Pair a Biscuit](#4-pair-a-biscuit).
+3. Continue at [§4 Pair a Biscuit](#4-pair-claim-a-biscuit).
 
 ### Path C — Add-on (local adapter, bridge + MQTT)
 

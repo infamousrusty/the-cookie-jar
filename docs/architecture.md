@@ -10,7 +10,7 @@ All node↔controller traffic runs over an **authenticated, encrypted transport*
 (MQTT over TLS, or ESPHome's encrypted native API) — never over the Biscuit
 ESP-NOW mesh's shared static key.
 
-```
+```text
                          ┌───────────────────────────────┐
                          │        Home Assistant OS        │
                          │  • Mosquitto (MQTT/TLS) broker  │
@@ -86,6 +86,7 @@ Design decisions trace back to the firmware analysis in
 `firmware/c5-eval/`. Split explicitly:
 
 **Verified (read from the firmware images):**
+
 - Two-MCU system: ESP32-C5 (Wi-Fi/IP) + ESP32 WROOM (BLE/ESP-NOW), joined by a
   UART bridge.
 - The WROOM emits plain-text `DATA:BT:<name>,<mac>,<rssi>,<type>` records and
@@ -98,6 +99,7 @@ Design decisions trace back to the firmware analysis in
   with Wi-Fi.
 
 **Verified from vendor/3rd-party documentation (see `biscuit-ble-protocol.md`):**
+
 - The **BLE GATT control grammar** — service/characteristic UUIDs, the
   `CMD:<command>:[params]` syntax, the confirmed commands
   (`scanap`/`scanall`/`sniffbt:type=all`/`stopscan`), the `DATA:`/`RSP:`/
@@ -106,6 +108,7 @@ Design decisions trace back to the firmware analysis in
   Route 2 controls the device over BLE with confirmed commands — no guessing.
 
 **Inferred / to confirm on hardware:**
+
 - ESP-NOW mesh keyed by a single hard-coded PSK (`BiscuitNode2026`) — strong
   string adjacency, not disassembly-confirmed. **Treated as untrusted either
   way** (see `security.md`).

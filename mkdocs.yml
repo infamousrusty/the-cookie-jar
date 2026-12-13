@@ -1,0 +1,54 @@
+site_name: the-cookie-jar
+site_description: Home Assistant-controlled Biscuit reconnaissance fleet
+docs_dir: docs
+# Build with: mkdocs build --strict  (fails on broken internal links / nav)
+use_directory_urls: false
+
+# The ADR template is scaffolding (placeholder tokens), not a published page.
+exclude_docs: |
+  architecture/decisions/adr-template.md
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.superfences
+
+nav:
+  - Home: index.md
+  - Architecture: architecture.md
+  - BLE protocol: biscuit-ble-protocol.md
+  - Command catalogue: command-catalogue.md
+  - MQTT topics: mqtt-topics.md
+  - Provisioning & OTA: provisioning-ota.md
+  - Security:
+      - Threat model: security.md
+      - Quality gates: security/quality-gates.md
+      - Governance & release: security/governance.md
+  - Legal & compliance: legal-compliance.md
+  - Testing: testing.md
+  - Decisions:
+      - Index: architecture/decisions/README.md
+      - 0001 Record architecture decisions: architecture/decisions/0001-record-architecture-decisions.md
+      - 0002 BLE GATT control path: architecture/decisions/0002-ble-gatt-control-path.md
+      - 0003 UART to BLE pivot: architecture/decisions/0003-uart-to-ble-pivot.md
+      - 0004 Proxy-node custom integration: architecture/decisions/0004-proxy-node-custom-integration.md
+      - 0005 Attack-command gating: architecture/decisions/0005-attack-command-gating.md

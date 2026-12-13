@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import legal
@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         terms_version=variant.version,
         terms_sha256=variant.sha256,
         accepted_by=args.by.strip(),
-        accepted_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        accepted_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
         source="bridge_cli",
     )
     entry = ledger.record(record)

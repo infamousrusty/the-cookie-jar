@@ -14,7 +14,6 @@ import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 from .identity import MacMode
 from .legal import normalise_region
@@ -34,7 +33,7 @@ class BleConfig:
     discover_interval: float = 30.0
     discover_timeout: float = 8.0
     # Optionally auto-connect to a specific device on start (BLE address).
-    auto_connect: Optional[str] = None
+    auto_connect: str | None = None
     # Seconds of inactivity after which an idle connection is dropped so the
     # phone app / another host can take the single allowed central slot.
     idle_disconnect: float = 0.0  # 0 = never auto-disconnect
@@ -43,8 +42,12 @@ class BleConfig:
 @dataclass
 class WebUiConfig:
     enabled: bool = True
-    # Bind to all interfaces inside the add-on; HA ingress fronts it.
-    host: str = "0.0.0.0"
+    # Bind to all interfaces inside the add-on container: Home Assistant ingress
+    # connects to the add-on over the internal Docker network, so loopback would
+    # make the UI unreachable. The add-on publishes NO host port (ingress only),
+    # so this does not expose the UI on the host. Standalone deployments must
+    # firewall the port or override `host` to a specific interface.
+    host: str = "0.0.0.0"  # nosec B104 - required for HA ingress; see note above
     port: int = 8099
 
 
@@ -81,10 +84,10 @@ class MqttConfig:
     password: str = ""  # from env MQTT_PASSWORD
     tls: bool = True
     # Path to the CA bundle that signed the broker cert. Required when tls=True.
-    ca_cert: Optional[str] = None
+    ca_cert: str | None = None
     # Optional mutual-TLS client cert/key for per-node authentication.
-    client_cert: Optional[str] = None
-    client_key: Optional[str] = None
+    client_cert: str | None = None
+    client_key: str | None = None
     # Reject the broker cert if its hostname does not match. Keep True.
     tls_insecure: bool = False
 
@@ -141,9 +144,7 @@ class BridgeConfig:
                 "this is not permitted. Supply a correct ca_cert instead"
             )
         if self.privacy.mac_mode == MacMode.HASHED and len(self.privacy.mac_hash_key) < 16:
-            raise ValueError(
-                "privacy.mac_mode=hashed requires MAC_HASH_KEY of >= 16 bytes"
-            )
+            raise ValueError("privacy.mac_mode=hashed requires MAC_HASH_KEY of >= 16 bytes")
         if not self.node.node_id.replace("-", "").replace("_", "").isalnum():
             raise ValueError("node.node_id must be alphanumeric with - or _ only")
 
@@ -159,14 +160,16 @@ def _coerce_key(value: str) -> bytes:
         return value.encode("utf-8")
 
 
-def load(path: Optional[str] = None) -> BridgeConfig:
+def load(path: str | None = None) -> BridgeConfig:
     data: dict = {}
     if path and Path(path).is_file():
         with open(path, "rb") as fh:
             data = tomllib.load(fh)
 
     cfg = BridgeConfig()
-    cfg.transport = os.environ.get("TRANSPORT", data.get("transport", cfg.transport)).strip().lower()
+    cfg.transport = (
+        os.environ.get("TRANSPORT", data.get("transport", cfg.transport)).strip().lower()
+    )
 
     s = data.get("serial", {})
     cfg.serial = SerialConfig(

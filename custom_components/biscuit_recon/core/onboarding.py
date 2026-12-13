@@ -23,7 +23,7 @@ readable serial ⇒ no match ⇒ setup refused).
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 # Candidate JSON keys that may carry the serial, in priority order. Matched
 # case-insensitively. Kept in one place so the owner can pin it once confirmed.
@@ -39,7 +39,7 @@ SERIAL_KEY_CANDIDATES: tuple[str, ...] = (
 )
 
 
-def normalise_serial(value: Optional[str]) -> str:
+def normalise_serial(value: str | None) -> str:
     """Canonical form for comparing serials: trimmed, inner whitespace removed,
     upper-cased. Returns '' for None/blank so blanks never compare equal."""
     if not value:
@@ -47,14 +47,14 @@ def normalise_serial(value: Optional[str]) -> str:
     return "".join(str(value).split()).upper()
 
 
-def serials_match(entered: Optional[str], device: Optional[str]) -> bool:
+def serials_match(entered: str | None, device: str | None) -> bool:
     """True only if both serials are present and equal in canonical form."""
     a = normalise_serial(entered)
     b = normalise_serial(device)
     return bool(a) and a == b
 
 
-def extract_serial(obj: Any) -> Optional[str]:
+def extract_serial(obj: Any) -> str | None:
     """Pull a serial out of a parsed Status/Settings JSON object.
 
     Searches the known candidate keys (case-insensitive) at the top level and

@@ -3,6 +3,7 @@
 import pathlib
 
 import pytest
+
 from biscuit_bridge import legal
 from biscuit_bridge.legal import AcceptanceRecord
 

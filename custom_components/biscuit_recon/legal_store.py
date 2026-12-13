@@ -16,9 +16,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional
 
 from .const import ACCEPTANCE_LOG_FILENAME, AUDIT_LOG_FILENAME
 from .core import legal
@@ -81,7 +80,7 @@ class AcceptanceLedger:
         if not self.path.is_file():
             return []
         out: list[dict] = []
-        with open(self.path, "r", encoding="utf-8") as fh:
+        with open(self.path, encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
                 if line:
@@ -95,7 +94,7 @@ class AcceptanceLedger:
             return False
 
     def is_accepted(self, device_id: str, region: str,
-                    *, version: Optional[int] = None) -> bool:
+                    *, version: int | None = None) -> bool:
         try:
             entries = self.entries()
         except (OSError, json.JSONDecodeError):
@@ -131,7 +130,7 @@ class AcceptanceLedger:
             terms_version=variant.version,
             terms_sha256=variant.sha256,
             accepted_by=accepted_by,
-            accepted_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            accepted_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
             source=source,
         )
         entry = legal.chain_entry(record, legal.last_hash(entries))

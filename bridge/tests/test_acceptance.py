@@ -1,6 +1,7 @@
 """Tests for the file-backed, tamper-evident acceptance ledger."""
 
 import pytest
+
 from biscuit_bridge import legal
 from biscuit_bridge.acceptance import AcceptanceError, AcceptanceLedger
 from biscuit_bridge.legal import AcceptanceRecord

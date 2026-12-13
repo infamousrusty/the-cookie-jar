@@ -18,7 +18,6 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Optional
 
 from . import legal
 from .legal import AcceptanceRecord
@@ -43,7 +42,7 @@ class AcceptanceLedger:
         if not self.path.is_file():
             return []
         out: list[dict] = []
-        with open(self.path, "r", encoding="utf-8") as fh:
+        with open(self.path, encoding="utf-8") as fh:
             for lineno, line in enumerate(fh, 1):
                 line = line.strip()
                 if not line:
@@ -61,7 +60,7 @@ class AcceptanceLedger:
         return legal.verify_chain(self.entries())
 
     def is_accepted(self, device_id: str, region: str,
-                    *, version: Optional[int] = None) -> bool:
+                    *, version: int | None = None) -> bool:
         """Whether a valid, current acceptance exists for device+region.
 
         The chain is verified first: a broken ledger is treated as *not*

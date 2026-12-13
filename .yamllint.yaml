@@ -1,0 +1,29 @@
+# YAML style/validation rules. Applied in CI by the quality workflow.
+# Home Assistant and ESPHome YAML use custom tags (!secret, !include, !lambda)
+# and long template expressions, so a few presentation rules are relaxed.
+extends: default
+
+rules:
+  line-length: disable          # HA templates / ESPHome lambdas run long
+  document-start: disable        # leading '---' not required in this repo
+  comments-indentation: disable
+  comments:
+    min-spaces-from-content: 1
+  truthy:
+    # Allow GitHub Actions 'on:' and HA boolean keys without warnings.
+    check-keys: false
+    allowed-values: ["true", "false"]
+  indentation:
+    spaces: 2
+    indent-sequences: consistent
+  braces:
+    # ESPHome/HA inline templates ({{ ... }}) need inner spaces.
+    max-spaces-inside: 1
+  octal-values:
+    forbid-implicit-octal: true
+    forbid-explicit-octal: true
+
+ignore: |
+  firmware/
+  .esphome/
+  esphome/secrets.yaml

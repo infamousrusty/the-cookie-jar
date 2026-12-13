@@ -1,0 +1,12 @@
+# Hadolint configuration.
+# The add-on image builds on Home Assistant's rolling base image and the
+# bridge image on python:3.12-slim; pinning every apk/pip version against a
+# moving base is impractical and churns with every base bump, so those two
+# rules are disabled deliberately. All other warnings still fail the build.
+ignored:
+  - DL3018   # Pin versions in apk add
+  - DL3013   # Pin versions in pip install
+  - DL3006   # Tag image explicitly — add-on FROM ${BUILD_FROM} is a tagged
+             # image injected by the HA Supervisor builder; cannot pin here.
+
+failure-threshold: warning

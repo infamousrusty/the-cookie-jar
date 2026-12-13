@@ -65,9 +65,7 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
         self.context["title_placeholders"] = {"name": self._discovered_name}
         return await self.async_step_claim()
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manual entry by BLE address (for a known device)."""
         if user_input is not None:
             address = user_input[CONF_ADDRESS].strip()
@@ -104,7 +102,7 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
                     device_serial = await async_read_serial(self.hass, address)
                 except SerialUnavailable:
                     errors["base"] = "serial_unavailable"
-                except Exception:  # noqa: BLE001 - connection/transport issues
+                except Exception:
                     errors["base"] = "cannot_connect"
                 else:
                     if serials_match(entered, device_serial):
