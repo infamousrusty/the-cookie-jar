@@ -18,8 +18,8 @@ A linear **dev → staging → main** flow, defence-in-depth at each gate:
 | Branch | Role | Environment | Promoted from | Gate to enter |
 | --- | --- | --- | --- | --- |
 | `dev` | Active integration | development | feature branches (PR) | CI + Quality + Security + HA checks green; CODEOWNERS review |
-| `staging` | Release-candidate validation | staging | `dev` (fast-forward) | `dev` green; promoted by the **Promote dev → staging** workflow |
-| `main` | Released source of truth | production | `staging` (fast-forward) | `staging` green **and** Code Owner approval of the promotion PR; promoted by the **Promote staging → main** workflow; release cut from a tag on `main` |
+| `staging` | Release-candidate validation | staging | `dev` (fast-forward) | `dev` green; promoted by the **Promote** workflow with direction `dev → staging` |
+| `main` | Released source of truth | production | `staging` (fast-forward) | `staging` green **and** Code Owner approval of the promotion PR; promoted by the **Promote** workflow with direction `staging → main`; release cut from a tag on `main` |
 
 - Feature work branches from `dev` and is squash-merged back by PR — the single
   point where one Conventional Commit per feature is created.
@@ -29,29 +29,46 @@ A linear **dev → staging → main** flow, defence-in-depth at each gate:
   all three branches stay on identical SHAs (no divergence, no duplicated
   CHANGELOG, no release-please loop). Squash-merge promotions are deliberately
   **not** used — they would collapse that history and diverge the SHAs.
-- Promotions run as manual `workflow_dispatch` actions (see §1a). Direct pushes
-  by anyone outside the ruleset bypass list are prohibited on all three.
+- Promotions run as a single manual `workflow_dispatch` action with a
+  `direction` choice (see §1a). Direct pushes by anyone outside the ruleset
+  bypass list are prohibited on all three.
 - Releases are tagged `vX.Y.Z` on `main` only (see §4), never elsewhere.
 
-### 1a. Promotion workflows & the promotion GitHub App
+### 1a. The Promote workflow & the promotion GitHub App
 
-Two manual workflows perform the fast-forwards:
+A single manual workflow, `.github/workflows/promote.yml`, performs both
+fast-forwards. Dispatch it (**Actions → Promote → Run workflow**) and choose a
+`direction`:
 
-- `.github/workflows/promote-dev-to-staging.yml` — fast-forwards `staging` to
-  `dev` after checking the move is a clean fast-forward and `dev` is green.
-- `.github/workflows/promote-staging-to-main.yml` — opens (or reuses) a
-  `staging → main` promotion PR, then fast-forwards `main` to `staging` only once
-  the move is a clean fast-forward, `staging` is green, and the Code Owner has
-  **approved the promotion PR for the current `staging` commit**. Run it once to
-  open the PR (it stops and asks for approval); approve on GitHub; re-run it to
-  promote. Requires typing `promote` in the dispatch input.
+- **`dev → staging`** — fast-forwards `staging` to `dev` after checking the move
+  is a clean fast-forward and `dev` is green. Low-risk; no confirmation.
+- **`staging → main`** — opens (or reuses) a `staging → main` promotion PR, then
+  fast-forwards `main` to `staging` only once the move is a clean fast-forward,
+  `staging` is green, and the Code Owner has **approved the promotion PR for the
+  current `staging` commit**. Run it once to open the PR (it stops and asks for
+  approval); approve on GitHub; re-run it (same direction) to promote. Requires
+  typing `promote` in the `confirm` input.
+
+**The workflow is ref-agnostic.** Source and target are fixed by the `direction`
+input, not by the dispatch ref, so GitHub's “Use workflow from <branch>”
+selector never changes what is promoted. A guard nonetheless **requires the run
+to start from `main`** and fails with a clear message otherwise — not because the
+selector could redirect the promotion (it cannot), but so the *reviewed* copy of
+the workflow definition on `main` is the one that runs (a supply-chain /
+defence-in-depth control) and so there is one unambiguous answer to “which
+branch?”. This is the project's general pattern: **actions are ref-agnostic by
+default; a guard is added only where a specific requirement justifies it, and its
+rationale is documented** (here: run the reviewed definition; require a typed
+`promote` confirmation and Code Owner review for the production direction only).
 
 A fast-forward is a direct push, which the `staging`/`main` rulesets block for
 every actor except those on their bypass list. The default `GITHUB_TOKEN` is
-**not** a bypass actor, so the workflows authenticate as a dedicated,
-least-privilege **GitHub App** that is on the bypass list. The App token is
-minted per run and expires with the job; the promotion logic (fast-forward-only
-via `force=false`, green checks, Code-Owner approval) is the real gate.
+**not** a bypass actor, so the workflow authenticates as a dedicated,
+least-privilege **GitHub App** that is on the bypass list. Each direction mints a
+token with only the scopes it needs (`dev → staging`: contents; `staging → main`:
+contents + pull-requests). The App token is minted per run and expires with the
+job; the promotion logic (fast-forward-only via `force=false`, green checks,
+Code-Owner approval) is the real gate.
 
 **Owner setup for the promotion App (one-time):**
 
@@ -71,27 +88,25 @@ via `force=false`, green checks, Code-Owner approval) is the real gate.
    a **secret** `PROMOTE_APP_PRIVATE_KEY` set to the App's generated private key
    (the full PEM, including the `-----BEGIN…-----` / `-----END…-----` lines).
 
-Until the App is installed and these are set, the promotion workflows fail fast
-at the token step and no ref is moved.
+Until the App is installed and these are set, the Promote workflow fails fast at
+the token step and no ref is moved.
 
-**One-time bootstrap (first install only).** GitHub only shows a
-`workflow_dispatch` workflow's **Run workflow** button once the workflow file
-exists on the repository's **default branch** (`main`). The promotion workflows
-are added on `dev` and reach `main` only via promotion — a chicken-and-egg: the
-buttons cannot appear until the workflows are on `main`, and the workflows are
-what would put them there. Break the loop once with a single fast-forward of
-`main` to the reviewed `dev` tip (a true fast-forward, not a force, so it only
-advances `main` to already-reviewed commits and keeps all three branches on
-identical SHAs):
+**One-time bootstrap (first install only).** GitHub only shows a workflow's **Run
+workflow** button once the workflow file exists on the repository's **default
+branch** (`main`). `promote.yml` is added on `dev` and reaches `main` only via
+promotion — a chicken-and-egg: the button cannot appear until the workflow is on
+`main`, and the workflow is what would put it there. Break the loop once with a
+single fast-forward of `main` to the reviewed `dev` tip (a true fast-forward, not
+a force, so it only advances `main` to already-reviewed commits and keeps all
+three branches on identical SHAs):
 
 ```bash
 git fetch origin
 git push origin origin/dev:main   # requires a main-ruleset bypass actor
 ```
 
-After this, both promotion workflows are present on `main`, the **Run workflow**
-buttons appear, and the normal `dev → staging → main` flow takes over. This is
-only needed the first time the workflows are introduced.
+After this the **Promote** entry appears in Actions and the normal flow takes
+over. This is only needed the first time the promotion tooling is introduced.
 
 ## 2. Branch-protection rulesets (apply in Settings → Rules → Rulesets)
 
