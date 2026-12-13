@@ -68,12 +68,23 @@ jobs:
           fetch-depth: 0
 
       - name: Verify released commit is on main
+        env:
+          SHA: ${{ needs.release-please.outputs.sha }}
         run: |
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "::error::Released commit is not an ancestor of main; releases are cut from main only."
-            exit 1
-          fi
+          # Confirm the released commit is on main. The checkout uses
+          # persist-credentials: false, so there are no git remote credentials
+          # for `git fetch`; use the compare API (authenticated via GH_TOKEN)
+          # instead. The released SHA is reported "identical" to main (it is
+          # main's tip) or "behind" main (an ancestor) when it is on main.
+          status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${SHA}" --jq '.status')"
+          echo "compare main...${SHA}: ${status}"
+          case "$status" in
+            identical|behind) ;;
+            *)
+              echo "::error::Released commit ${SHA} is not on main (status=${status}); releases are cut from main only."
+              exit 1
+              ;;
+          esac
 
       - name: Build artefacts
         run: |
