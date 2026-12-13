@@ -117,6 +117,16 @@ jobs:
           upload-artifact: false
 
       - name: Build provenance attestation
+        # GitHub artifact attestations are NOT available for user-owned private
+        # repositories: the API returns "Feature not available for user-owned
+        # private repositories". So this step is gated off while the repo is
+        # private — the same visibility gate as CodeQL and the Dependency Review
+        # Action (`!github.event.repository.private`). The checksums (SHA256SUMS)
+        # and both SBOMs are produced and published regardless; only the SLSA
+        # provenance attestation is deferred, and it returns automatically when
+        # the repo goes public. The id-token/attestations permissions above are
+        # retained for that transition. See docs/security/quality-gates.md.
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
