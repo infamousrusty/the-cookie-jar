@@ -72,7 +72,9 @@ in the current setup are recorded here rather than left implicit:
 
 ## Hardening checklist (requires repository-owner action)
 
-These cannot be set from a pull request and must be configured by the owner:
+The full branch-protection, environment and release-flow specification is in
+[docs/security/governance.md](docs/security/governance.md). Summary of what the
+owner must configure (cannot be set from a pull request):
 
 - [ ] **Branch protection ruleset** on `main`: require pull requests, require the
       CI / Quality / Security / Home Assistant status checks, dismiss stale

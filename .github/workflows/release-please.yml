@@ -1,0 +1,32 @@
+# Release automation (changelog + versioning). On pushes to main, release-please
+# maintains a release PR from Conventional Commits; merging it tags vX.Y.Z and
+# creates the GitHub Release, which triggers release.yml to attach artefacts.
+# See docs/security/governance.md §4.
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Maintain release PR / tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write        # create tags/releases and the changelog commit
+      pull-requests: write    # open/update the release PR
+    steps:
+      - name: Release Please
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

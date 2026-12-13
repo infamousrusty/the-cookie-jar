@@ -35,3 +35,6 @@ htmlcov/
 
 # MkDocs build output
 site/
+
+# Release build output
+dist/

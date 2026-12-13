@@ -42,6 +42,7 @@ nav:
   - Security:
       - Threat model: security.md
       - Quality gates: security/quality-gates.md
+      - Governance & release: security/governance.md
   - Legal & compliance: legal-compliance.md
   - Testing: testing.md
   - Decisions:
