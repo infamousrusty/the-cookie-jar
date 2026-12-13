@@ -1,0 +1,106 @@
+# Manual promotion: dev -> staging (fast-forward mirror).
+#
+# dev is the integration trunk (feature PRs squash-merge into it, creating one
+# Conventional Commit per feature). staging and main are fast-forward mirrors of
+# a reviewed dev tip, so the per-feature conventional history reaches main intact
+# for release-please and all three branches stay on identical SHAs.
+#
+# A fast-forward push to staging is a direct push, which the staging ruleset
+# blocks (PR required, signed commits, deployment) for every actor except the
+# bypass list. The default GITHUB_TOKEN is NOT a bypass actor, so this workflow
+# authenticates as a scoped GitHub App that IS on the staging ruleset's bypass
+# list (see docs/security/governance.md). The App token is minted per run,
+# is scoped to contents:write, and expires with the job. The real gate is the
+# logic below: it promotes only a clean fast-forward of a green dev tip.
+name: Promote dev -> staging
+
+on:
+  workflow_dispatch:
+
+# Default token stays read-only; the privileged writes use the App token.
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-staging
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Fast-forward staging to dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging
+    steps:
+      - name: Mint scoped App token (bypass actor on the staging ruleset)
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.PROMOTE_APP_ID }}
+          private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Resolve branch tips
+        id: tips
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          dev="$(gh api "repos/${REPO}/git/ref/heads/dev" --jq .object.sha)"
+          staging="$(gh api "repos/${REPO}/git/ref/heads/staging" --jq .object.sha)"
+          echo "dev=${dev}" >> "$GITHUB_OUTPUT"
+          echo "staging=${staging}" >> "$GITHUB_OUTPUT"
+          echo "dev=${dev} staging=${staging}"
+
+      - name: Require a clean fast-forward (staging is an ancestor of dev)
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          DEV: ${{ steps.tips.outputs.dev }}
+          STAGING: ${{ steps.tips.outputs.staging }}
+        run: |
+          status="$(gh api "repos/${REPO}/compare/${STAGING}...${DEV}" --jq .status)"
+          echo "compare staging...dev = ${status}"
+          case "${status}" in
+            identical)
+              echo "staging already matches dev; nothing to promote."
+              exit 0
+              ;;
+            ahead)
+              : # dev is ahead of staging -> fast-forward is possible
+              ;;
+            *)
+              echo "::error::staging is not a clean fast-forward of dev (status=${status}); refusing."
+              exit 1
+              ;;
+          esac
+
+      - name: Require dev HEAD green on all checks
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          DEV: ${{ steps.tips.outputs.dev }}
+        run: |
+          runs="$(gh api "repos/${REPO}/commits/${DEV}/check-runs" --paginate)"
+          pending="$(printf '%s' "${runs}" | jq '[.check_runs[] | select(.status != "completed")] | length')"
+          failing="$(printf '%s' "${runs}" | jq '[.check_runs[] | select(.status == "completed" and (.conclusion | IN("success","skipped","neutral") | not))] | length')"
+          total="$(printf '%s' "${runs}" | jq '.check_runs | length')"
+          echo "dev check-runs: total=${total} pending=${pending} failing=${failing}"
+          if [ "${total}" -eq 0 ]; then
+            echo "::error::dev HEAD has no completed checks; refusing to promote."
+            exit 1
+          fi
+          if [ "${pending}" -ne 0 ] || [ "${failing}" -ne 0 ]; then
+            echo "::error::dev HEAD is not green (pending=${pending} failing=${failing}); refusing."
+            exit 1
+          fi
+
+      - name: Fast-forward staging to dev
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          DEV: ${{ steps.tips.outputs.dev }}
+        run: |
+          gh api -X PATCH "repos/${REPO}/git/refs/heads/staging" \
+            -f sha="${DEV}" -F force=false
+          echo "staging fast-forwarded to ${DEV}"

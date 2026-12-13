@@ -1,0 +1,24 @@
+# Gitleaks configuration.
+#
+# Extends the upstream default ruleset (every built-in rule stays active) and
+# adds one narrowly-scoped allowlist for a verified false positive. The regex is
+# deliberately specific to the test fixture call, not a path glob: a bare path
+# allowlist would blind the scanner to real secrets across the whole test tree
+# (gitleaks 8.24 does not enforce `condition = "AND"` to combine path + regex).
+title = "the-cookie-jar gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = """
+receiver/tests exercise the S4 per-install HMAC key derivation with obviously
+-fake, in-repo install secrets passed as the device_key_secret argument
+(the local b"install-secret-a"/"-b" fixtures, or the `secret` variable holding
+them). generic-api-key flags the kwarg by entropy. These are not credentials.
+Matched by the exact fixture call so real secrets elsewhere stay detected.
+"""
+regexTarget = "line"
+regexes = [
+  '''device_key_secret=(secret\b|b"install-secret-[a-z]")''',
+]

@@ -18,13 +18,61 @@ A linear **dev → staging → main** flow, defence-in-depth at each gate:
 | Branch | Role | Environment | Promoted from | Gate to enter |
 | --- | --- | --- | --- | --- |
 | `dev` | Active integration | development | feature branches (PR) | CI + Quality + Security + HA checks green; CODEOWNERS review |
-| `staging` | Release-candidate validation | staging | `dev` (PR) | all `dev` checks + docs build + HA validation |
-| `main` | Released source of truth | production | `staging` (PR) | all `staging` checks + review; release is cut from a tag on `main` |
+| `staging` | Release-candidate validation | staging | `dev` (fast-forward) | `dev` green; promoted by the **Promote dev → staging** workflow |
+| `main` | Released source of truth | production | `staging` (fast-forward) | `staging` green **and** Code Owner approval of the promotion PR; promoted by the **Promote staging → main** workflow; release cut from a tag on `main` |
 
-- Feature work branches from `dev` and is merged back by PR.
-- `dev → staging` promotes a release candidate; `staging → main` promotes to
-  release. Direct pushes are prohibited on all three.
+- Feature work branches from `dev` and is squash-merged back by PR — the single
+  point where one Conventional Commit per feature is created.
+- `staging` and `main` are **fast-forward mirrors** of a reviewed `dev` tip:
+  promotion advances the branch ref to the exact reviewed commit, so the
+  per-feature conventional history reaches `main` intact for release-please and
+  all three branches stay on identical SHAs (no divergence, no duplicated
+  CHANGELOG, no release-please loop). Squash-merge promotions are deliberately
+  **not** used — they would collapse that history and diverge the SHAs.
+- Promotions run as manual `workflow_dispatch` actions (see §1a). Direct pushes
+  by anyone outside the ruleset bypass list are prohibited on all three.
 - Releases are tagged `vX.Y.Z` on `main` only (see §4), never elsewhere.
+
+### 1a. Promotion workflows & the promotion GitHub App
+
+Two manual workflows perform the fast-forwards:
+
+- `.github/workflows/promote-dev-to-staging.yml` — fast-forwards `staging` to
+  `dev` after checking the move is a clean fast-forward and `dev` is green.
+- `.github/workflows/promote-staging-to-main.yml` — opens (or reuses) a
+  `staging → main` promotion PR, then fast-forwards `main` to `staging` only once
+  the move is a clean fast-forward, `staging` is green, and the Code Owner has
+  **approved the promotion PR for the current `staging` commit**. Run it once to
+  open the PR (it stops and asks for approval); approve on GitHub; re-run it to
+  promote. Requires typing `promote` in the dispatch input.
+
+A fast-forward is a direct push, which the `staging`/`main` rulesets block for
+every actor except those on their bypass list. The default `GITHUB_TOKEN` is
+**not** a bypass actor, so the workflows authenticate as a dedicated,
+least-privilege **GitHub App** that is on the bypass list. The App token is
+minted per run and expires with the job; the promotion logic (fast-forward-only
+via `force=false`, green checks, Code-Owner approval) is the real gate.
+
+**Owner setup for the promotion App (one-time):**
+
+1. Create a GitHub App you own (Settings → Developer settings → GitHub Apps →
+   New). Give it only these **repository** permissions (least privilege) and
+   leave every other permission at **No access** — no account permissions and no
+   webhook are needed: **Contents: Read and write** (to fast-forward the branch
+   refs) and **Pull requests: Read and write** (to open the `staging → main` PR
+   and read its reviews).
+2. **Install** the App on `infamousrusty/the-cookie-jar` only (Only select
+   repositories → this repo).
+3. Add the App as a **bypass actor** on both the `staging` and `main` rulesets
+   (Settings → Rules → Rulesets → each ruleset → Bypass list → Add). Do **not**
+   add it to the `dev` ruleset — `dev` only ever takes feature PRs.
+4. Store its credentials on the repo (Settings → Secrets and variables →
+   Actions): a **variable** `PROMOTE_APP_ID` set to the App's numeric App ID, and
+   a **secret** `PROMOTE_APP_PRIVATE_KEY` set to the App's generated private key
+   (the full PEM, including the `-----BEGIN…-----` / `-----END…-----` lines).
+
+Until the App is installed and these are set, the promotion workflows fail fast
+at the token step and no ref is moved.
 
 ## 2. Branch-protection rulesets (apply in Settings → Rules → Rulesets)
 
@@ -202,6 +250,9 @@ on is the point of the draft-based pipeline.
 
 - [ ] Create `dev` and `staging` branches off `main`.
 - [ ] Create the three rulesets (§2).
+- [ ] Set up the promotion GitHub App and add it to the `staging` + `main`
+      ruleset bypass lists; set `PROMOTE_APP_ID` / `PROMOTE_APP_PRIVATE_KEY`
+      (§1a).
 - [ ] Create the three environments with protection (§3), especially
       `production` required reviewers.
 - [ ] Add release-signing secrets to the `production` environment only.
