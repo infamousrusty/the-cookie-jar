@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   osv-scanner:
-    name: OSV-Scanner (known CVEs)
+    name: OSV-Scanner (shipped deps; toolchain advisory)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -43,8 +43,21 @@ jobs:
           sudo install osv-scanner /usr/local/bin/osv-scanner
           rm -f osv-scanner
           osv-scanner --version
-      - name: Scan dependencies
-        run: osv-scanner scan source --recursive .
+      # Risk-tiered. The BLOCKING scan covers only what ships to users (the
+      # bridge runtime deps, mirrored by the integration manifest). The dev/CI
+      # toolchain (requirements-dev.txt, requirements-docs.txt) is scanned too
+      # but ADVISORY: those are speculative transitive resolutions of pinned
+      # tools (semgrep, mkdocs) that never reach a deployed node, are kept
+      # current by weekly Dependabot (now with a cooldown), and otherwise churn
+      # the gate on CVEs in code that is never executed in production.
+      - name: Scan shipped dependencies (blocking)
+        run: osv-scanner scan source --lockfile bridge/requirements.txt
+      - name: Scan dev/CI toolchain (advisory, non-blocking)
+        continue-on-error: true
+        run: |
+          osv-scanner scan source \
+            --lockfile requirements-dev.txt \
+            --lockfile requirements-docs.txt
 
   trivy:
     name: Trivy (deps, config & secrets)
@@ -65,6 +78,8 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
           format: table
+          # Path-scoped, justified misconfig waivers (not auto-discovered).
+          trivyignores: .trivyignore.yaml
 
   dependency-review:
     name: Dependency review (PR diff)

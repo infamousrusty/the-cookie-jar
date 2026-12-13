@@ -1,5 +1,10 @@
 # Automated dependency-update PRs. Updates go through the same CI as any change
 # (see §6.2 of the engineering standard). Grouped to limit PR noise.
+#
+# cooldown: wait before proposing updates to newly published versions, so a
+# compromised or broken release has time to be yanked before it reaches a PR
+# here (supply-chain defence in depth). Applies to version updates, not to
+# Dependabot security updates, which are proposed immediately.
 version: 2
 updates:
   # Root Python tooling: requirements-dev.txt, requirements-docs.txt.
@@ -8,6 +13,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       python-tooling:
@@ -20,6 +27,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     labels: ["dependencies", "python"]
 
@@ -29,6 +38,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       github-actions:
@@ -43,5 +54,7 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     labels: ["dependencies", "docker"]
