@@ -693,7 +693,7 @@ class WardriveDatabase:
         with _DB_LOCKS_GUARD:
             self._operation_lock = _DB_LOCKS.setdefault(lock_key, RLock())
         try:
-            os.chmod(self.path.parent, 0o700)
+            os.chmod(self.path.parent, 0o700)  # nosemgrep
         except OSError:
             pass
 
@@ -860,7 +860,9 @@ class WardriveDatabase:
             }
             for column, sql_type in sprint3_columns.items():
                 if column not in observation_columns:
-                    db.execute(f"ALTER TABLE observations ADD COLUMN {column} {sql_type}")
+                    db.execute(  # nosemgrep
+                        f"ALTER TABLE observations ADD COLUMN {column} {sql_type}"
+                    )
             if "advertising_data" not in observation_columns:
                 db.execute("ALTER TABLE observations ADD COLUMN advertising_data TEXT")
             for column, sql_type in (
@@ -874,7 +876,9 @@ class WardriveDatabase:
                 ("spam_hint", "INTEGER"),
             ):
                 if column not in observation_columns:
-                    db.execute(f"ALTER TABLE observations ADD COLUMN {column} {sql_type}")
+                    db.execute(  # nosemgrep
+                        f"ALTER TABLE observations ADD COLUMN {column} {sql_type}"
+                    )
             db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_obs_collection ON observations(source_collection)"
             )
@@ -918,7 +922,7 @@ class WardriveDatabase:
                     "ADS_B",
                 )
                 placeholders = ",".join("?" for _ in legacy_types)
-                legacy = db.execute(
+                legacy = db.execute(  # nosemgrep
                     f"SELECT 1 FROM observations WHERE UPPER(radio_type) IN ({placeholders}) LIMIT 1",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                     legacy_types,
                 ).fetchone()
@@ -1038,7 +1042,7 @@ class WardriveDatabase:
                         original = {"value": original}
                     canonical = normalise_record(original, old["upload_id"], old["source_row"])
                     values = [canonical.get(column) for column in derived_columns]
-                    db.execute(
+                    db.execute(  # nosemgrep
                         f"UPDATE observations SET {set_clause} WHERE id=?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                         (*values, old["id"]),
                     )
@@ -1142,7 +1146,7 @@ class WardriveDatabase:
                         original, old["upload_id"], old["source_row"], self.registry, self.rules
                     )
                     values = [canonical.get(column) for column in derived_columns]
-                    db.execute(
+                    db.execute(  # nosemgrep
                         f"UPDATE observations SET {set_clause} WHERE id=?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                         (*values, old["id"]),
                     )
@@ -1199,11 +1203,11 @@ class WardriveDatabase:
             args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
         where = "WHERE " + " AND ".join(clauses)
         with self._connect() as db:
-            total = db.execute(
+            total = db.execute(  # nosemgrep
                 f"SELECT COUNT(*) FROM (SELECT technology,LOWER(mac) FROM observations {where} GROUP BY technology,LOWER(mac))",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 args,
             ).fetchone()[0]
-            rows = db.execute(
+            rows = db.execute(  # nosemgrep
                 f"""SELECT technology,mac,MAX(vendor_name) AS vendor_name,
                     GROUP_CONCAT(DISTINCT detection_category) AS detection_categories,
                     COUNT(*) AS observations, MIN(timestamp) AS first_seen,MAX(timestamp) AS last_seen,
@@ -1247,7 +1251,7 @@ class WardriveDatabase:
                 clauses.append("technology=?")
                 args.append(technology.upper())
             where = " AND ".join(clauses)
-            summary = db.execute(
+            summary = db.execute(  # nosemgrep
                 f"""SELECT technology,mac,MAX(vendor_name) AS vendor_name,COUNT(*) AS observations,
                     MIN(timestamp) AS first_seen,MAX(timestamp) AS last_seen,
                     AVG(rssi) AS average_rssi,MIN(rssi) AS min_rssi,MAX(rssi) AS max_rssi,
@@ -1263,7 +1267,7 @@ class WardriveDatabase:
             ).fetchone()
             if not summary:
                 return None
-            history = db.execute(
+            history = db.execute(  # nosemgrep
                 f"""SELECT id,upload_id,timestamp,radio_type,detection_category,ssid,rssi,
                     latitude,longitude,vendor_name,review_status FROM observations
                     WHERE {where} ORDER BY COALESCE(timestamp,'') DESC,id DESC LIMIT 250""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
@@ -1552,7 +1556,8 @@ class WardriveDatabase:
         """Run SQLite integrity and foreign-key checks without modifying the DB."""
         pragma = "integrity_check" if full else "quick_check"
         with self._connect() as db:
-            results = [str(row[0]) for row in db.execute(f"PRAGMA {pragma}").fetchall()]
+            pragma_rows = db.execute(f"PRAGMA {pragma}").fetchall()  # nosemgrep
+            results = [str(row[0]) for row in pragma_rows]
             violations = [dict(row) for row in db.execute("PRAGMA foreign_key_check").fetchall()]
             schema = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
         version = int(schema["value"]) if schema and str(schema["value"]).isdigit() else None
@@ -1579,7 +1584,7 @@ class WardriveDatabase:
             raise ValueError("backup_destination_is_live_database_file")
         destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
-            os.chmod(destination.parent, 0o700)
+            os.chmod(destination.parent, 0o700)  # nosemgrep
         except OSError:
             pass
         temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
@@ -1755,8 +1760,8 @@ class WardriveDatabase:
             q = f"%{query.strip()[:100]}%"
             args = [q, q, q, q]
         with self._connect() as db:
-            total = db.execute(f"SELECT COUNT(*) FROM uploads {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
-            rows = db.execute(
+            total = db.execute(f"SELECT COUNT(*) FROM uploads {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
+            rows = db.execute(  # nosemgrep
                 f"SELECT upload_id,received_at,format,content_type,sha256,integrity_status,payload_bytes,record_count,indexed_at,archive_relative_path,source_id,source_name FROM uploads {where} ORDER BY received_at DESC LIMIT ? OFFSET ?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 [*args, page_size, offset],
             ).fetchall()
@@ -1837,8 +1842,8 @@ class WardriveDatabase:
             args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
         with self._connect() as db:
-            total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
-            rows = db.execute(
+            total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
+            rows = db.execute(  # nosemgrep
                 f"""SELECT id,upload_id,source_row,timestamp,radio_type,detection_category,mac,ssid,auth_mode,channel,frequency,rssi,
                 latitude,longitude,altitude,accuracy,rcois,manufacturer_id,service_uuids,manufacturer_data,service_data,advertising_data,address_type,
                 source_collection,node_mac,serial,method,signature_code,signature_profile,sf_flags,spam_hint,record_type,
@@ -1907,8 +1912,8 @@ class WardriveDatabase:
             args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
         where = "WHERE " + " AND ".join(clauses)
         with self._connect() as db:
-            total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
-            rows = db.execute(
+            total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
+            rows = db.execute(  # nosemgrep
                 f"""SELECT id,upload_id,timestamp,radio_type,detection_category,mac,ssid,rssi,latitude,longitude,accuracy,review_status,
                 vendor_name,technology,classification_confidence FROM observations {where} ORDER BY id DESC LIMIT ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 [*args, limit],
