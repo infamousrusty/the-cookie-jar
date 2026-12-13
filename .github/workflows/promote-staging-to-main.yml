@@ -1,0 +1,160 @@
+# Manual promotion: staging -> main (fast-forward, gated on Code Owner review).
+#
+# main is a fast-forward mirror of a reviewed staging tip (see
+# promote-dev-to-staging.yml for the branch model). A fast-forward to main skips
+# the pull_request flow, so it would also skip the Code Owner review the main
+# ruleset requires. To keep that review a real gate, this workflow:
+#   1. opens (or reuses) a staging -> main promotion PR,
+#   2. refuses to promote until the repo owner (sole CODEOWNER) has APPROVED that
+#      PR for exactly the current staging commit, and staging is green, and
+#   3. only then fast-forwards main to staging, which triggers release-please.
+#
+# As with the staging promotion, the privileged writes use a scoped GitHub App
+# that is on the main ruleset's bypass list (default GITHUB_TOKEN is not). The
+# App token is minted per run, scoped to contents + pull-requests write, and
+# expires with the job. The Code Owner check is enforced in-job because a bypass
+# push does not itself trigger the ruleset's review requirement.
+#
+# Run it once to open the PR (it will stop and tell you to approve); approve the
+# PR on GitHub; re-run it to perform the promotion.
+name: Promote staging -> main
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "promote" to confirm the production promotion'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-main
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Fast-forward main to staging
+    if: ${{ inputs.confirm == 'promote' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The production environment's deployment-branch rules gate this job; add
+    # required reviewers here once the repo supports them (public/Enterprise).
+    environment: production
+    steps:
+      - name: Mint scoped App token (bypass actor on the main ruleset)
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.PROMOTE_APP_ID }}
+          private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Resolve branch tips
+        id: tips
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          staging="$(gh api "repos/${REPO}/git/ref/heads/staging" --jq .object.sha)"
+          main="$(gh api "repos/${REPO}/git/ref/heads/main" --jq .object.sha)"
+          echo "staging=${staging}" >> "$GITHUB_OUTPUT"
+          echo "main=${main}" >> "$GITHUB_OUTPUT"
+          echo "staging=${staging} main=${main}"
+
+      - name: Require a clean fast-forward (main is an ancestor of staging)
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          STAGING: ${{ steps.tips.outputs.staging }}
+          MAIN: ${{ steps.tips.outputs.main }}
+        run: |
+          status="$(gh api "repos/${REPO}/compare/${MAIN}...${STAGING}" --jq .status)"
+          echo "compare main...staging = ${status}"
+          case "${status}" in
+            identical)
+              echo "main already matches staging; nothing to promote."
+              exit 0
+              ;;
+            ahead)
+              : # staging is ahead of main -> fast-forward is possible
+              ;;
+            *)
+              echo "::error::main is not a clean fast-forward of staging (status=${status}); refusing."
+              exit 1
+              ;;
+          esac
+
+      - name: Ensure an open staging -> main promotion PR exists
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          number="$(gh api "repos/${REPO}/pulls?base=main&head=${OWNER}:staging&state=open" --jq '.[0].number // empty')"
+          if [ -z "${number}" ]; then
+            number="$(gh api -X POST "repos/${REPO}/pulls" \
+              -f title="Promote staging to main" \
+              -f head="staging" -f base="main" \
+              -f body="Automated promotion PR. Approve (Code Owner) to allow the staging -> main fast-forward, then re-run the Promote staging -> main workflow." \
+              --jq '.number')"
+            echo "Opened promotion PR #${number}"
+          else
+            echo "Reusing open promotion PR #${number}"
+          fi
+          echo "number=${number}" >> "$GITHUB_OUTPUT"
+
+      - name: Require staging HEAD green on all checks
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          STAGING: ${{ steps.tips.outputs.staging }}
+        run: |
+          runs="$(gh api "repos/${REPO}/commits/${STAGING}/check-runs" --paginate)"
+          pending="$(printf '%s' "${runs}" | jq '[.check_runs[] | select(.status != "completed")] | length')"
+          failing="$(printf '%s' "${runs}" | jq '[.check_runs[] | select(.status == "completed" and (.conclusion | IN("success","skipped","neutral") | not))] | length')"
+          total="$(printf '%s' "${runs}" | jq '.check_runs | length')"
+          echo "staging check-runs: total=${total} pending=${pending} failing=${failing}"
+          if [ "${total}" -eq 0 ] || [ "${pending}" -ne 0 ] || [ "${failing}" -ne 0 ]; then
+            echo "::error::staging HEAD is not green (total=${total} pending=${pending} failing=${failing}); refusing."
+            exit 1
+          fi
+
+      - name: Require Code Owner approval for the current staging commit
+        id: review
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          PR: ${{ steps.pr.outputs.number }}
+          STAGING: ${{ steps.tips.outputs.staging }}
+        run: |
+          # Sole CODEOWNER is the repo owner; generalise by parsing CODEOWNERS later.
+          approved="$(gh api "repos/${REPO}/pulls/${PR}/reviews" --paginate \
+            --jq "[.[] | select(.state == \"APPROVED\" and .user.login == \"${OWNER}\" and .commit_id == \"${STAGING}\")] | length")"
+          if [ "${approved}" -lt 1 ]; then
+            echo "::notice::PR #${PR} is not yet approved by the Code Owner for staging commit ${STAGING}."
+            echo "Approve PR #${PR} on GitHub, then re-run this workflow to promote. Stopping without promoting."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fast-forward main to staging (triggers release-please)
+        if: ${{ steps.review.outputs.ready == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          STAGING: ${{ steps.tips.outputs.staging }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          gh api -X PATCH "repos/${REPO}/git/refs/heads/main" \
+            -f sha="${STAGING}" -F force=false
+          echo "main fast-forwarded to ${STAGING}"
+          gh api -X POST "repos/${REPO}/issues/${PR}/comments" \
+            -f body="Promoted: main fast-forwarded to staging (${STAGING}). release-please will cut the release. This PR will close automatically once GitHub detects the commits on main." \
+            >/dev/null || true

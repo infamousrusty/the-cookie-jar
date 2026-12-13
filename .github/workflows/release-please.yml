@@ -90,13 +90,15 @@ jobs:
         run: |
           version="${TAG#v}"
           mkdir -p dist
-          # Home Assistant custom integration (manual / HACS install).
+          # Home Assistant custom integration (manual / HACS install). The asset
+          # filename uses the project root; the archive's top-level directory
+          # stays "biscuit_recon" because that is the HA integration domain.
           ( cd custom_components && zip -r -X \
-              "../dist/biscuit_recon-${version}.zip" biscuit_recon \
+              "../dist/the-cookie-jar-integration-${version}.zip" biscuit_recon \
               -x '*/__pycache__/*' )
           # Bridge source tarball (reproducible, from the released tree).
-          git archive --format=tar.gz --prefix="biscuit-bridge-${version}/" \
-              -o "dist/biscuit-bridge-${version}.tar.gz" HEAD -- bridge
+          git archive --format=tar.gz --prefix="the-cookie-jar-bridge-${version}/" \
+              -o "dist/the-cookie-jar-bridge-${version}.tar.gz" HEAD -- bridge
           ( cd dist && sha256sum ./* > SHA256SUMS )
           cat dist/SHA256SUMS
 
@@ -105,7 +107,7 @@ jobs:
         with:
           path: .
           format: cyclonedx-json
-          output-file: dist/biscuit-sbom.cdx.json
+          output-file: dist/the-cookie-jar-sbom.cdx.json
           upload-artifact: false
 
       - name: SBOM (SPDX)
@@ -113,7 +115,7 @@ jobs:
         with:
           path: .
           format: spdx-json
-          output-file: dist/biscuit-sbom.spdx.json
+          output-file: dist/the-cookie-jar-sbom.spdx.json
           upload-artifact: false
 
       - name: Build provenance attestation
@@ -130,8 +132,8 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/biscuit_recon-*.zip
-            dist/biscuit-bridge-*.tar.gz
+            dist/the-cookie-jar-integration-*.zip
+            dist/the-cookie-jar-bridge-*.tar.gz
 
       - name: Attach artefacts to the draft release
         # gh resolves the draft by its stored tag name even though the git tag
