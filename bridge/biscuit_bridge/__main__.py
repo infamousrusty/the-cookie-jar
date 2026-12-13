@@ -33,6 +33,7 @@ async def _amain(cfg) -> int:
     if cfg.webui.enabled:
         try:
             from . import webui
+
             aiorunner = await webui.start(runner, cfg.webui.host, cfg.webui.port)
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)
@@ -41,10 +42,11 @@ async def _amain(cfg) -> int:
     uart_thread = None
     if cfg.transport == "uart":
         from .uart_reader import UartReader
+
         reader = UartReader(cfg.serial)
 
         def _pump():
-            reader.read_lines(runner._on_line)  # noqa: SLF001
+            reader.read_lines(runner._on_line)
 
         uart_thread = threading.Thread(target=_pump, daemon=True)
         uart_thread.start()

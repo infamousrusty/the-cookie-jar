@@ -1,0 +1,70 @@
+# Home Assistant distribution validation. The intended delivery channels are a
+# HACS custom integration (custom_components/biscuit_recon) and a Home Assistant
+# add-on (addon/), so validate both against the official tooling.
+name: Home Assistant
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Catch breakage from new Home Assistant / HACS releases even without a push.
+    - cron: "41 5 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ha-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hassfest:
+    name: Hassfest (integration manifest/validation)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # hassfest publishes no tagged releases; pinned to the master commit it was
+      # verified against. Re-pin when bumping (see CONTRIBUTING.md).
+      - name: Hassfest
+        uses: home-assistant/actions/hassfest@9e9565e68f5a70d874202871f4c4064d23814235 # master @ 2026-12-13
+
+  hacs:
+    name: HACS validation (integration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # HACS can only validate PUBLIC repositories. This job is skipped while the
+    # repo is private and activates automatically once it is made public (a
+    # prerequisite for HACS distribution — see SECURITY.md).
+    if: ${{ !github.event.repository.private }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: HACS Action
+        uses: hacs/action@d556e736723344f83838d08488c983a15381059a # 22.5.0
+        with:
+          category: integration
+          # 'brands' requires the domain to be published in home-assistant/brands,
+          # which is a manual submission (see SECURITY.md / CONTRIBUTING.md).
+          ignore: brands
+
+  addon:
+    name: Add-on linter
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Add-on config lint
+        uses: frenck/action-addon-linter@479f4f053b96ed00a83ce2c7d8f858e22475aa98 # v2.21.3
+        with:
+          path: ./addon

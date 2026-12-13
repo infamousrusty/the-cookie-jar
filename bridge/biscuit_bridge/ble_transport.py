@@ -22,14 +22,19 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Optional
+from typing import TYPE_CHECKING
 
-try:
+if TYPE_CHECKING:
+    # Real types for the checker, whether or not bleak is installed locally.
     from bleak import BleakClient, BleakScanner
-except ImportError:  # pragma: no cover - import guard for test environments
-    BleakClient = None  # type: ignore
-    BleakScanner = None  # type: ignore
+else:
+    try:
+        from bleak import BleakClient, BleakScanner
+    except ImportError:  # pragma: no cover - import guard for test environments
+        BleakClient = None
+        BleakScanner = None
 
 log = logging.getLogger("biscuit_bridge.ble")
 
@@ -44,7 +49,7 @@ SETTINGS_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26ab"
 class DiscoveredDevice:
     address: str
     name: str
-    rssi: Optional[int] = None
+    rssi: int | None = None
 
     def as_dict(self) -> dict:
         return {"address": self.address, "name": self.name, "rssi": self.rssi}
@@ -58,9 +63,7 @@ def iso_local_now() -> str:
 
 def _require_bleak() -> None:
     if BleakClient is None:
-        raise RuntimeError(
-            "bleak is not installed; install requirements.txt to use BLE transport"
-        )
+        raise RuntimeError("bleak is not installed; install requirements.txt to use BLE transport")
 
 
 async def discover(timeout: float = 8.0) -> list[DiscoveredDevice]:
@@ -97,7 +100,7 @@ class BiscuitBleClient:
         _require_bleak()
         self.address = address
         self._on_line = on_line
-        self._client: Optional[BleakClient] = None
+        self._client: BleakClient | None = None
         self._buf = ""
 
     @property
@@ -119,8 +122,8 @@ class BiscuitBleClient:
             return
         try:
             await self._client.stop_notify(RSP_CHAR)
-        except Exception:
-            pass
+        except Exception as exc:  # best-effort: link may already be gone
+            log.debug("stop_notify during disconnect failed: %s", exc)
         try:
             await self._client.disconnect()
         finally:
@@ -139,14 +142,16 @@ class BiscuitBleClient:
                 log.exception("line handler raised")
 
     async def send(self, cmd: str) -> None:
-        if not self.is_connected:
+        client = self._client
+        if client is None or not client.is_connected:
             raise RuntimeError("not connected")
-        await self._client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
+        await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
 
     async def send_time_sync(self) -> None:
         await self.send(f"TIME:SYNC:{iso_local_now()}:")
 
     async def read_status(self) -> bytes:
-        if not self.is_connected:
+        client = self._client
+        if client is None or not client.is_connected:
             raise RuntimeError("not connected")
-        return await self._client.read_gatt_char(STATUS_CHAR)
+        return bytes(await client.read_gatt_char(STATUS_CHAR))

@@ -27,10 +27,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from enum import Enum
+from enum import StrEnum
 
 
-class MacMode(str, Enum):
+class MacMode(StrEnum):
     RAW = "raw"
     HASHED = "hashed"
     TRUNCATED = "truncated"

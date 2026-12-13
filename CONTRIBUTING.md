@@ -1,0 +1,89 @@
+# Contributing
+
+Thanks for contributing to `the-cookie-jar`. This project follows a
+security-first engineering standard; the same checks that run in CI can and
+should be run locally before you open a pull request.
+
+## Development setup
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt -r bridge/requirements.txt
+# Docs tooling (optional, only for docs work):
+pip install -r requirements-docs.txt
+```
+
+The bridge targets **Python 3.12**. The Home Assistant integration runs on
+whatever Python the current Home Assistant release ships.
+
+## Run the checks locally
+
+```bash
+ruff check bridge custom_components          # lint
+ruff format --check bridge custom_components # formatting
+mypy                                         # type analysis (bridge core)
+bandit -r bridge/biscuit_bridge custom_components/biscuit_recon -c pyproject.toml
+pytest --cov                                 # unit tests + coverage gate
+yamllint --strict .                          # YAML
+npx --yes markdownlint-cli2 "**/*.md"        # Markdown (or use your editor plug-in)
+```
+
+GitHub Actions and shell scripts are validated in CI by actionlint, zizmor,
+ShellCheck and shfmt (`--indent 2 --case-indent`). Install those tools if you
+change workflows or scripts.
+
+## The vendored core must stay in sync
+
+The pure-logic core (`parser.py`, `catalogue.py`, `commands.py`, `identity.py`)
+has a single source of truth in `bridge/biscuit_bridge/`. The Home Assistant
+integration vendors **byte-identical** copies under
+`custom_components/biscuit_recon/core/`. After changing any core module:
+
+```bash
+bash scripts/sync_core.sh
+```
+
+CI (`ci.yml`) and `tests/test_core_sync.py` fail if the copies drift.
+
+## Pull requests
+
+- Keep PRs focused; write a clear description of the change and its rationale.
+- All required status checks must pass (CI, Quality, Security, Home Assistant).
+- Resolve every review conversation before merge.
+- Security-sensitive paths (see `.github/CODEOWNERS`) require owner review.
+- A green build does not prove correctness — include tests and reasoning.
+
+## GitHub Actions pinning rule
+
+Pin every third-party Action to a **full-length commit SHA**, with the version
+in a trailing comment, never a floating `@main`/`@master` tag. Dependabot
+proposes SHA bumps weekly; review the upstream diff before merging.
+
+`home-assistant/actions/hassfest` publishes no tagged releases, so it is pinned
+to a reviewed `master` commit; re-pin it (and update the date comment) when you
+bump it.
+
+## Architecture Decision Records (ADRs)
+
+Significant architectural or security-relevant decisions are recorded as ADRs
+under `docs/architecture/decisions/` using the MADR format. To propose one:
+
+```bash
+python scripts/adr.py new "Short decision title"   # creates the next NNNN-*.md
+# edit the new file, fill in Context / Decision / Consequences
+python scripts/adr.py index                         # regenerate the index
+```
+
+CI (`docs.yml`) runs `python scripts/adr.py check`, which fails if any ADR is
+malformed or the index is stale. Regenerate and commit the index with your ADR.
+
+## Security
+
+- **Never commit secrets.** Real keys, certs and `*.toml`/`secrets.yaml` are
+  git-ignored; Gitleaks scans history in CI. A leaked credential must be
+  rotated, not just deleted.
+- The offensive-command surface is **gated**: master switch (default off),
+  explicit per-invocation confirmation, and mandatory audit logging. Do not
+  weaken these controls or enable attack commands by default. See
+  `docs/security.md` and `docs/legal-compliance.md`.
+- Report vulnerabilities privately — see `SECURITY.md`.

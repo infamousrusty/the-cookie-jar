@@ -1,0 +1,105 @@
+# Developer tooling configuration for the-cookie-jar.
+#
+# This file configures linting, formatting, type-checking, security analysis
+# and test tooling only. It deliberately declares no [project] or
+# [build-system] table: the repository is not published as a Python
+# distribution. Runtime dependencies live in bridge/requirements.txt; the
+# Home Assistant custom integration declares its own requirements in
+# custom_components/biscuit_recon/manifest.json. Developer/CI tool versions are
+# pinned in requirements-dev.txt.
+
+# ---------------------------------------------------------------------------
+# Ruff — linter + formatter (replaces flake8/isort/black for this repo).
+# ---------------------------------------------------------------------------
+[tool.ruff]
+# Oldest interpreter the code must run on. The standalone bridge targets
+# Python 3.12 (see bridge/Dockerfile); the HA integration runs on whatever
+# Home Assistant ships. 3.12 is the safe floor for syntax-modernising rules.
+target-version = "py312"
+line-length = 100
+extend-exclude = [
+    "firmware",          # vendor firmware artefacts — not our source
+    ".esphome",
+]
+
+[tool.ruff.lint]
+# A pragmatic, defence-in-depth rule set: correctness (E/F/W), import order
+# (I), modern syntax (UP), likely bugs (B), comprehensions (C4), simplifiable
+# constructs (SIM) and Ruff's own checks (RUF). Security linting is handled
+# separately by Bandit so we do not enable flake8-bandit (S) here and
+# double-report.
+select = ["E", "W", "F", "I", "UP", "B", "C4", "SIM", "RUF"]
+ignore = [
+    "SIM105",  # contextlib.suppress over try/except/pass — we prefer an
+               # explicit logged handler, not silent suppression.
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The vendored core copies must stay byte-identical to bridge/biscuit_bridge/
+# (enforced by tests/test_core_sync.py and scripts/sync_core.sh), so they are
+# linted at source, not independently patched.
+"custom_components/biscuit_recon/core/*" = ["ALL"]
+"**/tests/*" = ["B011"]
+# webui.py embeds static HTML templates that read better unwrapped.
+"bridge/biscuit_bridge/webui.py" = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["biscuit_bridge"]
+
+# ---------------------------------------------------------------------------
+# mypy — static type analysis. Scoped to the pure-logic bridge package, which
+# has no heavy third-party or Home Assistant imports. The HA custom
+# integration is validated structurally by hassfest instead.
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.12"
+files = ["bridge/biscuit_bridge"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_return_any = true
+no_implicit_optional = true
+check_untyped_defs = true
+# Third-party packages without bundled type stubs.
+[[tool.mypy.overrides]]
+module = ["bleak.*", "paho.*", "serial.*", "aiohttp.*"]
+ignore_missing_imports = true
+
+# ---------------------------------------------------------------------------
+# Bandit — Python security (SAST). Scans source, not tests. Findings are
+# triaged in code with justified `# nosec <id>` comments, never blanket skips.
+# ---------------------------------------------------------------------------
+[tool.bandit]
+exclude_dirs = ["bridge/tests", "firmware"]
+
+# ---------------------------------------------------------------------------
+# pytest + coverage.
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["bridge/tests"]
+pythonpath = ["bridge"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["biscuit_bridge"]
+branch = true
+omit = [
+    "bridge/tests/*",
+    # I/O, transport and config-loading layers. These need a BLE/serial/MQTT
+    # peer and are exercised by integration and hardware-in-the-loop tests
+    # (Priority 3; see docs/testing.md), not hardware-independent unit tests.
+    # The gate below therefore measures the pure-logic security-sensitive core
+    # (protocol parser, command validation, catalogue, identity/pseudonymity).
+    "*/ble_transport.py",
+    "*/uart_reader.py",
+    "*/mqtt_publisher.py",
+    "*/webui.py",
+    "*/runner.py",
+    "*/config.py",
+    "*/__main__.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+# Threshold for the hardware-independent core. Raise it as the I/O layers gain
+# integration coverage and are folded back into the measured set.
+fail_under = 85

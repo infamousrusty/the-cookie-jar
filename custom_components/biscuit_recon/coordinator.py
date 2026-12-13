@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from typing import Callable, Optional
+from collections.abc import Callable
 
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant, callback
@@ -58,8 +58,8 @@ class BiscuitConnection:
         self.connected = False
         self.scan_state = "idle"
         self.counts: Counter = Counter()
-        self.last_bt: Optional[dict] = None
-        self.last_ap: Optional[dict] = None
+        self.last_bt: dict | None = None
+        self.last_ap: dict | None = None
         self.last_error: str = ""
 
     # -- entity update plumbing -----------------------------------------
@@ -94,9 +94,7 @@ class BiscuitConnection:
             self.hass, self.address, connectable=True
         )
         if ble_device is None:
-            raise RuntimeError(
-                f"{self.address} not reachable via any adapter or Bluetooth proxy"
-            )
+            raise RuntimeError(f"{self.address} not reachable via any adapter or Bluetooth proxy")
         self._client = await establish_connection(
             BleakClientWithServiceCache, ble_device, self.address
         )
@@ -110,12 +108,12 @@ class BiscuitConnection:
         if self._client is not None:
             try:
                 await self._client.stop_notify(RSP_CHAR)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # best-effort: link may already be gone
+                _LOGGER.debug("stop_notify during disconnect failed: %s", exc)
             try:
                 await self._client.disconnect()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # best-effort cleanup
+                _LOGGER.debug("disconnect failed: %s", exc)
         self._client = None
         self.connected = False
         self.scan_state = "idle"
@@ -176,8 +174,8 @@ class BiscuitConnection:
         iso = now[:-2] + ":" + now[-2:]
         try:
             await self.async_send(f"TIME:SYNC:{iso}:")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # time sync is best-effort, not fatal
+            _LOGGER.debug("time sync send failed: %s", exc)
 
     def set_scan_state(self, state: str) -> None:
         self.scan_state = state

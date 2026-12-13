@@ -36,8 +36,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Optional, Tuple, Union
+from datetime import UTC, datetime
 
 _MAC_RE = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 
@@ -51,7 +50,7 @@ MAX_LINE_LEN = 512
 
 
 def _utcnow_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
 def _valid_rssi(rssi: int) -> bool:
@@ -64,7 +63,7 @@ class BTObservation:
     rssi: int
     dev_type: str
     name: str = ""
-    payload_hex: Optional[str] = None
+    payload_hex: str | None = None
     observed_at: str = field(default_factory=_utcnow_iso)
 
     @property
@@ -95,9 +94,9 @@ class STAObservation:
     only best-effort extract a MAC and RSSI for filtering. Do not over-interpret.
     """
 
-    fields: Tuple[str, ...]
-    mac: Optional[str] = None
-    rssi: Optional[int] = None
+    fields: tuple[str, ...]
+    mac: str | None = None
+    rssi: int | None = None
     observed_at: str = field(default_factory=_utcnow_iso)
 
 
@@ -122,7 +121,7 @@ class StatusFrame:
 @dataclass(frozen=True)
 class ErrorFrame:
     error: str
-    raw: Optional[dict] = None
+    raw: dict | None = None
     observed_at: str = field(default_factory=_utcnow_iso)
 
 
@@ -137,7 +136,7 @@ class Telemetry:
     observed_at: str = field(default_factory=_utcnow_iso)
 
     @property
-    def c5_connected(self) -> Optional[bool]:
+    def c5_connected(self) -> bool | None:
         v = self.raw.get("c5Connected")
         return bool(v) if v is not None else None
 
@@ -149,17 +148,17 @@ class Unknown:
     observed_at: str = field(default_factory=_utcnow_iso)
 
 
-ParseResult = Union[
-    BTObservation,
-    APObservation,
-    STAObservation,
-    RspFrame,
-    StatusFrame,
-    ErrorFrame,
-    TimeRequest,
-    Telemetry,
-    Unknown,
-]
+ParseResult = (
+    BTObservation
+    | APObservation
+    | STAObservation
+    | RspFrame
+    | StatusFrame
+    | ErrorFrame
+    | TimeRequest
+    | Telemetry
+    | Unknown
+)
 
 
 def parse_line(line: str) -> ParseResult:
@@ -176,17 +175,17 @@ def parse_line(line: str) -> ParseResult:
     if text.startswith("{"):
         return _parse_json_frame(text)
     if text.startswith("DATA:AP:"):
-        return _parse_ap_record(text[len("DATA:AP:"):])
+        return _parse_ap_record(text[len("DATA:AP:") :])
     if text.startswith("DATA:STA:"):
-        return _parse_sta_record(text[len("DATA:STA:"):])
+        return _parse_sta_record(text[len("DATA:STA:") :])
     if text.startswith("DATA:BT:"):
-        return _parse_bt_record(text[len("DATA:BT:"):])
+        return _parse_bt_record(text[len("DATA:BT:") :])
     if text.startswith("RSP:"):
-        return _parse_rsp(text[len("RSP:"):])
+        return _parse_rsp(text[len("RSP:") :])
     if text.startswith("STATUS:"):
-        return _parse_status(text[len("STATUS:"):])
+        return _parse_status(text[len("STATUS:") :])
     if text.startswith("ERROR:"):
-        return ErrorFrame(error=text[len("ERROR:"):].strip())
+        return ErrorFrame(error=text[len("ERROR:") :].strip())
     if text.startswith("TIME:REQUEST"):
         return TimeRequest()
 

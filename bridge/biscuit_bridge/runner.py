@@ -19,16 +19,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional
 
 from .ble_transport import BiscuitBleClient, DiscoveredDevice, discover
 from .catalogue import INDEX, STOP_COMMANDS
 from .commands import CommandError, plan
 from .config import BridgeConfig
-from .identity import MacMode, is_locally_administered, pseudonymise
+from .identity import is_locally_administered, pseudonymise
 from .mqtt_publisher import MqttPublisher
 from .parser import (
     APObservation,
@@ -51,8 +49,8 @@ class Runner:
         self.cfg = cfg
         self.pub = pub
         self._queue: asyncio.Queue = asyncio.Queue()
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._ble: Optional[BiscuitBleClient] = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._ble: BiscuitBleClient | None = None
         self._stop = asyncio.Event()
 
         # live state (surfaced to the web UI and MQTT)
@@ -99,9 +97,7 @@ class Runner:
         if self.cfg.transport == "ble":
             tasks.append(asyncio.create_task(self._discovery_loop()))
             if self.cfg.ble.auto_connect:
-                await self._queue.put(
-                    {"command": "connect", "address": self.cfg.ble.auto_connect}
-                )
+                await self._queue.put({"command": "connect", "address": self.cfg.ble.auto_connect})
         await self._stop.wait()
         for t in tasks:
             t.cancel()
@@ -162,7 +158,7 @@ class Runner:
             self.min_rssi = p.args["value"]
             self._reply(payload, ok=True, extra={"value": self.min_rssi})
         elif p.command == "reannounce":
-            self.pub._publish_discovery()  # noqa: SLF001
+            self.pub._publish_discovery()
             self._reply(payload, ok=True)
         else:  # ping / get_status
             self._reply(payload, ok=True, extra={"state": self.state_snapshot()})
@@ -171,8 +167,7 @@ class Runner:
         if p.command == "discover":
             self.devices = await discover(self.cfg.ble.discover_timeout)
             self.pub.publish_devices([d.as_dict() for d in self.devices])
-            self._reply({"command": "discover"}, ok=True,
-                        extra={"count": len(self.devices)})
+            self._reply({"command": "discover"}, ok=True, extra={"count": len(self.devices)})
         elif p.command == "connect":
             await self._connect(p.args["address"])
         elif p.command == "disconnect":
@@ -184,14 +179,16 @@ class Runner:
         # Audit attack/sensitive commands BEFORE sending, so an attempt is logged
         # even if the write then fails.
         if p.audit:
-            self._audit(command=p.command, ble=p.ble_command,
-                        is_attack=p.is_attack, ok=True, detail="sent")
+            self._audit(
+                command=p.command, ble=p.ble_command, is_attack=p.is_attack, ok=True, detail="sent"
+            )
         if p.is_attack:
             log.warning("ATTACK command sent: %s -> %s", p.command, p.ble_command)
         await self._ble.send(p.ble_command)
         self._update_scan_state(p)
-        self._reply({"command": p.command}, ok=True,
-                    extra={"sent": p.ble_command, "attack": p.is_attack})
+        self._reply(
+            {"command": p.command}, ok=True, extra={"sent": p.ble_command, "attack": p.is_attack}
+        )
 
     def _update_scan_state(self, p) -> None:
         # Convenience commands carry their own names; catalogue "run" commands map
@@ -250,9 +247,7 @@ class Runner:
         elif isinstance(result, TimeRequest):
             # Answer the time request on the next loop iteration.
             if self._ble is not None and self._loop is not None:
-                asyncio.run_coroutine_threadsafe(
-                    self._ble.send_time_sync(), self._loop
-                )
+                asyncio.run_coroutine_threadsafe(self._ble.send_time_sync(), self._loop)
         elif isinstance(result, Unknown):
             log.debug("unparsed (%s): %r", result.reason, result.line[:80])
 
@@ -261,9 +256,7 @@ class Runner:
             return
         if self.cfg.privacy.drop_randomised and is_locally_administered(obs.mac):
             return
-        display_id = pseudonymise(
-            obs.mac, self.cfg.privacy.mac_mode, self.cfg.privacy.mac_hash_key
-        )
+        display_id = pseudonymise(obs.mac, self.cfg.privacy.mac_mode, self.cfg.privacy.mac_hash_key)
         self.counts["bt"] += 1
         self.pub.publish_observation(obs, display_id)
 
@@ -275,11 +268,10 @@ class Runner:
 
     # -- audit log -------------------------------------------------------
 
-    def _audit(self, command: str, ble: str, is_attack: bool, ok: bool,
-               detail: str) -> None:
+    def _audit(self, command: str, ble: str, is_attack: bool, ok: bool, detail: str) -> None:
         """Append-only audit record for attack/sensitive commands."""
         entry = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
             "node": self.cfg.node.node_id,
             "connected": self.connected,
             "command": command,
@@ -304,11 +296,11 @@ class Runner:
             return
         spec = INDEX.get(str(payload.get("key", "")).strip())
         if spec is not None and spec.audited:
-            self._audit(command=spec.key, ble="(refused)",
-                        is_attack=spec.attack, ok=ok, detail=detail)
+            self._audit(
+                command=spec.key, ble="(refused)", is_attack=spec.attack, ok=ok, detail=detail
+            )
 
-    def _reply(self, payload: dict, ok: bool, error: str = "",
-               extra: Optional[dict] = None) -> None:
+    def _reply(self, payload: dict, ok: bool, error: str = "", extra: dict | None = None) -> None:
         result = {"ok": ok, "command": payload.get("command")}
         if error:
             result["error"] = error
@@ -317,4 +309,4 @@ class Runner:
         try:
             self.pub.publish_command_result(result)
         except Exception:
-            pass
+            log.warning("failed to publish command result", exc_info=True)

@@ -14,7 +14,7 @@ own estate, a documented security engagement, or permitted research. Read
 
 ## What's here
 
-```
+```text
 docs/                 architecture, BLE protocol ref, command catalogue, MQTT schema, provisioning/OTA, security, compliance
 homeassistant/        Mosquitto (TLS) config + ACLs, HA config/package, dashboard
 esphome/              recon node + Bluetooth Proxy node configs

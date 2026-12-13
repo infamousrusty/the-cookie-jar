@@ -39,6 +39,7 @@ these commands are **confirmed**, not inferred. This supersedes the earlier
 | Settings | `beb5483e-36e1-4688-b7f5-ea07361b26ab` | read/write/notify | JSON config |
 
 Connection rules:
+
 - **Subscribe to the Response characteristic before sending anything.**
 - Shortly after subscribing the device may emit `TIME:REQUEST:`. Reply
   `TIME:SYNC:<ISO-8601 with offset>:` so scan timestamps are correct. The

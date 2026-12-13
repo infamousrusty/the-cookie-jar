@@ -1,0 +1,49 @@
+# Code owners. Changes to the paths below require review from the listed owner
+# before merge (enforced by a branch-protection ruleset — see SECURITY.md).
+#
+# This project has a single maintainer, so "independent review" is not always
+# available; the residual risk is documented in SECURITY.md. CODEOWNERS still
+# guarantees the security-sensitive surface cannot be changed without an
+# explicit review step and conversation resolution.
+
+# Default owner for everything.
+*                                           @infamousrusty
+
+# --- CI / supply chain ---
+/.github/                                   @infamousrusty
+/.github/workflows/                         @infamousrusty
+/.github/dependabot.yml                     @infamousrusty
+/requirements-dev.txt                       @infamousrusty
+/requirements-docs.txt                      @infamousrusty
+/pyproject.toml                             @infamousrusty
+
+# --- Security policy & governance ---
+/SECURITY.md                                @infamousrusty
+/CODEOWNERS                                 @infamousrusty
+/.github/CODEOWNERS                         @infamousrusty
+
+# --- Command / attack surface (gated offensive capability) ---
+/bridge/biscuit_bridge/catalogue.py         @infamousrusty
+/bridge/biscuit_bridge/commands.py          @infamousrusty
+/custom_components/biscuit_recon/core/catalogue.py   @infamousrusty
+/custom_components/biscuit_recon/core/commands.py    @infamousrusty
+/custom_components/biscuit_recon/services.yaml       @infamousrusty
+
+# --- Protocol parsing & device I/O (untrusted input boundary) ---
+/bridge/biscuit_bridge/parser.py            @infamousrusty
+/bridge/biscuit_bridge/ble_transport.py     @infamousrusty
+/bridge/biscuit_bridge/uart_reader.py       @infamousrusty
+/custom_components/biscuit_recon/core/parser.py      @infamousrusty
+/custom_components/biscuit_recon/coordinator.py      @infamousrusty
+
+# --- Identity / pseudonymisation (data-protection controls) ---
+/bridge/biscuit_bridge/identity.py          @infamousrusty
+/custom_components/biscuit_recon/core/identity.py    @infamousrusty
+
+# --- Credentials, transport security & deployment config ---
+/homeassistant/mosquitto/                   @infamousrusty
+/bridge/biscuit_bridge/mqtt_publisher.py    @infamousrusty
+/esphome/                                   @infamousrusty
+/addon/                                     @infamousrusty
+/bridge/Dockerfile                          @infamousrusty
+/addon/Dockerfile                           @infamousrusty

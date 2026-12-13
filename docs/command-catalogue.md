@@ -36,11 +36,13 @@ Legend: **gated** = attack (master switch + confirm + audit); *audit* = logged;
 `active` = transmits/probes; `capture` = captures credential/handshake material.
 
 ### Bulk Firmware
+
 | key | command | notes |
 |---|---|---|
 | `fw_updateall` | `updateall` | *audit* — updates all nodes |
 
 ### Wi-Fi Scanning (default surface)
+
 `scan_ap` `scanap` · `scan_sta` `scansta` · `scan_all` `scanall` ·
 `sniff_beacon` · `sniff_probe` · `sniff_deauth` · `sniff_pwn` (`capture`) ·
 `sniff_pinescan` · `sniff_multissid` · `sniff_pmkid` (`capture`) ·
@@ -49,16 +51,20 @@ Legend: **gated** = attack (master switch + confirm + audit); *audit* = logged;
 `channelanalyze` · `stopscan` · `stopscan_f` (`-f`).
 
 ### Wi-Fi Scanners (active)
+
 `scan_ping` `scan_arp` `scan_ports` `scan_ssh` `scan_telnet` — all `active`.
 
 ### Wardriving (active + GPS logging)
+
 `wardrive` `btwardrive` `flockwardrive` `btflockwardrive` `wardriveall`.
 
 ### Bluetooth Scanning (default surface)
+
 `sniffbt_all` (`type=all`) · `sniffbt_airtag` · `sniffbt_flipper` ·
 `sniffbt_flock` · `sniffbt_axon` · `sniffbt_meshtastic` · `sniffskim`.
 
 ### Wi-Fi Attacks — GATED
+
 | key | CMD | syntax |
 |---|---|---|
 | `atk_deauth_basic` | `attack` | `type=deauth,mode=basic,targets=BSSID,CH;...` |
@@ -73,11 +79,13 @@ Legend: **gated** = attack (master switch + confirm + audit); *audit* = logged;
 | `atk_sleep` | `attack` | `type=sleep,targets=STA,BSSID,CH,SSID;...` |
 
 ### BLE Attacks — GATED
+
 `atk_bt_apple` · `atk_bt_windows` · `atk_bt_samsung` · `atk_bt_google` ·
 `atk_bt_flipper` · `atk_bt_all` · `atk_bt_airtag` (`mac=XX:XX:XX:XX:XX:XX`,
 optional `payload=HEX`). All `CMD:attack:type=bt_…`.
 
 ### Evil Portal — GATED (offensive) / *audit* (management)
+
 | key | CMD | notes |
 |---|---|---|
 | `portal_list` | `portallist` | *audit* |

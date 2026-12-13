@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import re
 import ssl
-from typing import Optional
 
 import paho.mqtt.client as mqtt
 
@@ -154,23 +153,17 @@ class MqttPublisher:
         )
 
     def publish_connected(self, address: str) -> None:
-        self._client.publish(
-            f"{self.base}/connected", address or "", qos=1, retain=True
-        )
+        self._client.publish(f"{self.base}/connected", address or "", qos=1, retain=True)
 
     def publish_scan_state(self, state: str) -> None:
         # state in {"idle","wifi","bt"}
         self._client.publish(f"{self.base}/scan", state, qos=1, retain=True)
 
     def publish_telemetry(self, tel: Telemetry) -> None:
-        self._client.publish(
-            f"{self.base}/telemetry", json.dumps(tel.raw), qos=0, retain=True
-        )
+        self._client.publish(f"{self.base}/telemetry", json.dumps(tel.raw), qos=0, retain=True)
 
     def publish_command_result(self, result: dict) -> None:
-        self._client.publish(
-            f"{self.cmd_topic}/result", json.dumps(result), qos=1
-        )
+        self._client.publish(f"{self.cmd_topic}/result", json.dumps(result), qos=1)
 
     def _publish_discovery(self) -> None:
         """Announce entities to Home Assistant via MQTT discovery."""

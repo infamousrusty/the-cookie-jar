@@ -1,0 +1,47 @@
+# Automated dependency-update PRs. Updates go through the same CI as any change
+# (see §6.2 of the engineering standard). Grouped to limit PR noise.
+version: 2
+updates:
+  # Root Python tooling: requirements-dev.txt, requirements-docs.txt.
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      python-tooling:
+        patterns: ["*"]
+    labels: ["dependencies", "python"]
+
+  # Bridge runtime dependencies.
+  - package-ecosystem: pip
+    directory: "/bridge"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "python"]
+
+  # GitHub Actions — keep pinned SHAs current (§7.2).
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns: ["*"]
+    labels: ["dependencies", "github-actions"]
+
+  # Container base images.
+  - package-ecosystem: docker
+    directories:
+      - "/bridge"
+      - "/addon"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "docker"]

@@ -5,8 +5,8 @@ import pytest
 from biscuit_bridge.catalogue import CATALOGUE, INDEX, build_cmd
 from biscuit_bridge.commands import CommandError, plan
 
-
 # -- catalogue integrity ---------------------------------------------------
+
 
 def test_catalogue_keys_unique():
     keys = [s.key for s in CATALOGUE]
@@ -18,8 +18,10 @@ def test_build_cmd_shapes():
     assert build_cmd(INDEX["sniffbt_all"]) == "CMD:sniffbt:type=all"
     assert build_cmd(INDEX["atk_rickroll"]) == "CMD:attack:type=rickroll"
     # args override the template
-    assert build_cmd(INDEX["atk_deauth_basic"], "type=deauth,mode=basic,targets=AA:BB:CC:00:11:22,6") \
+    assert (
+        build_cmd(INDEX["atk_deauth_basic"], "type=deauth,mode=basic,targets=AA:BB:CC:00:11:22,6")
         == "CMD:attack:type=deauth,mode=basic,targets=AA:BB:CC:00:11:22,6"
+    )
 
 
 def test_attack_entries_are_flagged():
@@ -34,6 +36,7 @@ def test_attack_entries_are_flagged():
 
 
 # -- running catalogue commands (non-attack) -------------------------------
+
 
 def test_run_scan_command():
     p = plan({"command": "run", "key": "scan_all"})
@@ -50,17 +53,22 @@ def test_run_unknown_key():
 
 def test_run_requires_args_when_templated():
     with pytest.raises(CommandError) as ei:
-        plan({"command": "run", "key": "atk_deauth_basic", "confirm": "atk_deauth_basic"},
-             attacks_enabled=True)
+        plan(
+            {"command": "run", "key": "atk_deauth_basic", "confirm": "atk_deauth_basic"},
+            attacks_enabled=True,
+        )
     assert str(ei.value) == "args_required"
 
 
 # -- attack gating: the core safety control --------------------------------
 
+
 def test_attack_refused_when_master_switch_off():
     with pytest.raises(CommandError) as ei:
-        plan({"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
-             attacks_enabled=False)
+        plan(
+            {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
+            attacks_enabled=False,
+        )
     assert str(ei.value) == "attacks_disabled"
 
 
@@ -72,14 +80,14 @@ def test_attack_refused_without_confirmation():
 
 def test_attack_refused_with_wrong_confirmation():
     with pytest.raises(CommandError) as ei:
-        plan({"command": "run", "key": "atk_rickroll", "confirm": "yes"},
-             attacks_enabled=True)
+        plan({"command": "run", "key": "atk_rickroll", "confirm": "yes"}, attacks_enabled=True)
     assert str(ei.value) == "attack_requires_confirm"
 
 
 def test_attack_allowed_only_with_switch_and_matching_confirm():
-    p = plan({"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
-             attacks_enabled=True)
+    p = plan(
+        {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"}, attacks_enabled=True
+    )
     assert p.bucket == "attack"
     assert p.is_attack
     assert p.audit
@@ -94,6 +102,7 @@ def test_attack_default_attacks_enabled_is_false():
 
 
 # -- sensitive non-attack commands are audited but not confirm-gated -------
+
 
 def test_sensitive_management_command_audited_not_gated():
     p = plan({"command": "run", "key": "fw_updateall"})
