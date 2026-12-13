@@ -12,11 +12,65 @@ import csv
 import io
 import json
 import re
+from dataclasses import dataclass
 from typing import Any
 
 
 class PayloadError(ValueError):
     """Raised when an uploaded payload cannot be parsed safely."""
+
+
+# Defence-in-depth limits on untrusted payloads (CWE-400 resource exhaustion,
+# CWE-674 uncontrolled recursion). The HTTP ingest layer separately caps the raw
+# body size; these bound the work the parser itself does, which matters because
+# the parser is reused on the executor path and during startup recovery, so a
+# single hostile upload must not be able to stall the process (review finding
+# S1). Defaults are generous for legitimate uploads and overridable per install.
+MAX_RECORDS = 250_000
+MAX_LINE_BYTES = 65_536
+MAX_JSON_DEPTH = 64
+
+
+@dataclass(frozen=True, slots=True)
+class ParserLimits:
+    """Caps applied to a single payload. Inject to tighten per deployment."""
+
+    max_records: int = MAX_RECORDS
+    max_line_bytes: int = MAX_LINE_BYTES
+    max_json_depth: int = MAX_JSON_DEPTH
+
+
+DEFAULT_LIMITS = ParserLimits()
+
+
+def _check_json_depth(text: str, max_depth: int) -> None:
+    """Reject pathologically nested JSON before ``json.loads`` builds it.
+
+    CPython's JSON scanner recurses per nesting level, so very deep input can
+    exhaust the C stack (an unreliable, interpreter-dependent failure). This
+    O(n) pre-scan tracks structural depth while correctly skipping string
+    contents and escapes, and fails closed well before the recursion limit.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{" or ch == "[":
+            depth += 1
+            if depth > max_depth:
+                raise PayloadError("json_nesting_too_deep")
+        elif ch == "}" or ch == "]":
+            depth -= 1
 
 
 JSON_TYPES = {"application/json", "text/json"}
@@ -72,30 +126,49 @@ def detect_format(payload: bytes, content_type: str | None) -> str:
     raise PayloadError("unable_to_detect_payload_format")
 
 
-def parse_payload(payload: bytes, content_type: str | None) -> tuple[str, int]:
+def parse_payload(
+    payload: bytes, content_type: str | None, limits: ParserLimits | None = None
+) -> tuple[str, int]:
     """Return (format, observation count) after syntax and record validation."""
     fmt = detect_format(payload, content_type)
-    return fmt, len(extract_records(payload, fmt))
+    return fmt, len(extract_records(payload, fmt, limits))
 
 
-def extract_records(payload: bytes, payload_format: str) -> list[dict[str, Any]]:
+def extract_records(
+    payload: bytes, payload_format: str, limits: ParserLimits | None = None
+) -> list[dict[str, Any]]:
     """Parse a payload into source dictionaries without dropping source fields."""
+    limits = limits or DEFAULT_LIMITS
     if payload_format == "json":
-        return extract_json_records(payload)
+        return extract_json_records(payload, limits)
     if payload_format == "csv":
-        return extract_csv_records(payload)
+        return extract_csv_records(payload, limits)
     if payload_format == "biscuit_stream":
-        return extract_biscuit_stream_records(payload)
+        return extract_biscuit_stream_records(payload, limits)
     raise PayloadError("unsupported_payload_format")
 
 
-def extract_json_records(payload: bytes) -> list[dict[str, Any]]:
+def _enforce_record_cap(count: int, limits: ParserLimits) -> None:
+    if count > limits.max_records:
+        raise PayloadError("too_many_records")
+
+
+def extract_json_records(
+    payload: bytes, limits: ParserLimits | None = None
+) -> list[dict[str, Any]]:
+    limits = limits or DEFAULT_LIMITS
     try:
-        value: Any = json.loads(payload.decode("utf-8-sig", errors="strict"))
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as err:
+        text = payload.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError as err:
+        raise PayloadError("invalid_json") from err
+    _check_json_depth(text, limits.max_json_depth)
+    try:
+        value: Any = json.loads(text)
+    except (json.JSONDecodeError, RecursionError) as err:
         raise PayloadError("invalid_json") from err
     try:
         if isinstance(value, list):
+            _enforce_record_cap(len(value), limits)
             return [_as_record(v) for v in value]
         if not isinstance(value, dict):
             raise PayloadError("json_root_must_be_object_or_array")
@@ -104,10 +177,11 @@ def extract_json_records(payload: bytes) -> list[dict[str, Any]]:
             version = value.get("version")
             if version != 1:
                 raise PayloadError("unsupported_biscuit_observations_version")
-            return _extract_biscuit_observations_v1(value)
+            return _extract_biscuit_observations_v1(value, limits)
 
         rows = _find_record_list(value)
         if rows is not None:
+            _enforce_record_cap(len(rows), limits)
             return [_as_record(v) for v in rows]
         # Single-object JSON envelopes remain supported for senders that post one
         # detection per request.
@@ -116,8 +190,11 @@ def extract_json_records(payload: bytes) -> list[dict[str, Any]]:
         raise PayloadError("invalid_json_nesting") from err
 
 
-def _extract_biscuit_observations_v1(value: dict[str, Any]) -> list[dict[str, Any]]:
+def _extract_biscuit_observations_v1(
+    value: dict[str, Any], limits: ParserLimits | None = None
+) -> list[dict[str, Any]]:
     """Flatten the documented Biscuit v1 category arrays to canonical source rows."""
+    limits = limits or DEFAULT_LIMITS
     records: list[dict[str, Any]] = []
     # Keep ordering stable: the input's source collection order is retained.
     for collection, candidate in value.items():
@@ -134,6 +211,7 @@ def _extract_biscuit_observations_v1(value: dict[str, Any]) -> list[dict[str, An
             row.setdefault("_source_collection", key)
             row.setdefault("_source_format", "biscuit-observations-v1")
             records.append(row)
+            _enforce_record_cap(len(records), limits)
     if not records and any(isinstance(v, list) for k, v in value.items() if k not in {"includes"}):
         return []
     if not records:
@@ -188,7 +266,16 @@ def _as_record(value: Any) -> dict[str, Any]:
     return {"value": value}
 
 
-def extract_csv_records(payload: bytes) -> list[dict[str, Any]]:
+def extract_csv_records(
+    payload: bytes, limits: ParserLimits | None = None
+) -> list[dict[str, Any]]:
+    limits = limits or DEFAULT_LIMITS
+    # Bound a single CSV field's size (CWE-400); csv's default 128 KiB is reset
+    # explicitly so the cap is a documented, deterministic value per deployment.
+    try:
+        csv.field_size_limit(limits.max_line_bytes)
+    except (OverflowError, ValueError):  # platform-dependent ceiling
+        csv.field_size_limit(MAX_LINE_BYTES)
     try:
         text = payload.decode("utf-8-sig", errors="strict")
         rows = list(csv.reader(io.StringIO(text, newline=""), strict=True))
@@ -233,22 +320,28 @@ def extract_csv_records(payload: bytes) -> list[dict[str, Any]]:
         record.setdefault("_source_format", "csv")
         record.setdefault("_source_row_number", line_number)
         result.append(record)
+        _enforce_record_cap(len(result), limits)
     return result
 
 
-def extract_biscuit_stream_records(payload: bytes) -> list[dict[str, Any]]:
+def extract_biscuit_stream_records(
+    payload: bytes, limits: ParserLimits | None = None
+) -> list[dict[str, Any]]:
     """Parse the line-oriented Biscuit DATA notification stream.
 
     STATUS/RSP records are transport control messages; DATA:STATS is telemetry,
     not a device observation, and is excluded. DATA:FLOCKSIG is retained as its
     own category and is never merged with conventional DATA:FLOCK sightings.
     """
+    limits = limits or DEFAULT_LIMITS
     try:
         text = payload.decode("utf-8-sig", errors="strict")
     except UnicodeDecodeError as err:
         raise PayloadError("invalid_stream_encoding") from err
     records: list[dict[str, Any]] = []
     for line_number, line in enumerate(text.splitlines(), start=1):
+        if len(line) > limits.max_line_bytes:
+            raise PayloadError(f"stream_line_too_long_{line_number}")
         line = line.strip()
         if not line or line.startswith(("STATUS:", "RSP:")):
             continue
@@ -269,6 +362,7 @@ def extract_biscuit_stream_records(payload: bytes) -> list[dict[str, Any]]:
         except (csv.Error, StopIteration) as err:
             raise PayloadError(f"invalid_stream_fields_{line_number}") from err
         records.append(_stream_record(frame, fields, line_number))
+        _enforce_record_cap(len(records), limits)
     if not records:
         raise PayloadError("no_supported_records")
     return records
