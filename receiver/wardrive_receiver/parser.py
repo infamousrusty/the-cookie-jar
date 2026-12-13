@@ -6,6 +6,7 @@ Supported input families:
 * Generic JSON arrays/envelopes used by earlier integration versions
 * Biscuit live ``DATA:AP/BT/FLOCK/FLOCKSIG`` text streams, including NODE/SF variants
 """
+
 from __future__ import annotations
 
 import csv
@@ -75,16 +76,41 @@ def _check_json_depth(text: str, max_depth: int) -> None:
 
 JSON_TYPES = {"application/json", "text/json"}
 CSV_TYPES = {"text/csv", "application/csv", "application/vnd.ms-excel"}
-SNIFF_TYPES = {"", "text/plain", "application/octet-stream", "binary/octet-stream", "application/binary"}
+SNIFF_TYPES = {
+    "",
+    "text/plain",
+    "application/octet-stream",
+    "binary/octet-stream",
+    "application/binary",
+}
 RECORD_KEYS = (
-    "observations", "records", "results", "rows", "items", "networks",
-    "access_points", "devices", "wardrive", "data", "detections",
+    "observations",
+    "records",
+    "results",
+    "rows",
+    "items",
+    "networks",
+    "access_points",
+    "devices",
+    "wardrive",
+    "data",
+    "detections",
 )
 # Known v1 collection names. Unknown future collection arrays are also accepted
 # when every item is a mapping, excluding known metadata arrays such as ``includes``.
 BISCUIT_COLLECTIONS = {
-    "adsb", "bluetooth", "wifi", "cellular", "flock", "meshtastic",
-    "meta", "axon", "lora", "zigbee", "thread", "matter",
+    "adsb",
+    "bluetooth",
+    "wifi",
+    "cellular",
+    "flock",
+    "meshtastic",
+    "meta",
+    "axon",
+    "lora",
+    "zigbee",
+    "thread",
+    "matter",
 }
 MAC_RE = re.compile(r"^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
 
@@ -219,7 +245,6 @@ def _extract_biscuit_observations_v1(
     return records
 
 
-
 def extract_source_metadata(payload: bytes, payload_format: str) -> dict[str, Any]:
     """Extract non-observation envelope metadata without polluting observation rows."""
     if payload_format != "json":
@@ -266,9 +291,7 @@ def _as_record(value: Any) -> dict[str, Any]:
     return {"value": value}
 
 
-def extract_csv_records(
-    payload: bytes, limits: ParserLimits | None = None
-) -> list[dict[str, Any]]:
+def extract_csv_records(payload: bytes, limits: ParserLimits | None = None) -> list[dict[str, Any]]:
     limits = limits or DEFAULT_LIMITS
     # Bound a single CSV field's size (CWE-400); csv's default 128 KiB is reset
     # explicitly so the cap is a documented, deterministic value per deployment.
@@ -292,9 +315,19 @@ def extract_csv_records(
     first = [cell.strip() for cell in rows[0]]
     first_cell = first[0].lower() if first else ""
     known_columns = {
-        "mac", "ssid", "authmode", "firstseen", "channel", "frequency",
-        "rssi", "currentlatitude", "currentlongitude", "type", "bssid",
-        "latitude", "longitude",
+        "mac",
+        "ssid",
+        "authmode",
+        "firstseen",
+        "channel",
+        "frequency",
+        "rssi",
+        "currentlatitude",
+        "currentlongitude",
+        "type",
+        "bssid",
+        "latitude",
+        "longitude",
     }
     if first_cell.startswith("wiglewifi-") and len(rows) > 1:
         second = {re.sub(r"[^a-z0-9]", "", cell.lower()) for cell in rows[1]}
@@ -308,7 +341,7 @@ def extract_csv_records(
         raise PayloadError("csv_duplicate_headers")
 
     result: list[dict[str, Any]] = []
-    for line_number, row in enumerate(rows[header_index + 1:], start=header_index + 2):
+    for line_number, row in enumerate(rows[header_index + 1 :], start=header_index + 2):
         if not any(cell.strip() for cell in row):
             continue
         record: dict[str, Any] = {}
@@ -316,7 +349,7 @@ def extract_csv_records(
             if header:
                 record[header] = row[i] if i < len(row) else ""
         if len(row) > len(headers):
-            record["_extra_columns"] = row[len(headers):]
+            record["_extra_columns"] = row[len(headers) :]
         record.setdefault("_source_format", "csv")
         record.setdefault("_source_row_number", line_number)
         result.append(record)
@@ -368,7 +401,9 @@ def extract_biscuit_stream_records(
     return records
 
 
-def _stream_record(frame: str, fields: list[str], line_number: int, *, strict_protocol: bool = True) -> dict[str, Any]:
+def _stream_record(
+    frame: str, fields: list[str], line_number: int, *, strict_protocol: bool = True
+) -> dict[str, Any]:
     """Validate and map one Biscuit frame while retaining its original field values."""
     fields = [field.strip() for field in fields]
     if frame in {"AP", "NODEAP"}:
@@ -382,7 +417,12 @@ def _stream_record(frame: str, fields: list[str], line_number: int, *, strict_pr
             channel, rssi = int(channel_text), int(rssi_text)
         except ValueError as err:
             raise PayloadError("invalid_ap_numeric_field") from err
-        valid_channels = set(range(1, 15)) | set(range(36, 65, 4)) | set(range(100, 145, 4)) | set(range(149, 178, 4))
+        valid_channels = (
+            set(range(1, 15))
+            | set(range(36, 65, 4))
+            | set(range(100, 145, 4))
+            | set(range(149, 178, 4))
+        )
         if channel not in valid_channels:
             raise PayloadError("invalid_wifi_channel")
         if not -128 <= rssi <= 127:
@@ -394,10 +434,17 @@ def _stream_record(frame: str, fields: list[str], line_number: int, *, strict_pr
         if frame == "NODEAP" and not MAC_RE.fullmatch(node_mac or ""):
             raise PayloadError("invalid_node_mac")
         return {
-            "type": "DATA:" + frame, "Type": "WIFI", "SSID": ssid, "BSSID": bssid,
-            "Channel": channel, "RSSI": rssi, "Security": security,
-            "NodeMAC": node_mac, "_record_type": "DATA:" + frame,
-            "_source_collection": "wifi", "_source_format": "biscuit_stream",
+            "type": "DATA:" + frame,
+            "Type": "WIFI",
+            "SSID": ssid,
+            "BSSID": bssid,
+            "Channel": channel,
+            "RSSI": rssi,
+            "Security": security,
+            "NodeMAC": node_mac,
+            "_record_type": "DATA:" + frame,
+            "_source_collection": "wifi",
+            "_source_format": "biscuit_stream",
             "_source_row_number": line_number,
         }
 
@@ -434,10 +481,17 @@ def _stream_record(frame: str, fields: list[str], line_number: int, *, strict_pr
             elif value and payload_data is None:
                 payload_data = value
         row = {
-            "type": "DATA:" + frame, "Type": bt_type or "BLE", "Name": name,
-            "MAC": mac, "RSSI": rssi, "Payload": payload_data,
-            "NodeMAC": node_mac, "SF": sf, "_record_type": "DATA:" + frame,
-            "_source_collection": "bluetooth", "_source_format": "biscuit_stream",
+            "type": "DATA:" + frame,
+            "Type": bt_type or "BLE",
+            "Name": name,
+            "MAC": mac,
+            "RSSI": rssi,
+            "Payload": payload_data,
+            "NodeMAC": node_mac,
+            "SF": sf,
+            "_record_type": "DATA:" + frame,
+            "_source_collection": "bluetooth",
+            "_source_format": "biscuit_stream",
             "_source_row_number": line_number,
         }
         return row
@@ -454,7 +508,12 @@ def _stream_record(frame: str, fields: list[str], line_number: int, *, strict_pr
             rssi, channel = int(rssi_text), int(channel_text)
         except ValueError as err:
             raise PayloadError("invalid_flocksig_numeric_field") from err
-        valid_channels = set(range(1, 15)) | set(range(36, 65, 4)) | set(range(100, 145, 4)) | set(range(149, 178, 4))
+        valid_channels = (
+            set(range(1, 15))
+            | set(range(36, 65, 4))
+            | set(range(100, 145, 4))
+            | set(range(149, 178, 4))
+        )
         if not -128 <= rssi <= 127:
             raise PayloadError("invalid_rssi")
         if channel not in valid_channels:
@@ -464,11 +523,19 @@ def _stream_record(frame: str, fields: list[str], line_number: int, *, strict_pr
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", signature_profile):
             raise PayloadError("invalid_flocksig_signature_profile")
         return {
-            "type": "DATA:FLOCKSIG", "Type": "FLOCK_SIGNATURE", "detectionCategory": "FLOCK_SIGNATURE",
-            "MAC": mac, "RSSI": rssi, "Channel": channel, "Radio": "WIFI",
-            "SignatureCode": signature_code, "SignatureProfile": signature_profile,
-            "_record_type": "DATA:FLOCKSIG", "_source_collection": "flocksig",
-            "_source_format": "biscuit_stream", "_source_row_number": line_number,
+            "type": "DATA:FLOCKSIG",
+            "Type": "FLOCK_SIGNATURE",
+            "detectionCategory": "FLOCK_SIGNATURE",
+            "MAC": mac,
+            "RSSI": rssi,
+            "Channel": channel,
+            "Radio": "WIFI",
+            "SignatureCode": signature_code,
+            "SignatureProfile": signature_profile,
+            "_record_type": "DATA:FLOCKSIG",
+            "_source_collection": "flocksig",
+            "_source_format": "biscuit_stream",
+            "_source_row_number": line_number,
         }
 
     # DATA:FLOCK: MAC,Name,RSSI,Serial,Method[,Radio]
@@ -485,8 +552,16 @@ def _stream_record(frame: str, fields: list[str], line_number: int, *, strict_pr
         raise PayloadError("invalid_rssi")
     radio = fields[5] if len(fields) == 6 else None
     return {
-        "type": "DATA:FLOCK", "Type": "FLOCK", "MAC": mac, "Name": name,
-        "RSSI": rssi, "Serial": serial, "Method": method, "Radio": radio,
-        "_record_type": "DATA:FLOCK", "_source_collection": "flock",
-        "_source_format": "biscuit_stream", "_source_row_number": line_number,
+        "type": "DATA:FLOCK",
+        "Type": "FLOCK",
+        "MAC": mac,
+        "Name": name,
+        "RSSI": rssi,
+        "Serial": serial,
+        "Method": method,
+        "Radio": radio,
+        "_record_type": "DATA:FLOCK",
+        "_source_collection": "flock",
+        "_source_format": "biscuit_stream",
+        "_source_row_number": line_number,
     }

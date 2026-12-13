@@ -1,4 +1,5 @@
 """Canonical, transport-neutral observation model for Biscuit wardrive data."""
+
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass

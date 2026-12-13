@@ -1,4 +1,5 @@
 """Validation helpers for optional, administrator-managed enrichment lookup lists."""
+
 from __future__ import annotations
 
 import hashlib
@@ -11,13 +12,17 @@ MAX_LOOKUP_ITEMS = 50_000
 MAX_LOOKUP_URL_LENGTH = 2048
 MAX_LOOKUP_NAME_LENGTH = 64
 MAX_LOOKUP_BYTES = 4 * 1024 * 1024
-TRUSTED_LOOKUP_HOSTS = frozenset({"github.com", "raw.githubusercontent.com", "gist.githubusercontent.com"})
-LOOKUP_KINDS = frozenset({
-    "ieee_oui",
-    "bluetooth_company_ids",
-    "bluetooth_service_uuids",
-    "classification_rules",
-})
+TRUSTED_LOOKUP_HOSTS = frozenset(
+    {"github.com", "raw.githubusercontent.com", "gist.githubusercontent.com"}
+)
+LOOKUP_KINDS = frozenset(
+    {
+        "ieee_oui",
+        "bluetooth_company_ids",
+        "bluetooth_service_uuids",
+        "classification_rules",
+    }
+)
 
 
 def normalise_lookup_url(value: Any) -> str:
@@ -78,7 +83,13 @@ def _normalise_oui(item: Any) -> dict[str, str] | None:
     except (TypeError, ValueError):
         return None
     vendor = _text(item.get("vendor"), 160)
-    if not prefix or not vendor or not prefix.isascii() or not 24 <= bits <= 36 or bits > len(prefix) * 4:
+    if (
+        not prefix
+        or not vendor
+        or not prefix.isascii()
+        or not 24 <= bits <= 36
+        or bits > len(prefix) * 4
+    ):
         return None
     return {
         "prefix": prefix,
@@ -172,7 +183,7 @@ def normalise_lookup_payload(kind: Any, payload: Any) -> list[dict[str, Any]]:
             raise ValueError("invalid_lookup_payload")
         items = []
         for offset in range(0, len(payload), 3):
-            raw_prefix, raw_bits, vendor = payload[offset:offset + 3]
+            raw_prefix, raw_bits, vendor = payload[offset : offset + 3]
             prefix = re.sub(r"[^0-9A-Fa-f]", "", _text(raw_prefix, 18)).upper()
             if not prefix or prefix == "0" or len(prefix) > 12:
                 continue
@@ -182,14 +193,21 @@ def normalise_lookup_payload(kind: Any, payload: Any) -> list[dict[str, Any]]:
                 continue
             if not 24 <= bits <= 36 or bits % 4:
                 continue
-            items.append({"prefix": prefix.zfill(12), "bits": bits, "vendor": vendor,
-                          "registry": "jow-/oui-database"})
+            items.append(
+                {
+                    "prefix": prefix.zfill(12),
+                    "bits": bits,
+                    "vendor": vendor,
+                    "registry": "jow-/oui-database",
+                }
+            )
     else:
         if not isinstance(payload, dict):
             raise ValueError("invalid_lookup_payload")
         if payload.get("schema_version") != 1 or payload.get("kind") != clean_kind:
             raise ValueError("invalid_lookup_payload")
-        items = payload.get("rules" if clean_kind == "classification_rules" else "items")
+        raw = payload.get("rules" if clean_kind == "classification_rules" else "items")
+        items = raw if isinstance(raw, list) else []
     if not isinstance(items, list) or not items or len(items) > MAX_LOOKUP_ITEMS:
         raise ValueError("invalid_lookup_payload")
     normaliser = {
@@ -270,19 +288,21 @@ def load_persisted_lists(value: Any) -> list[dict[str, Any]]:
             record_id = str(item.get("id") or "")
             if not re.fullmatch(r"[0-9a-f]{32}", record_id):
                 continue
-            result.append({
-                "id": record_id,
-                "name": _text(item.get("name"), MAX_LOOKUP_NAME_LENGTH) or "Remote lookup",
-                "kind": kind,
-                "url": normalise_lookup_url(item.get("url")),
-                "expected_sha256": normalise_expected_sha256(item.get("expected_sha256")),
-                "enabled": bool(item.get("enabled", True)),
-                "entries": entries,
-                "etag": _text(item.get("etag"), 512),
-                "last_modified": _text(item.get("last_modified"), 128),
-                "sha256": normalise_expected_sha256(item.get("sha256")),
-                "refreshed_at": _text(item.get("refreshed_at"), 40),
-            })
+            result.append(
+                {
+                    "id": record_id,
+                    "name": _text(item.get("name"), MAX_LOOKUP_NAME_LENGTH) or "Remote lookup",
+                    "kind": kind,
+                    "url": normalise_lookup_url(item.get("url")),
+                    "expected_sha256": normalise_expected_sha256(item.get("expected_sha256")),
+                    "enabled": bool(item.get("enabled", True)),
+                    "entries": entries,
+                    "etag": _text(item.get("etag"), 512),
+                    "last_modified": _text(item.get("last_modified"), 128),
+                    "sha256": normalise_expected_sha256(item.get("sha256")),
+                    "refreshed_at": _text(item.get("refreshed_at"), 40),
+                }
+            )
         except ValueError:
             continue
     return result
@@ -303,4 +323,3 @@ def public_lookup_list(item: dict[str, Any]) -> dict[str, Any]:
         "entry_count": len(item.get("entries", [])),
         "status": "ready" if item.get("entries") else "not_refreshed",
     }
-

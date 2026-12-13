@@ -1,4 +1,5 @@
 """Offline IEEE and Bluetooth assigned-number lookups with provenance."""
+
 from __future__ import annotations
 
 import csv
@@ -64,7 +65,7 @@ class OfflineRegistry:
         directory: Path | None = None,
         custom_directory: Path | None = None,
         extra_lists: list[dict[str, Any]] | None = None,
-    ) -> "OfflineRegistry":
+    ) -> OfflineRegistry:
         primary = Path(directory) if directory else Path(__file__).parent / "data"
         # Custom registry files override shipped rows but never require network access.
         dirs = [primary]
@@ -83,10 +84,12 @@ class OfflineRegistry:
                     except ValueError:
                         continue
                     if 24 <= bit_count <= 36 and bit_count <= len(prefix) * 4:
-                        oui[prefix] = {"vendor": row.get("vendor", "").strip(),
-                                       "registry": row.get("registry", "IEEE").strip(),
-                                       "updated_at": row.get("updated_at", "").strip(),
-                                       "bits": str(bit_count)}
+                        oui[prefix] = {
+                            "vendor": row.get("vendor", "").strip(),
+                            "registry": row.get("registry", "IEEE").strip(),
+                            "updated_at": row.get("updated_at", "").strip(),
+                            "bits": str(bit_count),
+                        }
             for row in _csv_rows(folder / "bluetooth_company_ids.csv"):
                 raw = row.get("company_id", "").strip()
                 try:
@@ -99,15 +102,19 @@ class OfflineRegistry:
                 except ValueError:
                     continue
                 if 0 <= identifier <= 0xFFFF:
-                    companies[identifier] = {"name": row.get("name", "").strip(),
-                                             "registry": row.get("registry", "Bluetooth SIG").strip(),
-                                             "updated_at": row.get("updated_at", "").strip()}
+                    companies[identifier] = {
+                        "name": row.get("name", "").strip(),
+                        "registry": row.get("registry", "Bluetooth SIG").strip(),
+                        "updated_at": row.get("updated_at", "").strip(),
+                    }
             for row in _csv_rows(folder / "bluetooth_service_uuids.csv"):
                 uuid = re.sub(r"[^0-9A-Fa-f]", "", row.get("uuid", "")).upper()
                 if uuid:
-                    services[uuid] = {"name": row.get("name", "").strip(),
-                                      "registry": row.get("registry", "Bluetooth SIG").strip(),
-                                      "updated_at": row.get("updated_at", "").strip()}
+                    services[uuid] = {
+                        "name": row.get("name", "").strip(),
+                        "registry": row.get("registry", "Bluetooth SIG").strip(),
+                        "updated_at": row.get("updated_at", "").strip(),
+                    }
         # Remotely managed lists are validated and cached before reaching this
         # synchronous loader. They supplement shipped data; manually installed
         # CSV files in the local registry directory remain the more trusted
@@ -129,10 +136,12 @@ class OfflineRegistry:
                     except (TypeError, ValueError):
                         continue
                     if prefix and 24 <= bit_count <= 36 and bit_count <= len(prefix) * 4:
-                        oui[prefix] = {"vendor": str(row.get("vendor", "")).strip(),
-                                       "registry": str(row.get("registry", "Custom lookup")).strip(),
-                                       "updated_at": str(row.get("updated_at", "")).strip(),
-                                       "bits": str(bit_count)}
+                        oui[prefix] = {
+                            "vendor": str(row.get("vendor", "")).strip(),
+                            "registry": str(row.get("registry", "Custom lookup")).strip(),
+                            "updated_at": str(row.get("updated_at", "")).strip(),
+                            "bits": str(bit_count),
+                        }
             elif kind == "bluetooth_company_ids":
                 for row in rows:
                     if not isinstance(row, dict):
@@ -143,30 +152,46 @@ class OfflineRegistry:
                     except ValueError:
                         continue
                     if 0 <= identifier <= 0xFFFF:
-                        companies[identifier] = {"name": str(row.get("name", "")).strip(),
-                                                 "registry": str(row.get("registry", "Custom lookup")).strip(),
-                                                 "updated_at": str(row.get("updated_at", "")).strip()}
+                        companies[identifier] = {
+                            "name": str(row.get("name", "")).strip(),
+                            "registry": str(row.get("registry", "Custom lookup")).strip(),
+                            "updated_at": str(row.get("updated_at", "")).strip(),
+                        }
             elif kind == "bluetooth_service_uuids":
                 for row in rows:
                     if not isinstance(row, dict):
                         continue
                     uuid = re.sub(r"[^0-9A-Fa-f]", "", str(row.get("uuid", ""))).upper()
                     if uuid:
-                        services[uuid] = {"name": str(row.get("name", "")).strip(),
-                                          "registry": str(row.get("registry", "Custom lookup")).strip(),
-                                          "updated_at": str(row.get("updated_at", "")).strip()}
+                        services[uuid] = {
+                            "name": str(row.get("name", "")).strip(),
+                            "registry": str(row.get("registry", "Custom lookup")).strip(),
+                            "updated_at": str(row.get("updated_at", "")).strip(),
+                        }
         return cls(oui, companies, services)
 
     def lookup_vendor(self, address: Any) -> dict[str, Any]:
         compact, local, multicast = normalise_address(address)
         if not compact:
-            return {"vendor_name": None, "vendor_prefix": None, "vendor_registry": None,
-                    "address_flags": json.dumps({"locally_administered": False, "multicast": False})}
+            return {
+                "vendor_name": None,
+                "vendor_prefix": None,
+                "vendor_registry": None,
+                "address_flags": json.dumps({"locally_administered": False, "multicast": False}),
+            }
         if local or multicast:
-            return {"vendor_name": None, "vendor_prefix": None, "vendor_registry": None,
-                    "address_flags": json.dumps({"locally_administered": local, "multicast": multicast})}
+            return {
+                "vendor_name": None,
+                "vendor_prefix": None,
+                "vendor_registry": None,
+                "address_flags": json.dumps(
+                    {"locally_administered": local, "multicast": multicast}
+                ),
+            }
         matched = None
-        for prefix in sorted(self.oui, key=lambda p: (int(self.oui[p]["bits"]), len(p)), reverse=True):
+        for prefix in sorted(
+            self.oui, key=lambda p: (int(self.oui[p]["bits"]), len(p)), reverse=True
+        ):
             data = self.oui[prefix]
             try:
                 bits = int(data["bits"])
@@ -180,12 +205,21 @@ class OfflineRegistry:
                 matched = (candidate.zfill(nibbles), data)
                 break
         if not matched:
-            return {"vendor_name": None, "vendor_prefix": None, "vendor_registry": None,
-                    "address_flags": json.dumps({"locally_administered": local, "multicast": multicast})}
+            return {
+                "vendor_name": None,
+                "vendor_prefix": None,
+                "vendor_registry": None,
+                "address_flags": json.dumps(
+                    {"locally_administered": local, "multicast": multicast}
+                ),
+            }
         prefix, data = matched
-        return {"vendor_name": data["vendor"] or None, "vendor_prefix": prefix,
-                "vendor_registry": data["registry"], "address_flags":
-                json.dumps({"locally_administered": local, "multicast": multicast})}
+        return {
+            "vendor_name": data["vendor"] or None,
+            "vendor_prefix": prefix,
+            "vendor_registry": data["registry"],
+            "address_flags": json.dumps({"locally_administered": local, "multicast": multicast}),
+        }
 
     def lookup_company(self, value: Any) -> tuple[str | None, str | None]:
         raw = str(value or "").strip()
@@ -226,8 +260,13 @@ class OfflineRegistry:
             else:
                 short = compact
             rec = self.service_uuids.get(short) or self.service_uuids.get(compact)
-            found.append({"uuid": uuid, "name": rec["name"] if rec else None,
-                          "registry": rec["registry"] if rec else None})
+            found.append(
+                {
+                    "uuid": uuid,
+                    "name": rec["name"] if rec else None,
+                    "registry": rec["registry"] if rec else None,
+                }
+            )
         return json.dumps(found, ensure_ascii=False, separators=(",", ":"))
 
 

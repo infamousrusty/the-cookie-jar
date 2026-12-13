@@ -1,27 +1,75 @@
 """Filtered, privacy-transformed observation export serializers."""
+
 from __future__ import annotations
 
 import csv
 import io
 import json
 import math
-import xml.etree.ElementTree as ET
+
+# ElementTree is used only to SERIALISE KML output (Element/SubElement/tostring),
+# never to parse untrusted XML, so B405's parse-vulnerability warning is N/A here.
+import xml.etree.ElementTree as ET  # nosec B405
 from typing import Any
 
 EXPORT_FIELDS = [
-    "id", "upload_id", "source_row", "timestamp", "technology", "radio_type",
-    "detection_category", "classification_confidence", "classification_rule_id",
-    "vendor_name", "vendor_prefix", "vendor_registry", "bluetooth_company_name",
-    "service_uuid_names", "mac", "ssid", "auth_mode", "channel", "frequency",
-    "rssi", "latitude", "longitude", "altitude", "accuracy", "mcc", "mnc",
-    "lac", "tac", "cell_id", "enodeb_id", "nci", "pci", "band",
-    "network_generation", "rsrp", "rsrq", "sinr", "review_status", "note",
+    "id",
+    "upload_id",
+    "source_row",
+    "timestamp",
+    "technology",
+    "radio_type",
+    "detection_category",
+    "classification_confidence",
+    "classification_rule_id",
+    "vendor_name",
+    "vendor_prefix",
+    "vendor_registry",
+    "bluetooth_company_name",
+    "service_uuid_names",
+    "mac",
+    "ssid",
+    "auth_mode",
+    "channel",
+    "frequency",
+    "rssi",
+    "latitude",
+    "longitude",
+    "altitude",
+    "accuracy",
+    "mcc",
+    "mnc",
+    "lac",
+    "tac",
+    "cell_id",
+    "enodeb_id",
+    "nci",
+    "pci",
+    "band",
+    "network_generation",
+    "rsrp",
+    "rsrq",
+    "sinr",
+    "review_status",
+    "note",
     "map_excluded",
 ]
 NUMERIC_FIELDS = {
-    "id", "source_row", "classification_confidence", "channel", "frequency",
-    "rssi", "latitude", "longitude", "altitude", "accuracy", "pci",
-    "rsrp", "rsrq", "sinr", "map_excluded",
+    "id",
+    "source_row",
+    "classification_confidence",
+    "channel",
+    "frequency",
+    "rssi",
+    "latitude",
+    "longitude",
+    "altitude",
+    "accuracy",
+    "pci",
+    "rsrp",
+    "rsrq",
+    "sinr",
+    "map_excluded",
 }
 
 
@@ -46,14 +94,21 @@ def _kml(items: list[dict[str, Any]]) -> bytes:
     for row in items:
         latitude = row.get("latitude")
         longitude = row.get("longitude")
-        if latitude is None or longitude is None or isinstance(latitude, bool) or isinstance(longitude, bool):
+        if (
+            latitude is None
+            or longitude is None
+            or isinstance(latitude, bool)
+            or isinstance(longitude, bool)
+        ):
             continue
         try:
             lat = float(latitude)
             lon = float(longitude)
         except (TypeError, ValueError, OverflowError):
             continue
-        if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+        if not (
+            math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180
+        ):
             continue
         name = str(row.get("ssid") or row.get("mac") or f"Observation {row.get('id', '')}")[:200]
         placemark = ET.SubElement(document, "Placemark")
@@ -68,7 +123,7 @@ def _kml(items: list[dict[str, Any]]) -> bytes:
         ET.SubElement(placemark, "description").text = "\n".join(details)
         point = ET.SubElement(placemark, "Point")
         try:
-            altitude = float(row.get('altitude') or 0)
+            altitude = float(row.get("altitude") or 0)
             if not math.isfinite(altitude):
                 altitude = 0.0
         except (TypeError, ValueError, OverflowError):
@@ -76,8 +131,13 @@ def _kml(items: list[dict[str, Any]]) -> bytes:
         ET.SubElement(point, "coordinates").text = f"{lon:.8f},{lat:.8f},{altitude:.2f}"
         emitted += 1
     ET.SubElement(document, "ExtendedData")
-    ET.SubElement(document, "description").text = f"{emitted} geolocated observations; export privacy settings have been applied."
-    return ET.tostring(kml, encoding="utf-8", xml_declaration=True)
+    ET.SubElement(
+        document, "description"
+    ).text = f"{emitted} geolocated observations; export privacy settings have been applied."
+    # ElementTree's tostring is typed as returning Any for a str encoding; it
+    # returns bytes for any encoding other than "unicode".
+    rendered: bytes = ET.tostring(kml, encoding="utf-8", xml_declaration=True)
+    return rendered
 
 
 def serialise_export(items: list[dict[str, Any]], fmt: str) -> tuple[bytes, str, str]:
@@ -86,13 +146,17 @@ def serialise_export(items: list[dict[str, Any]], fmt: str) -> tuple[bytes, str,
     if fmt == "json":
         data = [{key: row.get(key) for key in EXPORT_FIELDS if key in row} for row in items]
         return (
-            (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8"),
+            (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode(
+                "utf-8"
+            ),
             "application/json",
             "json",
         )
     if fmt == "csv":
         output = io.StringIO(newline="")
-        writer = csv.DictWriter(output, fieldnames=EXPORT_FIELDS, extrasaction="ignore", lineterminator="\r\n")
+        writer = csv.DictWriter(
+            output, fieldnames=EXPORT_FIELDS, extrasaction="ignore", lineterminator="\r\n"
+        )
         writer.writeheader()
         for row in items:
             writer.writerow({key: _value(row, key) for key in EXPORT_FIELDS})

@@ -3,26 +3,28 @@
 The original uploaded file remains the authoritative evidence artefact. This database is
 an expendable, rebuildable index plus user annotations and an audit trail.
 """
+
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import csv
+import hashlib
 import json
 import os
 import re
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
-from functools import wraps
-from threading import RLock
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
-from typing import Any, Iterator
+from threading import RLock
+from typing import Any
 
-from .parser import extract_records, _stream_record
-from .models import CanonicalObservation
 from .classification import classify, load_rules, normalise_rules
 from .enrichment import OfflineRegistry, get_default_registry
+from .models import CanonicalObservation
+from .parser import _stream_record, extract_records
 
 DB_SCHEMA_VERSION = 8
 # SQLite serialises writers itself, but Home Assistant can leave an executor-thread
@@ -38,6 +40,7 @@ def _serialized_sync_operation(method):
     def wrapper(self, *args, **kwargs):
         with self._operation_lock:
             return method(self, *args, **kwargs)
+
     return wrapper
 
 
@@ -112,39 +115,137 @@ def _timestamp(value: Any) -> str | None:
 def _clip(value: Any, length: int = 2048) -> str | None:
     if value is None:
         return None
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    text = (
+        value
+        if isinstance(value, str)
+        else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    )
     return text[:length]
 
 
 RADIO_ALIASES = {
-    "WIFI": "WIFI", "WI-FI": "WIFI", "WI FI": "WIFI", "WLAN": "WIFI", "802.11": "WIFI", "AP": "WIFI", "ACCESS POINT": "WIFI",
-    "BLE": "BLE", "BLUETOOTH LE": "BLE", "BLUETOOTH_LE": "BLE", "BLUETOOTH LOW ENERGY": "BLE",
-    "BT": "BLUETOOTH", "BLUETOOTH": "BLUETOOTH", "BLUETOOTH CLASSIC": "BLUETOOTH", "CLASSIC BLUETOOTH": "BLUETOOTH",
-    "LTE": "CELLULAR", "GSM": "CELLULAR", "NR": "CELLULAR", "5G": "CELLULAR", "CELL": "CELLULAR", "CELLULAR": "CELLULAR",
-    "ZIGBEE": "ZIGBEE", "IEEE 802.15.4": "ZIGBEE", "IEEE802.15.4": "ZIGBEE", "802.15.4": "ZIGBEE",
-    "THREAD": "THREAD", "MATTER": "MATTER", "MESH": "MESH", "MESH NETWORK": "MESH", "MESH NETWORKS": "MESH",
-    "MESHTASTIC": "MESH", "LORA MESH": "MESH", "LORAWAN": "LORA", "LORA": "LORA",
-    "ADS-B": "ADS_B", "ADS B": "ADS_B", "ADSB": "ADS_B", "1090 MHZ ADS-B": "ADS_B",
-    "UNKNOWN": "UNKNOWN", "NONE": "UNKNOWN", "": "UNKNOWN",
+    "WIFI": "WIFI",
+    "WI-FI": "WIFI",
+    "WI FI": "WIFI",
+    "WLAN": "WIFI",
+    "802.11": "WIFI",
+    "AP": "WIFI",
+    "ACCESS POINT": "WIFI",
+    "BLE": "BLE",
+    "BLUETOOTH LE": "BLE",
+    "BLUETOOTH_LE": "BLE",
+    "BLUETOOTH LOW ENERGY": "BLE",
+    "BT": "BLUETOOTH",
+    "BLUETOOTH": "BLUETOOTH",
+    "BLUETOOTH CLASSIC": "BLUETOOTH",
+    "CLASSIC BLUETOOTH": "BLUETOOTH",
+    "LTE": "CELLULAR",
+    "GSM": "CELLULAR",
+    "NR": "CELLULAR",
+    "5G": "CELLULAR",
+    "CELL": "CELLULAR",
+    "CELLULAR": "CELLULAR",
+    "ZIGBEE": "ZIGBEE",
+    "IEEE 802.15.4": "ZIGBEE",
+    "IEEE802.15.4": "ZIGBEE",
+    "802.15.4": "ZIGBEE",
+    "THREAD": "THREAD",
+    "MATTER": "MATTER",
+    "MESH": "MESH",
+    "MESH NETWORK": "MESH",
+    "MESH NETWORKS": "MESH",
+    "MESHTASTIC": "MESH",
+    "LORA MESH": "MESH",
+    "LORAWAN": "LORA",
+    "LORA": "LORA",
+    "ADS-B": "ADS_B",
+    "ADS B": "ADS_B",
+    "ADSB": "ADS_B",
+    "1090 MHZ ADS-B": "ADS_B",
+    "UNKNOWN": "UNKNOWN",
+    "NONE": "UNKNOWN",
+    "": "UNKNOWN",
 }
 
 CATEGORY_ALIASES = {
-    "AIRTAG": "AIRTAG", "AIRTAGS": "AIRTAG", "AIR TAG": "AIRTAG", "AIR TAGS": "AIRTAG", "APPLE AIRTAG": "AIRTAG", "APPLE AIRTAGS": "AIRTAG",
-    "FMNA": "FMNA_TRACKER", "FNMA": "FMNA_TRACKER", "FMNA TRACKER": "FMNA_TRACKER", "FNMA TRACKER": "FMNA_TRACKER", "FIND MY NETWORK ACCESSORY": "FMNA_TRACKER", "FIND MY NETWORK ACCESSORIES": "FMNA_TRACKER",
-    "DULT": "DULT_TRACKER", "DULT TRACKER": "DULT_TRACKER", "DULT TRACKERS": "DULT_TRACKER",
-    "FLOCK": "FLOCK", "FLOCK SIGNATURE": "FLOCK_SIGNATURE", "FLOCK SAFETY": "FLOCK", "FLOCK CAMERA": "FLOCK", "FLOCK CAMERAS": "FLOCK", "ALPR": "FLOCK", "ANPR": "FLOCK",
-    "DRONE": "DRONE_REMOTE_ID", "DRONES": "DRONE_REMOTE_ID", "REMOTE ID": "DRONE_REMOTE_ID", "DRONE REMOTE ID": "DRONE_REMOTE_ID", "DRONE DETECTION": "DRONE_REMOTE_ID", "UAS REMOTE ID": "DRONE_REMOTE_ID",
-    "ADS-B": "ADS_B", "ADS B": "ADS_B", "ADSB": "ADS_B",
-    "IBEACON": "IBEACON", "IBEACONS": "IBEACON", "I-BEACON": "IBEACON", "I-BEACONS": "IBEACON", "I BEACON": "IBEACON", "I BEACONS": "IBEACON", "APPLE IBEACON": "IBEACON",
-    "SMARTTAG": "SMARTTAG", "SMARTTAGS": "SMARTTAG", "SMART TAG": "SMARTTAG", "SMART TAGS": "SMARTTAG", "SAMSUNG SMARTTAG": "SMARTTAG", "SAMSUNG SMARTTAGS": "SMARTTAG", "SAMSUNG SMART TAG": "SMARTTAG", "SAMSUNG SMART TAGS": "SMARTTAG",
-    "FLIPPER ZERO": "FLIPPER_ZERO", "FLIPPERZERO": "FLIPPER_ZERO", "FLIPPER": "FLIPPER_ZERO",
-    "SKIMMER": "SKIMMER_SUSPECT", "SKIMMER SUSPECT": "SKIMMER_SUSPECT", "CARD SKIMMER": "SKIMMER_SUSPECT", "SKIMMER DETECTION": "SKIMMER_SUSPECT", "BT SKIMMER": "SKIMMER_SUSPECT",
-    "AXON": "AXON", "AXON CAMERA": "AXON", "AXON BODY CAMERA": "AXON", "TASER": "AXON", "BODY WORN CAMERA": "AXON",
-    "META": "META_SMART_GLASSES", "META GLASSES": "META_SMART_GLASSES", "META SMART GLASSES": "META_SMART_GLASSES", "RAY-BAN META": "META_SMART_GLASSES", "RAY BAN META": "META_SMART_GLASSES",
-    "NYANBOX": "NYANBOX", "NYAN BOX": "NYANBOX", "NYANBOX DEVICE": "NYANBOX",
-    "BISCUIT": "BISCUIT", "OTHER BISCUITS": "BISCUIT", "BISCUIT DEVICE": "BISCUIT", "BISCUIT NODE": "BISCUIT",
-    "MESHTASTIC": "MESHTASTIC", "MESHTASTIC RADIO": "MESHTASTIC", "MESHTASTIC RADIOS": "MESHTASTIC", "MESHTASTIC NODE": "MESHTASTIC",
-    "UNCLASSIFIED": "UNCLASSIFIED", "UNKNOWN": "UNCLASSIFIED", "OTHER": "OTHER",
+    "AIRTAG": "AIRTAG",
+    "AIRTAGS": "AIRTAG",
+    "AIR TAG": "AIRTAG",
+    "AIR TAGS": "AIRTAG",
+    "APPLE AIRTAG": "AIRTAG",
+    "APPLE AIRTAGS": "AIRTAG",
+    "FMNA": "FMNA_TRACKER",
+    "FNMA": "FMNA_TRACKER",
+    "FMNA TRACKER": "FMNA_TRACKER",
+    "FNMA TRACKER": "FMNA_TRACKER",
+    "FIND MY NETWORK ACCESSORY": "FMNA_TRACKER",
+    "FIND MY NETWORK ACCESSORIES": "FMNA_TRACKER",
+    "DULT": "DULT_TRACKER",
+    "DULT TRACKER": "DULT_TRACKER",
+    "DULT TRACKERS": "DULT_TRACKER",
+    "FLOCK": "FLOCK",
+    "FLOCK SIGNATURE": "FLOCK_SIGNATURE",
+    "FLOCK SAFETY": "FLOCK",
+    "FLOCK CAMERA": "FLOCK",
+    "FLOCK CAMERAS": "FLOCK",
+    "ALPR": "FLOCK",
+    "ANPR": "FLOCK",
+    "DRONE": "DRONE_REMOTE_ID",
+    "DRONES": "DRONE_REMOTE_ID",
+    "REMOTE ID": "DRONE_REMOTE_ID",
+    "DRONE REMOTE ID": "DRONE_REMOTE_ID",
+    "DRONE DETECTION": "DRONE_REMOTE_ID",
+    "UAS REMOTE ID": "DRONE_REMOTE_ID",
+    "ADS-B": "ADS_B",
+    "ADS B": "ADS_B",
+    "ADSB": "ADS_B",
+    "IBEACON": "IBEACON",
+    "IBEACONS": "IBEACON",
+    "I-BEACON": "IBEACON",
+    "I-BEACONS": "IBEACON",
+    "I BEACON": "IBEACON",
+    "I BEACONS": "IBEACON",
+    "APPLE IBEACON": "IBEACON",
+    "SMARTTAG": "SMARTTAG",
+    "SMARTTAGS": "SMARTTAG",
+    "SMART TAG": "SMARTTAG",
+    "SMART TAGS": "SMARTTAG",
+    "SAMSUNG SMARTTAG": "SMARTTAG",
+    "SAMSUNG SMARTTAGS": "SMARTTAG",
+    "SAMSUNG SMART TAG": "SMARTTAG",
+    "SAMSUNG SMART TAGS": "SMARTTAG",
+    "FLIPPER ZERO": "FLIPPER_ZERO",
+    "FLIPPERZERO": "FLIPPER_ZERO",
+    "FLIPPER": "FLIPPER_ZERO",
+    "SKIMMER": "SKIMMER_SUSPECT",
+    "SKIMMER SUSPECT": "SKIMMER_SUSPECT",
+    "CARD SKIMMER": "SKIMMER_SUSPECT",
+    "SKIMMER DETECTION": "SKIMMER_SUSPECT",
+    "BT SKIMMER": "SKIMMER_SUSPECT",
+    "AXON": "AXON",
+    "AXON CAMERA": "AXON",
+    "AXON BODY CAMERA": "AXON",
+    "TASER": "AXON",
+    "BODY WORN CAMERA": "AXON",
+    "META": "META_SMART_GLASSES",
+    "META GLASSES": "META_SMART_GLASSES",
+    "META SMART GLASSES": "META_SMART_GLASSES",
+    "RAY-BAN META": "META_SMART_GLASSES",
+    "RAY BAN META": "META_SMART_GLASSES",
+    "NYANBOX": "NYANBOX",
+    "NYAN BOX": "NYANBOX",
+    "NYANBOX DEVICE": "NYANBOX",
+    "BISCUIT": "BISCUIT",
+    "OTHER BISCUITS": "BISCUIT",
+    "BISCUIT DEVICE": "BISCUIT",
+    "BISCUIT NODE": "BISCUIT",
+    "MESHTASTIC": "MESHTASTIC",
+    "MESHTASTIC RADIO": "MESHTASTIC",
+    "MESHTASTIC RADIOS": "MESHTASTIC",
+    "MESHTASTIC NODE": "MESHTASTIC",
+    "UNCLASSIFIED": "UNCLASSIFIED",
+    "UNKNOWN": "UNCLASSIFIED",
+    "OTHER": "OTHER",
 }
 
 
@@ -154,8 +255,19 @@ def _normalise_label(value: Any) -> str:
 
 def _radio_type(row: dict[str, Any]) -> str:
     """Resolve transport technology without mistaking target labels for radios."""
-    explicit = _pick(row, "radioType", "radio_type", "radioSource", "radio", "transport",
-                     "bearer", "networkTechnology", "networkType", "technology", "protocol")
+    explicit = _pick(
+        row,
+        "radioType",
+        "radio_type",
+        "radioSource",
+        "radio",
+        "transport",
+        "bearer",
+        "networkTechnology",
+        "networkType",
+        "technology",
+        "protocol",
+    )
     if explicit is not None:
         label = _normalise_label(explicit)
         if label in RADIO_ALIASES and RADIO_ALIASES[label] != "UNKNOWN":
@@ -169,13 +281,26 @@ def _radio_type(row: dict[str, Any]) -> str:
     frame_type = str(_pick(row, "_record_type", "type") or "").upper()
     if frame_type in {"DATA:BT", "DATA:NODEBT"}:
         return "BLE"
-    collection = _normalise_label(_pick(row, "_source_collection", "sourceCollection", "collection"))
+    collection = _normalise_label(
+        _pick(row, "_source_collection", "sourceCollection", "collection")
+    )
     collection_aliases = {
-        "WIFI": "WIFI", "WI FI": "WIFI", "ADSB": "ADS_B", "ADS B": "ADS_B",
-        "BLUETOOTH": "BLUETOOTH", "BT": "BLUETOOTH", "CELLULAR": "CELLULAR",
-        "LTE": "CELLULAR", "FLOCK": "UNKNOWN", "MESHTASTIC": "MESH",
-        "LORA": "LORA", "ZIGBEE": "ZIGBEE", "THREAD": "THREAD", "MATTER": "MATTER",
-        "META": "BLE", "AXON": "BLE",
+        "WIFI": "WIFI",
+        "WI FI": "WIFI",
+        "ADSB": "ADS_B",
+        "ADS B": "ADS_B",
+        "BLUETOOTH": "BLUETOOTH",
+        "BT": "BLUETOOTH",
+        "CELLULAR": "CELLULAR",
+        "LTE": "CELLULAR",
+        "FLOCK": "UNKNOWN",
+        "MESHTASTIC": "MESH",
+        "LORA": "LORA",
+        "ZIGBEE": "ZIGBEE",
+        "THREAD": "THREAD",
+        "MATTER": "MATTER",
+        "META": "BLE",
+        "AXON": "BLE",
     }
     if collection in collection_aliases:
         return collection_aliases[collection]
@@ -193,7 +318,32 @@ def _detection_category(row: dict[str, Any]) -> str:
     # Explicit classification fields take precedence over device names. Names are
     # then used only for conservative, well-known Biscuit signature labels; a match
     # is an index label, not proof that the physical device is that product.
-    for field in ("detectionCategory", "detection_category", "classification", "category", "detection", "notableType", "targetCategory", "deviceCategory", "deviceClass", "alertCategory", "alertType", "signatureCategory", "signatureType", "targetType", "detectedType", "deviceType", "protocolName", "protocol", "technology", "transport", "networkType", "radioType", "radio_type", "radio"):
+    for field in (
+        "detectionCategory",
+        "detection_category",
+        "classification",
+        "category",
+        "detection",
+        "notableType",
+        "targetCategory",
+        "deviceCategory",
+        "deviceClass",
+        "alertCategory",
+        "alertType",
+        "signatureCategory",
+        "signatureType",
+        "targetType",
+        "detectedType",
+        "deviceType",
+        "protocolName",
+        "protocol",
+        "technology",
+        "transport",
+        "networkType",
+        "radioType",
+        "radio_type",
+        "radio",
+    ):
         value = _pick(row, field)
         label = _normalise_label(value)
         if label in CATEGORY_ALIASES and CATEGORY_ALIASES[label] != "UNCLASSIFIED":
@@ -208,18 +358,39 @@ def _detection_category(row: dict[str, Any]) -> str:
         return "FLOCK_SIGNATURE"
     # Some exports expose only the named signature/advertised name, not a separate
     # detection field. Match bounded tokens/prefixes and retain the original row.
-    names = [_normalise_label(_pick(row, field)) for field in (
-        "detectionName", "signature", "signatureName", "ruleName", "deviceName", "deviceModel",
-        "advertisedName", "localName", "name", "model", "SSID", "ssid", "serviceName",
-    )]
+    names = [
+        _normalise_label(_pick(row, field))
+        for field in (
+            "detectionName",
+            "signature",
+            "signatureName",
+            "ruleName",
+            "deviceName",
+            "deviceModel",
+            "advertisedName",
+            "localName",
+            "name",
+            "model",
+            "SSID",
+            "ssid",
+            "serviceName",
+        )
+    ]
     candidates = (
-        (r"\bAIRTAG\b", "AIRTAG"), (r"\bFMNA\b|FIND MY NETWORK", "FMNA_TRACKER"),
-        (r"\bDULT\b", "DULT_TRACKER"), (r"\bFLOCK\b|PENGUIN-\d|PIGVISION|FS EXT BATTERY", "FLOCK"),
-        (r"\bREMOTE ID\b|\bDRONE\b", "DRONE_REMOTE_ID"), (r"\bADS[- ]?B\b", "ADS_B"),
-        (r"\bIBEACON\b", "IBEACON"), (r"\bSMART ?TAG\b", "SMARTTAG"),
-        (r"\bFLIPPER ?ZERO\b", "FLIPPER_ZERO"), (r"\bSKIMMER\b", "SKIMMER_SUSPECT"),
-        (r"\bAXON\b|\bTASER\b", "AXON"), (r"\bMETA GLASSES\b|RAY.BAN META", "META_SMART_GLASSES"),
-        (r"\bNYAN ?BOX\b", "NYANBOX"), (r"\bBISCUIT\b|\bCRUMB\b|\bT.DONGLE\b", "BISCUIT"),
+        (r"\bAIRTAG\b", "AIRTAG"),
+        (r"\bFMNA\b|FIND MY NETWORK", "FMNA_TRACKER"),
+        (r"\bDULT\b", "DULT_TRACKER"),
+        (r"\bFLOCK\b|PENGUIN-\d|PIGVISION|FS EXT BATTERY", "FLOCK"),
+        (r"\bREMOTE ID\b|\bDRONE\b", "DRONE_REMOTE_ID"),
+        (r"\bADS[- ]?B\b", "ADS_B"),
+        (r"\bIBEACON\b", "IBEACON"),
+        (r"\bSMART ?TAG\b", "SMARTTAG"),
+        (r"\bFLIPPER ?ZERO\b", "FLIPPER_ZERO"),
+        (r"\bSKIMMER\b", "SKIMMER_SUSPECT"),
+        (r"\bAXON\b|\bTASER\b", "AXON"),
+        (r"\bMETA GLASSES\b|RAY.BAN META", "META_SMART_GLASSES"),
+        (r"\bNYAN ?BOX\b", "NYANBOX"),
+        (r"\bBISCUIT\b|\bCRUMB\b|\bT.DONGLE\b", "BISCUIT"),
         (r"\bMESHTASTIC\b", "MESHTASTIC"),
     )
     for name in names:
@@ -243,10 +414,16 @@ def _expand_biscuit_event(row: dict[str, Any], source_row: int) -> dict[str, Any
     if isinstance(data, dict):
         expanded = dict(data)
         expanded.setdefault("_record_type", event_type)
-        expanded.setdefault("_source_collection", {
-            "AP": "wifi", "NODEAP": "wifi", "BT": "bluetooth",
-            "NODEBT": "bluetooth", "FLOCK": "flock",
-        }.get(frame, "unknown"))
+        expanded.setdefault(
+            "_source_collection",
+            {
+                "AP": "wifi",
+                "NODEAP": "wifi",
+                "BT": "bluetooth",
+                "NODEBT": "bluetooth",
+                "FLOCK": "flock",
+            }.get(frame, "unknown"),
+        )
         expanded.setdefault("type", event_type)
         return expanded
     if isinstance(data, str) and frame in {"AP", "NODEAP", "BT", "NODEBT", "FLOCK"}:
@@ -261,26 +438,82 @@ def _expand_biscuit_event(row: dict[str, Any], source_row: int) -> dict[str, Any
 
 
 def normalise_record(
-    row: dict[str, Any], upload_id: str, source_row: int,
-    registry: OfflineRegistry | None = None, rules: list[dict[str, Any]] | None = None,
+    row: dict[str, Any],
+    upload_id: str,
+    source_row: int,
+    registry: OfflineRegistry | None = None,
+    rules: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Map a supported source row into the canonical observation model."""
     original_row = dict(row)
     row = _expand_biscuit_event(row, source_row)
     raw_json = json.dumps(original_row, ensure_ascii=False, separators=(",", ":"), default=str)
-    mac = _pick(row, "MAC", "BSSID", "macAddress", "address", "deviceAddress", "bluetoothAddress", "btAddress")
-    ssid = _pick(row, "SSID", "name", "Name", "localName", "deviceName", "advertisedName", "bluetoothName", "serviceName")
+    mac = _pick(
+        row,
+        "MAC",
+        "BSSID",
+        "macAddress",
+        "address",
+        "deviceAddress",
+        "bluetoothAddress",
+        "btAddress",
+    )
+    ssid = _pick(
+        row,
+        "SSID",
+        "name",
+        "Name",
+        "localName",
+        "deviceName",
+        "advertisedName",
+        "bluetoothName",
+        "serviceName",
+    )
     radio_text = _radio_type(row)
     base_category = _detection_category(row)
     registry = registry or get_default_registry()
     classification = classify(row, radio_text, base_category, rules)
     category = classification.category
     vendor = registry.lookup_vendor(mac)
-    company_raw = _pick(row, "companyId", "company_id", "bluetoothCompanyId", "MfgrId", "manufacturerId", "manufacturer_id")
+    company_raw = _pick(
+        row,
+        "companyId",
+        "company_id",
+        "bluetoothCompanyId",
+        "MfgrId",
+        "manufacturerId",
+        "manufacturer_id",
+    )
     company_name, company_id = registry.lookup_company(company_raw)
-    service_names = registry.lookup_services(_pick(row, "serviceUUIDs", "serviceUUID", "serviceUuids", "advertisedServiceUUIDs", "serviceUUIDList", "uuids", "service_uuids"))
-    lat = _float(_pick(row, "CurrentLatitude", "Latitude", "lat", "gpsLatitude", "gps_lat", "latitudeDegrees"))
-    lon = _float(_pick(row, "CurrentLongitude", "Longitude", "lon", "lng", "gpsLongitude", "gps_lon", "longitudeDegrees"))
+    service_names = registry.lookup_services(
+        _pick(
+            row,
+            "serviceUUIDs",
+            "serviceUUID",
+            "serviceUuids",
+            "advertisedServiceUUIDs",
+            "serviceUUIDList",
+            "uuids",
+            "service_uuids",
+        )
+    )
+    lat = _float(
+        _pick(
+            row, "CurrentLatitude", "Latitude", "lat", "gpsLatitude", "gps_lat", "latitudeDegrees"
+        )
+    )
+    lon = _float(
+        _pick(
+            row,
+            "CurrentLongitude",
+            "Longitude",
+            "lon",
+            "lng",
+            "gpsLongitude",
+            "gps_lon",
+            "longitudeDegrees",
+        )
+    )
     if lat is not None and not -90 <= lat <= 90:
         lat = None
     if lon is not None and not -180 <= lon <= 180:
@@ -295,13 +528,19 @@ def normalise_record(
     record = CanonicalObservation(
         upload_id=upload_id,
         source_row=source_row,
-        timestamp=_timestamp(_pick(row, "FirstSeen", "LastSeen", "timestamp", "time", "observedAt", "createdAt", "date")),
+        timestamp=_timestamp(
+            _pick(
+                row, "FirstSeen", "LastSeen", "timestamp", "time", "observedAt", "createdAt", "date"
+            )
+        ),
         radio_type=radio_text,
         detection_category=category,
         technology=classification.technology,
         classification_confidence=classification.confidence,
         classification_rule_id=classification.rule_id,
-        classification_evidence=json.dumps(list(classification.evidence), ensure_ascii=False, separators=(",", ":")),
+        classification_evidence=json.dumps(
+            list(classification.evidence), ensure_ascii=False, separators=(",", ":")
+        ),
         vendor_name=vendor["vendor_name"],
         vendor_prefix=vendor["vendor_prefix"],
         vendor_registry=vendor["vendor_registry"],
@@ -318,13 +557,25 @@ def normalise_record(
         nci=_clip(_pick(row, "NCI", "nci", "nrCellIdentity"), 64),
         pci=_int(_pick(row, "PCI", "pci", "physicalCellId")),
         band=_clip(_pick(row, "Band", "band", "frequencyBand", "lteBand", "nrBand"), 32),
-        network_generation=_clip(_pick(row, "NetworkGeneration", "networkGeneration", "radioTechnology", "generation", "RAT"), 32),
+        network_generation=_clip(
+            _pick(
+                row,
+                "NetworkGeneration",
+                "networkGeneration",
+                "radioTechnology",
+                "generation",
+                "RAT",
+            ),
+            32,
+        ),
         rsrp=_float(_pick(row, "RSRP", "rsrp", "rsrpDbm")),
         rsrq=_float(_pick(row, "RSRQ", "rsrq", "rsrqDb")),
         sinr=_float(_pick(row, "SINR", "sinr", "snr")),
         mac=_clip(mac, 200),
         ssid=_clip(ssid, 512),
-        auth_mode=_clip(_pick(row, "AuthMode", "authMode", "security", "Security", "authentication"), 200),
+        auth_mode=_clip(
+            _pick(row, "AuthMode", "authMode", "security", "Security", "authentication"), 200
+        ),
         channel=_int(_pick(row, "Channel", "channelNumber")),
         frequency=_int(_pick(row, "Frequency", "frequencyMHz", "frequencyMhz")),
         rssi=_float(_pick(row, "RSSI", "rssi", "signal", "signalStrength", "dbm")),
@@ -333,18 +584,78 @@ def normalise_record(
         altitude=_float(_pick(row, "AltitudeMeters", "Altitude", "altitude", "altitudeM")),
         accuracy=_float(_pick(row, "AccuracyMeters", "Accuracy", "accuracy", "horizontalAccuracy")),
         rcois=_clip(_pick(row, "RCOIs", "rcoi"), 2000),
-        manufacturer_id=_clip(_pick(row, "MfgrId", "manufacturerId", "manufacturer_id", "companyId", "manufacturer", "vendor"), 200),
-        service_uuids=_clip(_pick(row, "serviceUUIDs", "serviceUUID", "serviceUuids", "advertisedServiceUUIDs", "serviceUUIDList", "uuids", "service_uuids"), 2000),
-        manufacturer_data=_clip(_pick(row, "manufacturerData", "manufacturerDataHex", "manufacturerSpecificData", "manufacturerSpecificBytes", "companyData", "mfgData", "Payload"), 4000),
-        service_data=_clip(_pick(row, "serviceData", "serviceDataHex", "serviceSpecificData", "servicePayload", "service_data"), 4000),
-        advertising_data=_clip(_pick(row, "advertisingData", "advertisingDataHex", "advertisingPayload", "advertisementData", "rawAdvertisingData", "advData", "advertisement", "broadcastData"), 8000),
+        manufacturer_id=_clip(
+            _pick(
+                row,
+                "MfgrId",
+                "manufacturerId",
+                "manufacturer_id",
+                "companyId",
+                "manufacturer",
+                "vendor",
+            ),
+            200,
+        ),
+        service_uuids=_clip(
+            _pick(
+                row,
+                "serviceUUIDs",
+                "serviceUUID",
+                "serviceUuids",
+                "advertisedServiceUUIDs",
+                "serviceUUIDList",
+                "uuids",
+                "service_uuids",
+            ),
+            2000,
+        ),
+        manufacturer_data=_clip(
+            _pick(
+                row,
+                "manufacturerData",
+                "manufacturerDataHex",
+                "manufacturerSpecificData",
+                "manufacturerSpecificBytes",
+                "companyData",
+                "mfgData",
+                "Payload",
+            ),
+            4000,
+        ),
+        service_data=_clip(
+            _pick(
+                row,
+                "serviceData",
+                "serviceDataHex",
+                "serviceSpecificData",
+                "servicePayload",
+                "service_data",
+            ),
+            4000,
+        ),
+        advertising_data=_clip(
+            _pick(
+                row,
+                "advertisingData",
+                "advertisingDataHex",
+                "advertisingPayload",
+                "advertisementData",
+                "rawAdvertisingData",
+                "advData",
+                "advertisement",
+                "broadcastData",
+            ),
+            8000,
+        ),
         address_type=_clip(_pick(row, "addressType", "macType", "bleAddressType"), 100),
         source_collection=_clip(source_collection, 80),
         node_mac=_clip(_pick(row, "NodeMAC", "nodeMac", "node_mac"), 200),
         serial=_clip(_pick(row, "Serial", "serial", "deviceSerial"), 200),
         method=_clip(_pick(row, "Method", "method", "detectionMethodCode", "detectionMethod"), 100),
         signature_code=_clip(_pick(row, "SignatureCode", "signatureCode", "signature_code"), 100),
-        signature_profile=_clip(_pick(row, "SignatureProfile", "signatureProfile", "signature_profile"), 100),
+        signature_profile=_clip(
+            _pick(row, "SignatureProfile", "signatureProfile", "signature_profile"), 100
+        ),
         sf_flags=_hex_int(_pick(row, "SF", "sf", "sfFlags", "signatureFlags", "familyFlags")),
         spam_hint=_int(_pick(row, "spamHint", "spam_hint")),
         record_type=_clip(record_type, 100),
@@ -393,9 +704,12 @@ class WardriveDatabase:
             extra_lists=self.lookup_lists,
         )
         default_rules = Path(__file__).parent / "data" / "classification_rules.json"
-        custom_rules = (self.registry_dir / "classification_rules.json") if self.registry_dir else None
+        custom_rules = (
+            (self.registry_dir / "classification_rules.json") if self.registry_dir else None
+        )
         remote_rules = [
-            entry for source in self.lookup_lists
+            entry
+            for source in self.lookup_lists
             if source.get("enabled", True) and source.get("kind") == "classification_rules"
             for entry in normalise_rules({"schema_version": 1, "rules": source.get("entries", [])})
         ]
@@ -419,12 +733,20 @@ class WardriveDatabase:
         self._reload_lookup_data_sync()
 
     @_serialized_sync_operation
-    def audit_action_sync(self, action: str, target_type: str, target_id: str, details: dict[str, Any]) -> None:
+    def audit_action_sync(
+        self, action: str, target_type: str, target_id: str, details: dict[str, Any]
+    ) -> None:
         """Record a non-sensitive administrator action without retaining secret material."""
         with self._connect() as db:
             db.execute(
                 "INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)",
-                (_now(), action[:80], target_type[:80], target_id[:128], json.dumps(details, separators=(",", ":"))),
+                (
+                    _now(),
+                    action[:80],
+                    target_type[:80],
+                    target_id[:128],
+                    json.dumps(details, separators=(",", ":")),
+                ),
             )
 
     @contextmanager
@@ -502,7 +824,9 @@ class WardriveDatabase:
             """)
             upload_columns = {row[1] for row in db.execute("PRAGMA table_info(uploads)")}
             if "integrity_status" not in upload_columns:
-                db.execute("ALTER TABLE uploads ADD COLUMN integrity_status TEXT NOT NULL DEFAULT 'verified'")
+                db.execute(
+                    "ALTER TABLE uploads ADD COLUMN integrity_status TEXT NOT NULL DEFAULT 'verified'"
+                )
             if "source_id" not in upload_columns:
                 db.execute("ALTER TABLE uploads ADD COLUMN source_id TEXT")
             if "source_name" not in upload_columns:
@@ -513,13 +837,26 @@ class WardriveDatabase:
                 "classification_confidence": "REAL NOT NULL DEFAULT 0",
                 "classification_rule_id": "TEXT NOT NULL DEFAULT 'builtin.no-match'",
                 "classification_evidence": "TEXT NOT NULL DEFAULT '[]'",
-                "vendor_name": "TEXT", "vendor_prefix": "TEXT", "vendor_registry": "TEXT",
+                "vendor_name": "TEXT",
+                "vendor_prefix": "TEXT",
+                "vendor_registry": "TEXT",
                 "address_flags": "TEXT NOT NULL DEFAULT '{}'",
-                "bluetooth_company_id": "TEXT", "bluetooth_company_name": "TEXT",
+                "bluetooth_company_id": "TEXT",
+                "bluetooth_company_name": "TEXT",
                 "service_uuid_names": "TEXT NOT NULL DEFAULT '[]'",
-                "mcc": "TEXT", "mnc": "TEXT", "lac": "TEXT", "tac": "TEXT", "cell_id": "TEXT",
-                "enodeb_id": "TEXT", "nci": "TEXT", "pci": "INTEGER", "band": "TEXT",
-                "network_generation": "TEXT", "rsrp": "REAL", "rsrq": "REAL", "sinr": "REAL",
+                "mcc": "TEXT",
+                "mnc": "TEXT",
+                "lac": "TEXT",
+                "tac": "TEXT",
+                "cell_id": "TEXT",
+                "enodeb_id": "TEXT",
+                "nci": "TEXT",
+                "pci": "INTEGER",
+                "band": "TEXT",
+                "network_generation": "TEXT",
+                "rsrp": "REAL",
+                "rsrq": "REAL",
+                "sinr": "REAL",
             }
             for column, sql_type in sprint3_columns.items():
                 if column not in observation_columns:
@@ -527,43 +864,84 @@ class WardriveDatabase:
             if "advertising_data" not in observation_columns:
                 db.execute("ALTER TABLE observations ADD COLUMN advertising_data TEXT")
             for column, sql_type in (
-                ("source_collection", "TEXT"), ("node_mac", "TEXT"), ("serial", "TEXT"),
-                ("method", "TEXT"), ("signature_code", "TEXT"), ("signature_profile", "TEXT"),
-                ("sf_flags", "INTEGER"), ("spam_hint", "INTEGER"),
+                ("source_collection", "TEXT"),
+                ("node_mac", "TEXT"),
+                ("serial", "TEXT"),
+                ("method", "TEXT"),
+                ("signature_code", "TEXT"),
+                ("signature_profile", "TEXT"),
+                ("sf_flags", "INTEGER"),
+                ("spam_hint", "INTEGER"),
             ):
                 if column not in observation_columns:
                     db.execute(f"ALTER TABLE observations ADD COLUMN {column} {sql_type}")
-            db.execute("CREATE INDEX IF NOT EXISTS idx_obs_collection ON observations(source_collection)")
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_obs_collection ON observations(source_collection)"
+            )
             if "detection_category" not in observation_columns:
                 # Keep bootstrap bounded: older databases may contain many observations.
                 # Defer source-row classification to resumable batches after setup completes.
-                db.execute("ALTER TABLE observations ADD COLUMN detection_category TEXT NOT NULL DEFAULT 'UNCLASSIFIED'")
-                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_pending','1')")
-                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_cursor','0')")
+                db.execute(
+                    "ALTER TABLE observations ADD COLUMN detection_category TEXT NOT NULL DEFAULT 'UNCLASSIFIED'"
+                )
+                db.execute(
+                    "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_pending','1')"
+                )
+                db.execute(
+                    "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_cursor','0')"
+                )
             # Recover safely if an earlier release added the column but was interrupted
             # before completing its old synchronous backfill.
-            pending_row = db.execute("SELECT value FROM meta WHERE key='category_backfill_pending'").fetchone()
+            pending_row = db.execute(
+                "SELECT value FROM meta WHERE key='category_backfill_pending'"
+            ).fetchone()
             if not pending_row:
                 legacy_types = (
-                    "AIRTAG", "FMNA", "FMNA_TRACKER", "DULT_TRACKER", "IBEACON", "SMARTTAG",
-                    "FLIPPER_ZERO", "SKIMMER", "AXON", "META", "META_SMART_GLASSES", "NYANBOX",
-                    "BISCUIT", "MESHTASTIC", "FLOCK", "DRONE", "DRONE_REMOTE_ID", "ADS-B", "ADS_B",
+                    "AIRTAG",
+                    "FMNA",
+                    "FMNA_TRACKER",
+                    "DULT_TRACKER",
+                    "IBEACON",
+                    "SMARTTAG",
+                    "FLIPPER_ZERO",
+                    "SKIMMER",
+                    "AXON",
+                    "META",
+                    "META_SMART_GLASSES",
+                    "NYANBOX",
+                    "BISCUIT",
+                    "MESHTASTIC",
+                    "FLOCK",
+                    "DRONE",
+                    "DRONE_REMOTE_ID",
+                    "ADS-B",
+                    "ADS_B",
                 )
                 placeholders = ",".join("?" for _ in legacy_types)
                 legacy = db.execute(
-                    f"SELECT 1 FROM observations WHERE UPPER(radio_type) IN ({placeholders}) LIMIT 1",
+                    f"SELECT 1 FROM observations WHERE UPPER(radio_type) IN ({placeholders}) LIMIT 1",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                     legacy_types,
                 ).fetchone()
                 if legacy:
-                    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_pending','1')")
-                    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_cursor','0')")
-            db.execute("CREATE INDEX IF NOT EXISTS idx_obs_category ON observations(detection_category)")
+                    db.execute(
+                        "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_pending','1')"
+                    )
+                    db.execute(
+                        "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_cursor','0')"
+                    )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_obs_category ON observations(detection_category)"
+            )
             db.execute("CREATE INDEX IF NOT EXISTS idx_obs_device ON observations(technology,mac)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_obs_vendor ON observations(vendor_name)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_obs_cell ON observations(mcc,mnc,cell_id)")
             schema_row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-            previous_version = int(schema_row["value"]) if schema_row and str(schema_row["value"]).isdigit() else 0
-            has_observations = db.execute("SELECT 1 FROM observations LIMIT 1").fetchone() is not None
+            previous_version = (
+                int(schema_row["value"]) if schema_row and str(schema_row["value"]).isdigit() else 0
+            )
+            has_observations = (
+                db.execute("SELECT 1 FROM observations LIMIT 1").fetchone() is not None
+            )
             now = _now()
             if has_observations and previous_version < 5:
                 # The v2 pass rebuilds all canonical projections, including the v6 columns.
@@ -588,7 +966,10 @@ class WardriveDatabase:
                     VALUES('sprint3_enrichment_v1','pending',0,0,?,?,NULL)""",
                     (now, now),
                 )
-            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)", (str(DB_SCHEMA_VERSION),))
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)",
+                (str(DB_SCHEMA_VERSION),),
+            )
         try:
             os.chmod(self.path, 0o600)
         except OSError:
@@ -618,11 +999,36 @@ class WardriveDatabase:
             updated = 0
             errors = 0
             derived_columns = (
-                "timestamp", "radio_type", "detection_category", "mac", "ssid", "auth_mode",
-                "channel", "frequency", "rssi", "latitude", "longitude", "altitude", "accuracy",
-                "rcois", "manufacturer_id", "service_uuids", "manufacturer_data", "service_data",
-                "advertising_data", "address_type", "source_collection", "node_mac", "serial",
-                "method", "signature_code", "signature_profile", "sf_flags", "spam_hint", "record_type", "raw_json",
+                "timestamp",
+                "radio_type",
+                "detection_category",
+                "mac",
+                "ssid",
+                "auth_mode",
+                "channel",
+                "frequency",
+                "rssi",
+                "latitude",
+                "longitude",
+                "altitude",
+                "accuracy",
+                "rcois",
+                "manufacturer_id",
+                "service_uuids",
+                "manufacturer_data",
+                "service_data",
+                "advertising_data",
+                "address_type",
+                "source_collection",
+                "node_mac",
+                "serial",
+                "method",
+                "signature_code",
+                "signature_profile",
+                "sf_flags",
+                "spam_hint",
+                "record_type",
+                "raw_json",
             )
             set_clause = ",".join(f"{column}=?" for column in derived_columns)
             for old in rows:
@@ -632,7 +1038,10 @@ class WardriveDatabase:
                         original = {"value": original}
                     canonical = normalise_record(original, old["upload_id"], old["source_row"])
                     values = [canonical.get(column) for column in derived_columns]
-                    db.execute(f"UPDATE observations SET {set_clause} WHERE id=?", (*values, old["id"]))
+                    db.execute(
+                        f"UPDATE observations SET {set_clause} WHERE id=?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                        (*values, old["id"]),
+                    )
                     updated += 1
                 except (ValueError, TypeError, RecursionError, OverflowError):
                     errors += 1
@@ -642,7 +1051,14 @@ class WardriveDatabase:
             db.execute(
                 """UPDATE migration_state SET cursor=?,rows_processed=rows_processed+?,
                    state=?,updated_at=?,completed_at=? WHERE migration_key=?""",
-                (last_id, updated, "completed" if done else "pending", now, now if done else None, migration_key),
+                (
+                    last_id,
+                    updated,
+                    "completed" if done else "pending",
+                    now,
+                    now if done else None,
+                    migration_key,
+                ),
             )
             more_pending = db.execute(
                 """SELECT 1 FROM migration_state
@@ -650,10 +1066,22 @@ class WardriveDatabase:
                    LIMIT 1"""
             ).fetchone()
             all_done = done and not more_pending
-            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('canonical_backfill_cursor',?)", (str(last_id),))
-            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('canonical_backfill_pending',?)", ("0" if all_done else "1",))
-            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_cursor',?)", (str(last_id),))
-            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_pending',?)", ("0" if all_done else "1",))
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES('canonical_backfill_cursor',?)",
+                (str(last_id),),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES('canonical_backfill_pending',?)",
+                ("0" if all_done else "1",),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_cursor',?)",
+                (str(last_id),),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_pending',?)",
+                ("0" if all_done else "1",),
+            )
             db.commit()
             return {"done": all_done, "updated": updated, "last_id": last_id, "errors": errors}
 
@@ -675,12 +1103,33 @@ class WardriveDatabase:
                 (cursor, batch_size),
             ).fetchall()
             derived_columns = (
-                "timestamp", "radio_type", "detection_category", "technology",
-                "classification_confidence", "classification_rule_id", "classification_evidence",
-                "vendor_name", "vendor_prefix", "vendor_registry", "address_flags",
-                "bluetooth_company_id", "bluetooth_company_name", "service_uuid_names",
-                "mcc", "mnc", "lac", "tac", "cell_id", "enodeb_id", "nci", "pci",
-                "band", "network_generation", "rsrp", "rsrq", "sinr",
+                "timestamp",
+                "radio_type",
+                "detection_category",
+                "technology",
+                "classification_confidence",
+                "classification_rule_id",
+                "classification_evidence",
+                "vendor_name",
+                "vendor_prefix",
+                "vendor_registry",
+                "address_flags",
+                "bluetooth_company_id",
+                "bluetooth_company_name",
+                "service_uuid_names",
+                "mcc",
+                "mnc",
+                "lac",
+                "tac",
+                "cell_id",
+                "enodeb_id",
+                "nci",
+                "pci",
+                "band",
+                "network_generation",
+                "rsrp",
+                "rsrq",
+                "sinr",
             )
             set_clause = ",".join(f"{column}=?" for column in derived_columns)
             updated = errors = 0
@@ -689,9 +1138,14 @@ class WardriveDatabase:
                     original = json.loads(old["raw_json"] or "{}")
                     if not isinstance(original, dict):
                         original = {"value": original}
-                    canonical = normalise_record(original, old["upload_id"], old["source_row"], self.registry, self.rules)
+                    canonical = normalise_record(
+                        original, old["upload_id"], old["source_row"], self.registry, self.rules
+                    )
                     values = [canonical.get(column) for column in derived_columns]
-                    db.execute(f"UPDATE observations SET {set_clause} WHERE id=?", (*values, old["id"]))
+                    db.execute(
+                        f"UPDATE observations SET {set_clause} WHERE id=?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                        (*values, old["id"]),
+                    )
                     updated += 1
                 except (ValueError, TypeError, RecursionError, OverflowError):
                     errors += 1
@@ -708,9 +1162,15 @@ class WardriveDatabase:
 
     @_serialized_sync_operation
     def device_profiles_sync(
-        self, *, page: int = 1, page_size: int = 50, query: str = "",
-        technology: str = "", detection_category: str = "all",
-        since: str = "", until: str = "",
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 50,
+        query: str = "",
+        technology: str = "",
+        detection_category: str = "all",
+        since: str = "",
+        until: str = "",
     ) -> dict[str, Any]:
         page = max(1, page)
         page_size = min(max(1, page_size), 200)
@@ -740,7 +1200,7 @@ class WardriveDatabase:
         where = "WHERE " + " AND ".join(clauses)
         with self._connect() as db:
             total = db.execute(
-                f"SELECT COUNT(*) FROM (SELECT technology,LOWER(mac) FROM observations {where} GROUP BY technology,LOWER(mac))",
+                f"SELECT COUNT(*) FROM (SELECT technology,LOWER(mac) FROM observations {where} GROUP BY technology,LOWER(mac))",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 args,
             ).fetchone()[0]
             rows = db.execute(
@@ -756,15 +1216,24 @@ class WardriveDatabase:
                      ORDER BY COALESCE(o3.timestamp,'') ASC,o3.id ASC LIMIT 1) AS first_rssi,
                     COUNT(DISTINCT upload_id) AS sessions
                     FROM observations o {where} GROUP BY technology,LOWER(mac)
-                    ORDER BY COALESCE(MAX(timestamp),'') DESC,LOWER(mac) LIMIT ? OFFSET ?""",
+                    ORDER BY COALESCE(MAX(timestamp),'') DESC,LOWER(mac) LIMIT ? OFFSET ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 [*args, page_size, offset],
             ).fetchall()
         items = [dict(row) for row in rows]
         for item in items:
             first, last = item.get("first_rssi"), item.get("latest_rssi")
-            item["rssi_trend"] = round(float(last) - float(first), 1) if first is not None and last is not None else None
-        return {"items": items, "page": page, "page_size": page_size,
-                "total": total, "pages": (total + page_size - 1) // page_size}
+            item["rssi_trend"] = (
+                round(float(last) - float(first), 1)
+                if first is not None and last is not None
+                else None
+            )
+        return {
+            "items": items,
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "pages": (total + page_size - 1) // page_size,
+        }
 
     @_serialized_sync_operation
     def device_profile_sync(self, mac: str, technology: str = "") -> dict[str, Any] | None:
@@ -789,18 +1258,22 @@ class WardriveDatabase:
                      AND LOWER(o4.mac)=LOWER(observations.mac) AND o4.rssi IS NOT NULL
                      ORDER BY COALESCE(o4.timestamp,'') DESC,o4.id DESC LIMIT 1) AS latest_rssi,
                     COUNT(DISTINCT upload_id) AS sessions
-                    FROM observations WHERE {where} GROUP BY technology,LOWER(mac) LIMIT 1""", args,
+                    FROM observations WHERE {where} GROUP BY technology,LOWER(mac) LIMIT 1""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                args,
             ).fetchone()
             if not summary:
                 return None
             history = db.execute(
                 f"""SELECT id,upload_id,timestamp,radio_type,detection_category,ssid,rssi,
                     latitude,longitude,vendor_name,review_status FROM observations
-                    WHERE {where} ORDER BY COALESCE(timestamp,'') DESC,id DESC LIMIT 250""", args,
+                    WHERE {where} ORDER BY COALESCE(timestamp,'') DESC,id DESC LIMIT 250""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                args,
             ).fetchall()
         summary_dict = dict(summary)
         first, last = summary_dict.get("first_rssi"), summary_dict.get("latest_rssi")
-        summary_dict["rssi_trend"] = round(float(last) - float(first), 1) if first is not None and last is not None else None
+        summary_dict["rssi_trend"] = (
+            round(float(last) - float(first), 1) if first is not None and last is not None else None
+        )
         return {"summary": summary_dict, "history": [dict(row) for row in history]}
 
     @_serialized_sync_operation
@@ -832,14 +1305,19 @@ class WardriveDatabase:
                        WHERE migration_key LIKE 'canonical_reclassification_%'
                        ORDER BY COALESCE(completed_at,updated_at) DESC,migration_key DESC LIMIT 1"""
                 ).fetchone()
-        return dict(row) if row else {"migration_key": "canonical_reclassification_v1", "state": "not_required"}
+        return (
+            dict(row)
+            if row
+            else {"migration_key": "canonical_reclassification_v1", "state": "not_required"}
+        )
 
     @_serialized_sync_operation
     def upload_exists_sync(self, upload_id: str) -> bool:
         with self._connect() as db:
-            return db.execute("SELECT 1 FROM uploads WHERE upload_id=?", (upload_id,)).fetchone() is not None
-
-
+            return (
+                db.execute("SELECT 1 FROM uploads WHERE upload_id=?", (upload_id,)).fetchone()
+                is not None
+            )
 
     @_serialized_sync_operation
     def migration_statuses_sync(self) -> list[dict[str, Any]]:
@@ -851,16 +1329,29 @@ class WardriveDatabase:
             ).fetchall()
         return [dict(row) for row in rows]
 
-
     @_serialized_sync_operation
-    def ingest_upload_sync(self, payload: bytes, metadata: dict[str, Any], archive_relative_path: str, *, include_new_devices: bool = False) -> int | tuple[int, list[dict[str, Any]]]:
+    def ingest_upload_sync(
+        self,
+        payload: bytes,
+        metadata: dict[str, Any],
+        archive_relative_path: str,
+        *,
+        include_new_devices: bool = False,
+    ) -> int | tuple[int, list[dict[str, Any]]]:
         upload_id = str(metadata["submission_id"])
         fmt = str(metadata["format"])
         rows = extract_records(payload, fmt)
-        prepared = [normalise_record(row, upload_id, i + 1, self.registry, self.rules) for i, row in enumerate(rows)]
+        prepared = [
+            normalise_record(row, upload_id, i + 1, self.registry, self.rules)
+            for i, row in enumerate(rows)
+        ]
         actual_sha256 = hashlib.sha256(payload).hexdigest()
         expected_sha256 = str(metadata.get("payload_sha256") or "")
-        integrity_status = "verified" if not expected_sha256 or expected_sha256 == actual_sha256 else "hash_mismatch"
+        integrity_status = (
+            "verified"
+            if not expected_sha256 or expected_sha256 == actual_sha256
+            else "hash_mismatch"
+        )
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
@@ -873,15 +1364,30 @@ class WardriveDatabase:
                 # Exact replay is idempotent and must not erase analyst annotations.
                 db.rollback()
                 return int(existing["record_count"])
-            db.execute("""INSERT INTO uploads
+            db.execute(
+                """INSERT INTO uploads
                 (upload_id,received_at,format,content_type,sha256,integrity_status,payload_bytes,record_count,archive_relative_path,indexed_at,source_metadata_json,source_id,source_name)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
-                upload_id, str(metadata.get("received_at", _now())), fmt,
-                str(metadata.get("content_type", "")), actual_sha256, integrity_status,
-                len(payload), len(prepared), archive_relative_path, _now(),
-                json.dumps(metadata.get("source_metadata", {}), ensure_ascii=False, separators=(",", ":")),
-                metadata.get("source_id"), metadata.get("source_name"),
-            ))
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    upload_id,
+                    str(metadata.get("received_at", _now())),
+                    fmt,
+                    str(metadata.get("content_type", "")),
+                    actual_sha256,
+                    integrity_status,
+                    len(payload),
+                    len(prepared),
+                    archive_relative_path,
+                    _now(),
+                    json.dumps(
+                        metadata.get("source_metadata", {}),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ),
+                    metadata.get("source_id"),
+                    metadata.get("source_name"),
+                ),
+            )
             new_devices: list[dict[str, Any]] = []
             if include_new_devices:
                 existing_keys = {
@@ -899,17 +1405,20 @@ class WardriveDatabase:
                     if identity in existing_keys or identity in seen_in_upload:
                         continue
                     seen_in_upload.add(identity)
-                    new_devices.append({
-                        "mac": address,
-                        "technology": identity[0],
-                        "radio_type": item.get("radio_type"),
-                        "detection_category": item.get("detection_category"),
-                        "vendor_name": item.get("vendor_name"),
-                        "timestamp": item.get("timestamp") or metadata.get("received_at"),
-                        "rssi": item.get("rssi"),
-                        "ssid": item.get("ssid"),
-                    })
-            db.executemany("""INSERT INTO observations (
+                    new_devices.append(
+                        {
+                            "mac": address,
+                            "technology": identity[0],
+                            "radio_type": item.get("radio_type"),
+                            "detection_category": item.get("detection_category"),
+                            "vendor_name": item.get("vendor_name"),
+                            "timestamp": item.get("timestamp") or metadata.get("received_at"),
+                            "rssi": item.get("rssi"),
+                            "ssid": item.get("ssid"),
+                        }
+                    )
+            db.executemany(
+                """INSERT INTO observations (
                 upload_id,source_row,timestamp,radio_type,detection_category,mac,ssid,auth_mode,channel,frequency,rssi,latitude,longitude,
                 altitude,accuracy,rcois,manufacturer_id,service_uuids,manufacturer_data,service_data,advertising_data,address_type,source_collection,node_mac,serial,method,signature_code,signature_profile,sf_flags,spam_hint,record_type,raw_json,
                 technology,classification_confidence,classification_rule_id,classification_evidence,
@@ -921,7 +1430,9 @@ class WardriveDatabase:
                 :technology,:classification_confidence,:classification_rule_id,:classification_evidence,
                 :vendor_name,:vendor_prefix,:vendor_registry,:address_flags,:bluetooth_company_id,:bluetooth_company_name,:service_uuid_names,
                 :mcc,:mnc,:lac,:tac,:cell_id,:enodeb_id,:nci,:pci,:band,:network_generation,:rsrp,:rsrq,:sinr
-            )""", prepared)
+            )""",
+                prepared,
+            )
         return (len(prepared), new_devices) if include_new_devices else len(prepared)
 
     @_serialized_sync_operation
@@ -946,7 +1457,10 @@ class WardriveDatabase:
                     if exists:
                         status = "payload_missing" if not payload_files else "payload_ambiguous"
                         with self._connect() as db:
-                            db.execute("UPDATE uploads SET integrity_status=? WHERE upload_id=?", (status, upload_id))
+                            db.execute(
+                                "UPDATE uploads SET integrity_status=? WHERE upload_id=?",
+                                (status, upload_id),
+                            )
                     continue
                 if exists and not verify:
                     continue
@@ -956,19 +1470,35 @@ class WardriveDatabase:
                     stored = self.get_upload_sync(upload_id) or {}
                     expected_hash = str(metadata.get("payload_sha256") or "")
                     stored_hash = str(stored.get("sha256") or "")
-                    integrity = "verified" if actual_hash == stored_hash and (not expected_hash or actual_hash == expected_hash) else "hash_mismatch"
+                    integrity = (
+                        "verified"
+                        if actual_hash == stored_hash
+                        and (not expected_hash or actual_hash == expected_hash)
+                        else "hash_mismatch"
+                    )
                     with self._connect() as db:
-                        db.execute("UPDATE uploads SET integrity_status=? WHERE upload_id=?", (integrity, upload_id))
-                    if integrity == "verified": verified += 1
-                    else: mismatched += 1
+                        db.execute(
+                            "UPDATE uploads SET integrity_status=? WHERE upload_id=?",
+                            (integrity, upload_id),
+                        )
+                    if integrity == "verified":
+                        verified += 1
+                    else:
+                        mismatched += 1
                     continue
                 fmt = str(metadata.get("format", payload_files[0].suffix.lstrip("."))).lower()
                 if fmt not in {"csv", "json", "biscuit_stream"}:
                     suffix = payload_files[0].suffix.lower()
-                    fmt = "json" if suffix == ".json" else ("biscuit_stream" if suffix in {".txt", ".stream"} else "csv")
+                    fmt = (
+                        "json"
+                        if suffix == ".json"
+                        else ("biscuit_stream" if suffix in {".txt", ".stream"} else "csv")
+                    )
                 metadata["format"] = fmt
                 metadata["content_type"] = str(metadata.get("content_type", ""))
-                metadata["payload_sha256"] = str(metadata.get("payload_sha256") or hashlib.sha256(payload).hexdigest())
+                metadata["payload_sha256"] = str(
+                    metadata.get("payload_sha256") or hashlib.sha256(payload).hexdigest()
+                )
                 relative = str(metadata_path.parent.relative_to(archive_root)).replace(os.sep, "/")
                 self.ingest_upload_sync(payload, metadata, relative)
                 indexed += 1
@@ -983,15 +1513,39 @@ class WardriveDatabase:
             existing = [r[0] for r in db.execute("SELECT upload_id FROM uploads")]
             for upload_id in existing:
                 if upload_id not in present:
-                    db.execute("UPDATE uploads SET integrity_status='archive_missing' WHERE upload_id=?", (upload_id,))
+                    db.execute(
+                        "UPDATE uploads SET integrity_status='archive_missing' WHERE upload_id=?",
+                        (upload_id,),
+                    )
                     missing += 1
         if verify:
             with self._connect() as db:
-                db.execute("INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)",
-                           (_now(), "integrity_check", "archive", "all",
-                            json.dumps({"indexed": indexed, "failed": failed, "verified": verified,
-                                        "mismatched": mismatched, "missing": missing}, separators=(",", ":"))))
-        return {"indexed": indexed, "failed": failed, "verified": verified, "mismatched": mismatched, "missing": missing}
+                db.execute(
+                    "INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)",
+                    (
+                        _now(),
+                        "integrity_check",
+                        "archive",
+                        "all",
+                        json.dumps(
+                            {
+                                "indexed": indexed,
+                                "failed": failed,
+                                "verified": verified,
+                                "mismatched": mismatched,
+                                "missing": missing,
+                            },
+                            separators=(",", ":"),
+                        ),
+                    ),
+                )
+        return {
+            "indexed": indexed,
+            "failed": failed,
+            "verified": verified,
+            "mismatched": mismatched,
+            "missing": missing,
+        }
 
     @_serialized_sync_operation
     def integrity_check_sync(self, full: bool = True) -> dict[str, Any]:
@@ -1002,8 +1556,13 @@ class WardriveDatabase:
             violations = [dict(row) for row in db.execute("PRAGMA foreign_key_check").fetchall()]
             schema = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
         version = int(schema["value"]) if schema and str(schema["value"]).isdigit() else None
-        return {"ok": results == ["ok"] and not violations, "check": pragma,
-                "results": results, "foreign_key_violations": violations, "schema_version": version}
+        return {
+            "ok": results == ["ok"] and not violations,
+            "check": pragma,
+            "results": results,
+            "foreign_key_violations": violations,
+            "schema_version": version,
+        }
 
     @_serialized_sync_operation
     def backup_sync(self, destination: Path) -> dict[str, Any]:
@@ -1029,7 +1588,9 @@ class WardriveDatabase:
                 target = sqlite3.connect(temporary)
                 try:
                     source.backup(target, pages=256, sleep=0.01)
-                    check = [str(row[0]) for row in target.execute("PRAGMA integrity_check").fetchall()]
+                    check = [
+                        str(row[0]) for row in target.execute("PRAGMA integrity_check").fetchall()
+                    ]
                     if check != ["ok"]:
                         raise sqlite3.DatabaseError("backup_integrity_check_failed")
                     target.execute("PRAGMA journal_mode=DELETE")
@@ -1052,11 +1613,17 @@ class WardriveDatabase:
             temporary.unlink(missing_ok=True)
             raise
         digest = hashlib.sha256(destination.read_bytes()).hexdigest()
-        return {"path": str(destination), "sha256": digest,
-                "bytes": destination.stat().st_size, "integrity": "ok"}
+        return {
+            "path": str(destination),
+            "sha256": digest,
+            "bytes": destination.stat().st_size,
+            "integrity": "ok",
+        }
 
     @_serialized_sync_operation
-    def restore_backup_sync(self, backup_path: Path, safety_backup_path: Path | None = None) -> dict[str, Any]:
+    def restore_backup_sync(
+        self, backup_path: Path, safety_backup_path: Path | None = None
+    ) -> dict[str, Any]:
         """Validate and atomically restore a SQLite backup.
 
         A caller may request a safety snapshot of the current DB before replacement.
@@ -1065,7 +1632,11 @@ class WardriveDatabase:
         import uuid
 
         backup_path = Path(backup_path).expanduser().resolve()
-        safety_path = Path(safety_backup_path).expanduser().resolve() if safety_backup_path is not None else None
+        safety_path = (
+            Path(safety_backup_path).expanduser().resolve()
+            if safety_backup_path is not None
+            else None
+        )
         live_paths = {
             self.path.resolve(),
             Path(str(self.path) + "-wal").resolve(),
@@ -1080,7 +1651,9 @@ class WardriveDatabase:
         source_uri = f"file:{backup_path.as_posix()}?mode=ro"
         source = sqlite3.connect(source_uri, uri=True, timeout=15)
         try:
-            source_check = [str(row[0]) for row in source.execute("PRAGMA integrity_check").fetchall()]
+            source_check = [
+                str(row[0]) for row in source.execute("PRAGMA integrity_check").fetchall()
+            ]
             if source_check != ["ok"]:
                 raise sqlite3.DatabaseError("restore_source_integrity_check_failed")
             if self.path.exists() and safety_path is not None:
@@ -1088,7 +1661,9 @@ class WardriveDatabase:
             target = sqlite3.connect(temporary)
             try:
                 source.backup(target, pages=256, sleep=0.01)
-                target_check = [str(row[0]) for row in target.execute("PRAGMA integrity_check").fetchall()]
+                target_check = [
+                    str(row[0]) for row in target.execute("PRAGMA integrity_check").fetchall()
+                ]
                 if target_check != ["ok"]:
                     raise sqlite3.DatabaseError("restored_copy_integrity_check_failed")
                 target.execute("PRAGMA journal_mode=DELETE")
@@ -1122,35 +1697,76 @@ class WardriveDatabase:
         integrity = self.integrity_check_sync()
         if not integrity["ok"]:
             raise sqlite3.DatabaseError("restored_database_integrity_check_failed")
-        return {"restored_from": str(backup_path),
-                "safety_backup": str(safety_backup_path) if safety_backup_path else None,
-                "integrity": integrity}
+        return {
+            "restored_from": str(backup_path),
+            "safety_backup": str(safety_backup_path) if safety_backup_path else None,
+            "integrity": integrity,
+        }
 
     @_serialized_sync_operation
     def stats_sync(self, archive_bytes: int = 0) -> dict[str, Any]:
         with self._connect() as db:
             uploads = db.execute("SELECT COUNT(*) FROM uploads").fetchone()[0]
             observations = db.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
-            gps = db.execute("SELECT COUNT(*) FROM observations WHERE latitude IS NOT NULL AND longitude IS NOT NULL AND map_excluded=0").fetchone()[0]
-            recent = db.execute("SELECT received_at,upload_id,record_count,format FROM uploads ORDER BY received_at DESC LIMIT 1").fetchone()
-            types = {r[0]: r[1] for r in db.execute("SELECT radio_type,COUNT(*) FROM observations GROUP BY radio_type ORDER BY COUNT(*) DESC")}
-            categories = {r[0]: r[1] for r in db.execute("SELECT detection_category,COUNT(*) FROM observations GROUP BY detection_category ORDER BY COUNT(*) DESC")}
+            gps = db.execute(
+                "SELECT COUNT(*) FROM observations WHERE latitude IS NOT NULL AND longitude IS NOT NULL AND map_excluded=0"
+            ).fetchone()[0]
+            recent = db.execute(
+                "SELECT received_at,upload_id,record_count,format FROM uploads ORDER BY received_at DESC LIMIT 1"
+            ).fetchone()
+            types = {
+                r[0]: r[1]
+                for r in db.execute(
+                    "SELECT radio_type,COUNT(*) FROM observations GROUP BY radio_type ORDER BY COUNT(*) DESC"
+                )
+            }
+            categories = {
+                r[0]: r[1]
+                for r in db.execute(
+                    "SELECT detection_category,COUNT(*) FROM observations GROUP BY detection_category ORDER BY COUNT(*) DESC"
+                )
+            }
         with self._connect() as db:
-            integrity_warnings = db.execute("SELECT COUNT(*) FROM uploads WHERE integrity_status!='verified'").fetchone()[0]
-        return {"uploads": uploads, "observations": observations, "mapped_observations": gps, "archive_bytes": archive_bytes,
-                "integrity_warnings": integrity_warnings, "latest_upload": dict(recent) if recent else None, "radio_types": types, "detection_categories": categories}
+            integrity_warnings = db.execute(
+                "SELECT COUNT(*) FROM uploads WHERE integrity_status!='verified'"
+            ).fetchone()[0]
+        return {
+            "uploads": uploads,
+            "observations": observations,
+            "mapped_observations": gps,
+            "archive_bytes": archive_bytes,
+            "integrity_warnings": integrity_warnings,
+            "latest_upload": dict(recent) if recent else None,
+            "radio_types": types,
+            "detection_categories": categories,
+        }
 
     @_serialized_sync_operation
-    def list_uploads_sync(self, page: int = 1, page_size: int = 25, query: str = "") -> dict[str, Any]:
-        page = max(1, page); page_size = min(max(1, page_size), 100); offset = (page - 1) * page_size
-        where = ""; args: list[Any] = []
+    def list_uploads_sync(
+        self, page: int = 1, page_size: int = 25, query: str = ""
+    ) -> dict[str, Any]:
+        page = max(1, page)
+        page_size = min(max(1, page_size), 100)
+        offset = (page - 1) * page_size
+        where = ""
+        args: list[Any] = []
         if query.strip():
             where = "WHERE upload_id LIKE ? OR format LIKE ? OR sha256 LIKE ? OR COALESCE(source_name,'') LIKE ?"
-            q = f"%{query.strip()[:100]}%"; args = [q, q, q, q]
+            q = f"%{query.strip()[:100]}%"
+            args = [q, q, q, q]
         with self._connect() as db:
-            total = db.execute(f"SELECT COUNT(*) FROM uploads {where}", args).fetchone()[0]
-            rows = db.execute(f"SELECT upload_id,received_at,format,content_type,sha256,integrity_status,payload_bytes,record_count,indexed_at,archive_relative_path,source_id,source_name FROM uploads {where} ORDER BY received_at DESC LIMIT ? OFFSET ?", [*args, page_size, offset]).fetchall()
-        return {"items": [dict(r) for r in rows], "page": page, "page_size": page_size, "total": total, "pages": (total + page_size - 1) // page_size}
+            total = db.execute(f"SELECT COUNT(*) FROM uploads {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+            rows = db.execute(
+                f"SELECT upload_id,received_at,format,content_type,sha256,integrity_status,payload_bytes,record_count,indexed_at,archive_relative_path,source_id,source_name FROM uploads {where} ORDER BY received_at DESC LIMIT ? OFFSET ?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                [*args, page_size, offset],
+            ).fetchall()
+        return {
+            "items": [dict(r) for r in rows],
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "pages": (total + page_size - 1) // page_size,
+        }
 
     @_serialized_sync_operation
     def get_upload_sync(self, upload_id: str) -> dict[str, Any] | None:
@@ -1159,118 +1775,243 @@ class WardriveDatabase:
         if not row:
             return None
         out = dict(row)
-        try: out["source_metadata"] = json.loads(out.pop("source_metadata_json", "{}"))
-        except (ValueError, TypeError): out["source_metadata"] = {}
+        try:
+            out["source_metadata"] = json.loads(out.pop("source_metadata_json", "{}"))
+        except (ValueError, TypeError):
+            out["source_metadata"] = {}
         return out
 
     @_serialized_sync_operation
     def list_observations_sync(
-        self, *, page: int = 1, page_size: int = 50, query: str = "",
-        radio_type: str = "", detection_category: str = "", upload_id: str = "", min_rssi: float | None = None,
-        max_rssi: float | None = None, has_gps: bool = False, review_status: str = "",
-        since: str = "", until: str = "",
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 50,
+        query: str = "",
+        radio_type: str = "",
+        detection_category: str = "",
+        upload_id: str = "",
+        min_rssi: float | None = None,
+        max_rssi: float | None = None,
+        has_gps: bool = False,
+        review_status: str = "",
+        since: str = "",
+        until: str = "",
     ) -> dict[str, Any]:
-        page = max(1, page); page_size = min(max(1, page_size), 200); offset = (page - 1) * page_size
-        clauses: list[str] = []; args: list[Any] = []
+        page = max(1, page)
+        page_size = min(max(1, page_size), 200)
+        offset = (page - 1) * page_size
+        clauses: list[str] = []
+        args: list[Any] = []
         if query.strip():
             like = f"%{query.strip()[:100]}%"
-            clauses.append("(mac LIKE ? OR ssid LIKE ? OR manufacturer_id LIKE ? OR service_uuids LIKE ? OR manufacturer_data LIKE ? OR service_data LIKE ? OR advertising_data LIKE ? OR rcois LIKE ? OR address_type LIKE ? OR node_mac LIKE ? OR serial LIKE ? OR method LIKE ? OR record_type LIKE ? OR raw_json LIKE ?)")
+            clauses.append(
+                "(mac LIKE ? OR ssid LIKE ? OR manufacturer_id LIKE ? OR service_uuids LIKE ? OR manufacturer_data LIKE ? OR service_data LIKE ? OR advertising_data LIKE ? OR rcois LIKE ? OR address_type LIKE ? OR node_mac LIKE ? OR serial LIKE ? OR method LIKE ? OR record_type LIKE ? OR raw_json LIKE ?)"
+            )
             args.extend([like] * 14)
-        if radio_type and radio_type.lower() != "all": clauses.append("radio_type=?"); args.append(radio_type.upper())
-        if detection_category and detection_category.lower() != "all": clauses.append("detection_category=?"); args.append(detection_category.upper())
-        if upload_id: clauses.append("upload_id=?"); args.append(upload_id)
-        if min_rssi is not None: clauses.append("rssi>=?"); args.append(float(min_rssi))
-        if max_rssi is not None: clauses.append("rssi<=?"); args.append(float(max_rssi))
-        if has_gps: clauses.append("latitude IS NOT NULL AND longitude IS NOT NULL")
-        if review_status and review_status != "all": clauses.append("review_status=?"); args.append(review_status)
-        if since: clauses.append("timestamp>=?"); args.append(since[:10] + "T00:00:00" if len(since) == 10 else since[:40])
-        if until: clauses.append("timestamp<=?"); args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
+        if radio_type and radio_type.lower() != "all":
+            clauses.append("radio_type=?")
+            args.append(radio_type.upper())
+        if detection_category and detection_category.lower() != "all":
+            clauses.append("detection_category=?")
+            args.append(detection_category.upper())
+        if upload_id:
+            clauses.append("upload_id=?")
+            args.append(upload_id)
+        if min_rssi is not None:
+            clauses.append("rssi>=?")
+            args.append(float(min_rssi))
+        if max_rssi is not None:
+            clauses.append("rssi<=?")
+            args.append(float(max_rssi))
+        if has_gps:
+            clauses.append("latitude IS NOT NULL AND longitude IS NOT NULL")
+        if review_status and review_status != "all":
+            clauses.append("review_status=?")
+            args.append(review_status)
+        if since:
+            clauses.append("timestamp>=?")
+            args.append(since[:10] + "T00:00:00" if len(since) == 10 else since[:40])
+        if until:
+            clauses.append("timestamp<=?")
+            args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
         with self._connect() as db:
-            total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]
-            rows = db.execute(f"""SELECT id,upload_id,source_row,timestamp,radio_type,detection_category,mac,ssid,auth_mode,channel,frequency,rssi,
+            total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+            rows = db.execute(
+                f"""SELECT id,upload_id,source_row,timestamp,radio_type,detection_category,mac,ssid,auth_mode,channel,frequency,rssi,
                 latitude,longitude,altitude,accuracy,rcois,manufacturer_id,service_uuids,manufacturer_data,service_data,advertising_data,address_type,
                 source_collection,node_mac,serial,method,signature_code,signature_profile,sf_flags,spam_hint,record_type,
                 technology,classification_confidence,classification_rule_id,classification_evidence,
                 vendor_name,vendor_prefix,vendor_registry,bluetooth_company_id,bluetooth_company_name,service_uuid_names,
                 mcc,mnc,lac,tac,cell_id,enodeb_id,nci,pci,band,network_generation,rsrp,rsrq,sinr,
                 review_status,note,map_excluded FROM observations {where}
-                ORDER BY COALESCE(timestamp,'') DESC,id DESC LIMIT ? OFFSET ?""", [*args, page_size, offset]).fetchall()
-        return {"items": [dict(r) for r in rows], "page": page, "page_size": page_size, "total": total, "pages": (total + page_size - 1) // page_size}
+                ORDER BY COALESCE(timestamp,'') DESC,id DESC LIMIT ? OFFSET ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                [*args, page_size, offset],
+            ).fetchall()
+        return {
+            "items": [dict(r) for r in rows],
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "pages": (total + page_size - 1) // page_size,
+        }
 
     @_serialized_sync_operation
     def map_points_sync(
-        self, *, limit: int = 5000, radio_type: str = "", detection_category: str = "", upload_id: str = "", query: str = "",
-        review_status: str = "all", min_rssi: float | None = None, max_rssi: float | None = None,
-        since: str = "", until: str = "",
+        self,
+        *,
+        limit: int = 5000,
+        radio_type: str = "",
+        detection_category: str = "",
+        upload_id: str = "",
+        query: str = "",
+        review_status: str = "all",
+        min_rssi: float | None = None,
+        max_rssi: float | None = None,
+        since: str = "",
+        until: str = "",
     ) -> dict[str, Any]:
         limit = min(max(1, limit), 5000)
         clauses = ["latitude IS NOT NULL", "longitude IS NOT NULL", "map_excluded=0"]
         args: list[Any] = []
-        if radio_type and radio_type.lower() != "all": clauses.append("radio_type=?"); args.append(radio_type.upper())
-        if detection_category and detection_category.lower() != "all": clauses.append("detection_category=?"); args.append(detection_category.upper())
-        if upload_id: clauses.append("upload_id=?"); args.append(upload_id)
+        if radio_type and radio_type.lower() != "all":
+            clauses.append("radio_type=?")
+            args.append(radio_type.upper())
+        if detection_category and detection_category.lower() != "all":
+            clauses.append("detection_category=?")
+            args.append(detection_category.upper())
+        if upload_id:
+            clauses.append("upload_id=?")
+            args.append(upload_id)
         if query.strip():
             like = f"%{query.strip()[:100]}%"
-            clauses.append("(mac LIKE ? OR ssid LIKE ? OR manufacturer_id LIKE ? OR service_uuids LIKE ? OR manufacturer_data LIKE ? OR service_data LIKE ? OR advertising_data LIKE ? OR rcois LIKE ? OR address_type LIKE ? OR node_mac LIKE ? OR serial LIKE ? OR method LIKE ? OR record_type LIKE ? OR raw_json LIKE ?)")
+            clauses.append(
+                "(mac LIKE ? OR ssid LIKE ? OR manufacturer_id LIKE ? OR service_uuids LIKE ? OR manufacturer_data LIKE ? OR service_data LIKE ? OR advertising_data LIKE ? OR rcois LIKE ? OR address_type LIKE ? OR node_mac LIKE ? OR serial LIKE ? OR method LIKE ? OR record_type LIKE ? OR raw_json LIKE ?)"
+            )
             args.extend([like] * 14)
-        if min_rssi is not None: clauses.append("rssi>=?"); args.append(float(min_rssi))
-        if max_rssi is not None: clauses.append("rssi<=?"); args.append(float(max_rssi))
-        if review_status and review_status != "all": clauses.append("review_status=?"); args.append(review_status)
-        if since: clauses.append("timestamp>=?"); args.append(since[:10] + "T00:00:00" if len(since) == 10 else since[:40])
-        if until: clauses.append("timestamp<=?"); args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
+        if min_rssi is not None:
+            clauses.append("rssi>=?")
+            args.append(float(min_rssi))
+        if max_rssi is not None:
+            clauses.append("rssi<=?")
+            args.append(float(max_rssi))
+        if review_status and review_status != "all":
+            clauses.append("review_status=?")
+            args.append(review_status)
+        if since:
+            clauses.append("timestamp>=?")
+            args.append(since[:10] + "T00:00:00" if len(since) == 10 else since[:40])
+        if until:
+            clauses.append("timestamp<=?")
+            args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
         where = "WHERE " + " AND ".join(clauses)
         with self._connect() as db:
-            total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]
-            rows = db.execute(f"""SELECT id,upload_id,timestamp,radio_type,detection_category,mac,ssid,rssi,latitude,longitude,accuracy,review_status,
-                vendor_name,technology,classification_confidence FROM observations {where} ORDER BY id DESC LIMIT ?""", [*args, limit]).fetchall()
-        return {"items": [dict(r) for r in rows], "total": total, "limit": limit, "truncated": total > limit}
+            total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+            rows = db.execute(
+                f"""SELECT id,upload_id,timestamp,radio_type,detection_category,mac,ssid,rssi,latitude,longitude,accuracy,review_status,
+                vendor_name,technology,classification_confidence FROM observations {where} ORDER BY id DESC LIMIT ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                [*args, limit],
+            ).fetchall()
+        return {
+            "items": [dict(r) for r in rows],
+            "total": total,
+            "limit": limit,
+            "truncated": total > limit,
+        }
 
     @_serialized_sync_operation
     def get_observation_sync(self, observation_id: int) -> dict[str, Any] | None:
         with self._connect() as db:
             row = db.execute("SELECT * FROM observations WHERE id=?", (observation_id,)).fetchone()
-        if not row: return None
+        if not row:
+            return None
         result = dict(row)
-        try: result["raw"] = json.loads(result.pop("raw_json"))
-        except (ValueError, TypeError): result["raw"] = {}
+        try:
+            result["raw"] = json.loads(result.pop("raw_json"))
+        except (ValueError, TypeError):
+            result["raw"] = {}
         return result
 
     @_serialized_sync_operation
-    def update_observation_sync(self, observation_id: int, *, note: str, review_status: str, map_excluded: bool) -> bool:
-        if review_status not in ALLOWED_REVIEW_STATES: raise ValueError("invalid_review_status")
+    def update_observation_sync(
+        self, observation_id: int, *, note: str, review_status: str, map_excluded: bool
+    ) -> bool:
+        if review_status not in ALLOWED_REVIEW_STATES:
+            raise ValueError("invalid_review_status")
         note = note[:2000]
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT id FROM observations WHERE id=?", (observation_id,)).fetchone()
-            if not row: return False
-            db.execute("UPDATE observations SET note=?,review_status=?,map_excluded=? WHERE id=?", (note, review_status, int(map_excluded), observation_id))
-            db.execute("INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)", (_now(), "update_observation", "observation", str(observation_id), json.dumps({"review_status": review_status, "map_excluded": map_excluded}, separators=(",", ":"))))
+            if not row:
+                return False
+            db.execute(
+                "UPDATE observations SET note=?,review_status=?,map_excluded=? WHERE id=?",
+                (note, review_status, int(map_excluded), observation_id),
+            )
+            db.execute(
+                "INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)",
+                (
+                    _now(),
+                    "update_observation",
+                    "observation",
+                    str(observation_id),
+                    json.dumps(
+                        {"review_status": review_status, "map_excluded": map_excluded},
+                        separators=(",", ":"),
+                    ),
+                ),
+            )
         return True
 
     @_serialized_sync_operation
     def delete_upload_sync(self, upload_id: str, action: str = "delete_upload") -> bool:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT upload_id,sha256,record_count FROM uploads WHERE upload_id=?", (upload_id,)).fetchone()
-            if not row: return False
+            row = db.execute(
+                "SELECT upload_id,sha256,record_count FROM uploads WHERE upload_id=?", (upload_id,)
+            ).fetchone()
+            if not row:
+                return False
             details = {"sha256": row["sha256"], "record_count": row["record_count"]}
-            db.execute("INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)", (_now(), action, "upload", upload_id, json.dumps(details, separators=(",", ":"))))
+            db.execute(
+                "INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)",
+                (_now(), action, "upload", upload_id, json.dumps(details, separators=(",", ":"))),
+            )
             db.execute("DELETE FROM uploads WHERE upload_id=?", (upload_id,))
         return True
 
     @_serialized_sync_operation
     def audit_log_sync(self, page: int = 1, page_size: int = 50) -> dict[str, Any]:
-        page = max(1, page); page_size = min(max(1, page_size), 100); offset = (page - 1) * page_size
+        page = max(1, page)
+        page_size = min(max(1, page_size), 100)
+        offset = (page - 1) * page_size
         with self._connect() as db:
             total = db.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
-            rows = db.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?", (page_size, offset)).fetchall()
-        return {"items": [{**dict(r), "details": json.loads(r["details_json"] or "{}")} for r in rows], "page": page, "page_size": page_size, "total": total, "pages": (total + page_size - 1) // page_size}
+            rows = db.execute(
+                "SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?", (page_size, offset)
+            ).fetchall()
+        return {
+            "items": [{**dict(r), "details": json.loads(r["details_json"] or "{}")} for r in rows],
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "pages": (total + page_size - 1) // page_size,
+        }
 
     @_serialized_sync_operation
     def export_observations_sync(
-        self, *, limit: int = 5000, query: str = "", radio_type: str = "", detection_category: str = "", upload_id: str = "",
-        min_rssi: float | None = None, max_rssi: float | None = None, since: str = "", until: str = "",
+        self,
+        *,
+        limit: int = 5000,
+        query: str = "",
+        radio_type: str = "",
+        detection_category: str = "",
+        upload_id: str = "",
+        min_rssi: float | None = None,
+        max_rssi: float | None = None,
+        since: str = "",
+        until: str = "",
         review_status: str = "all",
     ) -> list[dict[str, Any]]:
         limit = min(max(1, limit), 10000)
@@ -1279,28 +2020,20 @@ class WardriveDatabase:
         while len(items) < limit:
             batch_size = min(200, limit - len(items))
             result = self.list_observations_sync(
-                page=page, page_size=batch_size, query=query, radio_type=radio_type, detection_category=detection_category, upload_id=upload_id,
-                min_rssi=min_rssi, max_rssi=max_rssi, since=since, until=until, review_status=review_status,
+                page=page,
+                page_size=batch_size,
+                query=query,
+                radio_type=radio_type,
+                detection_category=detection_category,
+                upload_id=upload_id,
+                min_rssi=min_rssi,
+                max_rssi=max_rssi,
+                since=since,
+                until=until,
+                review_status=review_status,
             )
             items.extend(result["items"])
             if not result["items"] or len(items) >= result["total"]:
                 break
             page += 1
         return items[:limit]
-
-
-async def async_create_database(
-    hass: Any,
-    path: Path,
-    registry_dir: Path | None = None,
-    lookup_lists: list[dict[str, Any]] | None = None,
-) -> WardriveDatabase:
-    """Construct the database in HA's executor.
-
-    The constructor loads the local IEEE/Bluetooth registries and classification
-    rules from disk. It must never be called directly on Home Assistant's event
-    loop, even though it does not open the SQLite database itself.
-    """
-    return await hass.async_add_executor_job(
-        WardriveDatabase, Path(path), Path(registry_dir) if registry_dir else None, lookup_lists or []
-    )

@@ -4,6 +4,7 @@ Only one-way SHA-256 digests of high-entropy bearer tokens are persisted. Raw
 credentials are accepted at configuration time and never written to Store,
 logs, upload metadata, or database rows.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -54,7 +55,9 @@ class SourceTokenRegistry:
                     "name": str(source.get("name") or "Wardrive endpoint")[:MAX_SOURCE_NAME_LENGTH],
                     "token_hash": digest,
                     "enabled": bool(source.get("enabled", True)),
-                    "quota_per_hour": self._normalise_quota(source.get("quota_per_hour", DEFAULT_SOURCE_QUOTA_PER_HOUR)),
+                    "quota_per_hour": self._normalise_quota(
+                        source.get("quota_per_hour", DEFAULT_SOURCE_QUOTA_PER_HOUR)
+                    ),
                 }
         self._request_times: dict[str, deque[float]] = {}
         saved_windows = saved.get("quota_windows", {})
@@ -95,16 +98,22 @@ class SourceTokenRegistry:
             "quota_windows": windows,
         }
 
-    def add_source(self, name: str, token: str, quota_per_hour: int = DEFAULT_SOURCE_QUOTA_PER_HOUR) -> str:
+    def add_source(
+        self, name: str, token: str, quota_per_hour: int = DEFAULT_SOURCE_QUOTA_PER_HOUR
+    ) -> str:
         if not valid_token(token):
             raise ValueError("invalid_token")
         if len(self.sources) >= MAX_SOURCE_COUNT:
             raise ValueError("maximum_sources")
         digest = token_digest(token)
-        if any(hmac.compare_digest(digest, source["token_hash"]) for source in self.sources.values()):
+        if any(
+            hmac.compare_digest(digest, source["token_hash"]) for source in self.sources.values()
+        ):
             raise ValueError("duplicate_token")
         source_id = secrets.token_hex(8)
-        clean_name = " ".join(str(name).strip().split())[:MAX_SOURCE_NAME_LENGTH] or "Wardrive endpoint"
+        clean_name = (
+            " ".join(str(name).strip().split())[:MAX_SOURCE_NAME_LENGTH] or "Wardrive endpoint"
+        )
         self.sources[source_id] = {
             "name": clean_name,
             "token_hash": digest,
@@ -201,11 +210,27 @@ class SourceTokenRegistry:
         ]
 
 
+# Coarsest coordinate precision used by the share-safe profile. Two decimal
+# places is roughly 1.1 km of latitude; see the residual-risk note below.
+SHARE_SAFE_COORDINATE_PRECISION = 2
+REDACTED = "REDACTED"
+
+
 def apply_export_privacy(
-    items: list[dict[str, Any]], *, redact_macs: bool = False,
+    items: list[dict[str, Any]],
+    *,
+    redact_macs: bool = False,
     coordinate_precision: int | None = None,
+    suppress_ssids: bool = False,
+    drop_notes: bool = False,
 ) -> list[dict[str, Any]]:
-    """Return export copies with optional MAC redaction and GPS rounding."""
+    """Return export copies with optional privacy transforms applied.
+
+    Transforms (all opt-in, applied to copies so evidence is never mutated):
+    MAC/node-MAC redaction, SSID suppression (SSIDs frequently contain personal
+    names), analyst-note dropping, and GPS coordinate rounding. See
+    ``share_safe_export_privacy`` for the combined share profile.
+    """
     if coordinate_precision is not None and not 0 <= int(coordinate_precision) <= 8:
         raise ValueError("invalid_coordinate_precision")
     result: list[dict[str, Any]] = []
@@ -215,7 +240,13 @@ def apply_export_privacy(
             for field in ("mac", "node_mac"):
                 value = row.get(field)
                 if isinstance(value, str) and value:
-                    row[field] = "REDACTED"
+                    row[field] = REDACTED
+        if suppress_ssids:
+            value = row.get("ssid")
+            if isinstance(value, str) and value:
+                row["ssid"] = REDACTED
+        if drop_notes and row.get("note") not in (None, ""):
+            row["note"] = None
         if coordinate_precision is not None:
             for field in ("latitude", "longitude"):
                 value = row.get(field)
@@ -223,3 +254,26 @@ def apply_export_privacy(
                     row[field] = round(float(value), int(coordinate_precision))
         result.append(row)
     return result
+
+
+def share_safe_export_privacy(
+    items: list[dict[str, Any]],
+    *,
+    coordinate_precision: int = SHARE_SAFE_COORDINATE_PRECISION,
+) -> list[dict[str, Any]]:
+    """Apply the combined share-safe profile (review finding S9).
+
+    Redacts MACs, suppresses SSIDs, drops analyst notes and coarsens
+    coordinates. This REDUCES but does not eliminate re-identification risk:
+    even at two decimal places a GPS track can localise an address, and a
+    unique movement pattern can be re-identified. It is not anonymisation under
+    UK GDPR; treat a share-safe export as still-personal data unless an operator
+    has confirmed otherwise for their context.
+    """
+    return apply_export_privacy(
+        items,
+        redact_macs=True,
+        suppress_ssids=True,
+        drop_notes=True,
+        coordinate_precision=coordinate_precision,
+    )

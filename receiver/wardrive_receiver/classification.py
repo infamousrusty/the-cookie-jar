@@ -1,4 +1,5 @@
 """Explainable, offline classification rules for canonical observations."""
+
 from __future__ import annotations
 
 import json
@@ -91,7 +92,7 @@ def _matches(row: dict[str, Any], conditions: list[dict[str, Any]]) -> tuple[boo
             matched = actual.casefold().startswith(expected.casefold())
         if not matched:
             return False, []
-        evidence.append(f'{condition["field"]}:{operator}')
+        evidence.append(f"{condition['field']}:{operator}")
     return True, evidence
 
 
@@ -105,7 +106,13 @@ def classify(
     tech = (technology or "UNKNOWN").upper()
     base = (base_category or "UNCLASSIFIED").upper()
     if base != "UNCLASSIFIED":
-        return Classification(tech, base, 0.96, "builtin.signature-taxonomy", ("known-signature-or-explicit-category",))
+        return Classification(
+            tech,
+            base,
+            0.96,
+            "builtin.signature-taxonomy",
+            ("known-signature-or-explicit-category",),
+        )
     for rule in rules or []:
         rule_tech = str(rule.get("technology", "ANY")).upper()
         if rule_tech not in {"ANY", tech}:
@@ -116,8 +123,9 @@ def classify(
                 confidence = max(0.0, min(1.0, float(rule.get("confidence", 0.5))))
             except (TypeError, ValueError):
                 confidence = 0.5
-            return Classification(tech, str(rule["category"]).upper(), confidence,
-                                  str(rule["id"]), tuple(evidence))
+            return Classification(
+                tech, str(rule["category"]).upper(), confidence, str(rule["id"]), tuple(evidence)
+            )
     # Conservative technology-level fallback. It categorises the observation type,
     # not a physical make/model or threat identity.
     fallback = {
@@ -133,4 +141,6 @@ def classify(
     if tech in fallback:
         category, confidence, rule_id = fallback[tech]
         return Classification(tech, category, confidence, rule_id, (f"radio_type:{tech}",))
-    return Classification(tech, "UNCLASSIFIED", 0.0, "builtin.no-match", ("no-defensible-category-match",))
+    return Classification(
+        tech, "UNCLASSIFIED", 0.0, "builtin.no-match", ("no-defensible-category-match",)
+    )

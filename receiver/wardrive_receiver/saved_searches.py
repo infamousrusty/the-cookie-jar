@@ -1,4 +1,5 @@
 """Validation helpers for persisted Biscuit wardrive saved searches."""
+
 from __future__ import annotations
 
 import math
@@ -8,8 +9,13 @@ from typing import Any
 def normalise_saved_filters(filters: Any) -> dict[str, Any]:
     """Accept only supported, bounded filter fields; discard unknown input."""
     allowed = {
-        "query": 100, "radio_type": 40, "detection_category": 40,
-        "upload_id": 32, "review_status": 20, "since": 40, "until": 40,
+        "query": 100,
+        "radio_type": 40,
+        "detection_category": 40,
+        "upload_id": 32,
+        "review_status": 20,
+        "since": 40,
+        "until": 40,
     }
     result: dict[str, Any] = {}
     if not isinstance(filters, dict):
@@ -31,7 +37,14 @@ def normalise_saved_filters(filters: Any) -> dict[str, Any]:
             continue
         if math.isfinite(number) and -200 <= number <= 100:
             result[key] = number
-    if result.get("review_status") not in (None, "all", "new", "reviewed", "interesting", "ignored"):
+    if result.get("review_status") not in (
+        None,
+        "all",
+        "new",
+        "reviewed",
+        "interesting",
+        "ignored",
+    ):
         result.pop("review_status", None)
     if result.get("since") and result.get("until") and result["since"] > result["until"]:
         result.pop("since", None)
