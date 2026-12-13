@@ -44,9 +44,15 @@ on:
 
 run-name: 'Promote: ${{ inputs.direction }}'
 
-# Default token stays read-only; privileged writes use the scoped App token.
+# The default GITHUB_TOKEN handles every read-only query (git refs, compare,
+# check-runs, PR reviews) with least-privilege read scopes. The scoped App token
+# is minted only for the privileged writes that need a ruleset bypass actor: the
+# fast-forward push and the promotion-PR create/comment. This keeps the App at
+# Contents + Pull requests and needs no Checks permission on it.
 permissions:
-  contents: read
+  contents: read # read git refs and compare (the FF push itself uses the App token)
+  checks: read # green-gate reads check-runs on the source HEAD
+  pull-requests: read # read the promotion PR's reviews (staging -> main)
 
 # One promotion at a time, whichever direction.
 concurrency:
@@ -126,7 +132,7 @@ jobs:
       - name: Resolve branch tips
         id: tips
         env:
-          GH_TOKEN: ${{ steps.token_ds.outputs.token || steps.token_sm.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SRC: ${{ steps.route.outputs.src }}
           TGT: ${{ steps.route.outputs.tgt }}
@@ -140,7 +146,7 @@ jobs:
       - name: Require a clean fast-forward (target is an ancestor of source)
         id: ff
         env:
-          GH_TOKEN: ${{ steps.token_ds.outputs.token || steps.token_sm.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SRC: ${{ steps.route.outputs.src }}
           TGT: ${{ steps.route.outputs.tgt }}
@@ -166,7 +172,12 @@ jobs:
       - name: Require source HEAD green on all checks
         if: ${{ steps.ff.outputs.promote == 'true' }}
         env:
-          GH_TOKEN: ${{ steps.token_ds.outputs.token || steps.token_sm.outputs.token }}
+          # github.token (checks: read) reads the Checks API. The App token is NOT
+          # used here: the App is scoped to Contents + Pull requests only, so it
+          # 403s on check-runs. This repo publishes only check-runs (no classic
+          # commit statuses; the combined-status API returns an empty "pending"),
+          # so gating on check-runs is complete and correct here.
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SRC: ${{ steps.route.outputs.src }}
           SRC_SHA: ${{ steps.tips.outputs.src_sha }}
@@ -210,7 +221,7 @@ jobs:
         id: review
         if: ${{ inputs.direction == 'staging -> main' && steps.ff.outputs.promote == 'true' }}
         env:
-          GH_TOKEN: ${{ steps.token_sm.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
           PR: ${{ steps.pr.outputs.number }}

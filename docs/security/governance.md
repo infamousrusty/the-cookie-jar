@@ -70,6 +70,14 @@ contents + pull-requests). The App token is minted per run and expires with the
 job; the promotion logic (fast-forward-only via `force=false`, green checks,
 Code-Owner approval) is the real gate.
 
+Only the privileged **writes** use the App token: the fast-forward push and the
+promotion-PR create/comment. Every **read-only** query — branch tips, the
+fast-forward/`compare` check, the source-HEAD check-runs green gate, and the
+promotion-PR review check — uses the workflow's default `GITHUB_TOKEN` with
+read-only scopes (`contents`, `checks`, `pull-requests`). This keeps the App at
+**Contents + Pull requests** with no `Checks` permission: reading check-runs with
+the App token would otherwise `403` ("Resource not accessible by integration").
+
 **Owner setup for the promotion App (one-time):**
 
 1. Create a GitHub App you own (Settings → Developer settings → GitHub Apps →
