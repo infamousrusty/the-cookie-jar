@@ -105,8 +105,22 @@ Dependency Review Action adds a third, PR-diff gate on top of this.
 | OSV-Scanner / Trivy dependency, config & secret audit | ✅ active |
 | Parser fuzzing (Hypothesis, in CI) | ✅ active |
 | Deeper fuzzing (Atheris harness) | ✅ scaffolded (run locally / isolated runner) |
-| SBOM + build provenance + signing | ✅ in release pipeline |
+| SBOM (CycloneDX + SPDX) + SHA256 checksums | ✅ in release pipeline |
+| SLSA build provenance attestation | ⏳ gated — activates when public (see note) |
 | CodeQL / code-scanning SARIF | ⏳ gated — activates when public / GHAS on |
 | Dependency Review Action | ⏳ gated — activates when public / GHAS on |
+
+> **Build provenance is gated on repository visibility.** GitHub artifact
+> attestations (`actions/attest-build-provenance`) are **not available for
+> user-owned private repositories** — the attestation API returns *"Feature not
+> available for user-owned private repositories"* and fails the step. So the
+> provenance step in `release-please.yml` is gated with
+> `if: ${{ !github.event.repository.private }}`, the same visibility gate used
+> for CodeQL and the Dependency Review Action. This is a **private-phase
+> residual**, not a design gap: every release still ships both SBOMs
+> (CycloneDX + SPDX) and SHA256 checksums, and the SLSA provenance attestation
+> returns automatically once the repo goes public (or moves to an org on a plan
+> that supports private-repo attestations). The job's `id-token: write` and
+> `attestations: write` permissions are retained for that transition.
 
 See `SECURITY.md` for the owner-action hardening checklist.
