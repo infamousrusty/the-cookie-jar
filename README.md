@@ -15,12 +15,13 @@ own estate, a documented security engagement, or permitted research. Read
 ## What's here
 
 ```
-docs/            architecture, BLE protocol reference, MQTT schema, provisioning/OTA, security, compliance
-homeassistant/   Mosquitto (TLS) config + ACLs, HA config/package, dashboard
-esphome/         Route 1: dedicated ESPHome recon node (bluetooth_proxy, GPS, control)
-bridge/          Route 2: BLE<->MQTT bridge for stock-firmware units (Python, tested)
-addon/           Home Assistant add-on wrapper for the bridge (device-management UI)
-firmware/        (existing) static firmware analysis this design is grounded in
+docs/                 architecture, BLE protocol ref, command catalogue, MQTT schema, provisioning/OTA, security, compliance
+homeassistant/        Mosquitto (TLS) config + ACLs, HA config/package, dashboard
+esphome/              recon node + Bluetooth Proxy node configs
+bridge/               Route 2 (add-on model): BLE<->MQTT bridge for stock units (Python, tested)
+addon/                Home Assistant add-on wrapper for the bridge (device-management UI)
+custom_components/    Route 2 (integration model): proxy-capable HA integration, no host adapter
+firmware/             (existing) static firmware analysis this design is grounded in
 ```
 
 ## Two ways a node reaches Home Assistant
@@ -29,12 +30,15 @@ firmware/        (existing) static firmware analysis this design is grounded in
   board with ESPHome. It becomes a first-class HA Bluetooth Proxy + BLE scanner
   with GPS and HA-controllable active scanning. Cleanest, best-supported path;
   you give up the Biscuit tool on that unit.
-- **Route 2 — BLE↔MQTT bridge** (`bridge/`): keep stock Biscuit firmware. The
-  bridge connects to a Biscuit over its **publicly documented BLE GATT protocol**
-  (the one the Biscuit Manager app uses), runs Wi-Fi (2.4/5 GHz) and Bluetooth
-  scans, and republishes observations to HA over MQTT/TLS with discovery. An
-  **add-on web UI** lets a user see, select and manage devices. Keeps the Biscuit
-  tool intact.
+- **Route 2 — control a stock Biscuit over its documented BLE GATT protocol**
+  (the one the Biscuit Manager app uses), running Wi-Fi (2.4/5 GHz) and Bluetooth
+  scans and the full documented command catalogue. Two deployment models:
+  - *Add-on* (`bridge/` + `addon/`): republishes to HA over MQTT/TLS with a
+    device-management web UI. Needs a local Bluetooth adapter on the add-on host.
+  - *Custom integration* (`custom_components/biscuit_recon/`): uses HA's own
+    Bluetooth stack, so Biscuits are reached through **ESPHome Bluetooth Proxy
+    nodes** — **no Bluetooth adapter on the HA host required** — and appear in
+    HA's native Discovered devices. Recommended for proxy-node deployments.
 
 See [`docs/architecture.md`](docs/architecture.md) for the full design and
 [`docs/biscuit-ble-protocol.md`](docs/biscuit-ble-protocol.md) for the confirmed

@@ -1,0 +1,15 @@
+{
+  "domain": "biscuit_recon",
+  "name": "Biscuit Recon",
+  "version": "0.1.0",
+  "documentation": "https://github.com/infamousrusty/the-cookie-jar/tree/main/custom_components/biscuit_recon",
+  "issue_tracker": "https://github.com/infamousrusty/the-cookie-jar/issues",
+  "codeowners": ["@infamousrusty"],
+  "config_flow": true,
+  "iot_class": "local_push",
+  "dependencies": ["bluetooth_adapters"],
+  "requirements": ["bleak-retry-connector>=3.5.0"],
+  "bluetooth": [
+    { "service_uuid": "4fafc201-1fb5-459e-8fcc-c5c9c331914b" }
+  ]
+}

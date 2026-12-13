@@ -60,6 +60,26 @@ Recommended starting posture: run **Route 1** on a dedicated node for reliable
 HA Bluetooth coverage, and **Route 2** on any unit you want to keep as a Biscuit
 tool while still surfacing its observations in HA.
 
+### Route 2 — two deployment models (no host adapter required)
+
+Route 2 (control a stock Biscuit over its BLE GATT surface) can run two ways:
+
+| | **Add-on** (`bridge/` + `addon/`) | **Custom integration** (`custom_components/biscuit_recon/`) |
+|---|---|---|
+| Runs in | its own container | Home Assistant core |
+| BLE source | a **local adapter** on the add-on host | **any adapter or ESPHome Bluetooth Proxy node** |
+| Host Bluetooth adapter | required | **not required** |
+| Discovery surfaced in | the add-on's own device UI | HA's native **Discovered devices** |
+| Best for | a host with its own BLE radio | **proxy-node-only** deployments |
+
+ESPHome Bluetooth Proxy **active connections** are brokered inside HA core, so
+only code running in HA (the integration) can use them. The integration routes
+GATT via `async_ble_device_from_address(..., connectable=True)` +
+`bleak_retry_connector`, so a Biscuit seen only through a remote proxy node is
+discovered and controllable exactly like a local one. Flash
+`esphome/bluetooth-proxy-node.yaml` on an ESP32 to add coverage. Both models
+reuse the same tested core (parser, catalogue, attack gating, minimisation).
+
 ## 3. Verified vs assumed (grounding)
 
 Design decisions trace back to the firmware analysis in
