@@ -56,6 +56,55 @@ description".) "Require conversation resolution" is enforced by the ruleset in
 | Workflow permissions → **Read repository contents and packages permissions** | **on** (default read-only) | Least privilege. Each workflow that needs more requests it explicitly (`contents: write`, etc.); the repo default stays read-only. |
 | **Allow GitHub Actions to create and approve pull requests** | **on** | **Required** — `release-please` cannot open its release PR without it. |
 
+#### Actions policy — "Allow select actions" allow-list
+
+Switch **Actions permissions** from "Allow all actions and reusable workflows"
+to **"Allow <owner>, and select non-<owner>, actions and reusable workflows"**,
+and tick **Require actions to be pinned to a full-length commit SHA**. The two
+settings are independent and coexist: the allow-list constrains *which*
+`owner/repo` may run; the SHA requirement constrains the *ref* (it must be a
+40-character commit SHA, not a tag or branch). Every workflow here is already
+SHA-pinned, so enabling the SHA requirement breaks nothing.
+
+Then:
+
+1. **Tick "Allow actions created by GitHub"** — this covers every `actions/*`
+   and `github/*` action used here (`actions/checkout`, `actions/setup-python`,
+   `actions/upload-artifact`, `actions/attest-build-provenance`,
+   `actions/dependency-review-action`, and `github/codeql-action` incl. its
+   `init`/`analyze` sub-actions), so they need no explicit entry.
+2. **Leave "Allow actions by Marketplace verified creators" off** — tighter
+   control; list the third-party actions explicitly instead.
+3. **Add these to the allowed-actions box** (one per line / comma-separated;
+   `@*` = any pinned SHA of that repo):
+
+   ```text
+   DavidAnson/markdownlint-cli2-action@*
+   anchore/sbom-action@*
+   aquasecurity/trivy-action@*
+   frenck/action-addon-linter@*
+   googleapis/release-please-action@*
+   hacs/action@*
+   hadolint/hadolint-action@*
+   home-assistant/actions@*
+   lycheeverse/lychee-action@*
+   ```
+
+> `home-assistant/actions@*` covers the sub-action `home-assistant/actions/hassfest`
+> (hassfest is a directory inside that repo). If the UI rejects the sub-action,
+> use `home-assistant/actions/*@*` instead.
+>
+> **This list is stable.** Dependabot bumps the *SHA* (the ref), never the
+> `owner/repo`, so `@*` entries do not churn on updates. The only time the
+> allow-list needs editing is if an action is renamed/transferred or a new
+> third-party action is introduced — both of which are deliberate changes you
+> would review anyway.
+
+If you prefer **not** to use the "created by GitHub" tick, add these GitHub-owned
+repos to the box as well: `actions/checkout@*`, `actions/setup-python@*`,
+`actions/upload-artifact@*`, `actions/attest-build-provenance@*`,
+`actions/dependency-review-action@*`, `github/codeql-action@*`.
+
 ### 1c. Settings → Code security (flip these *when you make the repo public*)
 
 On a **public** repo these are free; several of the repo's gated checks
