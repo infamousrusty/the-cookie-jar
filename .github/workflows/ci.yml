@@ -42,10 +42,10 @@ jobs:
           pip install -r requirements-dev.txt -r bridge/requirements.txt
 
       - name: Ruff lint
-        run: ruff check bridge custom_components scripts
+        run: ruff check bridge custom_components scripts receiver
 
       - name: Ruff format check
-        run: ruff format --check bridge custom_components scripts
+        run: ruff format --check bridge custom_components scripts receiver
 
       - name: Type analysis (mypy)
         run: mypy
@@ -62,6 +62,17 @@ jobs:
 
       - name: Unit tests + coverage
         run: pytest --cov --cov-report=xml --cov-report=term-missing
+
+      # The wardrive receiver core is a separate pure-logic package with its own
+      # coverage scope and gate. The floor starts below the bridge's 85% and
+      # ratchets up as database.py and enrichment.py gain unit tests (the
+      # review's P1 item); it must never regress below the current level.
+      - name: Receiver core tests + coverage
+        run: >-
+          pytest receiver/tests
+          --cov=wardrive_receiver
+          --cov-report=term-missing
+          --cov-fail-under=72
 
       - name: Upload coverage report
         if: ${{ always() }}

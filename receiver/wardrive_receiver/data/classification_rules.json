@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "id": "wifi-ap-ssid",
+      "technology": "WIFI",
+      "category": "WIFI_ACCESS_POINT",
+      "confidence": 0.72,
+      "match": [
+        {
+          "field": "SSID",
+          "operator": "present"
+        }
+      ]
+    },
+    {
+      "id": "ble-advertisement",
+      "technology": "BLUETOOTH",
+      "category": "BLE_DEVICE",
+      "confidence": 0.55,
+      "match": [
+        {
+          "field": "Type",
+          "operator": "contains",
+          "value": "BT"
+        }
+      ]
+    },
+    {
+      "id": "cellular-cell",
+      "technology": "CELLULAR",
+      "category": "CELLULAR_CELL",
+      "confidence": 0.6,
+      "match": [
+        {
+          "field": "cellId",
+          "operator": "present"
+        }
+      ]
+    }
+  ]
+}
