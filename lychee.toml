@@ -1,0 +1,16 @@
+# Lychee external-link-checker configuration.
+# Consumed by the "External link check (Lychee)" job in .github/workflows/docs.yml
+# (passed explicitly via `--config lychee.toml`).
+
+# Scoped exclusions, each with a rationale. Keep this list minimal: exclude only
+# hosts/URLs that are intentionally unreachable to an unauthenticated checker,
+# never to paper over a genuinely dead or moved link.
+exclude = [
+  # The private sibling repository from which receiver/* was imported
+  # (provenance reference in receiver/README.md). Lychee authenticates with this
+  # repo's GITHUB_TOKEN, which has no access to the private sibling, so GitHub
+  # returns 404 (it masks private repos as 404, not 403). The link is correct and
+  # resolves for anyone granted that repo; it is not dead. Revisit when
+  # wardrive-manager_haos is consolidated into this repo or made public.
+  'https://github\.com/infamousrusty/wardrive-manager_haos',
+]
