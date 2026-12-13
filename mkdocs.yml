@@ -45,6 +45,7 @@ nav:
       - Threat model: security.md
       - Quality gates: security/quality-gates.md
       - Governance & release: security/governance.md
+      - Repo setup walkthrough: security/repo-setup.md
   - Legal & compliance: legal-compliance.md
   - Legal interlock: legal-interlock.md
   - Testing: testing.md
