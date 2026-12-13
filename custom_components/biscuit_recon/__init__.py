@@ -26,14 +26,24 @@ from .const import (
     OPT_ATTACKS_ENABLED,
     OPT_MAC_MODE,
     OPT_MIN_RSSI,
+    OPT_REGION,
 )
 from .coordinator import BiscuitConnection
+from .core import legal
 from .core.catalogue import INDEX, STOP_COMMANDS
 from .core.commands import CommandError, plan
 from .core.identity import MacMode
+from .legal_store import AcceptanceLedger
 
 _LOGGER = logging.getLogger(__name__)
-PLATFORMS = [Platform.SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
+
+
+def _entry_region(hass: HomeAssistant, entry: ConfigEntry) -> str:
+    region = entry.options.get(OPT_REGION)
+    if region:
+        return legal.normalise_region(region)
+    return legal.normalise_region(getattr(hass.config, "country", None))
 
 SERVICE_RUN = "run_command"
 SERVICE_STOP = "stop_scan"
@@ -123,6 +133,14 @@ def _async_register_services(hass: HomeAssistant) -> None:
         entry = _entry_for_device(hass, call.data["device_id"])
         conn: BiscuitConnection = entry.runtime_data
         attacks_enabled = bool(entry.options.get(OPT_ATTACKS_ENABLED, False))
+        address = entry.data[CONF_ADDRESS]
+        region = _entry_region(hass, entry)
+        # First interlock: re-verify the first-run terms acceptance at invocation
+        # time (defence in depth — not only at the configuration phase).
+        ledger = AcceptanceLedger(hass.config.config_dir)
+        terms_accepted = await hass.async_add_executor_job(
+            ledger.is_accepted, address, region
+        )
         payload = {
             "command": "run",
             "key": call.data["key"],
@@ -130,7 +148,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
             "confirm": call.data.get("confirm", ""),
         }
         try:
-            p = plan(payload, attacks_enabled=attacks_enabled)
+            p = plan(payload, attacks_enabled=attacks_enabled,
+                     terms_accepted=terms_accepted)
         except CommandError as exc:
             spec = INDEX.get(call.data["key"])
             if spec is not None and spec.audited:

@@ -26,7 +26,14 @@ from .const import (
     OPT_ATTACKS_ENABLED,
     OPT_MAC_MODE,
     OPT_MIN_RSSI,
-    SERVICE_UUID,
+    OPT_REGION,
+)
+from .core import legal
+from .legal_store import (
+    AcceptanceLedger,
+    append_audit_line,
+    load_terms_text,
+    terms_text_matches_anchor,
 )
 
 
@@ -89,18 +96,51 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class BiscuitOptionsFlow(OptionsFlow):
+    """Options flow with the first-run legal interlock gating attacks.
+
+    The master switch (attacks_enabled) cannot be armed until the region's terms
+    of use have been accepted for this device — enforcing the legal interlock at
+    the *configuration* phase. Enabling attacks without a current acceptance on
+    record routes the user through a mandatory terms step; the per-invocation
+    confirm still applies at command time regardless.
+    """
+
+    def __init__(self) -> None:
+        self._pending: dict[str, Any] = {}
+
+    def _default_region(self, opts) -> str:
+        if opts.get(OPT_REGION):
+            return legal.normalise_region(opts[OPT_REGION])
+        country = getattr(self.hass.config, "country", None)
+        return legal.normalise_region(country)
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
         opts = self.config_entry.options
+        if user_input is not None:
+            user_input[OPT_REGION] = legal.normalise_region(user_input.get(OPT_REGION))
+            self._pending = user_input
+            if user_input.get(OPT_ATTACKS_ENABLED):
+                device_id = self.config_entry.data[CONF_ADDRESS]
+                region = user_input[OPT_REGION]
+                ledger = AcceptanceLedger(self.hass.config.config_dir)
+                accepted = await self.hass.async_add_executor_job(
+                    ledger.is_accepted, device_id, region
+                )
+                if not accepted:
+                    return await self.async_step_terms()
+            return self.async_create_entry(title="", data=user_input)
+
         schema = vol.Schema(
             {
                 vol.Optional(
                     OPT_ATTACKS_ENABLED,
                     default=opts.get(OPT_ATTACKS_ENABLED, False),
                 ): bool,
+                vol.Optional(
+                    OPT_REGION, default=self._default_region(opts)
+                ): vol.In(list(legal.REGIONS)),
                 vol.Optional(
                     OPT_MAC_MODE, default=opts.get(OPT_MAC_MODE, "hashed")
                 ): vol.In(["raw", "hashed", "truncated"]),
@@ -110,3 +150,51 @@ class BiscuitOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)
+
+    async def async_step_terms(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        region = self._pending.get(OPT_REGION, "international")
+        variant = legal.variant_for(region)
+        device_id = self.config_entry.data[CONF_ADDRESS]
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            accepted_by = str(user_input.get("accepted_by", "")).strip()
+            if not user_input.get("accept"):
+                errors["base"] = "must_accept"
+            elif not accepted_by:
+                errors["accepted_by"] = "accepted_by_required"
+            elif not terms_text_matches_anchor(region):
+                errors["base"] = "terms_hash_mismatch"
+            else:
+                ledger = AcceptanceLedger(self.hass.config.config_dir)
+
+                def _record() -> dict:
+                    entry = ledger.record(
+                        device_id=device_id, region=region, accepted_by=accepted_by
+                    )
+                    append_audit_line(self.hass.config.config_dir, entry)
+                    return entry
+
+                await self.hass.async_add_executor_job(_record)
+                return self.async_create_entry(title="", data=self._pending)
+
+        terms_text = await self.hass.async_add_executor_job(load_terms_text, region)
+        schema = vol.Schema(
+            {
+                vol.Required("accepted_by"): str,
+                vol.Required("accept", default=False): bool,
+            }
+        )
+        return self.async_show_form(
+            step_id="terms",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={
+                "region": legal.REGIONS.get(region, region),
+                "version": str(variant.version),
+                "device": device_id,
+                "terms": terms_text,
+            },
+        )

@@ -13,7 +13,7 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 SRC = REPO / "bridge" / "biscuit_bridge"
 VENDORED = REPO / "custom_components" / "biscuit_recon" / "core"
 
-CORE_MODULES = ["parser.py", "catalogue.py", "commands.py", "identity.py"]
+CORE_MODULES = ["parser.py", "catalogue.py", "commands.py", "identity.py", "legal.py"]
 
 
 def test_vendored_core_matches_bridge():
@@ -23,3 +23,17 @@ def test_vendored_core_matches_bridge():
         src = (SRC / m).read_bytes()
         dst = (VENDORED / m).read_bytes()
         assert src == dst, f"{m} drifted; run scripts/sync_core.sh"
+
+
+def test_vendored_terms_match_source():
+    """The integration's vendored terms text must match legal/terms/ exactly."""
+    src_terms = REPO / "legal" / "terms"
+    vendored_terms = REPO / "custom_components" / "biscuit_recon" / "legal" / "terms"
+    src_files = sorted(p.relative_to(src_terms) for p in src_terms.rglob("*.md"))
+    assert src_files, "no source terms files found"
+    for rel in src_files:
+        dst = vendored_terms / rel
+        assert dst.exists(), f"vendored terms missing: {rel} (run scripts/sync_core.sh)"
+        assert (src_terms / rel).read_bytes() == dst.read_bytes(), (
+            f"terms {rel} drifted; run scripts/sync_core.sh"
+        )

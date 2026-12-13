@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from .acceptance import AcceptanceLedger
 from .ble_transport import BiscuitBleClient, DiscoveredDevice, discover
 from .catalogue import INDEX, STOP_COMMANDS
 from .commands import CommandError, plan
@@ -54,6 +55,8 @@ class Runner:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._ble: Optional[BiscuitBleClient] = None
         self._stop = asyncio.Event()
+        # First-run legal interlock: the immutable acceptance ledger.
+        self._legal = AcceptanceLedger(cfg.legal.acceptance_log)
 
         # live state (surfaced to the web UI and MQTT)
         self.devices: list[DiscoveredDevice] = []
@@ -86,6 +89,12 @@ class Runner:
             "counts": dict(self.counts),
             "last_error": self.last_error,
             "attacks_enabled": self.cfg.attacks.enabled,
+            "legal_region": self.cfg.legal.region,
+            "terms_accepted": (
+                self._legal.is_accepted(self.cfg.node.node_id, self.cfg.legal.region)
+                if self.cfg.legal.require_acceptance
+                else True
+            ),
         }
 
     # -- lifecycle -------------------------------------------------------
@@ -142,9 +151,26 @@ class Runner:
 
     # -- execution -------------------------------------------------------
 
+    def _terms_accepted(self, payload: dict) -> bool:
+        """Resolve the first-run legal interlock for a ``run`` command.
+
+        Attacks are keyed to this node's identity. When the interlock is
+        required (default), an attack is permitted only if a current, intact
+        acceptance is on record for this node and region.
+        """
+        if not self.cfg.legal.require_acceptance:
+            return True
+        if str(payload.get("command", "")).lower() != "run":
+            return True  # non-run commands never consult the terms gate
+        return self._legal.is_accepted(self.cfg.node.node_id, self.cfg.legal.region)
+
     async def _execute(self, payload: dict) -> None:
         try:
-            p = plan(payload, attacks_enabled=self.cfg.attacks.enabled)
+            p = plan(
+                payload,
+                attacks_enabled=self.cfg.attacks.enabled,
+                terms_accepted=self._terms_accepted(payload),
+            )
         except CommandError as exc:
             # Audit refused attack/sensitive attempts too, so a blocked attack is
             # on the record. We re-raise after logging.

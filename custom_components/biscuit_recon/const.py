@@ -14,6 +14,13 @@ CONF_ADDRESS = "address"
 OPT_ATTACKS_ENABLED = "attacks_enabled"
 OPT_MAC_MODE = "mac_mode"
 OPT_MIN_RSSI = "min_rssi"
+OPT_REGION = "region"
 
 DEFAULT_MIN_RSSI = -95
 AUDIT_LOG_FILENAME = "biscuit-audit.log"
+
+# First-run legal interlock: immutable, tamper-evident acceptance ledger.
+ACCEPTANCE_LOG_FILENAME = "biscuit-acceptance.jsonl"
+
+# Device is considered to have dropped if nothing has been seen for this long.
+STALE_AFTER_SECONDS = 120

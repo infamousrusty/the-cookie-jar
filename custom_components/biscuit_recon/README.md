@@ -32,21 +32,46 @@ Bluetooth source — a local adapter **or** an ESPHome Bluetooth Proxy with
 
 - **Discovery:** a Biscuit in range of any adapter/proxy appears under
   Settings → Devices & Services → Discovered. Add it; it becomes a device with
-  Link / Scan state / Last BT / Last Wi-Fi AP sensors.
+  Link / Scan state / Last BT / Last Wi-Fi AP sensors, a **Last seen** and
+  **Connection path** diagnostic, and a **Connectivity** binary sensor.
 - **Commands:** call the `biscuit_recon.run_command` service with the target
   device and a catalogue `key` (e.g. `scan_all`, `sniffbt_all`). `stop_scan`
   stops a scan.
-- **Options:** per device — `attacks_enabled` (default off), MAC handling
-  (data minimisation), RSSI floor.
+- **Options:** per device — `attacks_enabled` (default off), **region** (terms
+  of use), MAC handling (data minimisation), RSSI floor.
 
-## Attacks (gated)
+## Device health & diagnostics
 
-Attack commands are refused unless the device's `attacks_enabled` option is on
-**and** the service call carries `confirm` equal to the command key (e.g.
-`atk_rickroll`). Every attack/sensitive command — allowed or refused — is written
-to `biscuit-audit.log` in the HA config directory and to the HA log. See
-`../../docs/command-catalogue.md` and `../../docs/legal-compliance.md`. Offensive
-commands are for equipment you own or are explicitly authorised to test.
+Per-node health is surfaced through Home Assistant's own mechanisms, which
+matters for proxy-only deployments that need to see when a Biscuit drops:
+
+- a **Connectivity** binary sensor (`device_class: connectivity`) — on when
+  connected and recently seen, off when the node drops;
+- **Last seen** (timestamp) and **Connection path** (proxy vs local adapter, and
+  which scanner) diagnostic sensors; observation sensors go `unavailable` on a
+  drop;
+- a redacted **diagnostics** download from the device page (device identifiers
+  are personal data and are redacted).
+
+## Attacks (three-interlock gated)
+
+Offensive commands are gated by **three interlocks**, all required:
+
+1. **First-run terms acceptance** — a one-time, per-device legal acknowledgement
+   recorded in a permanent, tamper-evident ledger. Enabling *attacks* in the
+   device options routes you through the terms step for your region.
+2. **Master switch** (`attacks_enabled`, default off) — cannot be armed without
+   (1).
+3. **Per-command confirmation** — the service call must carry `confirm` equal to
+   the command key (e.g. `atk_rickroll`), every time.
+
+Every attack/sensitive command — allowed or refused — and every acceptance is
+written to `biscuit-audit.log` in the HA config directory and to the HA log; the
+acceptance ledger is `biscuit-acceptance.jsonl`. See
+[`../../docs/legal-interlock.md`](../../docs/legal-interlock.md),
+`../../docs/command-catalogue.md`, and `../../docs/legal-compliance.md`.
+Offensive commands are for equipment you own or are explicitly authorised to
+test.
 
 ## Status
 

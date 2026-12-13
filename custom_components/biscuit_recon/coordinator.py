@@ -12,13 +12,14 @@ unit-tested core (vendored under ./core/). This module is the HA/Bluetooth glue.
 from __future__ import annotations
 
 import logging
+import time
 from collections import Counter
 from typing import Callable, Optional
 
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant, callback
 
-from .const import CMD_CHAR, DEFAULT_MIN_RSSI, RSP_CHAR
+from .const import CMD_CHAR, DEFAULT_MIN_RSSI, RSP_CHAR, STALE_AFTER_SECONDS
 from .core.identity import MacMode, is_locally_administered, pseudonymise
 from .core.parser import (
     APObservation,
@@ -62,6 +63,12 @@ class BiscuitConnection:
         self.last_ap: Optional[dict] = None
         self.last_error: str = ""
 
+        # self-diagnostics / health (surfaced to HA device health)
+        self.last_seen: Optional[float] = None       # monotonic-ish wall clock
+        self.connection_path: str = "unknown"        # "proxy" | "local" | "unknown"
+        self.connection_source: str = ""             # scanner/proxy name
+        self.connect_failures = 0
+
     # -- entity update plumbing -----------------------------------------
 
     @callback
@@ -94,17 +101,55 @@ class BiscuitConnection:
             self.hass, self.address, connectable=True
         )
         if ble_device is None:
+            self.connect_failures += 1
             raise RuntimeError(
                 f"{self.address} not reachable via any adapter or Bluetooth proxy"
             )
-        self._client = await establish_connection(
-            BleakClientWithServiceCache, ble_device, self.address
-        )
-        await self._client.start_notify(RSP_CHAR, self._on_notify)
+        try:
+            self._client = await establish_connection(
+                BleakClientWithServiceCache, ble_device, self.address
+            )
+            await self._client.start_notify(RSP_CHAR, self._on_notify)
+        except Exception:
+            self.connect_failures += 1
+            raise
         self.connected = True
         self.last_error = ""
+        self.last_seen = time.time()
+        self._update_connection_path()
         self._notify_listeners()
-        _LOGGER.info("connected to Biscuit %s", self.address)
+        _LOGGER.info("connected to Biscuit %s via %s", self.address,
+                     self.connection_source or self.connection_path)
+
+    @callback
+    def _update_connection_path(self) -> None:
+        """Best-effort: record which scanner reaches this Biscuit, and its kind.
+
+        Lets a proxy-only deployment see *how* each Biscuit is reached, and which
+        proxy/adapter, so a dropped node can be diagnosed. Kept best-effort and
+        fail-safe: any failure here must never break the BLE link.
+        """
+        try:
+            devices = bluetooth.async_scanner_devices_by_address(
+                self.hass, self.address, connectable=True
+            )
+        except Exception:  # noqa: BLE001
+            return
+        if not devices:
+            return
+        scanner = devices[0].scanner
+        self.connection_source = str(
+            getattr(scanner, "name", None) or getattr(scanner, "source", "") or "unknown"
+        )
+        # A local HCI adapter identifies as hciN; anything else reaching us is a
+        # remote scanner (an ESPHome Bluetooth Proxy). Reported as best-effort.
+        src = (getattr(scanner, "source", "") or "").lower()
+        if src.startswith("hci"):
+            self.connection_path = "local"
+        elif src:
+            self.connection_path = "proxy"
+        else:
+            self.connection_path = "unknown"
 
     async def async_disconnect(self) -> None:
         if self._client is not None:
@@ -129,6 +174,7 @@ class BiscuitConnection:
     # -- notify handling -------------------------------------------------
 
     def _on_notify(self, _char, data: bytearray) -> None:
+        self.last_seen = time.time()
         self._buf += bytes(data).decode("utf-8", "replace")
         while "\n" in self._buf:
             line, self._buf = self._buf.split("\n", 1)
@@ -182,3 +228,38 @@ class BiscuitConnection:
     def set_scan_state(self, state: str) -> None:
         self.scan_state = state
         self._notify_listeners()
+
+    # -- health / self-diagnostics --------------------------------------
+
+    def seconds_since_seen(self) -> Optional[float]:
+        """Seconds since any data was last received, or None if never."""
+        if self.last_seen is None:
+            return None
+        return max(0.0, time.time() - self.last_seen)
+
+    def is_available(self) -> bool:
+        """Health signal for HA: connected and seen within the stale window.
+
+        A proxy-only deployment uses this to tell when a Biscuit has dropped even
+        though the integration is still loaded.
+        """
+        if not self.connected:
+            return False
+        since = self.seconds_since_seen()
+        if since is None:
+            return True  # connected but idle (no scan running) is still "up"
+        return since < STALE_AFTER_SECONDS
+
+    def health_snapshot(self) -> dict:
+        since = self.seconds_since_seen()
+        return {
+            "connected": self.connected,
+            "available": self.is_available(),
+            "connection_path": self.connection_path,
+            "connection_source": self.connection_source,
+            "seconds_since_seen": round(since, 1) if since is not None else None,
+            "connect_failures": self.connect_failures,
+            "scan_state": self.scan_state,
+            "counts": dict(self.counts),
+            "last_error": self.last_error,
+        }

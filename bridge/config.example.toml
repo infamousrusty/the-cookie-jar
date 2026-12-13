@@ -47,6 +47,22 @@ port = 8099
 enabled = false
 audit_log = "/config/biscuit-audit.log"   # append-only log of every attack/sensitive command
 
+[legal]
+# First-run legal interlock — the FIRST of the three interlocks gating offensive
+# commands (the others are [attacks].enabled and the per-invocation confirm).
+# Before any offensive command can run, the terms of use for your region must be
+# accepted once for this node and recorded in the acceptance ledger below. Record
+# it with:  python -m biscuit_bridge.accept_terms --accept --by "<name/role>"
+require_acceptance = true
+# Region whose terms apply: a region code (uk_eu | us | international), a country
+# code (GB, US, DE...), or a locale (en_GB). Unknown -> international fallback.
+# Env LEGAL_REGION overrides.
+region = "international"
+# Append-only, tamper-evident (hash-chained) ledger of acceptances. Keep on
+# persistent storage; ship to WORM/append-only storage for high assurance.
+# Env ACCEPTANCE_LOG overrides.
+acceptance_log = "/config/biscuit-acceptance.jsonl"
+
 [node]
 node_id = "node-01"
 name = "Biscuit Recon Node 01"
