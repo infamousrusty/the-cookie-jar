@@ -20,7 +20,10 @@ from .core import legal
 from .legal_store import AcceptanceLedger
 
 # Keys whose values can single out a device/person and must be redacted.
-TO_REDACT = {CONF_ADDRESS, "address", "id", "bssid", "mac", "source", "accepted_by"}
+TO_REDACT = {
+    CONF_ADDRESS, "address", "id", "bssid", "mac", "source", "accepted_by",
+    "serial",
+}
 
 
 async def async_get_config_entry_diagnostics(

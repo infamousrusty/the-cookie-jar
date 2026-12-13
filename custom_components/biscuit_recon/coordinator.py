@@ -11,6 +11,7 @@ unit-tested core (vendored under ./core/). This module is the HA/Bluetooth glue.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections import Counter
@@ -19,7 +20,16 @@ from typing import Callable, Optional
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant, callback
 
-from .const import CMD_CHAR, DEFAULT_MIN_RSSI, RSP_CHAR, STALE_AFTER_SECONDS
+from .const import (
+    CMD_CHAR,
+    DEFAULT_MIN_RSSI,
+    DIS_SERIAL_CHAR,
+    RSP_CHAR,
+    SETTINGS_CHAR,
+    STALE_AFTER_SECONDS,
+    STATUS_CHAR,
+)
+from .core.onboarding import extract_serial
 from .core.identity import MacMode, is_locally_administered, pseudonymise
 from .core.parser import (
     APObservation,
@@ -31,6 +41,68 @@ from .core.parser import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class SerialUnavailable(RuntimeError):
+    """The device connected but exposed no readable serial — fail closed."""
+
+
+async def async_read_serial(hass: HomeAssistant, address: str) -> str:
+    """Connect to a Biscuit and read the serial it exposes over GATT.
+
+    Used by the claim-based onboarding flow to verify the serial the user
+    entered. Tries the documented Status characteristic (JSON health), then the
+    Settings characteristic (JSON config), then the standard DIS Serial Number
+    characteristic. Fails **closed**: if it cannot connect or finds no serial, it
+    raises, and onboarding refuses to complete rather than letting an unverified
+    device be claimed.
+
+    NOTE: the exact Biscuit serial location is not fixed in the public protocol;
+    this reads the documented read characteristics and the standard DIS slot and
+    extracts via onboarding.extract_serial. Confirm against hardware and pin the
+    source (see docs/onboarding.md).
+    """
+    from bleak_retry_connector import (
+        BleakClientWithServiceCache,
+        establish_connection,
+    )
+
+    ble_device = bluetooth.async_ble_device_from_address(hass, address, connectable=True)
+    if ble_device is None:
+        raise ConnectionError(
+            f"{address} not reachable via any adapter or Bluetooth proxy"
+        )
+    client = await establish_connection(
+        BleakClientWithServiceCache, ble_device, address
+    )
+    try:
+        # Documented JSON characteristics first.
+        for char in (STATUS_CHAR, SETTINGS_CHAR):
+            try:
+                raw = await client.read_gatt_char(char)
+            except Exception:  # noqa: BLE001 - characteristic may be absent
+                continue
+            try:
+                obj = json.loads(bytes(raw).decode("utf-8", "replace"))
+            except (ValueError, TypeError):
+                continue
+            serial = extract_serial(obj)
+            if serial:
+                return serial
+        # Standard Device Information Service serial as a fallback.
+        try:
+            raw = await client.read_gatt_char(DIS_SERIAL_CHAR)
+            serial = bytes(raw).decode("utf-8", "replace").strip()
+            if serial:
+                return serial
+        except Exception:  # noqa: BLE001 - DIS may be absent
+            pass
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+    raise SerialUnavailable(f"no readable serial exposed by {address}")
 
 
 class BiscuitConnection:

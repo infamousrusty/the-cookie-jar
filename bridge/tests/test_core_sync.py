@@ -13,7 +13,10 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 SRC = REPO / "bridge" / "biscuit_bridge"
 VENDORED = REPO / "custom_components" / "biscuit_recon" / "core"
 
-CORE_MODULES = ["parser.py", "catalogue.py", "commands.py", "identity.py", "legal.py"]
+CORE_MODULES = [
+    "parser.py", "catalogue.py", "commands.py", "identity.py", "legal.py",
+    "onboarding.py",
+]
 
 
 def test_vendored_core_matches_bridge():

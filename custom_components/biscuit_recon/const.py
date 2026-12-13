@@ -9,6 +9,13 @@ RSP_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26a9"
 STATUS_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26aa"
 SETTINGS_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26ab"
 
+# Standard Bluetooth Device Information Service — Serial Number String (0x2A25).
+# Tried as a fallback source for the device serial during claim-based onboarding.
+DIS_SERIAL_CHAR = "00002a25-0000-1000-8000-00805f9b34fb"
+
+# Config-entry data key for the verified serial captured at onboarding.
+CONF_SERIAL = "serial"
+
 # Config/option keys
 CONF_ADDRESS = "address"
 OPT_ATTACKS_ENABLED = "attacks_enabled"

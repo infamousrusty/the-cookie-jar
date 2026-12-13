@@ -2,14 +2,22 @@
   "config": {
     "flow_title": "{name}",
     "step": {
-      "confirm": {
-        "title": "Add Biscuit",
-        "description": "Add the Biscuit \"{name}\" ({address})? It can be reached through any adapter or Bluetooth proxy."
+      "claim": {
+        "title": "Claim Biscuit \"{name}\"",
+        "description": "To add this Biscuit ({address}) you must enter its SERIAL number. Get the serial by adding the device in the Biscuit app first, then disconnect the app (only one connection at a time). Home Assistant will connect, read the serial the device reports, and only add it if it matches — so an in-range Biscuit can't be claimed without its serial. The BLE MAC above is used to identify the endpoint.",
+        "data": { "serial": "Serial number" }
       },
       "user": {
         "title": "Add Biscuit by address",
+        "description": "Enter the Biscuit's BLE address. You will then be asked for its serial number to claim it.",
         "data": { "address": "BLE address" }
       }
+    },
+    "error": {
+      "serial_required": "Enter the device serial number to claim this Biscuit.",
+      "serial_mismatch": "The serial did not match the one the device reports. Check the serial in the Biscuit app and that you are claiming the right device.",
+      "serial_unavailable": "Connected, but the device did not expose a readable serial, so it cannot be verified. See docs/onboarding.md.",
+      "cannot_connect": "Could not connect to the Biscuit. Make sure it is in range of an adapter/proxy and the phone app is disconnected, then try again."
     },
     "abort": {
       "already_configured": "This Biscuit is already configured."

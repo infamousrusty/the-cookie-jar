@@ -94,19 +94,39 @@ flowchart LR
    ingress panel.
 4. Entities appear via MQTT discovery. See [mqtt-topics.md](mqtt-topics.md).
 
-## 4. Pair a Biscuit
+## 4. Pair (claim) a Biscuit
 
-**Integration (Paths A/B):**
+Adding a Biscuit is a **claim**: you must know the device's serial number, which
+Home Assistant verifies against the device before setup completes. In-range
+Biscuits can appear as discovered, but one can't be added without its serial.
+See [onboarding.md](onboarding.md) for the full model.
 
-1. Power on the Biscuit near a proxy or the local adapter. The Biscuit's BLE
-   service is auto-discovered.
-2. **Settings → Devices & services** → a discovered **Biscuit** card appears →
-   **Configure** → confirm. (Or **Add integration → Biscuit Recon → by
-   address**.)
-3. A device with sensors (Link, Scan state, Last BT/AP, **Last seen**,
-   **Connection path**) and a **Connectivity** binary sensor is created. Only
-   one BLE central may talk to a Biscuit at a time — close the phone app while
-   HA is connected.
+**Prerequisites (do these first):**
+
+1. **Flash** your node with its respective flashing tool (factory Biscuits ship
+   flashed; DIY/XIAO ESP32-C5 nodes use the Biscuit firmware flasher). For a
+   recon node you can use `esphome/biscuit-recon-node.yaml`.
+2. **Read the serial.** Add the device in the **Biscuit app first** and note its
+   **serial number** (and BLE MAC). DIY devices may not have a factory serial
+   until this step.
+3. **Disconnect** the Biscuit app — only one BLE central may talk to a Biscuit
+   at a time, so the app must be disconnected before Home Assistant can connect.
+
+**Claim in Home Assistant (Paths A/B):**
+
+1. Power the Biscuit on near a proxy or the local adapter; its BLE service is
+   auto-discovered under **Settings → Devices & services** (or use **Add
+   integration → Biscuit Recon → by address**).
+2. **Configure** the discovered **Biscuit** → **enter its serial number**. HA
+   connects, reads the serial the device reports over GATT, and completes setup
+   only if it matches.
+3. A device (showing its serial for identification) with sensors (Link, Scan
+   state, Last BT/AP, **Last seen**, **Connection path**) and a **Connectivity**
+   binary sensor is created.
+
+If the claim fails with *could not connect*, the Biscuit is out of range or the
+phone app is still connected. If it reports *no readable serial*, see
+[onboarding.md](onboarding.md).
 
 **Add-on (Path C):** open the ingress web UI, pick the Biscuit from the device
 list, and connect.
