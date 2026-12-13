@@ -72,11 +72,19 @@ Code-Owner approval) is the real gate.
 
 Only the privileged **writes** use the App token: the fast-forward push and the
 promotion-PR create/comment. Every **read-only** query — branch tips, the
-fast-forward/`compare` check, the source-HEAD check-runs green gate, and the
-promotion-PR review check — uses the workflow's default `GITHUB_TOKEN` with
-read-only scopes (`contents`, `checks`, `pull-requests`). This keeps the App at
-**Contents + Pull requests** with no `Checks` permission: reading check-runs with
-the App token would otherwise `403` ("Resource not accessible by integration").
+fast-forward/`compare` check, the source-HEAD green gate, and the promotion-PR
+review check — uses the workflow's default `GITHUB_TOKEN` with read-only scopes
+(`contents`, `checks`, `pull-requests`). This keeps the App at **Contents + Pull
+requests** with no `Checks` permission: reading check-runs with the App token
+would otherwise `403` ("Resource not accessible by integration").
+
+The green gate requires exactly the **source branch's required status checks**
+(read from its branch rules, with a baked-in fallback list), i.e. the same
+contract that gates a merge into that branch. It deliberately does **not** gate
+on every check-run on the commit: that would also count advisory runs off the
+merge path (e.g. the external-link check) and the Promote workflow's own
+check-run, which lands on the promoted commit because the workflow runs from
+`main` — so a blanket gate would be stricter than merge and would gate on itself.
 
 **Owner setup for the promotion App (one-time):**
 
