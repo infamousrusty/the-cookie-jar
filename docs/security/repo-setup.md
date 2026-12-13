@@ -72,54 +72,51 @@ description".) "Require conversation resolution" is enforced by the ruleset in
 | Workflow permissions → **Read repository contents and packages permissions** | **on** (default read-only) | Least privilege. Each workflow that needs more requests it explicitly (`contents: write`, etc.); the repo default stays read-only. |
 | **Allow GitHub Actions to create and approve pull requests** | **on** | **Required** — `release-please` cannot open its release PR without it. |
 
-#### Actions policy — "Allow select actions" allow-list
+#### Actions policy — private phase: "Allow all" + require SHA
 
-Switch **Actions permissions** from "Allow all actions and reusable workflows"
-to **"Allow <owner>, and select non-<owner>, actions and reusable workflows"**,
-and tick **Require actions to be pinned to a full-length commit SHA**. The two
-settings are independent and coexist: the allow-list constrains *which*
-`owner/repo` may run; the SHA requirement constrains the *ref* (it must be a
-40-character commit SHA, not a tag or branch). Every workflow here is already
-SHA-pinned, so enabling the SHA requirement breaks nothing.
+**Chosen config while the repo is private:** leave **Actions permissions** on
+**"Allow all actions and reusable workflows"**, and tick **Require actions to be
+pinned to a full-length commit SHA**. Every action in every workflow is already
+pinned to a full 40-char SHA, so the SHA requirement simply enforces the posture
+that is already in place and breaks nothing; `zizmor` (a required check in
+`quality.yml`) independently audits the workflows for unpinned actions.
 
-Then:
+> **Why not "Allow select actions" + an allow-list here?** It was tried on this
+> repo and it does **not** work: the allow-list's wildcard patterns do not match
+> SHA-pinned third-party actions on a private repo. Both documented-valid forms —
+> repo-level `anchore/sbom-action@*` and org-level `anchore/*` — were saved live
+> and still rejected a SHA-pinned `uses:` with `startup_failure` ("…are not
+> allowed… or match the pattern…"), on genuinely fresh runs (ruled out: stale
+> re-runs, propagation lag, and the SHA toggle — the refusal persisted with the
+> toggle off too). The only allow-list form that would match is an **exact
+> 40-char-SHA entry per action**, which deadlocks every Dependabot bump until the
+> list is hand-edited. So "Allow all" + require-SHA + `zizmor` is the pragmatic
+> private-phase posture: it enforces the property that matters (every action
+> pinned to a SHA) without the broken, high-friction allow-list.
 
-1. **Tick "Allow actions created by GitHub"** — this covers every `actions/*`
-   and `github/*` action used here (`actions/checkout`, `actions/setup-python`,
-   `actions/upload-artifact`, `actions/attest-build-provenance`,
-   `actions/dependency-review-action`, and `github/codeql-action` incl. its
-   `init`/`analyze` sub-actions), so they need no explicit entry.
-2. **Leave "Allow actions by Marketplace verified creators" off** — tighter
-   control; list the third-party actions explicitly instead.
-3. **Add these to the allowed-actions box** (one per line / comma-separated;
-   `@*` = any pinned SHA of that repo):
+**Reinstate a tightened allow-list when the repo goes public (§1c).** Public is
+where restricting *which* actions may run matters most (fork PRs) and is the most
+likely place the wildcard matching behaves. At that point switch Actions
+permissions to **"Allow <owner>, and select non-<owner>, actions and reusable
+workflows"**, tick **"Allow actions created by GitHub"** (covers every `actions/*`
+and `github/*` used here — `actions/checkout`, `actions/setup-python`,
+`actions/upload-artifact`, `actions/attest-build-provenance`,
+`actions/dependency-review-action`, `github/codeql-action`), and add the
+third-party actions below. **Test the `@*` wildcard form first; if it is still
+refused, fall back to the exact 40-char SHA for each** (accepting the
+Dependabot-bump maintenance that implies).
 
-   ```text
-   DavidAnson/markdownlint-cli2-action@*
-   anchore/sbom-action@*
-   aquasecurity/trivy-action@*
-   frenck/action-addon-linter@*
-   googleapis/release-please-action@*
-   hacs/action@*
-   hadolint/hadolint-action@*
-   home-assistant/actions@*
-   lycheeverse/lychee-action@*
-   ```
-
-> `home-assistant/actions@*` covers the sub-action `home-assistant/actions/hassfest`
-> (hassfest is a directory inside that repo). If the UI rejects the sub-action,
-> use `home-assistant/actions/*@*` instead.
->
-> **This list is stable.** Dependabot bumps the *SHA* (the ref), never the
-> `owner/repo`, so `@*` entries do not churn on updates. The only time the
-> allow-list needs editing is if an action is renamed/transferred or a new
-> third-party action is introduced — both of which are deliberate changes you
-> would review anyway.
-
-If you prefer **not** to use the "created by GitHub" tick, add these GitHub-owned
-repos to the box as well: `actions/checkout@*`, `actions/setup-python@*`,
-`actions/upload-artifact@*`, `actions/attest-build-provenance@*`,
-`actions/dependency-review-action@*`, `github/codeql-action@*`.
+```text
+DavidAnson/markdownlint-cli2-action@*
+anchore/sbom-action@*
+aquasecurity/trivy-action@*
+frenck/action-addon-linter@*
+googleapis/release-please-action@*
+hacs/action@*
+hadolint/hadolint-action@*
+home-assistant/actions@*
+lycheeverse/lychee-action@*
+```
 
 ### 1c. Settings → Code security (flip these *when you make the repo public*)
 
@@ -404,7 +401,9 @@ are in [governance.md §4b](governance.md).
 
 - [ ] §1a: merge button is squash-only; head branches auto-delete.
 - [ ] §1b: workflow token read-only; "Actions can create/approve PRs" **on**;
-      fork PRs require approval.
+      fork PRs require approval; Actions permissions = **"Allow all" + "Require
+      full-length commit SHA"** (private phase — the select-actions allow-list is
+      deferred to go-public).
 - [ ] §2: `dev` and `staging` exist, branched from `main`.
 - [ ] §3: three rulesets **Active**; a test PR shows every baseline check as
       **Required**; a direct `git push origin main` is rejected.
