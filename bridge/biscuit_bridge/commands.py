@@ -25,10 +25,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+from .catalogue import INDEX, build_cmd
+
 # HA command name -> bucket
 DEVICE_COMMANDS = {"start_wifi_scan", "start_bt_scan", "stop_scan"}
 CONN_COMMANDS = {"discover", "connect", "disconnect"}
 LOCAL_COMMANDS = {"ping", "get_status", "set_min_rssi", "reannounce"}
+# "run" executes any catalogue entry by key (incl. gated attacks).
 
 
 class CommandError(ValueError):
@@ -37,17 +40,23 @@ class CommandError(ValueError):
 
 @dataclass
 class CommandPlan:
-    bucket: str                 # "device" | "conn" | "local"
-    command: str                # the HA command name
-    ble_command: Optional[str] = None   # the Biscuit CMD string, for "device"
-    args: Optional[dict] = None          # validated args for "conn"/"local"
+    bucket: str                 # "device" | "conn" | "local" | "attack"
+    command: str                # the HA command name / catalogue key
+    ble_command: Optional[str] = None   # the Biscuit CMD string, for device/attack
+    args: Optional[dict] = None          # validated args
+    audit: bool = False                  # must be written to the audit log
+    is_attack: bool = False              # offensive capability
 
 
-def plan(payload: dict) -> CommandPlan:
+def plan(payload: dict, attacks_enabled: bool = False) -> CommandPlan:
     """Validate an HA command dict and return an execution plan.
 
     Raises CommandError on anything unknown or malformed, so the caller can
     reply with a clear error and never acts on an unvalidated command.
+
+    ``attacks_enabled`` is the deployment master switch. Attack commands are
+    refused unless it is True AND the payload carries an explicit, matching
+    confirmation (``confirm`` == the command key). Both are required, by design.
     """
     if not isinstance(payload, dict):
         raise CommandError("payload_not_object")
@@ -55,6 +64,8 @@ def plan(payload: dict) -> CommandPlan:
     if not command:
         raise CommandError("missing_command")
 
+    if command == "run":
+        return _plan_run(payload, attacks_enabled)
     if command in DEVICE_COMMANDS:
         return CommandPlan(bucket="device", command=command,
                            ble_command=_to_ble_command(command, payload))
@@ -65,6 +76,34 @@ def plan(payload: dict) -> CommandPlan:
         return CommandPlan(bucket="local", command=command,
                            args=_validate_local_args(command, payload))
     raise CommandError("unknown_command")
+
+
+def _plan_run(payload: dict, attacks_enabled: bool) -> CommandPlan:
+    key = str(payload.get("key", "")).strip()
+    spec = INDEX.get(key)
+    if spec is None:
+        raise CommandError("unknown_key")
+
+    args = str(payload.get("args", "")).strip()
+    if spec.requires_args and not args:
+        raise CommandError("args_required")
+
+    if spec.attack:
+        # Defence in depth: master switch AND an explicit per-invocation confirm
+        # that must echo the exact command key. Neither alone is enough.
+        if not attacks_enabled:
+            raise CommandError("attacks_disabled")
+        if str(payload.get("confirm", "")) != spec.key:
+            raise CommandError("attack_requires_confirm")
+
+    return CommandPlan(
+        bucket="attack" if spec.attack else "device",
+        command=spec.key,
+        ble_command=build_cmd(spec, args),
+        args={"args": args},
+        audit=spec.audited,
+        is_attack=spec.attack,
+    )
 
 
 def _to_ble_command(command: str, payload: dict) -> str:

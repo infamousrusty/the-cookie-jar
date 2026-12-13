@@ -83,3 +83,15 @@ def test_command_bad_json_rejected():
                                  headers={"Content-Type": "application/json"})
         assert resp.status == 400
     _run(_with_client(body))
+
+
+def test_catalogue_endpoint():
+    async def body(client, runner):
+        resp = await client.get("/api/catalogue")
+        assert resp.status == 200
+        data = await resp.json()
+        keys = {e["key"] for e in data}
+        assert "scan_ap" in keys and "atk_rickroll" in keys
+        atk = next(e for e in data if e["key"] == "atk_rickroll")
+        assert atk["attack"] is True
+    _run(_with_client(body))

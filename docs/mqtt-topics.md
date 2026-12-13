@@ -88,9 +88,17 @@ Published to `biscuit/<node_id>/cmd`:
 | `reannounce` | — | local | — | ✅ |
 
 Device (scan) commands require a connected Biscuit; if none is connected they
-return `{"ok":false,"error":"not_connected"}`. Unknown or undocumented commands
-(e.g. `deauth`, `wardrive`) are rejected with `unknown_command` — the bridge
-emits only the documented `CMD:` grammar (see `biscuit-ble-protocol.md`).
+return `{"ok":false,"error":"not_connected"}`.
+
+**Full catalogue.** Any documented command can be run by catalogue key:
+`{"command":"run","key":"scan_all"}` (see `command-catalogue.md`). Attack
+commands are **gated**: they require the deployment master switch
+(`attacks_enabled`) **and** an explicit per-invocation confirmation
+(`"confirm":"<key>"`), e.g.
+`{"command":"run","key":"atk_rickroll","confirm":"atk_rickroll"}`. Every
+attack/sensitive command is written to an append-only audit log (allowed or
+refused). Unknown keys/commands are rejected — the bridge emits only documented
+commands and never automates attacks.
 
 Example:
 

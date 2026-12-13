@@ -68,7 +68,31 @@ Default posture out of the box: `mac_mode = hashed`, `min_rssi = -95`,
 - [ ] Vendor firmware treated as **untrusted** — never executed or flashed from
       this tooling.
 
-## 5. References (verify current versions)
+## 5. Offensive commands (attacks)
+
+The Biscuit firmware includes offensive capabilities (deauthentication, beacon/
+probe/BLE spam, "evil portal" captive-portal credential capture, karma). This
+build catalogues and can forward those documented commands, **gated** behind a
+master switch, an explicit per-invocation confirmation, and mandatory audit
+logging (see `command-catalogue.md`). The gating and logging are safety and
+accountability controls — **they are not authorisation**.
+
+Use offensive commands **only** on equipment you own or are **explicitly
+authorised in writing** to test, within a defined scope. In a UK context:
+
+- **Deauth / jamming / interference** — can engage the **Wireless Telegraphy Act
+  2006** (e.g. s.68) and cause unlawful interference to others' communications.
+- **Evil portal / karma / credential capture** — capturing other people's
+  credentials or traffic without authority engages the **Computer Misuse Act
+  1990** and the **Investigatory Powers Act 2016** (unlawful interception).
+- **Beacon/BLE spam** — can constitute unlawful interference and disrupt others'
+  devices.
+
+Attacks are **off by default**, never automated, and never fired from a trigger.
+Keep them disabled unless you are actively running an authorised engagement, and
+retain the audit log as part of your engagement records.
+
+## 6. References (verify current versions)
 
 - ICO — Guide to the UK GDPR; Data protection impact assessments.
 - NCSC — device and network security guidance.

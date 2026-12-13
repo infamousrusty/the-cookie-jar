@@ -48,6 +48,16 @@ class WebUiConfig:
 
 
 @dataclass
+class AttacksConfig:
+    # Master switch for offensive commands. OFF by default. Even when True, each
+    # attack invocation still needs an explicit per-invocation confirmation.
+    enabled: bool = False
+    # Append-only audit log of every attack/sensitive command invocation
+    # (allowed or refused). Required by the owner's handling rules.
+    audit_log: str = "/config/biscuit-audit.log"
+
+
+@dataclass
 class MqttConfig:
     host: str = "homeassistant.local"
     port: int = 8883
@@ -98,6 +108,7 @@ class BridgeConfig:
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
     node: NodeConfig = field(default_factory=NodeConfig)
     webui: WebUiConfig = field(default_factory=WebUiConfig)
+    attacks: AttacksConfig = field(default_factory=AttacksConfig)
 
     def validate(self) -> None:
         if self.transport not in ("ble", "uart"):
@@ -160,6 +171,16 @@ def load(path: Optional[str] = None) -> BridgeConfig:
         enabled=bool(w.get("enabled", cfg.webui.enabled)),
         host=w.get("host", cfg.webui.host),
         port=int(os.environ.get("WEBUI_PORT", w.get("port", cfg.webui.port))),
+    )
+
+    a = data.get("attacks", {})
+    # Env override is explicit and uppercase so enabling attacks is deliberate.
+    env_enabled = os.environ.get("ATTACKS_ENABLED")
+    cfg.attacks = AttacksConfig(
+        enabled=(env_enabled.lower() in ("1", "true", "yes"))
+        if env_enabled is not None
+        else bool(a.get("enabled", cfg.attacks.enabled)),
+        audit_log=os.environ.get("AUDIT_LOG", a.get("audit_log", cfg.attacks.audit_log)),
     )
 
     m = data.get("mqtt", {})

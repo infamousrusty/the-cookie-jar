@@ -39,6 +39,14 @@ enabled = true              # the add-on device list / select / manage page
 host = "0.0.0.0"
 port = 8099
 
+[attacks]
+# Master switch for offensive commands (deauth, beacon/BLE spam, evil portal,
+# karma). OFF by default. Even when true, EVERY attack still needs an explicit
+# per-invocation confirmation (confirm == the command key). Env ATTACKS_ENABLED
+# overrides. Use only on equipment you own or are authorised to test.
+enabled = false
+audit_log = "/config/biscuit-audit.log"   # append-only log of every attack/sensitive command
+
 [node]
 node_id = "node-01"
 name = "Biscuit Recon Node 01"

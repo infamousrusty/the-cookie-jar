@@ -17,11 +17,15 @@ most one connection and switches it on a ``connect`` command.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from .ble_transport import BiscuitBleClient, DiscoveredDevice, discover
+from .catalogue import INDEX, STOP_COMMANDS
 from .commands import CommandError, plan
 from .config import BridgeConfig
 from .identity import MacMode, is_locally_administered, pseudonymise
@@ -81,6 +85,7 @@ class Runner:
             "min_rssi": self.min_rssi,
             "counts": dict(self.counts),
             "last_error": self.last_error,
+            "attacks_enabled": self.cfg.attacks.enabled,
         }
 
     # -- lifecycle -------------------------------------------------------
@@ -138,12 +143,18 @@ class Runner:
     # -- execution -------------------------------------------------------
 
     async def _execute(self, payload: dict) -> None:
-        p = plan(payload)
+        try:
+            p = plan(payload, attacks_enabled=self.cfg.attacks.enabled)
+        except CommandError as exc:
+            # Audit refused attack/sensitive attempts too, so a blocked attack is
+            # on the record. We re-raise after logging.
+            self._audit_if_sensitive(payload, ok=False, detail=str(exc))
+            raise
         if p.bucket == "local":
             return self._execute_local(p, payload)
         if p.bucket == "conn":
             return await self._execute_conn(p)
-        if p.bucket == "device":
+        if p.bucket in ("device", "attack"):
             return await self._execute_device(p)
 
     def _execute_local(self, p, payload) -> None:
@@ -170,14 +181,30 @@ class Runner:
     async def _execute_device(self, p) -> None:
         if self._ble is None or not self._ble.is_connected:
             raise CommandError("not_connected")
+        # Audit attack/sensitive commands BEFORE sending, so an attempt is logged
+        # even if the write then fails.
+        if p.audit:
+            self._audit(command=p.command, ble=p.ble_command,
+                        is_attack=p.is_attack, ok=True, detail="sent")
+        if p.is_attack:
+            log.warning("ATTACK command sent: %s -> %s", p.command, p.ble_command)
         await self._ble.send(p.ble_command)
+        self._update_scan_state(p)
+        self._reply({"command": p.command}, ok=True,
+                    extra={"sent": p.ble_command, "attack": p.is_attack})
+
+    def _update_scan_state(self, p) -> None:
+        # Convenience commands carry their own names; catalogue "run" commands map
+        # via INDEX. Any stop command returns to idle.
         if p.command == "stop_scan":
-            self._set_scan_state("idle")
-        elif p.command == "start_wifi_scan":
-            self._set_scan_state("wifi")
-        elif p.command == "start_bt_scan":
-            self._set_scan_state("bt")
-        self._reply({"command": p.command}, ok=True, extra={"sent": p.ble_command})
+            return self._set_scan_state("idle")
+        if p.command == "start_wifi_scan":
+            return self._set_scan_state("wifi")
+        if p.command == "start_bt_scan":
+            return self._set_scan_state("bt")
+        spec = INDEX.get(p.command)
+        if spec is not None:
+            self._set_scan_state("idle" if spec.command in STOP_COMMANDS else spec.key)
 
     async def _connect(self, address: str) -> None:
         if self.cfg.transport != "ble":
@@ -245,6 +272,40 @@ class Runner:
     def _set_scan_state(self, state: str) -> None:
         self.scan_state = state
         self.pub.publish_scan_state(state)
+
+    # -- audit log -------------------------------------------------------
+
+    def _audit(self, command: str, ble: str, is_attack: bool, ok: bool,
+               detail: str) -> None:
+        """Append-only audit record for attack/sensitive commands."""
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "node": self.cfg.node.node_id,
+            "connected": self.connected,
+            "command": command,
+            "ble": ble,
+            "attack": is_attack,
+            "ok": ok,
+            "detail": detail,
+        }
+        line = json.dumps(entry)
+        try:
+            path = Path(self.cfg.attacks.audit_log)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except Exception as exc:  # never let audit I/O crash a command
+            log.error("audit write failed: %s", exc)
+        # Also to the process log, so it reaches HA's add-on log.
+        log.warning("AUDIT %s", line)
+
+    def _audit_if_sensitive(self, payload: dict, ok: bool, detail: str) -> None:
+        if str(payload.get("command", "")).lower() != "run":
+            return
+        spec = INDEX.get(str(payload.get("key", "")).strip())
+        if spec is not None and spec.audited:
+            self._audit(command=spec.key, ble="(refused)",
+                        is_attack=spec.attack, ok=ok, detail=detail)
 
     def _reply(self, payload: dict, ok: bool, error: str = "",
                extra: Optional[dict] = None) -> None:

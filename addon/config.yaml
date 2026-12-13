@@ -42,6 +42,7 @@ options:
   min_rssi: -95
   drop_randomised: false
   ble_discover_interval: 30
+  attacks_enabled: false
 schema:
   transport: list(ble|uart)
   node_id: str
@@ -53,5 +54,6 @@ schema:
   min_rssi: int
   drop_randomised: bool
   ble_discover_interval: int
+  attacks_enabled: bool
 # Secrets (MQTT password, MAC hash key, CA cert) are supplied through the
 # add-on's protected options / the Mosquitto service / the /ssl share, not here.

@@ -18,6 +18,8 @@ import logging
 
 from aiohttp import web
 
+from .catalogue import CATALOGUE
+
 log = logging.getLogger("biscuit_bridge.webui")
 
 _PAGE = """<!doctype html>
@@ -66,6 +68,21 @@ _PAGE = """<!doctype html>
       <button class="secondary" onclick="cmd({command:'discover'})">Rescan</button></div>
     <div id="devices"></div>
   </div>
+
+  <div class="card">
+    <div class="row"><strong>Command catalogue</strong>
+      <span class="muted">scanning &amp; observability</span></div>
+    <div id="catalogue"></div>
+  </div>
+
+  <div class="card" id="attackcard" style="display:none;border-color:#9b2c2c">
+    <div class="row"><strong style="color:#feb2b2">Attacks &mdash; authorised use only</strong>
+      <span class="pill" style="background:#9b2c2c;color:#fff">gated</span></div>
+    <div class="row muted">Offensive commands. Only on equipment you own or are
+      explicitly authorised to test. Each fire is logged. Tick confirm, then Run.</div>
+    <div id="attacks"></div>
+  </div>
+
   <p class="muted">Observation data can be personal data. Use only within an
   authorised scope and honour your configured retention. See the project's
   compliance notes.</p>
@@ -77,6 +94,44 @@ async function cmd(body){
   setTimeout(refresh, 300);
 }
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+function runEntry(key, attack){
+  const argsEl = document.getElementById('args_'+key);
+  const args = argsEl ? argsEl.value.trim() : '';
+  const body = {command:'run', key:key};
+  if(args) body.args = args;
+  if(attack){
+    const chk = document.getElementById('confirm_'+key);
+    if(!chk || !chk.checked){ alert('Tick the confirm box for this attack first.'); return; }
+    body.confirm = key;   // explicit per-invocation confirmation
+  }
+  cmd(body);
+}
+function entryRow(e){
+  const argInput = e.requires_args
+    ? '<input id="args_'+e.key+'" placeholder="args e.g. targets=..." style="width:150px">' : '';
+  const confirm = e.attack
+    ? '<label class="muted"><input type="checkbox" id="confirm_'+e.key+'"> confirm</label>' : '';
+  const tags = [e.active?'active':'', e.capture?'capture':''].filter(Boolean)
+    .map(t=>'<span class="pill">'+t+'</span>').join(' ');
+  return '<div class="row"><span>'+esc(e.summary)+' <span class="muted">'+esc(e.command)+
+    '</span> '+tags+'</span><span>'+argInput+' '+confirm+
+    ' <button onclick=\\'runEntry("'+e.key+'",'+(e.attack?'true':'false')+')\\'>Run</button></span></div>';
+}
+let CATALOGUE = [];
+async function loadCatalogue(){
+  try{
+    CATALOGUE = await (await fetch('./api/catalogue')).json();
+    const safe = CATALOGUE.filter(e=>!e.attack);
+    const atk  = CATALOGUE.filter(e=>e.attack);
+    const groups = {};
+    safe.forEach(e=>{(groups[e.category]=groups[e.category]||[]).push(e);});
+    document.getElementById('catalogue').innerHTML = Object.keys(groups).map(cat=>
+      '<div class="muted" style="margin:6px 0">'+esc(cat)+'</div>'+
+      groups[cat].map(entryRow).join('')).join('');
+    document.getElementById('attacks').innerHTML = atk.map(entryRow).join('');
+  }catch(e){}
+}
 async function refresh(){
   try{
     const s = await (await fetch('./api/state')).json();
@@ -91,6 +146,7 @@ async function refresh(){
       'BT <code>'+s.counts.bt+'</code> &middot; AP <code>'+s.counts.ap+
       '</code> &middot; STA <code>'+s.counts.sta+'</code> &middot; RSSI floor <code>'+s.min_rssi+'</code> dBm';
     document.getElementById('err').textContent = s.last_error ? ('Last error: '+s.last_error) : '';
+    document.getElementById('attackcard').style.display = s.attacks_enabled ? '' : 'none';
     for(const id of ['wap','wall','bt','stop','disc']) document.getElementById(id).disabled = !connected;
     const d = document.getElementById('devices');
     if(!s.devices.length){ d.innerHTML = '<div class="row muted">No Biscuit devices found yet.</div>'; }
@@ -104,7 +160,7 @@ async function refresh(){
     }).join('');
   }catch(e){ /* transient */ }
 }
-refresh(); setInterval(refresh, 2000);
+loadCatalogue(); refresh(); setInterval(refresh, 2000);
 </script>
 </body></html>
 """
@@ -118,6 +174,24 @@ def build_app(runner) -> web.Application:
 
     async def state(_req):
         return web.json_response(runner.state_snapshot())
+
+    async def catalogue(_req):
+        return web.json_response(
+            [
+                {
+                    "key": s.key,
+                    "command": s.command,
+                    "category": s.category,
+                    "summary": s.summary,
+                    "requires_args": s.requires_args,
+                    "attack": s.attack,
+                    "audit": s.audit,
+                    "active": s.active,
+                    "capture": s.capture,
+                }
+                for s in CATALOGUE
+            ]
+        )
 
     async def command(req):
         try:
@@ -133,6 +207,7 @@ def build_app(runner) -> web.Application:
         [
             web.get("/", index),
             web.get("/api/state", state),
+            web.get("/api/catalogue", catalogue),
             web.post("/api/command", command),
         ]
     )
