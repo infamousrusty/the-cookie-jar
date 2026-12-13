@@ -45,6 +45,7 @@ GENESIS_HASH = "0" * 64
 # Canonical hashing of terms text
 # --------------------------------------------------------------------------
 
+
 def canonical_text(text: str) -> str:
     """Normalise terms text for stable hashing.
 
@@ -66,14 +67,15 @@ def text_sha256(text: str) -> str:
 # Region registry
 # --------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class TermsVariant:
-    region: str          # region code (key into REGIONS / TERMS)
-    version: int         # immutable, numbered terms version
-    title: str           # human title shown to the user
+    region: str  # region code (key into REGIONS / TERMS)
+    version: int  # immutable, numbered terms version
+    title: str  # human title shown to the user
     effective_date: str  # ISO date this version was published
-    sha256: str          # canonical-text hash anchor of legal/terms/<region>/v<version>.md
-    relpath: str         # repo-relative path to the canonical text file
+    sha256: str  # canonical-text hash anchor of legal/terms/<region>/v<version>.md
+    relpath: str  # repo-relative path to the canonical text file
 
 
 # Supported regions in display order. ``international`` is the fallback and MUST
@@ -120,15 +122,47 @@ FALLBACK_REGION = "international"
 
 # Country codes (ISO 3166-1 alpha-2) that map to the uk_eu region: the UK plus
 # EU and EEA member states.
-_UK_EU_COUNTRIES = frozenset({
-    "GB", "UK", "IE",
-    # EU
-    "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR",
-    "HU", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI",
-    "ES", "SE",
-    # EEA (non-EU)
-    "IS", "LI", "NO",
-})
+_UK_EU_COUNTRIES = frozenset(
+    {
+        "GB",
+        "UK",
+        "IE",
+        # EU
+        "AT",
+        "BE",
+        "BG",
+        "HR",
+        "CY",
+        "CZ",
+        "DK",
+        "EE",
+        "FI",
+        "FR",
+        "DE",
+        "GR",
+        "HU",
+        "IT",
+        "LV",
+        "LT",
+        "LU",
+        "MT",
+        "NL",
+        "PL",
+        "PT",
+        "RO",
+        "SK",
+        "SI",
+        "ES",
+        "SE",
+        # EEA (non-EU)
+        "IS",
+        "LI",
+        "NO",
+    }
+)
+
+# Country codes (ISO 3166-1 alpha-2) that map to the us region.
+_US_COUNTRIES = frozenset({"US"})
 
 
 def normalise_region(value: str | None) -> str:
@@ -148,7 +182,7 @@ def normalise_region(value: str | None) -> str:
         token = token.split("_")[-1]  # locale -> country part
     if token in _UK_EU_COUNTRIES:
         return "uk_eu"
-    if token == "US":
+    if token in _US_COUNTRIES:
         return "us"
     return FALLBACK_REGION
 
@@ -166,6 +200,7 @@ def current_version(region: str) -> int:
 # Acceptance records + tamper-evident chain
 # --------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class AcceptanceRecord:
     """One person's first-run acceptance of the terms for one device.
@@ -174,13 +209,14 @@ class AcceptanceRecord:
     BLE address in the HA integration; the bridge ``node_id`` in the add-on).
     ``accepted_by`` is who accepted (a name/role, and an HA user id where known).
     """
+
     device_id: str
     region: str
     terms_version: int
     terms_sha256: str
     accepted_by: str
-    accepted_at: str              # ISO 8601 UTC
-    source: str = ""              # "ha_integration" | "bridge_cli" | ...
+    accepted_at: str  # ISO 8601 UTC
+    source: str = ""  # "ha_integration" | "bridge_cli" | ...
     interlock_version: str = INTERLOCK_VERSION
 
     def core_dict(self) -> dict:
@@ -261,8 +297,7 @@ def is_accepted(
             continue
         if int(entry.get("terms_version", -1)) != want_version:
             continue
-        if require_hash_match and anchor is not None \
-                and entry.get("terms_sha256") != anchor.sha256:
+        if require_hash_match and anchor is not None and entry.get("terms_sha256") != anchor.sha256:
             continue
         return True
     return False

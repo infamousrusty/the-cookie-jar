@@ -11,9 +11,9 @@ SETTINGS_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26ab"
 
 # Standard Bluetooth Device Information Service characteristics, tried as
 # fallback sources during claim-based onboarding.
-DIS_SERIAL_CHAR = "00002a25-0000-1000-8000-00805f9b34fb"      # Serial Number String
-DIS_FIRMWARE_CHAR = "00002a26-0000-1000-8000-00805f9b34fb"    # Firmware Revision String
-DIS_SOFTWARE_CHAR = "00002a28-0000-1000-8000-00805f9b34fb"    # Software Revision String
+DIS_SERIAL_CHAR = "00002a25-0000-1000-8000-00805f9b34fb"  # Serial Number String
+DIS_FIRMWARE_CHAR = "00002a26-0000-1000-8000-00805f9b34fb"  # Firmware Revision String
+DIS_SOFTWARE_CHAR = "00002a28-0000-1000-8000-00805f9b34fb"  # Software Revision String
 
 # Config-entry data keys captured/verified at onboarding.
 CONF_SERIAL = "serial"

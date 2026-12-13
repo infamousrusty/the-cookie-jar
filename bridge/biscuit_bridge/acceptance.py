@@ -59,8 +59,7 @@ class AcceptanceLedger:
         """True if the on-disk ledger is an intact hash chain."""
         return legal.verify_chain(self.entries())
 
-    def is_accepted(self, device_id: str, region: str,
-                    *, version: int | None = None) -> bool:
+    def is_accepted(self, device_id: str, region: str, *, version: int | None = None) -> bool:
         """Whether a valid, current acceptance exists for device+region.
 
         The chain is verified first: a broken ledger is treated as *not*
@@ -68,8 +67,9 @@ class AcceptanceLedger:
         """
         entries = self.entries()
         if not legal.verify_chain(entries):
-            log.error("acceptance ledger %s failed integrity check; "
-                      "treating as not accepted", self.path)
+            log.error(
+                "acceptance ledger %s failed integrity check; treating as not accepted", self.path
+            )
             return False
         return legal.is_accepted(entries, device_id, region, version=version)
 
@@ -83,9 +83,7 @@ class AcceptanceLedger:
         """
         entries = self.entries()
         if entries and not legal.verify_chain(entries):
-            raise AcceptanceError(
-                f"refusing to append: ledger {self.path} failed integrity check"
-            )
+            raise AcceptanceError(f"refusing to append: ledger {self.path} failed integrity check")
         entry = legal.chain_entry(acceptance, legal.last_hash(entries))
         line = json.dumps(entry, sort_keys=True)
         self.path.parent.mkdir(parents=True, exist_ok=True)

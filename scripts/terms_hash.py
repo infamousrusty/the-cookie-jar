@@ -43,8 +43,11 @@ def main(argv: list[str]) -> int:
         else:
             print(f"{region:14} v{variant.version}  {actual}  {variant.relpath}")
     if check and not ok:
-        print("\nAnchors are stale. Update TERMS in bridge/biscuit_bridge/legal.py "
-              "and re-run scripts/sync_core.sh.", file=sys.stderr)
+        print(
+            "\nAnchors are stale. Update TERMS in bridge/biscuit_bridge/legal.py "
+            "and re-run scripts/sync_core.sh.",
+            file=sys.stderr,
+        )
         return 1
     return 0
 

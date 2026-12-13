@@ -10,9 +10,13 @@ from biscuit_bridge.legal import AcceptanceRecord
 def _rec(device="node-01", region="uk_eu", by="Jane"):
     v = legal.variant_for(region)
     return AcceptanceRecord(
-        device_id=device, region=region, terms_version=v.version,
-        terms_sha256=v.sha256, accepted_by=by,
-        accepted_at="2026-12-13T10:00:00.000+00:00", source="test",
+        device_id=device,
+        region=region,
+        terms_version=v.version,
+        terms_sha256=v.sha256,
+        accepted_by=by,
+        accepted_at="2026-12-13T10:00:00.000+00:00",
+        source="test",
     )
 
 

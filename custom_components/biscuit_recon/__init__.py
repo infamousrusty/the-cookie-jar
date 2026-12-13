@@ -46,6 +46,7 @@ def _entry_region(hass: HomeAssistant, entry: ConfigEntry) -> str:
         return legal.normalise_region(region)
     return legal.normalise_region(getattr(hass.config, "country", None))
 
+
 SERVICE_RUN = "run_command"
 SERVICE_STOP = "stop_scan"
 
@@ -147,9 +148,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
         # First interlock: re-verify the first-run terms acceptance at invocation
         # time (defence in depth — not only at the configuration phase).
         ledger = AcceptanceLedger(hass.config.config_dir)
-        terms_accepted = await hass.async_add_executor_job(
-            ledger.is_accepted, address, region
-        )
+        terms_accepted = await hass.async_add_executor_job(ledger.is_accepted, address, region)
         payload = {
             "command": "run",
             "key": call.data["key"],
@@ -157,8 +156,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             "confirm": call.data.get("confirm", ""),
         }
         try:
-            p = plan(payload, attacks_enabled=attacks_enabled,
-                     terms_accepted=terms_accepted)
+            p = plan(payload, attacks_enabled=attacks_enabled, terms_accepted=terms_accepted)
         except CommandError as exc:
             spec = INDEX.get(call.data["key"])
             if spec is not None and spec.audited:

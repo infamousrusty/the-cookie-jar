@@ -65,28 +65,36 @@ def test_run_requires_args_when_templated():
 
 def test_attack_refused_when_master_switch_off():
     with pytest.raises(CommandError) as ei:
-        plan({"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
-             attacks_enabled=False, terms_accepted=True)
+        plan(
+            {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
+            attacks_enabled=False,
+            terms_accepted=True,
+        )
     assert str(ei.value) == "attacks_disabled"
 
 
 def test_attack_refused_without_confirmation():
     with pytest.raises(CommandError) as ei:
-        plan({"command": "run", "key": "atk_rickroll"}, attacks_enabled=True,
-             terms_accepted=True)
+        plan({"command": "run", "key": "atk_rickroll"}, attacks_enabled=True, terms_accepted=True)
     assert str(ei.value) == "attack_requires_confirm"
 
 
 def test_attack_refused_with_wrong_confirmation():
     with pytest.raises(CommandError) as ei:
-        plan({"command": "run", "key": "atk_rickroll", "confirm": "yes"},
-             attacks_enabled=True, terms_accepted=True)
+        plan(
+            {"command": "run", "key": "atk_rickroll", "confirm": "yes"},
+            attacks_enabled=True,
+            terms_accepted=True,
+        )
     assert str(ei.value) == "attack_requires_confirm"
 
 
 def test_attack_allowed_only_with_switch_and_matching_confirm():
-    p = plan({"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
-             attacks_enabled=True, terms_accepted=True)
+    p = plan(
+        {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
+        attacks_enabled=True,
+        terms_accepted=True,
+    )
     assert p.bucket == "attack"
     assert p.is_attack
     assert p.audit
@@ -96,8 +104,7 @@ def test_attack_allowed_only_with_switch_and_matching_confirm():
 def test_attack_default_attacks_enabled_is_false():
     # The default (no attacks_enabled passed) must block attacks.
     with pytest.raises(CommandError) as ei:
-        plan({"command": "run", "key": "atk_bt_all", "confirm": "atk_bt_all"},
-         terms_accepted=True)
+        plan({"command": "run", "key": "atk_bt_all", "confirm": "atk_bt_all"}, terms_accepted=True)
     assert str(ei.value) == "attacks_disabled"
 
 

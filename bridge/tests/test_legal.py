@@ -12,6 +12,7 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 
 # -- canonical hashing ------------------------------------------------------
 
+
 def test_canonical_text_normalises_line_endings_and_trailing_ws():
     a = legal.canonical_text("line one  \r\nline two\r\n")
     b = legal.canonical_text("line one\nline two")
@@ -33,22 +34,26 @@ def test_terms_anchors_match_files_on_disk():
 
 # -- region normalisation ---------------------------------------------------
 
-@pytest.mark.parametrize("value,expected", [
-    ("uk_eu", "uk_eu"),
-    ("US", "us"),
-    ("international", "international"),
-    ("GB", "uk_eu"),
-    ("UK", "uk_eu"),
-    ("IE", "uk_eu"),
-    ("DE", "uk_eu"),
-    ("NO", "uk_eu"),        # EEA
-    ("en_GB", "uk_eu"),     # locale
-    ("en-US", "us"),
-    ("CA", "international"), # not mapped -> fallback
-    ("", "international"),
-    (None, "international"),
-    ("zz", "international"),
-])
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("uk_eu", "uk_eu"),
+        ("US", "us"),
+        ("international", "international"),
+        ("GB", "uk_eu"),
+        ("UK", "uk_eu"),
+        ("IE", "uk_eu"),
+        ("DE", "uk_eu"),
+        ("NO", "uk_eu"),  # EEA
+        ("en_GB", "uk_eu"),  # locale
+        ("en-US", "us"),
+        ("CA", "international"),  # not mapped -> fallback
+        ("", "international"),
+        (None, "international"),
+        ("zz", "international"),
+    ],
+)
 def test_normalise_region(value, expected):
     assert legal.normalise_region(value) == expected
 
@@ -60,12 +65,17 @@ def test_variant_for_unknown_falls_back():
 
 # -- acceptance records + hash chain ---------------------------------------
 
+
 def _rec(device="node-01", region="uk_eu", by="Jane"):
     v = legal.variant_for(region)
     return AcceptanceRecord(
-        device_id=device, region=region, terms_version=v.version,
-        terms_sha256=v.sha256, accepted_by=by,
-        accepted_at="2026-12-13T10:00:00.000+00:00", source="test",
+        device_id=device,
+        region=region,
+        terms_version=v.version,
+        terms_sha256=v.sha256,
+        accepted_by=by,
+        accepted_at="2026-12-13T10:00:00.000+00:00",
+        source="test",
     )
 
 
@@ -82,7 +92,7 @@ def test_chain_builds_and_verifies():
 def test_chain_detects_field_tamper():
     e1 = legal.chain_entry(_rec(by="Jane"), legal.GENESIS_HASH)
     e2 = legal.chain_entry(_rec(device="node-02"), e1["record_hash"])
-    e1["accepted_by"] = "Mallory"          # edit a past record
+    e1["accepted_by"] = "Mallory"  # edit a past record
     assert not legal.verify_chain([e1, e2])
 
 
@@ -90,8 +100,8 @@ def test_chain_detects_reorder_and_truncation():
     e1 = legal.chain_entry(_rec(), legal.GENESIS_HASH)
     e2 = legal.chain_entry(_rec(device="node-02"), e1["record_hash"])
     e3 = legal.chain_entry(_rec(device="node-03"), e2["record_hash"])
-    assert not legal.verify_chain([e2, e1, e3])   # reordered
-    assert not legal.verify_chain([e1, e3])       # middle removed
+    assert not legal.verify_chain([e2, e1, e3])  # reordered
+    assert not legal.verify_chain([e1, e3])  # middle removed
 
 
 def test_chain_detects_broken_genesis_link():
@@ -101,11 +111,12 @@ def test_chain_detects_broken_genesis_link():
 
 # -- is_accepted ------------------------------------------------------------
 
+
 def test_is_accepted_matches_current_version_and_hash():
     entries = [legal.chain_entry(_rec(device="node-01", region="uk_eu"), legal.GENESIS_HASH)]
     assert legal.is_accepted(entries, "node-01", "uk_eu")
-    assert not legal.is_accepted(entries, "node-02", "uk_eu")   # wrong device
-    assert not legal.is_accepted(entries, "node-01", "us")      # wrong region
+    assert not legal.is_accepted(entries, "node-02", "uk_eu")  # wrong device
+    assert not legal.is_accepted(entries, "node-01", "us")  # wrong region
 
 
 def test_is_accepted_rejects_wrong_version_and_hash():

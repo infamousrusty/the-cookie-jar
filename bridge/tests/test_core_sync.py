@@ -14,7 +14,11 @@ SRC = REPO / "bridge" / "biscuit_bridge"
 VENDORED = REPO / "custom_components" / "biscuit_recon" / "core"
 
 CORE_MODULES = [
-    "parser.py", "catalogue.py", "commands.py", "identity.py", "legal.py",
+    "parser.py",
+    "catalogue.py",
+    "commands.py",
+    "identity.py",
+    "legal.py",
     "onboarding.py",
 ]
 

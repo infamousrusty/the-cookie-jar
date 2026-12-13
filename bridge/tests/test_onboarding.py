@@ -13,14 +13,17 @@ from biscuit_bridge.onboarding import (
 )
 
 
-@pytest.mark.parametrize("value,expected", [
-    (None, ""),
-    ("", ""),
-    ("  ", ""),
-    ("abc123", "ABC123"),
-    ("  abc 123 ", "ABC123"),
-    ("AB-cd", "AB-CD"),
-])
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (None, ""),
+        ("", ""),
+        ("  ", ""),
+        ("abc123", "ABC123"),
+        ("  abc 123 ", "ABC123"),
+        ("AB-cd", "AB-CD"),
+    ],
+)
 def test_normalise_serial(value, expected):
     assert normalise_serial(value) == expected
 
@@ -38,20 +41,23 @@ def test_serials_match_rejects_blanks_and_mismatch():
     assert not serials_match("ABC123", "ABC124")
 
 
-@pytest.mark.parametrize("obj,expected", [
-    ({"serial": "SN-001"}, "SN-001"),
-    ({"Serial_Number": "SN-002"}, "SN-002"),
-    ({"SN": "SN-003"}, "SN-003"),
-    ({"serial": 12345}, "12345"),
-    ({"device": {"serial": "SN-004"}}, "SN-004"),
-    ({"serial": "  SN-005  "}, "SN-005"),
-    ({"nope": "x"}, None),
-    ({"serial": ""}, None),
-    ({"serial": "   "}, None),
-    ("not a dict", None),
-    (None, None),
-    ({"serial": ["list"]}, None),  # non-scalar ignored
-])
+@pytest.mark.parametrize(
+    "obj,expected",
+    [
+        ({"serial": "SN-001"}, "SN-001"),
+        ({"Serial_Number": "SN-002"}, "SN-002"),
+        ({"SN": "SN-003"}, "SN-003"),
+        ({"serial": 12345}, "12345"),
+        ({"device": {"serial": "SN-004"}}, "SN-004"),
+        ({"serial": "  SN-005  "}, "SN-005"),
+        ({"nope": "x"}, None),
+        ({"serial": ""}, None),
+        ({"serial": "   "}, None),
+        ("not a dict", None),
+        (None, None),
+        ({"serial": ["list"]}, None),  # non-scalar ignored
+    ],
+)
 def test_extract_serial(obj, expected):
     assert extract_serial(obj) == expected
 
@@ -69,14 +75,18 @@ def test_unprovisioned_serial_is_a_literal_match():
 
 # -- firmware version -------------------------------------------------------
 
-@pytest.mark.parametrize("value,expected", [
-    (None, ""),
-    ("", ""),
-    ("v1.7.52", "1.7.52"),
-    ("V1.7.52", "1.7.52"),
-    ("1.7.52", "1.7.52"),
-    (" v1.7.52 ", "1.7.52"),
-])
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (None, ""),
+        ("", ""),
+        ("v1.7.52", "1.7.52"),
+        ("V1.7.52", "1.7.52"),
+        ("1.7.52", "1.7.52"),
+        (" v1.7.52 ", "1.7.52"),
+    ],
+)
 def test_normalise_version(value, expected):
     assert normalise_version(value) == expected
 
@@ -89,14 +99,17 @@ def test_versions_match_ignores_leading_v_and_space():
     assert not versions_match(None, "1.7.52")
 
 
-@pytest.mark.parametrize("obj,expected", [
-    ({"firmware": "v1.7.52"}, "v1.7.52"),
-    ({"firmware_version": "1.7.52"}, "1.7.52"),
-    ({"fw": "1.7.52"}, "1.7.52"),
-    ({"version": "1.7.52"}, "1.7.52"),
-    ({"device": {"firmware": "1.7.52"}}, "1.7.52"),
-    ({"nope": "x"}, None),
-    ({"firmware": True}, None),  # bool is not a version
-])
+@pytest.mark.parametrize(
+    "obj,expected",
+    [
+        ({"firmware": "v1.7.52"}, "v1.7.52"),
+        ({"firmware_version": "1.7.52"}, "1.7.52"),
+        ({"fw": "1.7.52"}, "1.7.52"),
+        ({"version": "1.7.52"}, "1.7.52"),
+        ({"device": {"firmware": "1.7.52"}}, "1.7.52"),
+        ({"nope": "x"}, None),
+        ({"firmware": True}, None),  # bool is not a version
+    ],
+)
 def test_extract_firmware(obj, expected):
     assert extract_firmware(obj) == expected

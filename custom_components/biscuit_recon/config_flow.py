@@ -81,9 +81,7 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({vol.Required(CONF_ADDRESS): str}),
         )
 
-    async def async_step_claim(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_claim(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Claim a Biscuit, verified against the device over GATT.
 
         The BLE MAC is always visible and is the stable identifier (unique_id).
@@ -181,9 +179,7 @@ class BiscuitOptionsFlow(OptionsFlow):
         country = getattr(self.hass.config, "country", None)
         return legal.normalise_region(country)
 
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         opts = self.config_entry.options
         if user_input is not None:
             user_input[OPT_REGION] = legal.normalise_region(user_input.get(OPT_REGION))
@@ -205,12 +201,12 @@ class BiscuitOptionsFlow(OptionsFlow):
                     OPT_ATTACKS_ENABLED,
                     default=opts.get(OPT_ATTACKS_ENABLED, False),
                 ): bool,
-                vol.Optional(
-                    OPT_REGION, default=self._default_region(opts)
-                ): vol.In(list(legal.REGIONS)),
-                vol.Optional(
-                    OPT_MAC_MODE, default=opts.get(OPT_MAC_MODE, "hashed")
-                ): vol.In(["raw", "hashed", "truncated"]),
+                vol.Optional(OPT_REGION, default=self._default_region(opts)): vol.In(
+                    list(legal.REGIONS)
+                ),
+                vol.Optional(OPT_MAC_MODE, default=opts.get(OPT_MAC_MODE, "hashed")): vol.In(
+                    ["raw", "hashed", "truncated"]
+                ),
                 vol.Optional(
                     OPT_MIN_RSSI, default=opts.get(OPT_MIN_RSSI, DEFAULT_MIN_RSSI)
                 ): vol.All(int, vol.Range(min=-120, max=0)),
@@ -218,9 +214,7 @@ class BiscuitOptionsFlow(OptionsFlow):
         )
         return self.async_show_form(step_id="init", data_schema=schema)
 
-    async def async_step_terms(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_terms(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         region = self._pending.get(OPT_REGION, "international")
         variant = legal.variant_for(region)
         device_id = self.config_entry.data[CONF_ADDRESS]

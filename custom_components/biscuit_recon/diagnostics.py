@@ -27,7 +27,13 @@ from .legal_store import AcceptanceLedger
 
 # Keys whose values can single out a device/person and must be redacted.
 TO_REDACT = {
-    CONF_ADDRESS, "address", "id", "bssid", "mac", "source", "accepted_by",
+    CONF_ADDRESS,
+    "address",
+    "id",
+    "bssid",
+    "mac",
+    "source",
+    "accepted_by",
     "serial",
 }
 
@@ -43,9 +49,7 @@ async def async_get_config_entry_diagnostics(
     )
     variant = legal.variant_for(region)
     ledger = AcceptanceLedger(hass.config.config_dir)
-    terms_accepted = await hass.async_add_executor_job(
-        ledger.is_accepted, address, region
-    )
+    terms_accepted = await hass.async_add_executor_job(ledger.is_accepted, address, region)
     ledger_intact = await hass.async_add_executor_job(ledger.verify)
 
     data = {

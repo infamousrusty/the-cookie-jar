@@ -91,12 +91,8 @@ async def async_probe_device(hass: HomeAssistant, address: str) -> DeviceProbe:
 
     ble_device = bluetooth.async_ble_device_from_address(hass, address, connectable=True)
     if ble_device is None:
-        raise ConnectionError(
-            f"{address} not reachable via any adapter or Bluetooth proxy"
-        )
-    client = await establish_connection(
-        BleakClientWithServiceCache, ble_device, address
-    )
+        raise ConnectionError(f"{address} not reachable via any adapter or Bluetooth proxy")
+    client = await establish_connection(BleakClientWithServiceCache, ble_device, address)
     serial: str | None = None
     firmware: str | None = None
     try:
@@ -115,13 +111,14 @@ async def async_probe_device(hass: HomeAssistant, address: str) -> DeviceProbe:
         if serial is None:
             serial = await _read_text(client, DIS_SERIAL_CHAR)
         if firmware is None:
-            firmware = await _read_text(client, DIS_FIRMWARE_CHAR) \
-                or await _read_text(client, DIS_SOFTWARE_CHAR)
+            firmware = await _read_text(client, DIS_FIRMWARE_CHAR) or await _read_text(
+                client, DIS_SOFTWARE_CHAR
+            )
     finally:
         try:
             await client.disconnect()
-        except Exception:
-            pass
+        except Exception as exc:  # best-effort cleanup
+            _LOGGER.debug("disconnect after probe failed: %s", exc)
     return DeviceProbe(serial=serial, firmware=firmware)
 
 
@@ -156,9 +153,9 @@ class BiscuitConnection:
         self.last_error: str = ""
 
         # self-diagnostics / health (surfaced to HA device health)
-        self.last_seen: float | None = None       # monotonic-ish wall clock
-        self.connection_path: str = "unknown"        # "proxy" | "local" | "unknown"
-        self.connection_source: str = ""             # scanner/proxy name
+        self.last_seen: float | None = None  # monotonic-ish wall clock
+        self.connection_path: str = "unknown"  # "proxy" | "local" | "unknown"
+        self.connection_source: str = ""  # scanner/proxy name
         self.connect_failures = 0
 
     # -- entity update plumbing -----------------------------------------
@@ -194,9 +191,7 @@ class BiscuitConnection:
         )
         if ble_device is None:
             self.connect_failures += 1
-            raise RuntimeError(
-                f"{self.address} not reachable via any adapter or Bluetooth proxy"
-            )
+            raise RuntimeError(f"{self.address} not reachable via any adapter or Bluetooth proxy")
         try:
             self._client = await establish_connection(
                 BleakClientWithServiceCache, ble_device, self.address
@@ -210,8 +205,11 @@ class BiscuitConnection:
         self.last_seen = time.time()
         self._update_connection_path()
         self._notify_listeners()
-        _LOGGER.info("connected to Biscuit %s via %s", self.address,
-                     self.connection_source or self.connection_path)
+        _LOGGER.info(
+            "connected to Biscuit %s via %s",
+            self.address,
+            self.connection_source or self.connection_path,
+        )
 
     @callback
     def _update_connection_path(self) -> None:

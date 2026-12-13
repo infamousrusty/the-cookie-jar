@@ -48,8 +48,9 @@ class CommandPlan:
     is_attack: bool = False  # offensive capability
 
 
-def plan(payload: dict, attacks_enabled: bool = False, *,
-         terms_accepted: bool = False) -> CommandPlan:
+def plan(
+    payload: dict, attacks_enabled: bool = False, *, terms_accepted: bool = False
+) -> CommandPlan:
     """Validate an HA command dict and return an execution plan.
 
     Raises CommandError on anything unknown or malformed, so the caller can
@@ -90,8 +91,7 @@ def plan(payload: dict, attacks_enabled: bool = False, *,
     raise CommandError("unknown_command")
 
 
-def _plan_run(payload: dict, attacks_enabled: bool, *,
-              terms_accepted: bool = False) -> CommandPlan:
+def _plan_run(payload: dict, attacks_enabled: bool, *, terms_accepted: bool = False) -> CommandPlan:
     key = str(payload.get("key", "")).strip()
     spec = INDEX.get(key)
     if spec is None:

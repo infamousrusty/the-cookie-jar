@@ -33,22 +33,25 @@ def append_audit_line(config_dir: str, entry: dict) -> None:
     references it in the same audit log that offensive commands are written to,
     so a single log tells the whole story.
     """
-    line = json.dumps({
-        "ts": entry["accepted_at"],
-        "address": entry["device_id"],
-        "event": "terms_accepted",
-        "region": entry["region"],
-        "terms_version": entry["terms_version"],
-        "terms_sha256": entry["terms_sha256"],
-        "accepted_by": entry["accepted_by"],
-        "record_hash": entry["record_hash"],
-    })
+    line = json.dumps(
+        {
+            "ts": entry["accepted_at"],
+            "address": entry["device_id"],
+            "event": "terms_accepted",
+            "region": entry["region"],
+            "terms_version": entry["terms_version"],
+            "terms_sha256": entry["terms_sha256"],
+            "accepted_by": entry["accepted_by"],
+            "record_hash": entry["record_hash"],
+        }
+    )
     try:
         with open(Path(config_dir) / AUDIT_LOG_FILENAME, "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
     except OSError as exc:
         _LOGGER.error("audit write failed: %s", exc)
     _LOGGER.warning("AUDIT %s", line)
+
 
 # Terms text is vendored alongside this integration so it is self-contained.
 _TERMS_DIR = Path(__file__).resolve().parent / "legal" / "terms"
@@ -93,17 +96,16 @@ class AcceptanceLedger:
         except (OSError, json.JSONDecodeError):
             return False
 
-    def is_accepted(self, device_id: str, region: str,
-                    *, version: int | None = None) -> bool:
+    def is_accepted(self, device_id: str, region: str, *, version: int | None = None) -> bool:
         try:
             entries = self.entries()
         except (OSError, json.JSONDecodeError):
-            _LOGGER.error("acceptance ledger %s unreadable; treating as not accepted",
-                          self.path)
+            _LOGGER.error("acceptance ledger %s unreadable; treating as not accepted", self.path)
             return False
         if not legal.verify_chain(entries):
-            _LOGGER.error("acceptance ledger %s failed integrity check; "
-                          "treating as not accepted", self.path)
+            _LOGGER.error(
+                "acceptance ledger %s failed integrity check; treating as not accepted", self.path
+            )
             return False
         return legal.is_accepted(entries, device_id, region, version=version)
 

@@ -52,16 +52,18 @@ def _audit_line(cfg, record_entry: dict) -> None:
     """Mirror the acceptance into the audit log for cross-reference."""
     import json
 
-    line = json.dumps({
-        "ts": record_entry["accepted_at"],
-        "node": cfg.node.node_id,
-        "event": "terms_accepted",
-        "region": record_entry["region"],
-        "terms_version": record_entry["terms_version"],
-        "terms_sha256": record_entry["terms_sha256"],
-        "accepted_by": record_entry["accepted_by"],
-        "record_hash": record_entry["record_hash"],
-    })
+    line = json.dumps(
+        {
+            "ts": record_entry["accepted_at"],
+            "node": cfg.node.node_id,
+            "event": "terms_accepted",
+            "region": record_entry["region"],
+            "terms_version": record_entry["terms_version"],
+            "terms_sha256": record_entry["terms_sha256"],
+            "accepted_by": record_entry["accepted_by"],
+            "record_hash": record_entry["record_hash"],
+        }
+    )
     try:
         path = Path(cfg.attacks.audit_log)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -104,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("nothing to do: pass --show, --status, or --accept")
 
     if not args.by.strip():
-        ap.error("--accept requires --by \"<name/role of the person accepting>\"")
+        ap.error('--accept requires --by "<name/role of the person accepting>"')
 
     # Bind the acceptance to the exact text the operator can read.
     text = _load_terms_text(variant)
