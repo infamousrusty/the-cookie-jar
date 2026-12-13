@@ -54,10 +54,12 @@ exclusions. The scheduled scans surface exceptions approaching expiry.
 | Dependency update automation (Dependabot) | ✅ active |
 | Unit tests + coverage gate | ✅ active |
 | HA distribution validation | ✅ active |
-| CodeQL / code-scanning SARIF | ⏳ needs GHAS (private repo) or public repo |
-| Dependency Review Action | ⏳ needs GHAS (private repo) |
-| Semgrep SAST | ⏳ Priority 2 |
-| OSV-Scanner / Trivy dependency & container audit | ⏳ Priority 2 |
-| SBOM + build provenance + signing | ⏳ Priority 4 (release work) |
+| Semgrep SAST | ✅ active |
+| OSV-Scanner / Trivy dependency, config & secret audit | ✅ active |
+| Parser fuzzing (Hypothesis, in CI) | ✅ active |
+| Deeper fuzzing (Atheris harness) | ✅ scaffolded (run locally / isolated runner) |
+| SBOM + build provenance + signing | ✅ in release pipeline |
+| CodeQL / code-scanning SARIF | ⏳ gated — activates when public / GHAS on |
+| Dependency Review Action | ⏳ gated — activates when public / GHAS on |
 
 See `SECURITY.md` for the owner-action hardening checklist.

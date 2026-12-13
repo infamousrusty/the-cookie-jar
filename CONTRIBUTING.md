@@ -77,6 +77,23 @@ python scripts/adr.py index                         # regenerate the index
 CI (`docs.yml`) runs `python scripts/adr.py check`, which fails if any ADR is
 malformed or the index is stale. Regenerate and commit the index with your ADR.
 
+## Fuzzing the parser
+
+`parse_line` consumes untrusted device output, so it must never raise. Two
+layers guard that:
+
+```bash
+# Property-based, runs in CI every PR:
+python -m pytest bridge/tests/test_parser_fuzz.py -q
+
+# Deeper, coverage-guided (local / isolated runner; needs a clang toolchain):
+pip install atheris
+python bridge/tests/fuzz/fuzz_parser.py -atheris_runs=1000000
+```
+
+Add any crash-inducing input Hypothesis or Atheris finds to
+`bridge/tests/test_parser_fuzz.py` as a regression.
+
 ## Security
 
 - **Never commit secrets.** Real keys, certs and `*.toml`/`secrets.yaml` are

@@ -1,0 +1,84 @@
+# Stage 07: dependency & supply-chain auditing (§6 of the engineering standard).
+# OSV-Scanner and Trivy are self-contained and run on a private repo without
+# GHAS; the Dependency Review Action needs the dependency graph (GHAS on a
+# private repo), so it is gated to activate once the repo is public / GHAS-on.
+name: Dependency audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, so newly disclosed CVEs surface even without a code change.
+    - cron: "9 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: depaudit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  osv-scanner:
+    name: OSV-Scanner (known CVEs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Pinned binary verified against a self-computed digest (OSV-Scanner
+      # publishes no checksums file for this asset). Bump both together.
+      - name: Install OSV-Scanner
+        env:
+          OSV_VERSION: v2.7.1
+          OSV_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+        run: |
+          url="https://github.com/google/osv-scanner/releases/download/${OSV_VERSION}/osv-scanner_linux_amd64"
+          curl -fsSL "$url" -o osv-scanner
+          echo "${OSV_SHA256}  osv-scanner" | sha256sum -c -
+          sudo install osv-scanner /usr/local/bin/osv-scanner
+          rm -f osv-scanner
+          osv-scanner --version
+      - name: Scan dependencies
+        run: osv-scanner scan source --recursive .
+
+  trivy:
+    name: Trivy (deps, config & secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
+  dependency-review:
+    name: Dependency review (PR diff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Needs the dependency graph: GHAS on a private repo. Activates when the
+    # repo is public or GHAS is enabled.
+    if: ${{ github.event_name == 'pull_request' && !github.event.repository.private }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dependency Review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high

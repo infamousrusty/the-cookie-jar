@@ -40,6 +40,8 @@ ignore = [
 # linted at source, not independently patched.
 "custom_components/biscuit_recon/core/*" = ["ALL"]
 "**/tests/*" = ["B011"]
+# The Atheris harness uses the required instrument-imports pattern.
+"bridge/tests/fuzz/*" = ["E402"]
 # webui.py embeds static HTML templates that read better unwrapped.
 "bridge/biscuit_bridge/webui.py" = ["E501"]
 
