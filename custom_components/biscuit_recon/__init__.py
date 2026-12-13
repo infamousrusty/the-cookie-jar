@@ -1,0 +1,159 @@
+"""Biscuit Recon — connect to Biscuit devices over HA Bluetooth (proxy-capable).
+
+Works with ESPHome Bluetooth Proxy nodes and/or a local adapter; the HA host does
+NOT need its own Bluetooth adapter. Commands reuse the project's shared, tested
+core (vendored under ./core/), including the attack gating and audit logging.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv, device_registry as dr
+
+from .const import (
+    AUDIT_LOG_FILENAME,
+    CONF_ADDRESS,
+    DEFAULT_MIN_RSSI,
+    DOMAIN,
+    OPT_ATTACKS_ENABLED,
+    OPT_MAC_MODE,
+    OPT_MIN_RSSI,
+)
+from .coordinator import BiscuitConnection
+from .core.catalogue import INDEX, STOP_COMMANDS
+from .core.commands import CommandError, plan
+from .core.identity import MacMode
+
+_LOGGER = logging.getLogger(__name__)
+PLATFORMS = [Platform.SENSOR]
+
+SERVICE_RUN = "run_command"
+SERVICE_STOP = "stop_scan"
+
+RUN_SCHEMA = vol.Schema(
+    {
+        vol.Required("device_id"): cv.string,
+        vol.Required("key"): cv.string,
+        vol.Optional("args", default=""): cv.string,
+        vol.Optional("confirm", default=""): cv.string,
+    }
+)
+STOP_SCHEMA = vol.Schema({vol.Required("device_id"): cv.string})
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    address = entry.data[CONF_ADDRESS]
+    conn = BiscuitConnection(
+        hass,
+        address,
+        mac_mode=MacMode(entry.options.get(OPT_MAC_MODE, MacMode.HASHED.value)),
+        min_rssi=int(entry.options.get(OPT_MIN_RSSI, DEFAULT_MIN_RSSI)),
+    )
+    entry.runtime_data = conn
+
+    # Connect lazily; a proxy may not have the device connectable yet. Try once
+    # but don't fail setup if it isn't reachable this instant.
+    try:
+        await conn.async_connect()
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("initial connect to %s deferred: %s", address, exc)
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_reload))
+    _async_register_services(hass)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    conn: BiscuitConnection = entry.runtime_data
+    await conn.async_disconnect()
+    return unloaded
+
+
+async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+def _audit(hass: HomeAssistant, entry: ConfigEntry, *, command: str, ble: str,
+           is_attack: bool, ok: bool, detail: str) -> None:
+    record = {
+        "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "address": entry.data.get(CONF_ADDRESS),
+        "command": command,
+        "ble": ble,
+        "attack": is_attack,
+        "ok": ok,
+        "detail": detail,
+    }
+    line = json.dumps(record)
+    try:
+        with open(hass.config.path(AUDIT_LOG_FILENAME), "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.error("audit write failed: %s", exc)
+    _LOGGER.warning("AUDIT %s", line)
+
+
+def _entry_for_device(hass: HomeAssistant, device_id: str) -> ConfigEntry:
+    dev_reg = dr.async_get(hass)
+    device = dev_reg.async_get(device_id)
+    if device is None:
+        raise HomeAssistantError("unknown device")
+    for entry_id in device.config_entries:
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry and entry.domain == DOMAIN:
+            return entry
+    raise HomeAssistantError("device is not a Biscuit Recon device")
+
+
+def _async_register_services(hass: HomeAssistant) -> None:
+    if hass.services.has_service(DOMAIN, SERVICE_RUN):
+        return
+
+    async def _run(call: ServiceCall) -> None:
+        entry = _entry_for_device(hass, call.data["device_id"])
+        conn: BiscuitConnection = entry.runtime_data
+        attacks_enabled = bool(entry.options.get(OPT_ATTACKS_ENABLED, False))
+        payload = {
+            "command": "run",
+            "key": call.data["key"],
+            "args": call.data.get("args", ""),
+            "confirm": call.data.get("confirm", ""),
+        }
+        try:
+            p = plan(payload, attacks_enabled=attacks_enabled)
+        except CommandError as exc:
+            spec = INDEX.get(call.data["key"])
+            if spec is not None and spec.audited:
+                _audit(hass, entry, command=spec.key, ble="(refused)",
+                       is_attack=spec.attack, ok=False, detail=str(exc))
+            raise HomeAssistantError(f"command refused: {exc}") from exc
+
+        if p.audit:
+            _audit(hass, entry, command=p.command, ble=p.ble_command,
+                   is_attack=p.is_attack, ok=True, detail="sent")
+        if p.is_attack:
+            _LOGGER.warning("ATTACK command sent to %s: %s",
+                            entry.data.get(CONF_ADDRESS), p.ble_command)
+        await conn.async_send(p.ble_command)
+        spec = INDEX.get(p.command)
+        if spec is not None:
+            conn.set_scan_state("idle" if spec.command in STOP_COMMANDS else spec.key)
+
+    async def _stop(call: ServiceCall) -> None:
+        entry = _entry_for_device(hass, call.data["device_id"])
+        conn: BiscuitConnection = entry.runtime_data
+        await conn.async_send("CMD:stopscan:")
+        conn.set_scan_state("idle")
+
+    hass.services.async_register(DOMAIN, SERVICE_RUN, _run, schema=RUN_SCHEMA)
+    hass.services.async_register(DOMAIN, SERVICE_STOP, _stop, schema=STOP_SCHEMA)

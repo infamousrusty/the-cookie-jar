@@ -1,0 +1,95 @@
+# Biscuit BLE control protocol (reference)
+
+This is the control/observation protocol the build uses to talk to a Biscuit
+device. It is the Biscuit's **publicly documented 3rd-party integration
+surface** — the same GATT protocol the official Biscuit Manager app uses — so
+these commands are **confirmed**, not inferred. This supersedes the earlier
+"UART command framing unverified" blocker: node control goes over BLE.
+
+## Sources
+
+- **CodeHedge Biscuit-Wiki** — the vendor's documentation and 3rd-party
+  integration pages: `https://codehedge.github.io/Biscuit-Wiki/`
+  (Commands Reference, Devices: DIY/Node, Wardrive integration).
+- **nsmiller007/biscuit-ble-scanner** — an independent, MIT-licensed reference
+  client that drives a Biscuit over BLE from Python using `bleak`:
+  `https://github.com/nsmiller007/biscuit-ble-scanner`
+  (`README.md`, `biscuit_scan.py`). The UUIDs, command strings and record
+  formats below are taken verbatim from these.
+- Project firmware analysis (`firmware/c5-eval/`) for the complementary
+  inter-MCU UART telemetry frames.
+
+> Note: `codehedge.github.io` may be outside this environment's network
+> allow-list; the wiki's own Commands Reference page could not be fetched from
+> the build container. The command set below is the documented core confirmed
+> by the reference client. Additional documented commands, if any, should be
+> added here once the wiki page is reachable (e.g. via the device/browser) —
+> we do **not** guess them.
+
+## GATT
+
+- Advertised **service UUID**: `4fafc201-1fb5-459e-8fcc-c5c9c331914b`
+  (match on the UUID — the advertised local name is `Biscuit` on every device).
+
+| Characteristic | UUID | Direction | Notes |
+|---|---|---|---|
+| Command | `beb5483e-36e1-4688-b7f5-ea07361b26a8` | write | send `CMD:` strings here |
+| Response | `beb5483e-36e1-4688-b7f5-ea07361b26a9` | notify | **subscribe first** or nothing comes back |
+| Status | `beb5483e-36e1-4688-b7f5-ea07361b26aa` | read | JSON health |
+| Settings | `beb5483e-36e1-4688-b7f5-ea07361b26ab` | read/write/notify | JSON config |
+
+Connection rules:
+- **Subscribe to the Response characteristic before sending anything.**
+- Shortly after subscribing the device may emit `TIME:REQUEST:`. Reply
+  `TIME:SYNC:<ISO-8601 with offset>:` so scan timestamps are correct. The
+  bridge also sends a time sync proactively on connect.
+- **Only one BLE central may be connected at a time** — close the phone app (and
+  don't run two bridges against one device).
+
+## Commands
+
+Grammar: `CMD:<command>:[param=value,...]` (line-delimited text).
+
+| Command | Purpose | Emits |
+|---|---|---|
+| `CMD:scanap:` | Wi-Fi AP scan (dual-band 2.4/5 GHz) | `DATA:AP:SSID,BSSID,Channel,RSSI,Security` |
+| `CMD:scanall:` | Wi-Fi APs **and** stations | `DATA:AP:...` and `DATA:STA:...` |
+| `CMD:sniffbt:type=all` | Bluetooth scan (BLE + Classic) | `DATA:BT:Name,MAC,RSSI,Type[,PayloadHex]` |
+| `CMD:stopscan:` | Stop the current scan | `RSP:stopscan:OK`, then `STATUS:1:Ready` |
+
+Band labelling: channels in 32–177 are treated as 5 GHz, otherwise 2.4 GHz
+(matches the reference client).
+
+## Response line prefixes
+
+| Prefix | Meaning | Parsed as |
+|---|---|---|
+| `DATA:AP:` | Wi-Fi AP record | `APObservation` |
+| `DATA:STA:` | Wi-Fi station record (field semantics not fixed in the public docs) | `STAObservation` (raw fields + best-effort MAC/RSSI) |
+| `DATA:BT:` | Bluetooth device record | `BTObservation` (optional PayloadHex) |
+| `RSP:<cmd>:<result>` | Command acknowledgement | `RspFrame` |
+| `STATUS:<code>:<text>` | Device status | `StatusFrame` |
+| `ERROR:<text>` | Device error | `ErrorFrame` |
+| `TIME:REQUEST:` | Device asks host for time | `TimeRequest` |
+
+## What this build maps
+
+Home Assistant / the add-on UI issue high-level commands that the bridge
+translates to the confirmed `CMD:` strings:
+
+| HA command | Biscuit CMD |
+|---|---|
+| `start_wifi_scan` (`mode=ap`) | `CMD:scanap:` |
+| `start_wifi_scan` (`mode=all`) | `CMD:scanall:` |
+| `start_bt_scan` | `CMD:sniffbt:type=all` |
+| `stop_scan` | `CMD:stopscan:` |
+
+## Deliberately NOT mapped (no guessing)
+
+The firmware carries more capability than the documented BLE surface exposes —
+GPS/GPX logging, 802.15.4 (Zigbee/Thread/Meshtastic) scanning, and offensive
+modes (deauth, beacon spam, spoofing, foxhunt). These are **not** part of the
+documented integration protocol, so the bridge does not emit commands for them.
+They remain future work pending a documented/confirmed command for each. BLE and
+Classic (including Meshtastic/Axon-classified) devices are still observed via
+`sniffbt:type=all`; Wi-Fi covers both bands via `scanap`/`scanall`.

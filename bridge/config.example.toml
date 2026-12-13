@@ -1,0 +1,54 @@
+# Biscuit BLE<->MQTT bridge configuration (example).
+# Copy to bridge.toml and adjust. SECRETS DO NOT GO HERE — pass them via the
+# environment (MQTT_PASSWORD, MAC_HASH_KEY) or files referenced by path.
+
+# Primary transport to the Biscuit:
+#   "ble"  - documented GATT control surface: observe AND control (default).
+#   "uart" - optional passive inter-MCU tap: observe only.
+transport = "ble"
+
+[ble]
+discover_interval = 30.0    # re-scan for Biscuit devices this often (seconds)
+discover_timeout = 8.0
+# auto_connect = "AA:BB:CC:DD:EE:FF"   # optional: connect to this device on start
+idle_disconnect = 0.0       # 0 = keep the connection; else drop after N idle seconds
+
+[serial]                    # only used when transport = "uart"
+port = "/dev/ttyUSB0"
+baud = 115200
+reconnect_max = 30.0
+
+[mqtt]
+host = "homeassistant.local"
+port = 8883                 # TLS. Plain 1883 is intentionally not the default.
+username = "biscuit-node-01"
+tls = true
+ca_cert = "/config/certs/ca.crt"   # REQUIRED when tls=true
+# client_cert = "/config/certs/node-01.crt"   # optional mutual TLS
+# client_key  = "/config/certs/node-01.key"
+# password is read from env MQTT_PASSWORD
+
+[privacy]
+mac_mode = "hashed"         # raw | hashed | truncated — see docs/legal-compliance.md
+# mac_hash_key is read from env MAC_HASH_KEY (hex or utf-8, >= 16 bytes)
+min_rssi = -95
+drop_randomised = false
+
+[webui]
+enabled = true              # the add-on device list / select / manage page
+host = "0.0.0.0"
+port = 8099
+
+[attacks]
+# Master switch for offensive commands (deauth, beacon/BLE spam, evil portal,
+# karma). OFF by default. Even when true, EVERY attack still needs an explicit
+# per-invocation confirmation (confirm == the command key). Env ATTACKS_ENABLED
+# overrides. Use only on equipment you own or are authorised to test.
+enabled = false
+audit_log = "/config/biscuit-audit.log"   # append-only log of every attack/sensitive command
+
+[node]
+node_id = "node-01"
+name = "Biscuit Recon Node 01"
+discovery_prefix = "homeassistant"
+base_topic = "biscuit"

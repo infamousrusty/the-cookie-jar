@@ -1,0 +1,93 @@
+# Biscuit recon node — ESPHome config (route 1).
+#
+# Turns a DIY / C5-Dev / XIAO Biscuit board into a first-class Home Assistant
+# node: a Bluetooth Proxy + BLE scanner, GPS reporter, and remotely controllable
+# via HA (enable/disable active scanning). Stock Biscuit firmware is replaced on
+# THIS unit; keep a separate unit on stock firmware if you still want the
+# Biscuit tool (and use the UART->MQTT bridge for it instead).
+#
+# ---------------------------------------------------------------------------
+# PLATFORM NOTE (verify before flashing):
+#   ESP32-C5 support in ESPHome is still maturing. The classic ESP32 (WROOM) is
+#   fully supported today. Confirm your ESPHome release supports your exact chip
+#   before committing. The esp32 block below targets a generic ESP32; adjust
+#   `board`/`variant` for your hardware (e.g. esp32-c5-devkitc-1 once supported).
+# ---------------------------------------------------------------------------
+
+substitutions:
+  node_id: "biscuit-recon-01"
+  friendly_name: "Biscuit Recon 01"
+  led_pin: "GPIO8"        # set to your board variant's addressable-LED pin
+  gps_rx_pin: "GPIO4"     # UART RX from the GPS module (confirm from schematic)
+  gps_tx_pin: "GPIO5"
+
+esp32:
+  board: esp32dev         # change to your board; see platform note above
+  framework:
+    type: esp-idf
+
+packages:
+  base: !include common/biscuit-base.yaml
+
+# --- Home Assistant Bluetooth Proxy + BLE scanner ---------------------------
+# bluetooth_proxy forwards BLE advertisements to HA (presence, trackers, sensors
+# from nearby BLE devices) — the supported, maintained HA recon path.
+esp32_ble_tracker:
+  id: ble_tracker
+  scan_parameters:
+    active: false         # passive by default; flip via the switch below
+    interval: 320ms
+    window: 120ms
+
+bluetooth_proxy:
+  active: false           # start passive; controllable from HA
+
+# --- Remote control from HA -------------------------------------------------
+# A switch that enables/disables ACTIVE scanning at runtime. Active scanning
+# transmits (scan requests); keep it operator-controlled, not always-on.
+switch:
+  - platform: template
+    name: "Active BLE scanning"
+    id: active_scanning
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - lambda: 'id(ble_tracker).set_scan_active(true);'
+      - light.turn_on:
+          id: status_led
+          red: 100%
+          green: 40%
+          blue: 0%
+    turn_off_action:
+      - lambda: 'id(ble_tracker).set_scan_active(false);'
+      - light.turn_off: status_led
+
+# --- GPS --------------------------------------------------------------------
+# NMEA GPS on a dedicated UART. Position lets HA place/geofence the node; for
+# data minimisation, you can disable these if a fixed-site node doesn't move.
+uart:
+  - id: gps_uart
+    rx_pin: ${gps_rx_pin}
+    tx_pin: ${gps_tx_pin}
+    baud_rate: 9600
+
+gps:
+  uart_id: gps_uart
+
+sensor:
+  - platform: gps
+    latitude:
+      name: "Latitude"
+    longitude:
+      name: "Longitude"
+    satellites:
+      name: "GPS satellites"
+
+# --- Example BLE presence entity -------------------------------------------
+# Track a SPECIFIC device you own by its MAC (e.g. a tag on your own kit).
+# Do not add third parties' devices without a lawful basis — see
+# docs/legal-compliance.md.
+# binary_sensor:
+#   - platform: ble_presence
+#     mac_address: "AA:BB:CC:DD:EE:FF"
+#     name: "My asset tag nearby"

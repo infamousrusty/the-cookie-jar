@@ -1,0 +1,30 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "confirm": {
+        "title": "Add Biscuit",
+        "description": "Add the Biscuit \"{name}\" ({address})? It can be reached through any adapter or Bluetooth proxy."
+      },
+      "user": {
+        "title": "Add Biscuit by address",
+        "data": { "address": "BLE address" }
+      }
+    },
+    "abort": {
+      "already_configured": "This Biscuit is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Biscuit options",
+        "data": {
+          "attacks_enabled": "Enable attack commands (authorised use only)",
+          "mac_mode": "MAC handling (data minimisation)",
+          "min_rssi": "RSSI floor (dBm)"
+        }
+      }
+    }
+  }
+}

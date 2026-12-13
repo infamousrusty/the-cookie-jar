@@ -1,0 +1,65 @@
+# ESPHome Bluetooth Proxy node.
+#
+# This turns an ESP32 into a Home Assistant Bluetooth Proxy with ACTIVE
+# connections. It lets the Biscuit Recon custom integration (custom_components/
+# biscuit_recon) both DISCOVER and CONNECT to Biscuit devices in this node's
+# range — so the HA host needs no Bluetooth adapter of its own. Place proxy
+# nodes wherever you want Biscuit coverage.
+#
+# A classic ESP32 (WROOM) is the safe, fully-supported choice for a proxy. Flash
+# this, adopt it in HA, then Biscuits in range appear under Discovered devices.
+
+substitutions:
+  node_id: "bt-proxy-01"
+  friendly_name: "BT Proxy 01"
+
+esphome:
+  name: ${node_id}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+# Encrypted native API + authenticated OTA (same posture as the recon node).
+api:
+  encryption:
+    key: !secret api_encryption_key
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "${node_id} setup"
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+# The important bits: a BLE tracker + an ACTIVE Bluetooth proxy. Active
+# connections are what let HA (and the Biscuit Recon integration) open a GATT
+# connection to a Biscuit through this node.
+esp32_ble_tracker:
+  scan_parameters:
+    interval: 1100ms
+    window: 1100ms
+    active: true
+
+bluetooth_proxy:
+  active: true
+
+sensor:
+  - platform: wifi_signal
+    name: "Wi-Fi signal"
+    update_interval: 60s
+  - platform: uptime
+    name: "Uptime"
+
+binary_sensor:
+  - platform: status
+    name: "Proxy link"

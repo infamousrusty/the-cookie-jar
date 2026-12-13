@@ -1,0 +1,109 @@
+# Biscuit command catalogue & attack gating
+
+The full documented command set copied from the Biscuit firmware's Terminal
+Commands reference (supplied by the device owner), grouped by category, with the
+safety controls this build enforces. The machine-readable source of truth is
+`bridge/biscuit_bridge/catalogue.py`.
+
+Commands are sent over the documented BLE grammar `CMD:<command>:<params>`
+(see `biscuit-ble-protocol.md`). Over MQTT, run any entry with:
+
+```json
+{"command":"run","key":"<catalogue key>","args":"<optional params>"}
+```
+
+## Safety controls (owner's handling rules)
+
+1. **Attacks are off the default surface.** Scanning/observability is the
+   default; offensive commands are a separate, gated set.
+2. **Master switch.** Attacks require `attacks.enabled = true` (add-on option
+   `attacks_enabled`, env `ATTACKS_ENABLED`). Default **off**.
+3. **Explicit per-invocation confirmation.** Even with the master switch on,
+   every attack command must carry `"confirm": "<the exact catalogue key>"`.
+   Missing/wrong confirm → refused. In HA this is the `biscuit_attack_arm` flag,
+   which the fire script turns off immediately after use.
+4. **Audit log.** Every attack/sensitive command — **allowed or refused** — is
+   written to an append-only audit log (`attacks.audit_log`, default
+   `/config/biscuit-audit.log`) and to the add-on log.
+
+These are defence in depth: the master switch, the per-invocation confirm, and
+the audit log are independent. The bridge emits only documented commands; it
+never automates attacks or fires them from a trigger.
+
+## Categories
+
+Legend: **gated** = attack (master switch + confirm + audit); *audit* = logged;
+`active` = transmits/probes; `capture` = captures credential/handshake material.
+
+### Bulk Firmware
+| key | command | notes |
+|---|---|---|
+| `fw_updateall` | `updateall` | *audit* — updates all nodes |
+
+### Wi-Fi Scanning (default surface)
+`scan_ap` `scanap` · `scan_sta` `scansta` · `scan_all` `scanall` ·
+`sniff_beacon` · `sniff_probe` · `sniff_deauth` · `sniff_pwn` (`capture`) ·
+`sniff_pinescan` · `sniff_multissid` · `sniff_pmkid` (`capture`) ·
+`sniff_pmkid_d` (`-d`, `capture`,`active`) · `sniff_pmkid_dl` (`-d -l`) ·
+`sniff_pmkid_channels` (`channels=…`) · `packetmonitor` (`capture`) ·
+`channelanalyze` · `stopscan` · `stopscan_f` (`-f`).
+
+### Wi-Fi Scanners (active)
+`scan_ping` `scan_arp` `scan_ports` `scan_ssh` `scan_telnet` — all `active`.
+
+### Wardriving (active + GPS logging)
+`wardrive` `btwardrive` `flockwardrive` `btflockwardrive` `wardriveall`.
+
+### Bluetooth Scanning (default surface)
+`sniffbt_all` (`type=all`) · `sniffbt_airtag` · `sniffbt_flipper` ·
+`sniffbt_flock` · `sniffbt_axon` · `sniffbt_meshtastic` · `sniffskim`.
+
+### Wi-Fi Attacks — GATED
+| key | CMD | syntax |
+|---|---|---|
+| `atk_deauth_basic` | `attack` | `type=deauth,mode=basic,targets=BSSID,CH;...` |
+| `atk_deauth_targeted` | `attack` | `type=deauth,mode=targeted,targets=STA,BSSID,CH;...` |
+| `atk_deauth_sniff` | `attack` | `type=deauth,...,sniff=true` (`capture`) |
+| `atk_beacon_random` | `attack` | `type=beacon,mode=random` |
+| `atk_beacon_list` | `attack` | `type=beacon,mode=list,ssids=A;B;C` |
+| `atk_beacon_aplist` | `attack` | `type=beacon,mode=aplist,ssids=A;B` |
+| `atk_rickroll` | `attack` | `type=rickroll` |
+| `atk_probe` | `attack` | `type=probe,targets=SSID,BSSID,CH;...` |
+| `atk_badmsg` | `attack` | `type=badmsg,targets=STA,BSSID,CH,SSID;...` |
+| `atk_sleep` | `attack` | `type=sleep,targets=STA,BSSID,CH,SSID;...` |
+
+### BLE Attacks — GATED
+`atk_bt_apple` · `atk_bt_windows` · `atk_bt_samsung` · `atk_bt_google` ·
+`atk_bt_flipper` · `atk_bt_all` · `atk_bt_airtag` (`mac=XX:XX:XX:XX:XX:XX`,
+optional `payload=HEX`). All `CMD:attack:type=bt_…`.
+
+### Evil Portal — GATED (offensive) / *audit* (management)
+| key | CMD | notes |
+|---|---|---|
+| `portal_list` | `portallist` | *audit* |
+| `portal_start` | `portalstart ssid=…,bssid=…,channel=N,file=X.html,deauth=true/false` | **gated** |
+| `portal_stop` | `portalstop` | *audit* (always allowed to halt) |
+| `portal_creds` | `portalcreds` | **gated**, `capture` — captured credentials |
+| `portal_clearcreds` | `portalclearcreds` | *audit* |
+| `portal_remote` | `portalremote ssid=X,password=X` | **gated** |
+| `portal_download` | `portaldownload ssid=X,password=X,file=X.html` | **gated** |
+| `portal_delete` | `portaldelete file=X.html` | *audit* |
+| `karma_start` | `karmastart ssid=X,file=X.html,channel=N` | **gated** |
+| `karma_stop` | `karmastop` | *audit* (always allowed to halt) |
+
+## Response prefixes
+
+From the firmware's own reference: `RSP:` (command response), `ACK:` (command
+acknowledged), `DATA:` (data payload), `STATUS:` (status update), `WIFI:` (Wi-Fi
+connection status), `ERROR:` (error), `BATTERY:` (battery info).
+
+## Lawful use
+
+The attack commands are offensive wireless capabilities. Use them **only on
+equipment you own or are explicitly authorised in writing to test**. In the UK,
+deauthentication/jamming can engage the Wireless Telegraphy Act 2006; running an
+evil portal / karma to capture others' credentials, or capturing traffic you are
+not authorised to, engages the Computer Misuse Act 1990 and the Investigatory
+Powers Act 2016. The master switch, confirmation and audit log are controls to
+keep use deliberate and accountable — they are not authorisation. See
+`legal-compliance.md`.

@@ -1,0 +1,47 @@
+run_command:
+  name: Run Biscuit command
+  description: >-
+    Run a documented Biscuit command by catalogue key. Attack commands require
+    the integration's "attacks_enabled" option AND an explicit confirm matching
+    the command key; every attack/sensitive command is written to the audit log.
+  fields:
+    device_id:
+      name: Device
+      description: The Biscuit device to command.
+      required: true
+      selector:
+        device:
+          integration: biscuit_recon
+    key:
+      name: Command key
+      description: Catalogue key (see docs/command-catalogue.md), e.g. scan_all.
+      required: true
+      example: scan_all
+      selector:
+        text:
+    args:
+      name: Arguments
+      description: Optional command arguments (targets, ssids, mac, file, ...).
+      example: "channels=1,6,11"
+      selector:
+        text:
+    confirm:
+      name: Attack confirmation
+      description: >-
+        For attack commands only — must equal the command key, e.g. atk_rickroll.
+        Leave blank for non-attack commands.
+      example: atk_rickroll
+      selector:
+        text:
+
+stop_scan:
+  name: Stop scan
+  description: Stop the current scan on a Biscuit.
+  fields:
+    device_id:
+      name: Device
+      description: The Biscuit device.
+      required: true
+      selector:
+        device:
+          integration: biscuit_recon

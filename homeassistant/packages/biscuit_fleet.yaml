@@ -1,0 +1,170 @@
+# Biscuit fleet package: command helpers and fleet-level entities.
+# Discovery creates the per-node sensors automatically; this package adds the
+# HA -> node command path and a couple of convenience controls.
+
+# A text helper to pick which node a command targets.
+input_select:
+  biscuit_target_node:
+    name: Biscuit target node
+    options:
+      - node-01
+      - node-02
+    initial: node-01
+    icon: mdi:radar
+
+input_number:
+  biscuit_min_rssi:
+    name: Biscuit RSSI floor
+    min: -120
+    max: -40
+    step: 1
+    unit_of_measurement: dBm
+    icon: mdi:signal
+
+input_text:
+  biscuit_command_key:
+    name: Biscuit command key
+    max: 64
+  biscuit_command_args:
+    name: Biscuit command args
+    max: 200
+
+# The explicit HA-side confirmation flag for offensive commands. It must be
+# turned ON immediately before firing an attack; the fire script turns it back
+# OFF so it can never stay armed. The bridge separately requires its own master
+# switch AND a per-invocation confirm — this is defence in depth, not the only
+# gate.
+input_boolean:
+  biscuit_attack_arm:
+    name: Biscuit ARM attack (authorised use only)
+    icon: mdi:alert
+
+# Scripts publish JSON commands to the selected node's cmd topic.
+# The bridge/ESPHome node services the command and replies on cmd/result.
+script:
+  biscuit_ping_node:
+    alias: Biscuit - ping node
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: '{"command":"ping"}'
+
+  biscuit_set_rssi_floor:
+    alias: Biscuit - set RSSI floor
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: >-
+            {"command":"set_min_rssi","value":{{ states('input_number.biscuit_min_rssi') | int }}}
+
+  biscuit_reannounce:
+    alias: Biscuit - re-announce discovery
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: '{"command":"reannounce"}'
+
+  biscuit_discover:
+    alias: Biscuit - discover devices in range
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: '{"command":"discover"}'
+
+  biscuit_start_wifi_scan:
+    alias: Biscuit - start Wi-Fi scan
+    fields:
+      mode:
+        description: "ap (APs only) or all (APs + stations)"
+        example: "all"
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: >-
+            {"command":"start_wifi_scan","mode":"{{ mode | default('ap') }}"}
+
+  biscuit_start_bt_scan:
+    alias: Biscuit - start Bluetooth scan
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: '{"command":"start_bt_scan"}'
+
+  biscuit_stop_scan:
+    alias: Biscuit - stop scan
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: '{"command":"stop_scan"}'
+
+  # Run any catalogue command by key (scanning/observability/management).
+  biscuit_run_command:
+    alias: Biscuit - run catalogue command
+    fields:
+      key: {description: "catalogue key, e.g. scan_all", example: "scan_all"}
+      args: {description: "optional args string", example: "channels=1,6,11"}
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: >-
+            {"command":"run","key":"{{ key }}"{% if args is defined and args %},"args":"{{ args }}"{% endif %}}
+
+  # Fire an ATTACK command. Requires the HA arm flag to be ON (explicit
+  # confirmation). The flag is turned OFF immediately after, so it can never be
+  # left armed. The bridge separately enforces its own master switch + confirm.
+  biscuit_fire_attack:
+    alias: Biscuit - fire attack (armed only)
+    fields:
+      key: {description: "attack catalogue key, e.g. atk_rickroll", example: "atk_rickroll"}
+      args: {description: "attack args (targets, ssids, mac, file, ...)", example: "targets=AA:BB:CC:00:11:22,6"}
+    sequence:
+      - condition: state
+        entity_id: input_boolean.biscuit_attack_arm
+        state: "on"
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: >-
+            {"command":"run","key":"{{ key }}","confirm":"{{ key }}"{% if args is defined and args %},"args":"{{ args }}"{% endif %}}
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.biscuit_attack_arm
+
+# Surface the last command result as a sensor for feedback in the UI.
+mqtt:
+  sensor:
+    - name: "Biscuit last command result"
+      state_topic: "biscuit/+/cmd/result"
+      value_template: "{{ value_json.command }} {{ 'ok' if value_json.ok else 'fail' }}"
+      json_attributes_topic: "biscuit/+/cmd/result"
+
+# Automation: enforce a nightly purge as a belt-and-braces retention control
+# in addition to recorder purge_keep_days.
+automation:
+  - alias: Biscuit - nightly observation purge
+    trigger:
+      - platform: time
+        at: "03:30:00"
+    action:
+      - service: recorder.purge_entities
+        data:
+          keep_days: 2
+          entity_globs:
+            - sensor.biscuit_*_bt
