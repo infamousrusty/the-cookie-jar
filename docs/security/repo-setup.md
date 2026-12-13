@@ -14,11 +14,11 @@ Do it in one sitting, in this order:
 ## Read first — two things that bite if skipped
 
 1. **Create the `production` environment *before* the first release**, with its
-   deployment-branch restriction set. `release.yml` binds its artefact job to
-   `production`; if the environment does not exist when a release first runs,
-   GitHub **auto-creates it unprotected**, so the `main`/`v*` restriction (the
-   control that actually bites on your plan) silently never applied. Do step 4
-   before step 5, always.
+   deployment-branch restriction set. The `artefacts` job in
+   `release-please.yml` binds to `production`; if the environment does not exist
+   when a release first runs, GitHub **auto-creates it unprotected**, so the
+   `main`/`v*` restriction (the control that actually bites on your plan)
+   silently never applied. Do step 4 before step 5, always.
 
    > **Required reviewers / Wait timer are not available on a private repo on
    > Free/Pro/Team** — they need the repo to be **public** (any plan) or
@@ -349,9 +349,10 @@ This is what stops a release job running from anywhere but `main`/a release tag,
 and it is available on all plans.
 
 **Secrets placement (least privilege):** put any release-signing or
-production-publishing secret on **`production` only**. `release.yml` requests
-`id-token: write` / `attestations: write` for keyless provenance, so it needs no
-long-lived signing secret today — only add one if you introduce extra signing.
+production-publishing secret on **`production` only**. The `artefacts` job in
+`release-please.yml` requests `id-token: write` / `attestations: write` for
+keyless provenance, so it needs no long-lived signing secret today — only add
+one if you introduce extra signing.
 Never place a production secret at repo level (it would be readable by every
 workflow, including PR runs).
 
@@ -370,13 +371,32 @@ git commit --allow-empty \
 git push
 ```
 
-`release-please` opens a release PR for exactly `v1.0.0-alpha.1`. Merge it →
-the pre-release tag and GitHub Release are created → `release.yml` runs behind
-the `production` approval and attaches `SHA256SUMS`, both SBOMs (CycloneDX +
-SPDX) and the build-provenance attestation. Subsequent `feat`/`fix` commits
-auto-bump `-alpha.2`, `-alpha.3`…; set `"prerelease": false` in
-`release-please-config.json` when you are ready for the stable `1.0.0`. Full
-detail in [governance.md §4a](governance.md).
+`release-please` opens a release PR for exactly `v1.0.0-alpha.1`. Merge it → a
+**draft** pre-release is created (no tag yet) → the `artefacts` job in
+`release-please.yml` runs behind the `production` deployment gate, attaches
+`SHA256SUMS`, both SBOMs (CycloneDX + SPDX) and the build-provenance attestation
+to the draft, verifies them, and then **publishes** the release — which is when
+the `v1.0.0-alpha.1` tag is created. If that job fails, use **"Re-run failed
+jobs"** (not a whole-workflow re-run) to retry against the same draft.
+Subsequent `feat`/`fix` commits auto-bump `-alpha.2`, `-alpha.3`…; set
+`"prerelease": false` in `release-please-config.json` when you are ready for the
+stable `1.0.0`. Full detail in [governance.md §4a](governance.md).
+
+> **Do this first run with release immutability OFF.** The pipeline has not run
+> end-to-end before; keep the first alpha recoverable. Once you have confirmed
+> `v1.0.0-alpha.1` published with all its assets, turn immutability on.
+
+---
+
+### 5a. Enable release immutability (after `v1.0.0-alpha.1` is confirmed)
+
+**Settings → General → Releases → Immutable releases → on.** From the next
+release (`v1.0.0-alpha.2`) onward, every **published** release's tag and assets
+are frozen permanently — a strong supply-chain guarantee. The pipeline is built
+for this: it attaches everything while the release is a **draft** and publishes
+as the last step, so no asset is ever added to an already-published release
+(which immutability rejects with **HTTP 422**). Rationale and the full sequence
+are in [governance.md §4b](governance.md).
 
 ---
 
@@ -391,6 +411,11 @@ detail in [governance.md §4a](governance.md).
 - [ ] §4: `production` exists with the `main`/`v*` deployment restriction —
       **before** any release runs (add yourself as a required reviewer too if
       your plan offers it; on private Free/Pro/Team it won't appear — see §4).
+- [ ] §5: first alpha cut with immutability **off**; published release shows
+      the zip, bridge tarball, `SHA256SUMS`, both SBOMs and the provenance
+      attestation.
+- [ ] §5a: release immutability turned **on** after `v1.0.0-alpha.1` is
+      confirmed good.
 - [ ] §1c (on going public): GHAS, secret scanning + push protection,
       Dependabot alerts/updates, private vulnerability reporting all on; then
       add the three public-only checks to each ruleset (§3c).

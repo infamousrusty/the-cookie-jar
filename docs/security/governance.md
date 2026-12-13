@@ -85,37 +85,56 @@ ordinary PR testing.
 > repo public is the clean unlock for the reviewer gate (and the GHAS/HACS/CodeQL
 > checks). See the setup walkthrough's §4 for the step-by-step.
 
-`release.yml` binds its artefact-publishing job to **`production`**, so the
-environment must exist **before the first release** — otherwise GitHub
-auto-creates it unprotected on first use and even the deployment-branch
-restriction never applied. Creating `production` with its `main`/`v*`
-restriction up front is the **prerequisite for the release gate to mean
-anything**; add required reviewers on top where your plan offers them.
+The `artefacts` job in `release-please.yml` binds to the **`production`**
+environment, so the environment must exist **before the first release** —
+otherwise GitHub auto-creates it unprotected on first use and even the
+deployment-branch restriction never applied. Creating `production` with its
+`main`/`v*` restriction up front is the **prerequisite for the release gate to
+mean anything**; add required reviewers on top where your plan offers them.
 
 ## 4. Release process (automated — see §9 of the standard)
 
-1. Conventional-commit messages on `main` drive **release-please**
-   (`release-please.yml`), which maintains `CHANGELOG.md` and opens a release
-   PR with the next version.
-2. Merging the release PR tags `vX.Y.Z` on `main` and creates a GitHub Release.
-3. `release.yml` (on the published release, gated by the `production`
-   environment) then:
+The whole flow lives in **one workflow, `release-please.yml`**, and follows a
+**draft → attach → verify → publish** sequence so it is compatible with GitHub
+**release immutability** (see §4b):
+
+1. Conventional-commit messages on `main` drive **release-please**, which
+   maintains `CHANGELOG.md` and opens a release PR with the next version.
+2. Merging the release PR creates a **draft** GitHub Release (`"draft": true`
+   in `release-please-config.json`). A draft has **no git tag yet** and fires no
+   `release` event — nothing is public at this point.
+3. The gated **`artefacts`** job (same workflow, `needs: release-please`,
+   `if: release_created == 'true'`, `environment: production`) then:
+   - checks out the **released commit SHA** (the release-PR merge commit on
+     `main`), because the tag does not exist yet, and verifies it is on `main`;
    - builds the integration zip and the bridge source tarball;
    - produces **SHA-256 checksums** (`SHA256SUMS`);
    - generates an **SBOM** (CycloneDX + SPDX via Syft);
    - produces **build provenance** (GitHub Artifact Attestations, aiming at
      **SLSA Build L2**);
-   - uploads all of the above to the release.
+   - attaches all of the above to the **draft** release (`gh release upload
+     --clobber`, which resolves the draft by its stored tag name);
+   - verifies the expected assets are present;
+   - **publishes** the release (`gh release edit "$TAG" --draft=false`) — the
+     moment the `vX.Y.Z` tag is created.
 4. Do not claim a SLSA level beyond what is actually satisfied.
+
+**If the `artefacts` job fails** (leaving an unpublished draft), re-run it with
+GitHub's **"Re-run failed jobs"**: this preserves the `release-please` job's
+outputs and retries build → attach → publish against the same draft. The
+`--clobber` upload and the publish step are idempotent. Do **not** re-run the
+whole workflow (release-please would see the PR already merged and skip the
+job). There is deliberately no separate manual release workflow: under
+immutability a manual rebuild could only ever target a draft, which is exactly
+what "re-run failed jobs" already covers.
 
 ### 4a. Pre-release (alpha) track and the initial `v1.0.0-alpha`
 
 `release-please-config.json` is set to `"prerelease": true` with
 `"prerelease-type": "alpha"`, so release-please marks GitHub Releases as
-pre-releases and tags them `vX.Y.Z-alpha.N`. A pre-release is still a
-*published* release, so `release.yml` (checksums, SBOM, provenance, the
-`production` gate) runs for it unchanged — no separate pre-release pipeline is
-needed.
+pre-releases and tags them `vX.Y.Z-alpha.N`. The same draft → attach → publish
+`artefacts` job (checksums, SBOM, provenance, the `production` gate) runs for a
+pre-release unchanged — no separate pre-release pipeline is needed.
 
 **Starting semantic versioning cleanly at `1.0.0-alpha.1`** (the repo has no
 prior tags, and conventional-commit computation alone would stay on `0.x`):
@@ -131,11 +150,44 @@ git push
 ```
 
 release-please then opens a release PR for exactly `v1.0.0-alpha.1`. Merging it
-tags the pre-release and fires `release.yml` (behind the `production` approval).
-After this first tag the manifest tracks `1.0.0-alpha.1`, and subsequent
-`feat`/`fix` commits produce `1.0.0-alpha.2`, `…-alpha.3`, and so on
-automatically. When the build is ready to leave alpha, set `"prerelease": false`
-in the config; the next release becomes the stable `1.0.0`.
+creates the draft pre-release; the `artefacts` job (behind the `production`
+deployment gate) attaches the assets and publishes it, which creates the
+`v1.0.0-alpha.1` tag. After this first tag the manifest tracks `1.0.0-alpha.1`,
+and subsequent `feat`/`fix` commits produce `1.0.0-alpha.2`, `…-alpha.3`, and so
+on automatically. When the build is ready to leave alpha, set
+`"prerelease": false` in the config; the next release becomes the stable
+`1.0.0`.
+
+### 4b. Release immutability — enable it *after* the first alpha
+
+GitHub **release immutability** freezes a release's tag and assets permanently
+once it is **published**: assets can no longer be added, changed or removed, and
+the tag cannot be moved. Attempting to upload an asset to an already-published
+immutable release is rejected with **HTTP 422**. This is a strong supply-chain
+control — a consumer who records a release's digest can trust it never changes —
+and the project's pipeline is built for it: everything is attached while the
+release is still a **draft**, and publishing is the final, one-way step.
+
+**Sequencing (recommended):**
+
+1. Cut **`v1.0.0-alpha.1` with immutability OFF.** The pipeline has never run
+   end-to-end; the first run is where a bug is most likely, and with
+   immutability off a botched asset set is fully recoverable (re-run the
+   `artefacts` job, or fix and re-publish). Confirm the published release carries
+   all expected assets (zip, bridge tarball, `SHA256SUMS`, both SBOMs, the
+   provenance attestation).
+2. **Then enable immutability** (repo *Settings → General → Releases*, or the
+   repository `immutable_releases` setting). From `v1.0.0-alpha.2` onward every
+   published release is frozen.
+
+Enabling immutability *before* the first alpha is defensible — the draft →
+attach → publish flow is immutability-safe by design — but it makes the very
+first, unproven run unrecoverable: any mistake in the published release can only
+be corrected by cutting a new version, never by patching the release. On a
+pre-release track that is cheap (bump to `-alpha.2`), so this is a judgement
+call; the recommendation above favours proving the mechanism once in a
+recoverable state. Do **not** leave immutability off indefinitely — turning it
+on is the point of the draft-based pipeline.
 
 ## 5. Owner-action checklist
 
@@ -147,8 +199,11 @@ in the config; the next release becomes the stable `1.0.0`.
 - [ ] Enable required signed commits (optional but recommended).
 - [ ] Revisit approval count (1 → 2) when a second maintainer joins.
 - [ ] After PR #3 merges to `main`, cut `v1.0.0-alpha.1` with the `Release-As`
-      commit (§4a), approve the `production` deployment, and confirm the
-      release carries `SHA256SUMS`, both SBOMs and the provenance attestation.
+      commit (§4a) **with release immutability OFF**, approve the `production`
+      deployment, and confirm the published release carries `SHA256SUMS`, both
+      SBOMs and the provenance attestation.
+- [ ] **Enable release immutability after `v1.0.0-alpha.1` is confirmed good**
+      (§4b), so `…-alpha.2` onward are frozen.
 
 See `SECURITY.md` for the GHAS / secret-scanning / CodeQL items that also need
 owner action.
