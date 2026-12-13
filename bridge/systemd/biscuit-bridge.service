@@ -1,0 +1,30 @@
+# systemd unit for running the bridge on a Pi / Linux host (non-HAOS deploy).
+# Install: copy to /etc/systemd/system/, then `systemctl enable --now biscuit-bridge`.
+# Secrets live in /etc/biscuit-bridge/env (mode 0600, root:root), NOT in the repo.
+[Unit]
+Description=Biscuit UART->MQTT bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=biscuit
+SupplementaryGroups=dialout
+EnvironmentFile=/etc/biscuit-bridge/env
+ExecStart=/opt/biscuit-bridge/venv/bin/python -m biscuit_bridge --config /etc/biscuit-bridge/bridge.toml
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/biscuit-bridge
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+DevicePolicy=closed
+DeviceAllow=/dev/ttyUSB0 rw
+
+[Install]
+WantedBy=multi-user.target

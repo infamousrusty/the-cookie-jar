@@ -1,0 +1,151 @@
+"""Bridge configuration loading and validation.
+
+Config is read from a TOML file (see ``config.example.toml``) with environment
+variable overrides so the same image can run as a Home Assistant add-on (which
+injects options as env vars) or standalone via systemd.
+
+Secrets (MQTT password, MAC-hash key, TLS material) are NEVER written to the
+repo. They come from the environment or from files referenced by path.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from .identity import MacMode
+
+
+@dataclass
+class SerialConfig:
+    port: str = "/dev/ttyUSB0"
+    baud: int = 115200
+    # seconds; reconnect backoff is capped at this
+    reconnect_max: float = 30.0
+
+
+@dataclass
+class MqttConfig:
+    host: str = "homeassistant.local"
+    port: int = 8883
+    username: str = "biscuit-node"
+    password: str = ""  # from env MQTT_PASSWORD
+    tls: bool = True
+    # Path to the CA bundle that signed the broker cert. Required when tls=True.
+    ca_cert: Optional[str] = None
+    # Optional mutual-TLS client cert/key for per-node authentication.
+    client_cert: Optional[str] = None
+    client_key: Optional[str] = None
+    # Reject the broker cert if its hostname does not match. Keep True.
+    tls_insecure: bool = False
+
+
+@dataclass
+class PrivacyConfig:
+    mac_mode: MacMode = MacMode.HASHED
+    # Secret key for HASHED mode, from env MAC_HASH_KEY (hex or utf-8).
+    mac_hash_key: bytes = b""
+    # Drop observations whose RSSI is weaker than this (noise floor / far field).
+    min_rssi: int = -95
+    # Drop locally-administered (randomised) MACs entirely if True.
+    drop_randomised: bool = False
+
+
+@dataclass
+class NodeConfig:
+    # Stable identifier for this node; becomes the MQTT topic root segment.
+    node_id: str = "node-01"
+    # Human label surfaced to Home Assistant.
+    name: str = "Biscuit Recon Node 01"
+    # MQTT discovery prefix Home Assistant listens on.
+    discovery_prefix: str = "homeassistant"
+    # Root of this fleet's own topic tree.
+    base_topic: str = "biscuit"
+
+
+@dataclass
+class BridgeConfig:
+    serial: SerialConfig = field(default_factory=SerialConfig)
+    mqtt: MqttConfig = field(default_factory=MqttConfig)
+    privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
+    node: NodeConfig = field(default_factory=NodeConfig)
+
+    def validate(self) -> None:
+        if self.mqtt.tls and not self.mqtt.ca_cert:
+            raise ValueError(
+                "mqtt.tls is enabled but no ca_cert was supplied; refusing to "
+                "connect without verifying the broker certificate"
+            )
+        if self.mqtt.tls and self.mqtt.tls_insecure:
+            raise ValueError(
+                "mqtt.tls_insecure=True disables certificate verification; "
+                "this is not permitted. Supply a correct ca_cert instead"
+            )
+        if self.privacy.mac_mode == MacMode.HASHED and len(self.privacy.mac_hash_key) < 16:
+            raise ValueError(
+                "privacy.mac_mode=hashed requires MAC_HASH_KEY of >= 16 bytes"
+            )
+        if not self.node.node_id.replace("-", "").replace("_", "").isalnum():
+            raise ValueError("node.node_id must be alphanumeric with - or _ only")
+
+
+def _coerce_key(value: str) -> bytes:
+    """Accept either a hex string or raw utf-8 for the MAC hash key."""
+    value = value.strip()
+    if not value:
+        return b""
+    try:
+        return bytes.fromhex(value)
+    except ValueError:
+        return value.encode("utf-8")
+
+
+def load(path: Optional[str] = None) -> BridgeConfig:
+    data: dict = {}
+    if path and Path(path).is_file():
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+
+    cfg = BridgeConfig()
+
+    s = data.get("serial", {})
+    cfg.serial = SerialConfig(
+        port=os.environ.get("SERIAL_PORT", s.get("port", cfg.serial.port)),
+        baud=int(os.environ.get("SERIAL_BAUD", s.get("baud", cfg.serial.baud))),
+        reconnect_max=float(s.get("reconnect_max", cfg.serial.reconnect_max)),
+    )
+
+    m = data.get("mqtt", {})
+    cfg.mqtt = MqttConfig(
+        host=os.environ.get("MQTT_HOST", m.get("host", cfg.mqtt.host)),
+        port=int(os.environ.get("MQTT_PORT", m.get("port", cfg.mqtt.port))),
+        username=os.environ.get("MQTT_USERNAME", m.get("username", cfg.mqtt.username)),
+        password=os.environ.get("MQTT_PASSWORD", m.get("password", "")),
+        tls=bool(m.get("tls", cfg.mqtt.tls)),
+        ca_cert=os.environ.get("MQTT_CA_CERT", m.get("ca_cert")),
+        client_cert=os.environ.get("MQTT_CLIENT_CERT", m.get("client_cert")),
+        client_key=os.environ.get("MQTT_CLIENT_KEY", m.get("client_key")),
+        tls_insecure=bool(m.get("tls_insecure", False)),
+    )
+
+    p = data.get("privacy", {})
+    cfg.privacy = PrivacyConfig(
+        mac_mode=MacMode(p.get("mac_mode", cfg.privacy.mac_mode.value)),
+        mac_hash_key=_coerce_key(os.environ.get("MAC_HASH_KEY", p.get("mac_hash_key", ""))),
+        min_rssi=int(p.get("min_rssi", cfg.privacy.min_rssi)),
+        drop_randomised=bool(p.get("drop_randomised", cfg.privacy.drop_randomised)),
+    )
+
+    n = data.get("node", {})
+    cfg.node = NodeConfig(
+        node_id=os.environ.get("NODE_ID", n.get("node_id", cfg.node.node_id)),
+        name=n.get("name", cfg.node.name),
+        discovery_prefix=n.get("discovery_prefix", cfg.node.discovery_prefix),
+        base_topic=n.get("base_topic", cfg.node.base_topic),
+    )
+
+    cfg.validate()
+    return cfg

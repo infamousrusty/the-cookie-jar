@@ -1,0 +1,45 @@
+# Home Assistant add-on manifest for the Biscuit UART->MQTT bridge.
+# Place this directory under /addons on HAOS (or publish via a repo) to install.
+name: Biscuit Recon Bridge
+version: "0.1.0"
+slug: biscuit_bridge
+description: UART tap that republishes Biscuit node observations to MQTT (TLS)
+arch:
+  - aarch64
+  - amd64
+  - armv7
+startup: application
+boot: manual
+# Expose the USB-UART tap to the container.
+uart: true
+devices:
+  - /dev/ttyUSB0
+# The add-on reads broker details from the Mosquitto add-on via the services API.
+services:
+  - mqtt:need
+map:
+  - config:rw
+options:
+  node_id: "node-01"
+  name: "Biscuit Recon Node 01"
+  serial_port: "/dev/ttyUSB0"
+  serial_baud: 115200
+  mqtt_host: "core-mosquitto"
+  mqtt_port: 8883
+  mqtt_username: "biscuit-node-01"
+  mac_mode: "hashed"
+  min_rssi: -95
+  drop_randomised: false
+schema:
+  node_id: str
+  name: str
+  serial_port: str
+  serial_baud: int
+  mqtt_host: str
+  mqtt_port: int
+  mqtt_username: str
+  mac_mode: list(raw|hashed|truncated)
+  min_rssi: int
+  drop_randomised: bool
+# Secrets (mqtt password, MAC hash key, CA cert) are supplied through the
+# add-on's protected options / the Mosquitto service, not this file.

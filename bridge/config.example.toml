@@ -1,0 +1,32 @@
+# Biscuit UART->MQTT bridge configuration (example).
+# Copy to bridge.toml and adjust. SECRETS DO NOT GO HERE — pass them via the
+# environment (MQTT_PASSWORD, MAC_HASH_KEY) or files referenced by path.
+
+[serial]
+port = "/dev/ttyUSB0"      # the UART tap on the WROOM<->C5 bridge
+baud = 115200
+reconnect_max = 30.0
+
+[mqtt]
+host = "homeassistant.local"
+port = 8883                 # TLS. Plain 1883 is intentionally not the default.
+username = "biscuit-node-01"
+tls = true
+ca_cert = "/config/certs/ca.crt"   # REQUIRED when tls=true
+# Optional mutual-TLS (recommended): per-node client certificate.
+# client_cert = "/config/certs/node-01.crt"
+# client_key  = "/config/certs/node-01.key"
+# password is read from env MQTT_PASSWORD
+
+[privacy]
+# raw | hashed | truncated  — see docs/legal-compliance.md
+mac_mode = "hashed"
+# mac_hash_key is read from env MAC_HASH_KEY (hex or utf-8, >= 16 bytes)
+min_rssi = -95              # drop far-field noise
+drop_randomised = false     # set true to ignore randomised phone MACs
+
+[node]
+node_id = "node-01"
+name = "Biscuit Recon Node 01"
+discovery_prefix = "homeassistant"
+base_topic = "biscuit"

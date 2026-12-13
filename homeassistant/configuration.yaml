@@ -1,0 +1,29 @@
+# Home Assistant configuration snippets for the Biscuit recon fleet.
+# These are fragments to merge into your existing configuration.yaml, not a
+# whole HA config. The fleet-specific entities live in packages/biscuit_fleet.yaml.
+
+# Load the fleet package (keeps fleet config self-contained).
+homeassistant:
+  packages: !include_dir_named packages
+
+# MQTT: HA connects to the broker over TLS. Configure the connection in the
+# MQTT integration UI (Settings > Devices & Services > MQTT) with:
+#   Broker: homeassistant.local (or the broker host)   Port: 8883
+#   Username: homeassistant                            TLS: on, CA = fleet ca.crt
+# Entities are created automatically via MQTT discovery (see the bridge and
+# ESPHome nodes). No manual mqtt: entity blocks are required for discovery.
+
+# Recorder: data minimisation. Observations are high-cardinality personal data,
+# so keep history short and exclude raw observation topics from long-term stats.
+recorder:
+  purge_keep_days: 7            # tune to your lawful retention period
+  commit_interval: 30
+  exclude:
+    entity_globs:
+      - sensor.biscuit_*_bt    # don't retain every sighting in long-term history
+
+# Logbook/history noise control for the fleet.
+logbook:
+  exclude:
+    entity_globs:
+      - sensor.biscuit_*_bt

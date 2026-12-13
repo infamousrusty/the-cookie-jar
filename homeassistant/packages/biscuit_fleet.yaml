@@ -1,0 +1,75 @@
+# Biscuit fleet package: command helpers and fleet-level entities.
+# Discovery creates the per-node sensors automatically; this package adds the
+# HA -> node command path and a couple of convenience controls.
+
+# A text helper to pick which node a command targets.
+input_select:
+  biscuit_target_node:
+    name: Biscuit target node
+    options:
+      - node-01
+      - node-02
+    initial: node-01
+    icon: mdi:radar
+
+input_number:
+  biscuit_min_rssi:
+    name: Biscuit RSSI floor
+    min: -120
+    max: -40
+    step: 1
+    unit_of_measurement: dBm
+    icon: mdi:signal
+
+# Scripts publish JSON commands to the selected node's cmd topic.
+# The bridge/ESPHome node services the command and replies on cmd/result.
+script:
+  biscuit_ping_node:
+    alias: Biscuit - ping node
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: '{"command":"ping"}'
+
+  biscuit_set_rssi_floor:
+    alias: Biscuit - set RSSI floor
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: >-
+            {"command":"set_min_rssi","value":{{ states('input_number.biscuit_min_rssi') | int }}}
+
+  biscuit_reannounce:
+    alias: Biscuit - re-announce discovery
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "biscuit/{{ states('input_select.biscuit_target_node') }}/cmd"
+          qos: 1
+          payload: '{"command":"reannounce"}'
+
+# Surface the last command result as a sensor for feedback in the UI.
+mqtt:
+  sensor:
+    - name: "Biscuit last command result"
+      state_topic: "biscuit/+/cmd/result"
+      value_template: "{{ value_json.command }} {{ 'ok' if value_json.ok else 'fail' }}"
+      json_attributes_topic: "biscuit/+/cmd/result"
+
+# Automation: enforce a nightly purge as a belt-and-braces retention control
+# in addition to recorder purge_keep_days.
+automation:
+  - alias: Biscuit - nightly observation purge
+    trigger:
+      - platform: time
+        at: "03:30:00"
+    action:
+      - service: recorder.purge_entities
+        data:
+          keep_days: 2
+          entity_globs:
+            - sensor.biscuit_*_bt
