@@ -69,6 +69,8 @@ def pseudonymise(mac: str, mode: MacMode, key: bytes) -> str:
     if mode == MacMode.HASHED:
         if not key or len(key) < 16:
             raise ValueError("HASHED mode requires a secret key of >= 16 bytes")
-        digest = hmac.new(key, mac.encode("ascii"), hashlib.blake2b).hexdigest()
+        # UTF-8 (not ASCII) so a malformed/hostile non-ASCII "MAC" from an
+        # untrusted device hashes deterministically instead of raising.
+        digest = hmac.new(key, mac.encode("utf-8"), hashlib.blake2b).hexdigest()
         return digest[:24]  # 96 bits of the digest is ample to avoid collisions
     raise ValueError(f"unknown MacMode: {mode!r}")

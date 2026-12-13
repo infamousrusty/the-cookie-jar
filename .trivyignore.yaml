@@ -1,0 +1,18 @@
+# Trivy misconfiguration waivers. Path-scoped and justified; reviewed when the
+# add-on packaging changes. Passed to Trivy via the `trivyignores` input in
+# .github/workflows/dependency-audit.yml (Trivy does not auto-discover the YAML
+# ignore file).
+#
+# AVD-DS-0002 (Dockerfile should specify a non-root USER) cannot be waived with
+# an inline `# trivy:ignore` comment because it fires on the *absence* of a USER
+# instruction, so it is scoped here instead.
+misconfigurations:
+  - id: AVD-DS-0002
+    paths:
+      - "addon/Dockerfile"
+    statement: >-
+      Home Assistant add-ons run as root by design: the Supervisor owns /data
+      and the s6 init must start as root; privilege is constrained by the
+      add-on's config.yaml (no privileged/full_access, minimal map, host_dbus
+      only) and AppArmor, not by a Dockerfile USER. The standalone bridge image
+      (bridge/Dockerfile) runs as a non-root uid and is NOT waived.

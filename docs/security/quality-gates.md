@@ -43,6 +43,36 @@ An exception to any **block** above must be recorded (an issue labelled
 Exceptions are time-limited and must never silently become permanent
 exclusions. The scheduled scans surface exceptions approaching expiry.
 
+### Standing architectural waivers
+
+Distinct from the time-limited exceptions above, a small number of findings are
+permanent because they reflect a platform constraint, not deferred work. These
+are scoped as narrowly as the tool allows, carry an in-file justification, and
+are re-reviewed whenever the affected component changes:
+
+| Finding | Scope | Why it stands | Where |
+| --- | --- | --- | --- |
+| Container runs as root (`missing-user` / `AVD-DS-0002`) | `addon/Dockerfile` only | Home Assistant add-ons run as root by design: the Supervisor owns `/data` and the s6 init starts as root. Privilege is constrained by the add-on's `config.yaml` (no `privileged`/`full_access`, minimal `map:`, `host_dbus` only) and AppArmor, not by a Dockerfile `USER` (which would break `/data` writes and BlueZ/D-Bus access). The standalone bridge image (`bridge/Dockerfile`) runs as a non-root uid and is **not** waived. | Semgrep: inline `# nosemgrep` in `addon/Dockerfile`. Trivy: path-scoped `.trivyignore.yaml`. |
+
+### Dependency-scan risk tiering (OSV-Scanner)
+
+Dependency vulnerability scanning is split by what actually reaches a deployed
+node:
+
+- **Shipped dependencies — blocking.** The bridge runtime deps
+  (`bridge/requirements.txt`, mirrored by the integration `manifest.json`)
+  gate the build on any Critical/High finding. This is what runs on a user's
+  Home Assistant instance.
+- **Dev / CI toolchain — advisory (non-blocking).** `requirements-dev.txt` and
+  `requirements-docs.txt` are scanned and reported, but do not block, because
+  their findings are speculative transitive resolutions of pinned tools
+  (Semgrep, MkDocs) that never execute in production and are kept current by
+  weekly Dependabot (now with a 7-day cooldown). Toolchain findings are still
+  visible in the job log and triaged; they are not silently dropped.
+
+If GitHub Advanced Security is enabled (or the repo made public), the
+Dependency Review Action adds a third, PR-diff gate on top of this.
+
 ## Current status against the standard
 
 | Control | State |
@@ -54,10 +84,12 @@ exclusions. The scheduled scans surface exceptions approaching expiry.
 | Dependency update automation (Dependabot) | ✅ active |
 | Unit tests + coverage gate | ✅ active |
 | HA distribution validation | ✅ active |
-| CodeQL / code-scanning SARIF | ⏳ needs GHAS (private repo) or public repo |
-| Dependency Review Action | ⏳ needs GHAS (private repo) |
-| Semgrep SAST | ⏳ Priority 2 |
-| OSV-Scanner / Trivy dependency & container audit | ⏳ Priority 2 |
-| SBOM + build provenance + signing | ⏳ Priority 4 (release work) |
+| Semgrep SAST | ✅ active |
+| OSV-Scanner / Trivy dependency, config & secret audit | ✅ active |
+| Parser fuzzing (Hypothesis, in CI) | ✅ active |
+| Deeper fuzzing (Atheris harness) | ✅ scaffolded (run locally / isolated runner) |
+| SBOM + build provenance + signing | ✅ in release pipeline |
+| CodeQL / code-scanning SARIF | ⏳ gated — activates when public / GHAS on |
+| Dependency Review Action | ⏳ gated — activates when public / GHAS on |
 
 See `SECURITY.md` for the owner-action hardening checklist.
