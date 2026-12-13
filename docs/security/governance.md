@@ -34,9 +34,13 @@ same to `staging`, and a lighter variant to `dev`):
 - **Target**: `main` (a second ruleset targets `staging`; `dev` gets a lighter
   variant: require a PR and the required checks only).
 - Require a pull request before merging:
-  - Required approvals: **1** (raise to 2 when a second maintainer exists).
+  - Required approvals: **0 while you are the sole maintainer** (GitHub forbids
+    self-approval, so **1** — or requiring Code Owner review — would deadlock
+    your own merges); raise to **1** when a second maintainer exists.
   - **Dismiss stale approvals** when new commits are pushed.
-  - **Require review from Code Owners**.
+  - **Require review from Code Owners**: **off while solo** (you cannot be your
+    own code-owner reviewer); turn on with a second maintainer. If you want it on
+    solo, add yourself to the ruleset **bypass list** so you can still merge.
   - Require conversation resolution before merging.
 - Require status checks to pass (and require branches up to date):
   - `Python quality & tests`
@@ -68,15 +72,25 @@ ordinary PR testing.
 
 | Environment | Protection rules | Secrets |
 | --- | --- | --- |
-| `development` | No required reviewers; deployment branch rule: `dev` | none / dev-only |
-| `staging` | Optional reviewer; branch rule: `staging` | staging-scoped |
-| `production` | **Required reviewers** (the maintainer); **wait timer** optional; deployment branches: `main` + tags `v*` only | release-signing / production only |
+| `development` | Deployment branch rule: `dev` | none / dev-only |
+| `staging` | Branch rule: `staging` (+ reviewer if available) | staging-scoped |
+| `production` | Deployment branches: `main` + tags `v*` only; **Required reviewers** (the maintainer) + **wait timer** *if available — see note* | release-signing / production only |
 
-`release.yml` binds its artefact-publishing job to **`production`**, so cutting
-a release waits for an explicit approval. Until the environment exists with
-protection rules, GitHub auto-creates it unprotected on first use — so creating
-`production` with required reviewers is a **prerequisite for the release gate to
-mean anything**.
+> **Required reviewers and wait timers are only available on a public repo (any
+> plan) or GitHub Enterprise for private.** On a private Free/Pro/Team repo the
+> environment has no protection-rules/reviewers section at all — only deployment
+> branches, secrets and variables. The **deployment-branch restriction works on
+> every plan** and is the production control that bites here; combined with the
+> required status checks on `main` (§2) it is the meaningful gate. Making the
+> repo public is the clean unlock for the reviewer gate (and the GHAS/HACS/CodeQL
+> checks). See the setup walkthrough's §4 for the step-by-step.
+
+`release.yml` binds its artefact-publishing job to **`production`**, so the
+environment must exist **before the first release** — otherwise GitHub
+auto-creates it unprotected on first use and even the deployment-branch
+restriction never applied. Creating `production` with its `main`/`v*`
+restriction up front is the **prerequisite for the release gate to mean
+anything**; add required reviewers on top where your plan offers them.
 
 ## 4. Release process (automated — see §9 of the standard)
 
