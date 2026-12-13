@@ -44,10 +44,18 @@ same to `staging`, and a lighter variant to `dev`):
   - `YAML lint`, `Markdown lint`, `Shell lint (ShellCheck + shfmt)`,
     `Dockerfile lint (Hadolint)`
   - `Secret scan (Gitleaks)`, `Python SAST (Bandit)`
+  - `Pattern SAST (Semgrep)`
+  - `OSV-Scanner (shipped deps; toolchain advisory)`
+  - `Trivy (deps, config & secrets)`
   - `Hassfest (integration manifest/validation)`, `Add-on linter`
   - `Build docs site (MkDocs)`, `ADR validation`
   - (once the repo is public / GHAS is on) `HACS validation (integration)`,
-    `CodeQL`, `Dependency review`
+    `CodeQL`, `Dependency review (PR diff)`
+
+  > Use the check names exactly as they appear on a recent PR (Settings →
+  > Rulesets autocompletes from observed checks). The OSV-Scanner check reports
+  > a single status: its toolchain scan is advisory (non-blocking) and does not
+  > affect the check result, so it is safe to require.
 - **Block force pushes.** **Restrict deletions.**
 - **Require signed commits** (recommended).
 - **Do not allow bypass** (no administrator bypass where practical).
@@ -86,6 +94,35 @@ mean anything**.
    - uploads all of the above to the release.
 4. Do not claim a SLSA level beyond what is actually satisfied.
 
+### 4a. Pre-release (alpha) track and the initial `v1.0.0-alpha`
+
+`release-please-config.json` is set to `"prerelease": true` with
+`"prerelease-type": "alpha"`, so release-please marks GitHub Releases as
+pre-releases and tags them `vX.Y.Z-alpha.N`. A pre-release is still a
+*published* release, so `release.yml` (checksums, SBOM, provenance, the
+`production` gate) runs for it unchanged — no separate pre-release pipeline is
+needed.
+
+**Starting semantic versioning cleanly at `1.0.0-alpha.1`** (the repo has no
+prior tags, and conventional-commit computation alone would stay on `0.x`):
+pin the first version with a `Release-As` commit on `main`, made **after
+PR #3 has merged** (do not tag before then):
+
+```bash
+git switch main && git pull
+git commit --allow-empty \
+  -m "chore: release 1.0.0-alpha.1" \
+  -m "Release-As: 1.0.0-alpha.1"
+git push
+```
+
+release-please then opens a release PR for exactly `v1.0.0-alpha.1`. Merging it
+tags the pre-release and fires `release.yml` (behind the `production` approval).
+After this first tag the manifest tracks `1.0.0-alpha.1`, and subsequent
+`feat`/`fix` commits produce `1.0.0-alpha.2`, `…-alpha.3`, and so on
+automatically. When the build is ready to leave alpha, set `"prerelease": false`
+in the config; the next release becomes the stable `1.0.0`.
+
 ## 5. Owner-action checklist
 
 - [ ] Create `dev` and `staging` branches off `main`.
@@ -95,6 +132,9 @@ mean anything**.
 - [ ] Add release-signing secrets to the `production` environment only.
 - [ ] Enable required signed commits (optional but recommended).
 - [ ] Revisit approval count (1 → 2) when a second maintainer joins.
+- [ ] After PR #3 merges to `main`, cut `v1.0.0-alpha.1` with the `Release-As`
+      commit (§4a), approve the `production` deployment, and confirm the
+      release carries `SHA256SUMS`, both SBOMs and the provenance attestation.
 
 See `SECURITY.md` for the GHAS / secret-scanning / CodeQL items that also need
 owner action.
