@@ -25,3 +25,10 @@ esphome/build/
 # OS / editor
 .DS_Store
 *.swp
+
+# Coverage / test artefacts
+.coverage
+coverage.xml
+htmlcov/
+.ruff_cache/
+.mypy_cache/

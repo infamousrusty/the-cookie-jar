@@ -55,6 +55,7 @@ def test_index_served():
         resp = await client.get("/")
         assert resp.status == 200
         assert "Biscuit Recon" in await resp.text()
+
     _run(_with_client(body))
 
 
@@ -65,6 +66,7 @@ def test_state_endpoint():
         data = await resp.json()
         assert data["node_id"] == "node-01"
         assert data["devices"][0]["address"] == "AA:BB:CC:DD:EE:FF"
+
     _run(_with_client(body))
 
 
@@ -74,14 +76,17 @@ def test_command_enqueued():
         assert resp.status == 200
         assert (await resp.json())["queued"] is True
         assert runner.submitted == [{"command": "discover"}]
+
     _run(_with_client(body))
 
 
 def test_command_bad_json_rejected():
     async def body(client, runner):
-        resp = await client.post("/api/command", data="not json",
-                                 headers={"Content-Type": "application/json"})
+        resp = await client.post(
+            "/api/command", data="not json", headers={"Content-Type": "application/json"}
+        )
         assert resp.status == 400
+
     _run(_with_client(body))
 
 
@@ -94,4 +99,5 @@ def test_catalogue_endpoint():
         assert "scan_ap" in keys and "atk_rickroll" in keys
         atk = next(e for e in data if e["key"] == "atk_rickroll")
         assert atk["attack"] is True
+
     _run(_with_client(body))

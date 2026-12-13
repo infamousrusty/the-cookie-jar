@@ -25,8 +25,8 @@ from biscuit_bridge.parser import (
     parse_line,
 )
 
-
 # -- BT observation records (DATA:BT:Name,MAC,RSSI,Type[,PayloadHex]) -------
+
 
 def test_basic_ble_record():
     r = parse_line("DATA:BT:JBL Flip,AA:BB:CC:DD:EE:FF,-67,BLE")
@@ -82,6 +82,7 @@ def test_malformed_bt_records(line, reason):
 
 # -- Wi-Fi AP records (DATA:AP:SSID,BSSID,Channel,RSSI,Security) ------------
 
+
 def test_ap_record_2ghz_and_5ghz():
     r = parse_line("DATA:AP:ExampleNet,AA:BB:CC:00:11:22,149,-43,[WPA2_WPA3_PSK]")
     assert isinstance(r, APObservation)
@@ -118,6 +119,7 @@ def test_ap_bad_bssid():
 
 # -- Station records (DATA:STA:) -------------------------------------------
 
+
 def test_sta_record_extracts_mac_and_rssi():
     r = parse_line("DATA:STA:11:22:33:44:55:66,AA:BB:CC:00:11:22,-60")
     assert isinstance(r, STAObservation)
@@ -127,6 +129,7 @@ def test_sta_record_extracts_mac_and_rssi():
 
 
 # -- Control frames --------------------------------------------------------
+
 
 def test_rsp_frame_ok():
     r = parse_line("RSP:stopscan:OK")
@@ -154,6 +157,7 @@ def test_time_request():
 
 # -- JSON telemetry (inter-MCU UART) ---------------------------------------
 
+
 def test_telemetry_frame():
     r = parse_line('{"v":1,"c5Connected":true,"wroomHeap":12345,"temperatureC":41}')
     assert isinstance(r, Telemetry)
@@ -175,6 +179,7 @@ def test_bad_json():
 
 # -- robustness ------------------------------------------------------------
 
+
 def test_none_and_empty():
     assert isinstance(parse_line(None), Unknown)
     assert isinstance(parse_line(""), Unknown)
@@ -194,6 +199,7 @@ def test_unrecognised_prefix():
 
 
 # -- identity / data minimisation -----------------------------------------
+
 
 def test_locally_administered_detection():
     assert is_locally_administered("02:00:00:00:00:00")

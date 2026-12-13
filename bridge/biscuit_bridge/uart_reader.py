@@ -13,25 +13,26 @@ re-enumeration, unplug).
 
 from __future__ import annotations
 
+import logging
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 try:
     import serial  # pyserial
 except ImportError:  # pragma: no cover - import guard for test environments
-    serial = None  # type: ignore
+    serial = None
 
 from .config import SerialConfig
+
+log = logging.getLogger("biscuit_bridge.uart")
 
 
 class UartReader:
     def __init__(self, cfg: SerialConfig):
         if serial is None:
-            raise RuntimeError(
-                "pyserial is not installed; install requirements.txt to read a port"
-            )
+            raise RuntimeError("pyserial is not installed; install requirements.txt to read a port")
         self.cfg = cfg
-        self._port: Optional["serial.Serial"] = None
+        self._port: serial.Serial | None = None
         self._buf = bytearray()
         self._stop = False
 
@@ -40,16 +41,14 @@ class UartReader:
         if self._port is not None:
             try:
                 self._port.close()
-            except Exception:
-                pass
+            except Exception as exc:  # best-effort close on shutdown
+                log.debug("serial close on stop failed: %s", exc)
 
     def _open(self) -> None:
         backoff = 0.5
         while not self._stop:
             try:
-                self._port = serial.Serial(
-                    self.cfg.port, self.cfg.baud, timeout=1.0
-                )
+                self._port = serial.Serial(self.cfg.port, self.cfg.baud, timeout=1.0)
                 return
             except (OSError, serial.SerialException):
                 time.sleep(backoff)
@@ -77,13 +76,13 @@ class UartReader:
                     on_line(raw.decode("utf-8", "replace"))
                 except Exception:
                     # A handler fault must never kill the reader loop.
-                    pass
+                    log.exception("line handler raised")
 
     def _reopen(self) -> None:
         try:
             if self._port is not None:
                 self._port.close()
-        except Exception:
-            pass
+        except Exception as exc:  # best-effort close before re-open
+            log.debug("serial close on reopen failed: %s", exc)
         self._buf.clear()
         self._open()

@@ -26,7 +26,6 @@ from .const import (
     OPT_ATTACKS_ENABLED,
     OPT_MAC_MODE,
     OPT_MIN_RSSI,
-    SERVICE_UUID,
 )
 
 
@@ -66,17 +65,13 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
             },
         )
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manual entry by BLE address (for a known device)."""
         if user_input is not None:
             address = user_input[CONF_ADDRESS].strip()
             await self.async_set_unique_id(address)
             self._abort_if_unique_id_configured()
-            return self.async_create_entry(
-                title=f"Biscuit {address}", data={CONF_ADDRESS: address}
-            )
+            return self.async_create_entry(title=f"Biscuit {address}", data={CONF_ADDRESS: address})
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema({vol.Required(CONF_ADDRESS): str}),
@@ -89,9 +84,7 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class BiscuitOptionsFlow(OptionsFlow):
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
         opts = self.config_entry.options
@@ -101,9 +94,9 @@ class BiscuitOptionsFlow(OptionsFlow):
                     OPT_ATTACKS_ENABLED,
                     default=opts.get(OPT_ATTACKS_ENABLED, False),
                 ): bool,
-                vol.Optional(
-                    OPT_MAC_MODE, default=opts.get(OPT_MAC_MODE, "hashed")
-                ): vol.In(["raw", "hashed", "truncated"]),
+                vol.Optional(OPT_MAC_MODE, default=opts.get(OPT_MAC_MODE, "hashed")): vol.In(
+                    ["raw", "hashed", "truncated"]
+                ),
                 vol.Optional(
                     OPT_MIN_RSSI, default=opts.get(OPT_MIN_RSSI, DEFAULT_MIN_RSSI)
                 ): vol.All(int, vol.Range(min=-120, max=0)),
