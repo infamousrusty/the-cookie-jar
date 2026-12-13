@@ -23,7 +23,7 @@ export MQTT_CA_CERT="${MQTT_CA_CERT:-/ssl/mqtt-ca.crt}"
 
 # Attacks are opt-in and audited; default off.
 if [ "$(get attacks_enabled)" = "true" ]; then export ATTACKS_ENABLED=true; fi
-export AUDIT_LOG=/config/biscuit-audit.log
+export AUDIT_LOG=/data/biscuit-audit.log
 
 cat >/data/bridge.toml <<EOF
 transport = "${TRANSPORT}"

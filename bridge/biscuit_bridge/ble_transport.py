@@ -24,12 +24,17 @@ import datetime
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-try:
+if TYPE_CHECKING:
+    # Real types for the checker, whether or not bleak is installed locally.
     from bleak import BleakClient, BleakScanner
-except ImportError:  # pragma: no cover - import guard for test environments
-    BleakClient = None
-    BleakScanner = None
+else:
+    try:
+        from bleak import BleakClient, BleakScanner
+    except ImportError:  # pragma: no cover - import guard for test environments
+        BleakClient = None
+        BleakScanner = None
 
 log = logging.getLogger("biscuit_bridge.ble")
 

@@ -42,7 +42,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install zizmor
-        run: pip install "$(grep -E '^zizmor==' requirements-dev.txt)"
+        run: pip install "$(grep -E '^zizmor==' requirements-dev.txt | awk '{print $1}')"
 
       - name: zizmor (Actions security audit)
         env:
@@ -63,7 +63,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install yamllint
-        run: pip install "$(grep -E '^yamllint==' requirements-dev.txt)"
+        run: pip install "$(grep -E '^yamllint==' requirements-dev.txt | awk '{print $1}')"
       - name: yamllint
         run: yamllint --strict .
 

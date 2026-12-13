@@ -38,6 +38,10 @@ jobs:
     name: HACS validation (integration)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # HACS can only validate PUBLIC repositories. This job is skipped while the
+    # repo is private and activates automatically once it is made public (a
+    # prerequisite for HACS distribution — see SECURITY.md).
+    if: ${{ !github.event.repository.private }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
