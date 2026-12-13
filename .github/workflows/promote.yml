@@ -1,0 +1,245 @@
+# Single manual entry point for branch promotion.
+#
+# Pick the direction from the dropdown. The workflow fixes the source and target
+# branches by name from that input, so it is **ref-agnostic**: GitHub's
+# "Use workflow from <branch>" selector never changes what gets promoted.
+#
+# Guards (added only where a specific requirement justifies one):
+#   * Run from the default branch (main). Rationale: the selector cannot change
+#     the promotion, but it DOES decide which copy of this workflow definition
+#     runs. Requiring main guarantees the reviewed definition executes (a
+#     supply-chain / defence-in-depth control) and gives one unambiguous answer
+#     to "which branch?". Enforced below; a wrong pick fails with a clear message.
+#   * Typed "promote" confirmation for staging -> main only. Rationale: that
+#     direction advances production and triggers release-please, so it carries an
+#     explicit intent check. dev -> staging is low-risk and stays light.
+#   * Code Owner approval for staging -> main only (see that block). A bypass
+#     fast-forward skips the ruleset's PR review, so the review is re-enforced
+#     in-job to keep it a real gate.
+#
+# Branch model: dev is the integration trunk; staging and main are fast-forward
+# mirrors of a reviewed dev tip, so per-feature conventional history reaches main
+# intact for release-please and all three branches stay on identical SHAs. A
+# fast-forward is a direct push, which the staging/main rulesets block for every
+# actor except their bypass list; the default GITHUB_TOKEN is NOT a bypass actor,
+# so the privileged writes use a scoped GitHub App that IS. Each direction mints a
+# token with only the scopes it needs. See docs/security/governance.md §1a.
+name: Promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      direction:
+        description: 'Promotion to run (the "Use workflow from" branch is ignored; run from main)'
+        required: true
+        type: choice
+        default: 'dev -> staging'
+        options:
+          - 'dev -> staging'
+          - 'staging -> main'
+      confirm:
+        description: 'Type "promote" to confirm (required only for staging -> main)'
+        required: false
+        type: string
+
+run-name: 'Promote: ${{ inputs.direction }}'
+
+# Default token stays read-only; privileged writes use the scoped App token.
+permissions:
+  contents: read
+
+# One promotion at a time, whichever direction.
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: ${{ inputs.direction }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # production for the gated direction, staging otherwise; the environment's
+    # deployment-branch rules apply on top of the in-job gates.
+    environment: ${{ inputs.direction == 'staging -> main' && 'production' || 'staging' }}
+    steps:
+      - name: Guard - run from the default branch (main)
+        env:
+          REF: ${{ github.ref_name }}
+          DIRECTION: ${{ inputs.direction }}
+        run: |
+          if [ "${REF}" != "main" ]; then
+            echo "::error::Run this from the default branch 'main' (GitHub's 'Use workflow from' selector). It was started from '${REF}'. That selector does NOT choose what is promoted - the 'direction' input does. Re-run with 'Use workflow from: main'."
+            exit 1
+          fi
+          echo "dispatch ok: ref=${REF} direction=${DIRECTION}"
+
+      - name: Guard - confirmation required for staging -> main
+        if: ${{ inputs.direction == 'staging -> main' }}
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "${CONFIRM}" != "promote" ]; then
+            echo "::error::'staging -> main' promotes to production. Type 'promote' in the confirm input to proceed."
+            exit 1
+          fi
+
+      - name: Resolve source and target branches from the direction
+        id: route
+        env:
+          DIRECTION: ${{ inputs.direction }}
+        run: |
+          case "${DIRECTION}" in
+            "dev -> staging") src=dev; tgt=staging ;;
+            "staging -> main") src=staging; tgt=main ;;
+            *) echo "::error::unknown direction '${DIRECTION}'"; exit 1 ;;
+          esac
+          echo "src=${src}" >> "$GITHUB_OUTPUT"
+          echo "tgt=${tgt}" >> "$GITHUB_OUTPUT"
+          echo "promoting ${src} -> ${tgt}"
+
+      - name: Mint scoped App token (dev -> staging; contents only)
+        id: token_ds
+        if: ${{ inputs.direction == 'dev -> staging' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.PROMOTE_APP_ID }}
+          private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Mint scoped App token (staging -> main; contents + pull-requests)
+        id: token_sm
+        if: ${{ inputs.direction == 'staging -> main' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.PROMOTE_APP_ID }}
+          private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Resolve branch tips
+        id: tips
+        env:
+          GH_TOKEN: ${{ steps.token_ds.outputs.token || steps.token_sm.outputs.token }}
+          REPO: ${{ github.repository }}
+          SRC: ${{ steps.route.outputs.src }}
+          TGT: ${{ steps.route.outputs.tgt }}
+        run: |
+          src_sha="$(gh api "repos/${REPO}/git/ref/heads/${SRC}" --jq .object.sha)"
+          tgt_sha="$(gh api "repos/${REPO}/git/ref/heads/${TGT}" --jq .object.sha)"
+          echo "src_sha=${src_sha}" >> "$GITHUB_OUTPUT"
+          echo "tgt_sha=${tgt_sha}" >> "$GITHUB_OUTPUT"
+          echo "${SRC}=${src_sha} ${TGT}=${tgt_sha}"
+
+      - name: Require a clean fast-forward (target is an ancestor of source)
+        id: ff
+        env:
+          GH_TOKEN: ${{ steps.token_ds.outputs.token || steps.token_sm.outputs.token }}
+          REPO: ${{ github.repository }}
+          SRC: ${{ steps.route.outputs.src }}
+          TGT: ${{ steps.route.outputs.tgt }}
+          SRC_SHA: ${{ steps.tips.outputs.src_sha }}
+          TGT_SHA: ${{ steps.tips.outputs.tgt_sha }}
+        run: |
+          status="$(gh api "repos/${REPO}/compare/${TGT_SHA}...${SRC_SHA}" --jq .status)"
+          echo "compare ${TGT}...${SRC} = ${status}"
+          case "${status}" in
+            identical)
+              echo "${TGT} already matches ${SRC}; nothing to promote."
+              echo "promote=false" >> "$GITHUB_OUTPUT"
+              ;;
+            ahead)
+              echo "promote=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::${TGT} is not a clean fast-forward of ${SRC} (status=${status}); refusing."
+              exit 1
+              ;;
+          esac
+
+      - name: Require source HEAD green on all checks
+        if: ${{ steps.ff.outputs.promote == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.token_ds.outputs.token || steps.token_sm.outputs.token }}
+          REPO: ${{ github.repository }}
+          SRC: ${{ steps.route.outputs.src }}
+          SRC_SHA: ${{ steps.tips.outputs.src_sha }}
+        run: |
+          runs="$(gh api "repos/${REPO}/commits/${SRC_SHA}/check-runs" --paginate)"
+          pending="$(printf '%s' "${runs}" | jq '[.check_runs[] | select(.status != "completed")] | length')"
+          failing="$(printf '%s' "${runs}" | jq '[.check_runs[] | select(.status == "completed" and (.conclusion | IN("success","skipped","neutral") | not))] | length')"
+          total="$(printf '%s' "${runs}" | jq '.check_runs | length')"
+          echo "${SRC} check-runs: total=${total} pending=${pending} failing=${failing}"
+          if [ "${total}" -eq 0 ]; then
+            echo "::error::${SRC} HEAD has no completed checks; refusing to promote."
+            exit 1
+          fi
+          if [ "${pending}" -ne 0 ] || [ "${failing}" -ne 0 ]; then
+            echo "::error::${SRC} HEAD is not green (pending=${pending} failing=${failing}); refusing."
+            exit 1
+          fi
+
+      - name: Ensure an open staging -> main promotion PR exists
+        id: pr
+        if: ${{ inputs.direction == 'staging -> main' && steps.ff.outputs.promote == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.token_sm.outputs.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          number="$(gh api "repos/${REPO}/pulls?base=main&head=${OWNER}:staging&state=open" --jq '.[0].number // empty')"
+          if [ -z "${number}" ]; then
+            number="$(gh api -X POST "repos/${REPO}/pulls" \
+              -f title="Promote staging to main" \
+              -f head="staging" -f base="main" \
+              -f body="Automated promotion PR. Approve (Code Owner) to allow the staging -> main fast-forward, then re-run Promote with direction 'staging -> main'." \
+              --jq '.number')"
+            echo "Opened promotion PR #${number}"
+          else
+            echo "Reusing open promotion PR #${number}"
+          fi
+          echo "number=${number}" >> "$GITHUB_OUTPUT"
+
+      - name: Require Code Owner approval for the current staging commit
+        id: review
+        if: ${{ inputs.direction == 'staging -> main' && steps.ff.outputs.promote == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.token_sm.outputs.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          PR: ${{ steps.pr.outputs.number }}
+          STAGING: ${{ steps.tips.outputs.src_sha }}
+        run: |
+          # Sole CODEOWNER is the repo owner; generalise by parsing CODEOWNERS later.
+          approved="$(gh api "repos/${REPO}/pulls/${PR}/reviews" --paginate \
+            --jq "[.[] | select(.state == \"APPROVED\" and .user.login == \"${OWNER}\" and .commit_id == \"${STAGING}\")] | length")"
+          if [ "${approved}" -lt 1 ]; then
+            echo "::notice::PR #${PR} is not yet approved by the Code Owner for staging commit ${STAGING}."
+            echo "Approve PR #${PR} on GitHub, then re-run Promote (staging -> main) to promote. Stopping without promoting."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fast-forward target to source
+        if: ${{ steps.ff.outputs.promote == 'true' && (inputs.direction == 'dev -> staging' || steps.review.outputs.ready == 'true') }}
+        env:
+          GH_TOKEN: ${{ steps.token_ds.outputs.token || steps.token_sm.outputs.token }}
+          REPO: ${{ github.repository }}
+          TGT: ${{ steps.route.outputs.tgt }}
+          SRC_SHA: ${{ steps.tips.outputs.src_sha }}
+        run: |
+          gh api -X PATCH "repos/${REPO}/git/refs/heads/${TGT}" \
+            -f sha="${SRC_SHA}" -F force=false
+          echo "${TGT} fast-forwarded to ${SRC_SHA}"
+
+      - name: Comment on the promotion PR (staging -> main)
+        if: ${{ inputs.direction == 'staging -> main' && steps.ff.outputs.promote == 'true' && steps.review.outputs.ready == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.token_sm.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+          STAGING: ${{ steps.tips.outputs.src_sha }}
+        run: |
+          gh api -X POST "repos/${REPO}/issues/${PR}/comments" \
+            -f body="Promoted: main fast-forwarded to staging (${STAGING}). release-please will cut the release. This PR will close automatically once GitHub detects the commits on main." \
+            >/dev/null || true
