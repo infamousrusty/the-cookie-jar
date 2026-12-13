@@ -169,32 +169,57 @@ jobs:
               ;;
           esac
 
-      - name: Require source HEAD green on all checks
+      - name: Require source HEAD green on the branch's required checks
         if: ${{ steps.ff.outputs.promote == 'true' }}
         env:
-          # github.token (checks: read) reads the Checks API. The App token is NOT
-          # used here: the App is scoped to Contents + Pull requests only, so it
-          # 403s on check-runs. This repo publishes only check-runs (no classic
-          # commit statuses; the combined-status API returns an empty "pending"),
-          # so gating on check-runs is complete and correct here.
+          # github.token reads branch rules (metadata) and check-runs (checks:read).
+          # The App token is NOT used here: it is scoped to Contents + Pull requests
+          # only and 403s on the Checks API.
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SRC: ${{ steps.route.outputs.src }}
           SRC_SHA: ${{ steps.tips.outputs.src_sha }}
         run: |
-          runs="$(gh api "repos/${REPO}/commits/${SRC_SHA}/check-runs" --paginate)"
-          pending="$(printf '%s' "${runs}" | jq '[.check_runs[] | select(.status != "completed")] | length')"
-          failing="$(printf '%s' "${runs}" | jq '[.check_runs[] | select(.status == "completed" and (.conclusion | IN("success","skipped","neutral") | not))] | length')"
-          total="$(printf '%s' "${runs}" | jq '.check_runs | length')"
-          echo "${SRC} check-runs: total=${total} pending=${pending} failing=${failing}"
-          if [ "${total}" -eq 0 ]; then
-            echo "::error::${SRC} HEAD has no completed checks; refusing to promote."
+          set -eo pipefail
+          # The promotion bar is EXACTLY the source branch's REQUIRED status checks
+          # — the same contract that gates a merge into it. We deliberately do NOT
+          # gate on every check-run on the commit: that also counts advisory runs
+          # off the merge path (e.g. "External link check (Lychee)", which is not a
+          # required check) and the Promote workflow's OWN run, which lands a
+          # check-run on this very commit because it runs from `main` == the
+          # promoted SHA — so a blanket gate is stricter than merge and gates on
+          # itself. This repo publishes no classic commit statuses, so the required
+          # contexts are all check-runs.
+          required="$(gh api "repos/${REPO}/rules/branches/${SRC}" \
+            --jq '[.[] | select(.type == "required_status_checks")
+                   | .parameters.required_status_checks[].context] | unique' \
+            2>/dev/null || echo '[]')"
+          if [ "$(printf '%s' "${required}" | jq 'length')" -eq 0 ]; then
+            # Fail-safe fallback: the required set configured on the dev/staging/main
+            # rulesets as of 2026-12-13. Used only if the branch-rules API is
+            # unreadable; the dynamic read above is authoritative. Keep in sync with
+            # the rulesets (governance §2) if the required checks change.
+            echo "::warning::could not read required checks from branch rules; using the baked-in fallback list."
+            required='["Markdown lint","Python quality & tests","GitHub Actions validation (actionlint + zizmor)","YAML lint","Shell lint (ShellCheck + shfmt)","Dockerfile lint (Hadolint) (bridge/Dockerfile)","Dockerfile lint (Hadolint) (addon/Dockerfile)","Secret scan (Gitleaks)","Trivy (deps, config & secrets)","Python SAST (Bandit)","Pattern SAST (Semgrep)","OSV-Scanner (shipped deps; toolchain advisory)","Hassfest (integration manifest/validation)","Add-on linter","ADR validation","Build docs site (MkDocs)"]'
+          fi
+          runs="$(gh api "repos/${REPO}/commits/${SRC_SHA}/check-runs?per_page=100" \
+            --paginate --jq '.check_runs[]' | jq -s '.')"
+          report="$(jq -n --argjson req "${required}" --argjson runs "${runs}" '
+            [ $req[] as $ctx
+              | ($runs | map(select(.name == $ctx)) | sort_by(.id) | last) as $cr
+              | { context: $ctx,
+                  state: (if $cr == null then "missing"
+                          elif $cr.status != "completed" then "pending"
+                          elif ($cr.conclusion | IN("success","skipped","neutral")) then "ok"
+                          else "failing" end) } ]')"
+          echo "Required-check status on ${SRC} (${SRC_SHA}):"
+          printf '%s' "${report}" | jq -r '.[] | "  \(.state)\t\(.context)"'
+          bad="$(printf '%s' "${report}" | jq '[.[] | select(.state != "ok")] | length')"
+          if [ "${bad}" -ne 0 ]; then
+            echo "::error::${SRC} HEAD does not satisfy the branch's required checks (${bad} not green; see above); refusing to promote."
             exit 1
           fi
-          if [ "${pending}" -ne 0 ] || [ "${failing}" -ne 0 ]; then
-            echo "::error::${SRC} HEAD is not green (pending=${pending} failing=${failing}); refusing."
-            exit 1
-          fi
+          echo "All ${SRC} required checks are green."
 
       - name: Ensure an open staging -> main promotion PR exists
         id: pr
