@@ -148,9 +148,10 @@ same to `staging`, and a lighter variant to `dev`):
 
 ## 3. Deployment environments (Settings → Environments)
 
-Create three environments. They gate the promotion/release path and scope any
-secrets (signing keys, deploy tokens) so production credentials never reach
-ordinary PR testing.
+Create the `production` environment. It gates the **release** path and scopes
+release secrets (signing keys, deploy tokens) so production credentials never
+reach ordinary PR testing. `staging` and `development` are optional: no workflow
+binds to them today, so create them only if a future deploy step needs them.
 
 | Environment | Protection rules | Secrets |
 | --- | --- | --- |
@@ -172,7 +173,24 @@ environment, so the environment must exist **before the first release** —
 otherwise GitHub auto-creates it unprotected on first use and even the
 deployment-branch restriction never applied. Creating `production` with its
 `main`/`v*` restriction up front is the **prerequisite for the release gate to
-mean anything**; add required reviewers on top where your plan offers them.
+mean anything**; add required reviewers on top where your plan offers them. This
+works because the release job runs on `main`, which `production` lists as an
+allowed deployment branch.
+
+> **The `Promote` workflow (§1a) uses no `environment:` — by design.** It always
+> runs from `main` (the run-from-main guard), so GitHub would evaluate `main` as
+> the *deploying ref* against the target environment's deployment-branch policy:
+> a `staging` environment restricted to the `staging` branch therefore **rejects
+> the dev → staging promotion before the job runs** ("Branch main is not allowed
+> to deploy to staging"). Pinning each environment's deployment branch to `main`
+> would satisfy GitHub but is counter-intuitive and buys nothing here — required
+> reviewers/wait timers need a public or Enterprise repo, and the App key is a
+> repo secret, not environment-scoped. The promotion's real gates are in-workflow
+> (run-from-main, typed confirm, clean-FF-only, source-green, Code-Owner approval
+> for staging → main) plus the branch rulesets (§2), which still block any
+> non-bypass push. If you later want to scope the App key to an environment for
+> least privilege, bind the promote job to that environment **and set its
+> deployment branch to `main`** (the ref the workflow legitimately runs from).
 
 ## 4. Release process (automated — see §9 of the standard)
 

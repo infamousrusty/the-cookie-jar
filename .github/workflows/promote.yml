@@ -58,9 +58,16 @@ jobs:
     name: ${{ inputs.direction }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # production for the gated direction, staging otherwise; the environment's
-    # deployment-branch rules apply on top of the in-job gates.
-    environment: ${{ inputs.direction == 'staging -> main' && 'production' || 'staging' }}
+    # No GitHub `environment:` here by design. This workflow always runs from the
+    # default branch `main` (the run-from-main guard below), so an environment's
+    # deployment-branch policy evaluates `main` as the deploying ref: it would
+    # have to list `main` to pass, which is counter-intuitive and buys nothing on
+    # this repo (required reviewers/wait timers need a public or Enterprise repo;
+    # the App key is a repo secret, not environment-scoped). Every real gate is
+    # in-workflow (run-from-main, typed confirm, clean-FF-only, source-green,
+    # Code-Owner approval for staging -> main) plus the branch rulesets, which
+    # still protect against any non-bypass push. Adding an environment back only
+    # for secret scoping would require pinning its deployment branch to `main`.
     steps:
       - name: Guard - run from the default branch (main)
         env:
