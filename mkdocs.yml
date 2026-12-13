@@ -34,8 +34,10 @@ markdown_extensions:
 
 nav:
   - Home: index.md
+  - Quick start: quickstart.md
   - Architecture: architecture.md
   - BLE protocol: biscuit-ble-protocol.md
+  - Onboarding (claim by serial): onboarding.md
   - Command catalogue: command-catalogue.md
   - MQTT topics: mqtt-topics.md
   - Provisioning & OTA: provisioning-ota.md
@@ -44,7 +46,9 @@ nav:
       - Quality gates: security/quality-gates.md
       - Governance & release: security/governance.md
   - Legal & compliance: legal-compliance.md
+  - Legal interlock: legal-interlock.md
   - Testing: testing.md
+  - Roadmap: ROADMAP.md
   - Decisions:
       - Index: architecture/decisions/README.md
       - 0001 Record architecture decisions: architecture/decisions/0001-record-architecture-decisions.md
