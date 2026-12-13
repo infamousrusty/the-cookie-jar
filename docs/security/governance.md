@@ -111,18 +111,27 @@ The whole flow lives in **one workflow, `release-please.yml`**, and follows a
    - produces **SHA-256 checksums** (`SHA256SUMS`);
    - generates an **SBOM** (CycloneDX + SPDX via Syft);
    - produces **build provenance** (GitHub Artifact Attestations, aiming at
-     **SLSA Build L2**);
+     **SLSA Build L2**) — **gated off while the repo is private** (the
+     attestation API is unavailable for user-owned private repos; see
+     `quality-gates.md`), so on the private phase this step is skipped and the
+     checksums + SBOMs still ship;
    - attaches all of the above to the **draft** release (`gh release upload
      --clobber`, which resolves the draft by its stored tag name);
    - verifies the expected assets are present;
-   - **publishes** the release (`gh release edit "$TAG" --draft=false`) — the
-     moment the `vX.Y.Z` tag is created.
+   - **creates the `vX.Y.Z` git tag** at the released commit via the git-refs
+     API. This is required because publishing a draft through the REST API
+     (`gh release edit --draft=false`) does **not** create the tag — it is
+     rejected with HTTP 422 *"Published releases must have a valid tag"* (only
+     the web UI's Publish button creates the tag on publish). The step is
+     idempotent (a re-run leaves an existing tag in place);
+   - **publishes** the release (`gh release edit "$TAG" --draft=false`) against
+     the now-existing tag.
 4. Do not claim a SLSA level beyond what is actually satisfied.
 
 **If the `artefacts` job fails** (leaving an unpublished draft), re-run it with
 GitHub's **"Re-run failed jobs"**: this preserves the `release-please` job's
-outputs and retries build → attach → publish against the same draft. The
-`--clobber` upload and the publish step are idempotent. Do **not** re-run the
+outputs and retries build → attach → tag → publish against the same draft. The
+`--clobber` upload, the tag-creation step and the publish step are idempotent. Do **not** re-run the
 whole workflow (release-please would see the PR already merged and skip the
 job). There is deliberately no separate manual release workflow: under
 immutability a manual rebuild could only ever target a draft, which is exactly

@@ -148,7 +148,27 @@ jobs:
             exit 1
           fi
 
+      - name: Create the release tag
+        # Publishing a DRAFT release through the REST API (`gh release edit
+        # --draft=false`) does NOT create the git tag: the request is rejected
+        # with HTTP 422 "Published releases must have a valid tag". (Only the
+        # web UI's Publish button creates the tag on publish.) So create the
+        # tag ref at the released commit first, then publish against it. This
+        # step is idempotent: on a re-run the tag already exists and is left
+        # in place.
+        env:
+          SHA: ${{ needs.release-please.outputs.sha }}
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists; leaving it in place."
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/${TAG}" -f sha="${SHA}"
+            echo "Created tag ${TAG} at ${SHA}."
+          fi
+
       - name: Publish the release
-        # Flipping draft=false publishes the release and creates the vX.Y.Z tag.
-        # With immutability enabled this freezes the tag and assets permanently.
+        # The tag now exists (previous step), so flipping draft=false publishes
+        # the release against a valid tag. With immutability enabled this
+        # freezes the tag and assets permanently.
         run: gh release edit "$TAG" --draft=false
