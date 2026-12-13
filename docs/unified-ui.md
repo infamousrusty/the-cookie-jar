@@ -1,0 +1,118 @@
+# Unified add-on UI
+
+The admin interface for the platform is a single, ingress-served web UI on the
+add-on that covers **both** halves of the system: Biscuit control (scan,
+devices, catalogue, attacks) and wardrive data (observations, uploads, map,
+export, review). It replaces, in stages, the legacy single-page `webui.py` view
+and the separate Home Assistant integration panel, so there is one navigation,
+one settings area and one design system.
+
+This page is the authoritative in-repo record of the UI's architecture and
+security posture. It is implemented in `bridge/biscuit_bridge/webui_app/`.
+
+## Architecture
+
+- **Ingress is the trust boundary.** Home Assistant authenticates the user and
+  reverse-proxies to the add-on over its ingress path; the browser only ever
+  talks to HA's origin. The UI exposes no public port, which gives same-origin
+  for free (no CORS, no cross-origin tokens) and makes login HA's, not ours.
+- **One backend, two namespaces.** A single internal API serves `control/*`
+  (the bridge runner) and `data/*` (the wardrive pure-logic core imported under
+  `receiver/`). The frontend is one app shell that lazy-loads each domain's
+  views — one router, one state layer, not two embedded apps.
+- **Entities via MQTT discovery.** Read-only at-a-glance state for HA dashboards
+  (connectivity, last-seen, index counts, attack-armed status) is published as
+  MQTT discovery sensors. The rich operator workflows live only in the ingress
+  app. HA owns the entities; the add-on owns the operator UI.
+
+### The bearer ingest endpoint stays a separate boundary
+
+The node upload endpoint (bearer-token ingest) is a **distinct, non-ingress
+listener** with its own hardening. It is deliberately not part of the UI origin
+and never shares its authentication. The UI only *shows* ingest results; it does
+not host the ingest port.
+
+This separation is a design decision, not an accident of layering. It supports:
+
+- Biscuits that post-upload their captures to external sinks (WiGLE, wdgwars, a
+  custom endpoint) rather than streaming live.
+- Operators who run a Biscuit remotely or offline and batch-upload results to
+  Home Assistant after a wardrive.
+
+Neither path needs, or should depend on, a live ingress UI session, so the
+ingest listener must stay usable on its own token with the UI absent. Any later
+refactor must preserve this independent boundary.
+
+## Security posture
+
+The frontend is built to the project's security standard and defence-in-depth
+principles. The controls below are enforced in code, not left to convention.
+
+- **Strict Content-Security-Policy, no inline anything.** Every response from
+  the UI sub-app carries a locked-down CSP with `default-src 'self'`,
+  `object-src 'none'`, `base-uri 'none'` and no `unsafe-inline` / `unsafe-eval`.
+  All script and style is served from this origin as separate files.
+  `require-trusted-types-for 'script'` turns any future DOM-injection sink into a
+  hard failure.
+- **Scoped middleware.** The CSP and security headers live on the UI sub-app
+  only, so the legacy inline-handler index is unaffected until it is retired.
+- **Safe DOM.** The frontend builds all DOM with `createElement` +
+  `textContent` + `setAttribute`; it uses no HTML-string sinks, `eval`,
+  `new Function` or inline handlers. A test (`test_webui_unified.py`) guards this
+  at the source level.
+- **Output encoding and URL schemes.** Text is set as text, never parsed as
+  markup. Link and resource URLs are scheme-checked (`http(s)` / `mailto` only).
+- **Admin-only, server-side.** Authorisation is enforced on the server behind
+  ingress, not by hiding controls in the client.
+- **Least-privilege commands.** Control actions go through the same validated
+  command queue as MQTT; the UI has no privileged path.
+- **No third-party calls without consent.** The map ships with tiles off by
+  default; `img-src` is derived from configured, self-hostable tile origins, so
+  an unconsented third-party tile fetch is impossible by default.
+- **Supply chain.** The frontend has no runtime dependencies and loads nothing
+  from a CDN. It is near-zero-dependency vanilla web components served from the
+  add-on, which keeps the CSP tight and the supply chain minimal.
+- **Accessibility.** Semantic landmarks, a skip link, visible focus,
+  `aria-current` on the active nav item, and `prefers-reduced-motion` support,
+  targeting WCAG 2.2 AA.
+
+## Attack-command surface
+
+Offensive commands remain hard to trigger. They are disabled by default and
+gated by three server-side interlocks (first-run legal acceptance, the master
+`attacks_enabled` switch, and an explicit per-invocation confirmation), with a
+mandatory audit-log entry for every attempt. The UI only exposes the gated
+controls when the server reports attacks are armed, and adds deliberate friction
+on top; it never automates or trigger-fires an attack. See
+[Attack-command gating](architecture/decisions/0005-attack-command-gating.md).
+
+## Staged implementation
+
+The UI lands as a sequence of reviewable pull requests so the security baseline
+is proven before any data touches the DOM:
+
+1. **Shell + security baseline** — ingress sub-app, strict CSP, Trusted Types,
+   safe-DOM helper, navigation and routing, settings skeleton, and a live
+   read-only Overview. No feature views yet. *(This stage.)*
+2. **Wardrive data views** — Observations, Uploads, Map (tiles-off), Devices,
+   Saved searches, Export and Review behind `data/*`.
+3. **Control views** — Devices, Scan and Catalogue behind `control/*`, with the
+   command allow-list.
+4. **Attack area** — the gated section wired to the server-side interlocks and
+   audit log.
+5. **Accessibility and map-fallback pass**, then retire `webui.py` and the HA
+   integration panel.
+
+### Stage 1 — what ships now
+
+- `bridge/biscuit_bridge/webui_app/` — the UI sub-app, mounted under `/app/` of
+  the existing add-on web server so its strict CSP applies only to the new
+  surface.
+- A single read-only `api/overview` endpoint exposing an allow-listed projection
+  of the node state (no internal fields leak through the UI).
+- The shell: header, unified navigation (`control/*`, `data/*`, settings), hash
+  router, live Overview, and clearly-labelled placeholders for views that arrive
+  in later stages.
+
+The legacy `webui.py` index keeps serving unchanged at `/` until Stage 5, so no
+existing functionality regresses.

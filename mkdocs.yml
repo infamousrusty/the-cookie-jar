@@ -36,6 +36,7 @@ nav:
   - Home: index.md
   - Quick start: quickstart.md
   - Architecture: architecture.md
+  - Unified add-on UI: unified-ui.md
   - BLE protocol: biscuit-ble-protocol.md
   - Onboarding (claim by serial): onboarding.md
   - Command catalogue: command-catalogue.md
