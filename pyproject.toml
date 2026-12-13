@@ -44,9 +44,12 @@ ignore = [
 "bridge/tests/fuzz/*" = ["E402"]
 # webui.py embeds static HTML templates that read better unwrapped.
 "bridge/biscuit_bridge/webui.py" = ["E501"]
+# database.py embeds SQL statements that read better unwrapped (same rationale
+# as webui.py's HTML); the formatter cannot wrap string literals.
+"receiver/wardrive_receiver/database.py" = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["biscuit_bridge"]
+known-first-party = ["biscuit_bridge", "wardrive_receiver"]
 
 # ---------------------------------------------------------------------------
 # mypy — static type analysis. Scoped to the pure-logic bridge package, which
@@ -55,7 +58,7 @@ known-first-party = ["biscuit_bridge"]
 # ---------------------------------------------------------------------------
 [tool.mypy]
 python_version = "3.12"
-files = ["bridge/biscuit_bridge"]
+files = ["bridge/biscuit_bridge", "receiver/wardrive_receiver"]
 warn_unused_ignores = true
 warn_redundant_casts = true
 warn_return_any = true
