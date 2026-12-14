@@ -14,6 +14,7 @@ is treated as necessary but not sufficient for correctness.
 | Unified UI guard | Security headers and CSP on the `/app/` sub-app; source-level ban on HTML-string sinks in the frontend | `bridge/tests/test_webui_unified.py` | ✅ `ci.yml` |
 | Core-sync | Vendored core copies are byte-identical to the bridge source | `bridge/tests/test_core_sync.py` + `scripts/sync_core.sh` | ✅ `ci.yml` |
 | Version-sync | Integration manifest, add-on config and bridge package report the release version | `bridge/tests/test_version_sync.py` | ✅ `ci.yml` |
+| Workflow shell syntax | Every workflow `run:` block parses (`bash -n`); the checker fails closed when it has nothing to check | `scripts/check_workflow_shell.py`, `bridge/tests/test_workflow_shell.py` | ✅ `quality.yml`, `ci.yml` |
 | Static analysis | Lint (Ruff), types (mypy), Python SAST (Bandit, Semgrep) | repo-wide | ✅ `ci.yml`, `security.yml` |
 | Dependency and configuration audit | Known-vulnerable dependencies, Dockerfile and config misconfiguration | OSV-Scanner, Trivy | ✅ `dependency-audit.yml` |
 | Secret scanning | Credentials in tree and history | Gitleaks | ✅ `security.yml` |
