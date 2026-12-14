@@ -63,7 +63,9 @@ variable that is off by default.
   never present in a job that builds or runs project code.
 - **Switches.** `PUBLISH_ADDON_IMAGE=true` turns publishing on;
   `DOCKERHUB_IMAGE` turns the mirror on. Both are repository variables set by
-  the owner.
+  the owner. The owner chose on 2026-12-14 to turn publishing on during the
+  private phase, with the package private and without the mirror, so that the
+  path is proven before the add-on depends on it.
 
 The Home Assistant builder actions were not used because they assemble the
 manifest from per-architecture **tags** rather than digests, publish three

@@ -119,7 +119,7 @@ items above cannot start.
 | Add the two `Add-on image` jobs to the required checks on `dev`, `staging`, `main` and the `v*` tag ruleset ([repo setup §3c](security/repo-setup.md)) | Nothing; until then a broken image does not block a merge |
 | Ruleset bypass scope (see [governance §2](security/governance.md)) | Nothing; a recorded residual risk |
 | Going public, and when | The go-public bundle |
-| Switch add-on image publishing on (repository variable `PUBLISH_ADDON_IMAGE`), and whether to mirror to Docker Hub ([image publishing](security/image-publishing.md)) | Nothing; until then no image is pushed or signed |
+| Set the repository variable `PUBLISH_ADDON_IMAGE` to `true` (decided, see below; the setting itself is the owner's) ([image publishing](security/image-publishing.md)) | The first signed image; until then no image is pushed or signed |
 | Legal review of the terms templates in `legal/terms/`; sign-off of the DPIA and privacy notice | Any distribution |
 | Provenance confirmation for the imported receiver modules and the bundled registry seed data | Any distribution |
 
@@ -130,10 +130,13 @@ Decided on 2026-12-14 and recorded:
   The add-on installs from a bundle that each release ships; CI builds, tests
   and scans the image. Home Assistant's own guidance prefers pre-built
   registry images. The pipeline that publishes a signed image to GHCR exists
-  and is off by default
-  ([ADR-0012](architecture/decisions/0012-publish-signed-add-on-images-to-ghcr-from-the-release-workflow.md));
-  making the package public and pointing the add-on at it is part of the
-  go-public bundle.
+  ([ADR-0012](architecture/decisions/0012-publish-signed-add-on-images-to-ghcr-from-the-release-workflow.md)).
+- **Image publishing during the private phase.** Each release publishes the
+  signed image to GHCR now, with the package kept **private**, so the push,
+  signing and attestation path is proven before anything depends on it. The
+  add-on still installs from the bundle. No Docker Hub mirror for now. Making
+  the package public and pointing the add-on at it is part of the go-public
+  bundle.
 - **Name and slug**
   ([ADR-0006](architecture/decisions/0006-unified-add-on-platform.md)). "The
   Cookie Jar" / `the_cookie_jar`.

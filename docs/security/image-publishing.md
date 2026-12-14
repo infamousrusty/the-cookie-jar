@@ -8,6 +8,11 @@ wrong. The decision and its trade-offs are recorded in
 Publishing is **off by default**. Nothing on this page happens until the owner
 sets the repository variable `PUBLISH_ADDON_IMAGE` to `true`.
 
+**Decision (2026-12-14):** publish to GHCR from the next release, with the
+package kept private and no Docker Hub mirror. The add-on keeps installing from
+the release bundle; the package goes public, and the add-on is pointed at it,
+with the go-public bundle.
+
 ## What is published
 
 | Item | Value |
