@@ -28,6 +28,11 @@ CERTIFICATE_CHECK_INTERVAL = 300.0
 IDLE_TIMEOUT = 15.0
 # How long in-flight uploads get to finish when the service is told to stop.
 SHUTDOWN_GRACE = 30.0
+# Retention runs shortly after start, so a service that is restarted often
+# still purges, and then hourly. The period is counted in days, so an hour is
+# the most an expired upload outlives it by.
+MAINTENANCE_FIRST_RUN = 60.0
+MAINTENANCE_INTERVAL = 3600.0
 
 
 def build_tls_context(certificate: Path, key: Path) -> ssl.SSLContext:
@@ -77,6 +82,7 @@ class Service:
         self._tls_context: ssl.SSLContext | None = None
         self._certificate_stamp: tuple[int, int] | None = None
         self._certificate_task: asyncio.Task[None] | None = None
+        self._maintenance_task: asyncio.Task[None] | None = None
         self.ingest_port: int | None = None
 
     async def start(self) -> None:
@@ -129,6 +135,7 @@ class Service:
         self.ingest_port = int(addresses[0][1]) if addresses else ingest.port
         if self._tls_context is not None:
             self._certificate_task = asyncio.create_task(self._watch_certificate())
+        self._maintenance_task = asyncio.create_task(self._maintain())
         if self._tls_context is not None:
             transport = "TLS"
         elif ingest.require_https:
@@ -190,6 +197,18 @@ class Service:
             # listener there, and this reads two small local files.
             self.reload_certificate_if_changed()
 
+    async def _maintain(self) -> None:
+        delay = MAINTENANCE_FIRST_RUN
+        while True:
+            await asyncio.sleep(delay)
+            delay = MAINTENANCE_INTERVAL
+            try:
+                await self.receiver.purge_expired()
+            except Exception:
+                # Deliberately broad: retention is a standing obligation, and
+                # one failed run must not be the last run.
+                _LOGGER.exception("retention run failed; it will be tried again")
+
     async def stop(self) -> None:
         if self._certificate_task is not None:
             self._certificate_task.cancel()
@@ -202,6 +221,13 @@ class Service:
                 await runner.cleanup()
         self._ingest_runner = self._admin_runner = None
         self.config.admin.socket.unlink(missing_ok=True)
+        # After the listeners, so a retention batch never overlaps an upload
+        # that is still finishing. A batch already on the worker pool runs to
+        # its end: the pool is drained by receiver.stop().
+        if self._maintenance_task is not None:
+            self._maintenance_task.cancel()
+            await asyncio.gather(self._maintenance_task, return_exceptions=True)
+            self._maintenance_task = None
         await self.receiver.stop()
 
 
