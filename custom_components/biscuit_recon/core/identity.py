@@ -27,7 +27,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import secrets
 from enum import StrEnum
+
+# Shortest key HASHED mode accepts, and the size of a generated one.
+MIN_KEY_BYTES = 16
+GENERATED_KEY_BYTES = 32
 
 
 class MacMode(StrEnum):
@@ -54,11 +59,32 @@ def oui(mac: str) -> str:
     return ":".join(mac.upper().split(":")[:3])
 
 
+def generate_key_hex() -> str:
+    """A new random per-deployment key for HASHED mode, hex encoded."""
+    return secrets.token_hex(GENERATED_KEY_BYTES)
+
+
+def key_from_hex(value: object) -> bytes | None:
+    """Decode a stored hex key; None if it is absent, malformed or too short.
+
+    Strict on purpose: a stored key is something this project generated, so
+    anything that is not hex of a usable length is treated as no key at all
+    (the caller then creates one) and is never used as-is.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        key = bytes.fromhex(value)
+    except ValueError:
+        return None
+    return key if len(key) >= MIN_KEY_BYTES else None
+
+
 def pseudonymise(mac: str, mode: MacMode, key: bytes) -> str:
     """Transform a MAC according to the deployment's minimisation mode.
 
     ``key`` is required for HASHED mode and must be a secret, per-deployment
-    value (>= 16 bytes). It is the only thing that makes the hash non-reversible
+    value (>= ``MIN_KEY_BYTES``). It is the only thing that makes the hash non-reversible
     for an attacker who can brute-force the ~2^48 MAC space.
     """
     mac = mac.upper()
@@ -67,8 +93,8 @@ def pseudonymise(mac: str, mode: MacMode, key: bytes) -> str:
     if mode == MacMode.TRUNCATED:
         return oui(mac) + ":XX:XX:XX"
     if mode == MacMode.HASHED:
-        if not key or len(key) < 16:
-            raise ValueError("HASHED mode requires a secret key of >= 16 bytes")
+        if not key or len(key) < MIN_KEY_BYTES:
+            raise ValueError(f"HASHED mode requires a secret key of >= {MIN_KEY_BYTES} bytes")
         # UTF-8 (not ASCII) so a malformed/hostile non-ASCII "MAC" from an
         # untrusted device hashes deterministically instead of raising.
         digest = hmac.new(key, mac.encode("utf-8"), hashlib.blake2b).hexdigest()

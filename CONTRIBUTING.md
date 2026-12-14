@@ -19,14 +19,18 @@ whatever Python the current Home Assistant release ships.
 ## Run the checks locally
 
 ```bash
-ruff check bridge custom_components          # lint
-ruff format --check bridge custom_components # formatting
+ruff check bridge custom_components scripts receiver tests           # lint
+ruff format --check bridge custom_components scripts receiver tests  # formatting
 mypy                                         # type analysis (bridge core)
 bandit -r bridge/biscuit_bridge custom_components/biscuit_recon -c pyproject.toml
 pytest --cov                                 # unit tests + coverage gate (MQTT tests need mosquitto installed)
 yamllint --strict .                          # YAML
 npx --yes markdownlint-cli2 "**/*.md"        # Markdown (or use your editor plug-in)
 ```
+
+The integration is also tested inside a real Home Assistant core. That suite
+needs its own environment (`requirements-ha-test.txt`); see
+[docs/testing.md](docs/testing.md#running-locally).
 
 GitHub Actions and shell scripts are validated in CI by actionlint, zizmor,
 ShellCheck and shfmt (`--indent 2 --case-indent`). Install those tools if you
@@ -36,7 +40,8 @@ that locally with `python scripts/check_workflow_shell.py` (it needs only
 
 ## The vendored core must stay in sync
 
-The pure-logic core (`parser.py`, `catalogue.py`, `commands.py`, `identity.py`)
+The pure-logic core (`parser.py`, `catalogue.py`, `commands.py`, `identity.py`,
+`legal.py`, `onboarding.py`, `stream.py`)
 has a single source of truth in `bridge/biscuit_bridge/`. The Home Assistant
 integration vendors **byte-identical** copies under
 `custom_components/biscuit_recon/core/`. After changing any core module:

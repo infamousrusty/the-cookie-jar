@@ -14,7 +14,8 @@ Protocol (verified — see docs/biscuit-ble-protocol.md):
 
 Responsibilities here are transport only: discover, connect, subscribe, send a
 command string, and hand each decoded line to a callback. Command *policy*
-(which commands are allowed) lives in commands.py; parsing lives in parser.py.
+(which commands are allowed) lives in commands.py; parsing lives in parser.py;
+the bounded reassembly of notifications into lines lives in stream.py.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from .stream import LineAssembler
 
 if TYPE_CHECKING:
     # Real types for the checker, whether or not bleak is installed locally.
@@ -91,9 +94,10 @@ class BiscuitBleClient:
     """A connection to a single Biscuit over BLE.
 
     Only one central may be connected to a Biscuit at a time; this class owns
-    exactly one connection. Lines from the Response characteristic are decoded,
-    split on newlines, and passed to ``on_line``. TIME:REQUEST: is answered
-    automatically so scan timestamps are correct.
+    exactly one connection. Notifications from the Response characteristic are
+    reassembled into lines (bounded: see ``stream.LineAssembler``) and passed
+    to ``on_line``. Answering TIME:REQUEST: is the caller's job (the runner
+    rate limits it); a time sync is sent once on connect.
     """
 
     def __init__(self, address: str, on_line: LineHandler):
@@ -101,7 +105,7 @@ class BiscuitBleClient:
         self.address = address
         self._on_line = on_line
         self._client: BleakClient | None = None
-        self._buf = ""
+        self._lines = LineAssembler()
 
     @property
     def is_connected(self) -> bool:
@@ -110,6 +114,7 @@ class BiscuitBleClient:
     async def connect(self, timeout: float = 25.0) -> None:
         self._client = BleakClient(self.address, timeout=timeout)
         await self._client.connect()
+        self._lines.reset()
         await self._client.start_notify(RSP_CHAR, self._handle_notify)
         # Give the device a moment, then proactively sync time (the reference
         # client does this; the device may also prompt with TIME:REQUEST:).
@@ -130,12 +135,7 @@ class BiscuitBleClient:
             self._client = None
 
     def _handle_notify(self, _handle, data: bytearray) -> None:
-        self._buf += bytes(data).decode("utf-8", "replace")
-        while "\n" in self._buf:
-            line, self._buf = self._buf.split("\n", 1)
-            line = line.strip()
-            if not line:
-                continue
+        for line in self._lines.feed(data):
             try:
                 self._on_line(line)
             except Exception:  # a handler fault must not kill the link

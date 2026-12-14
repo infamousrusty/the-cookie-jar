@@ -22,6 +22,7 @@ from homeassistant.helpers import device_registry as dr
 from .const import (
     AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
+    CONF_MAC_HASH_KEY,
     DEFAULT_MIN_RSSI,
     DOMAIN,
     OPT_ATTACKS_ENABLED,
@@ -33,7 +34,7 @@ from .coordinator import BiscuitConnection
 from .core import legal
 from .core.catalogue import INDEX, STOP_COMMANDS
 from .core.commands import CommandError, plan
-from .core.identity import MacMode
+from .core.identity import MacMode, generate_key_hex, key_from_hex
 from .legal_store import AcceptanceLedger
 
 _LOGGER = logging.getLogger(__name__)
@@ -61,12 +62,41 @@ RUN_SCHEMA = vol.Schema(
 STOP_SCHEMA = vol.Schema({vol.Required("device_id"): cv.string})
 
 
+def _mac_hash_key(hass: HomeAssistant, entry: ConfigEntry) -> bytes:
+    """Return this entry's secret for the hashed MAC mode, creating it once.
+
+    The key is per config entry (per Biscuit), generated from the system
+    CSPRNG and kept in the entry's data, which Home Assistant persists in its
+    own storage. It is never offered in a form, logged or put in diagnostics.
+    Removing and re-adding the device creates a new key, which breaks
+    linkability with earlier pseudonyms (the documented way to rotate).
+
+    Before this existed the connection was built without a key, so in the
+    default hashed mode every Bluetooth observation raised inside the notify
+    callback and none was ever counted.
+    """
+    stored = entry.data.get(CONF_MAC_HASH_KEY)
+    key = key_from_hex(stored)
+    if key is not None:
+        return key
+    if stored is not None:
+        _LOGGER.warning(
+            "stored MAC hash key for %s is unusable; a new one was generated, so "
+            "earlier pseudonyms no longer match",
+            entry.title,
+        )
+    key_hex = generate_key_hex()
+    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_MAC_HASH_KEY: key_hex})
+    return bytes.fromhex(key_hex)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     address = entry.data[CONF_ADDRESS]
     conn = BiscuitConnection(
         hass,
         address,
         mac_mode=MacMode(entry.options.get(OPT_MAC_MODE, MacMode.HASHED.value)),
+        mac_hash_key=_mac_hash_key(hass, entry),
         min_rssi=int(entry.options.get(OPT_MIN_RSSI, DEFAULT_MIN_RSSI)),
     )
     entry.runtime_data = conn
@@ -95,7 +125,16 @@ async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-def _audit(
+def _append_audit_line(path: str, line: str) -> None:
+    """Blocking file append; run in the executor, never on the event loop."""
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError as exc:
+        _LOGGER.error("audit write failed: %s", exc)
+
+
+async def _async_audit(
     hass: HomeAssistant,
     entry: ConfigEntry,
     *,
@@ -105,6 +144,8 @@ def _audit(
     ok: bool,
     detail: str,
 ) -> None:
+    """Append one audit record. Awaited, so the record is on disk before the
+    command it describes is sent (or its refusal is reported)."""
     record = {
         "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
         "address": entry.data.get(CONF_ADDRESS),
@@ -115,11 +156,9 @@ def _audit(
         "detail": detail,
     }
     line = json.dumps(record)
-    try:
-        with open(hass.config.path(AUDIT_LOG_FILENAME), "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-    except Exception as exc:
-        _LOGGER.error("audit write failed: %s", exc)
+    await hass.async_add_executor_job(
+        _append_audit_line, hass.config.path(AUDIT_LOG_FILENAME), line
+    )
     _LOGGER.warning("AUDIT %s", line)
 
 
@@ -160,7 +199,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
         except CommandError as exc:
             spec = INDEX.get(call.data["key"])
             if spec is not None and spec.audited:
-                _audit(
+                await _async_audit(
                     hass,
                     entry,
                     command=spec.key,
@@ -172,7 +211,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError(f"command refused: {exc}") from exc
 
         if p.audit:
-            _audit(
+            await _async_audit(
                 hass,
                 entry,
                 command=p.command,

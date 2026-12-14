@@ -5,12 +5,20 @@ Crucially this does NOT require a Bluetooth adapter on the Home Assistant host:
 connection over the best available path, including an **ESPHome Bluetooth Proxy**
 node with active connections. Proxy-only deployments are first-class.
 
-Parsing, data minimisation and command policy are the project's shared,
-unit-tested core (vendored under ./core/). This module is the HA/Bluetooth glue.
+Parsing, data minimisation, command policy and the bounded reassembly of
+notifications into lines are the project's shared, unit-tested core (vendored
+under ./core/). This module is the HA/Bluetooth glue.
+
+Everything a Biscuit sends is untrusted input that arrives on Home Assistant's
+event loop, so the notify path does a bounded amount of work per notification:
+line length is capped, entity updates are coalesced, the reply to a time
+request is rate limited, and a line that cannot be processed is counted
+instead of aborting the batch.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -20,6 +28,7 @@ from dataclasses import dataclass
 
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.debounce import Debouncer
 
 from .const import (
     CMD_CHAR,
@@ -27,12 +36,15 @@ from .const import (
     DIS_FIRMWARE_CHAR,
     DIS_SERIAL_CHAR,
     DIS_SOFTWARE_CHAR,
+    DOMAIN,
+    LINE_ERROR_LOG_INTERVAL_SECONDS,
     RSP_CHAR,
     SETTINGS_CHAR,
     STALE_AFTER_SECONDS,
     STATUS_CHAR,
+    UPDATE_COOLDOWN_SECONDS,
 )
-from .core.identity import MacMode, is_locally_administered, pseudonymise
+from .core.identity import MIN_KEY_BYTES, MacMode, pseudonymise
 from .core.onboarding import extract_firmware, extract_serial
 from .core.parser import (
     APObservation,
@@ -42,6 +54,7 @@ from .core.parser import (
     TimeRequest,
     parse_line,
 )
+from .core.stream import TIME_SYNC_MIN_INTERVAL, LineAssembler, MinInterval
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -134,6 +147,9 @@ class BiscuitConnection:
         mac_hash_key: bytes = b"",
         min_rssi: int = DEFAULT_MIN_RSSI,
     ) -> None:
+        if mac_mode == MacMode.HASHED and len(mac_hash_key) < MIN_KEY_BYTES:
+            # Fail at set-up, not once per observed device on the event loop.
+            raise ValueError(f"hashed MAC mode needs a secret key of >= {MIN_KEY_BYTES} bytes")
         self.hass = hass
         self.address = address
         self.mac_mode = mac_mode
@@ -141,8 +157,23 @@ class BiscuitConnection:
         self.min_rssi = min_rssi
 
         self._client = None
-        self._buf = ""
+        # Serialises connect and disconnect: a command and the set-up both
+        # connecting, or an unload during a connect, must not leave a second
+        # client holding the Biscuit's single central slot.
+        self._connect_lock = asyncio.Lock()
+        self._lines = LineAssembler()
         self._listeners: list[Callable[[], None]] = []
+        # A scan produces many notifications a second; entities are written at
+        # most once per cool-down (first one at once, the rest merged).
+        self._update_debouncer = Debouncer(
+            hass,
+            _LOGGER,
+            cooldown=UPDATE_COOLDOWN_SECONDS,
+            immediate=True,
+            function=self._notify_listeners,
+        )
+        self._time_sync_gate = MinInterval(TIME_SYNC_MIN_INTERVAL)
+        self._line_error_log_gate = MinInterval(LINE_ERROR_LOG_INTERVAL_SECONDS)
 
         # live state surfaced to entities
         self.connected = False
@@ -153,10 +184,12 @@ class BiscuitConnection:
         self.last_error: str = ""
 
         # self-diagnostics / health (surfaced to HA device health)
-        self.last_seen: float | None = None  # monotonic-ish wall clock
+        self.last_seen: float | None = None  # wall clock, for display only
+        self._last_seen_monotonic: float | None = None  # for interval arithmetic
         self.connection_path: str = "unknown"  # "proxy" | "local" | "unknown"
         self.connection_source: str = ""  # scanner/proxy name
         self.connect_failures = 0
+        self.line_errors = 0
 
     # -- entity update plumbing -----------------------------------------
 
@@ -173,11 +206,18 @@ class BiscuitConnection:
     @callback
     def _notify_listeners(self) -> None:
         for cb in list(self._listeners):
-            cb()
+            try:
+                cb()
+            except Exception:  # one faulty entity must not starve the others
+                _LOGGER.exception("entity update for %s failed", self.address)
 
     # -- connection ------------------------------------------------------
 
     async def async_connect(self) -> None:
+        async with self._connect_lock:
+            await self._async_connect_locked()
+
+    async def _async_connect_locked(self) -> None:
         from bleak_retry_connector import (
             BleakClientWithServiceCache,
             establish_connection,
@@ -192,17 +232,32 @@ class BiscuitConnection:
         if ble_device is None:
             self.connect_failures += 1
             raise RuntimeError(f"{self.address} not reachable via any adapter or Bluetooth proxy")
+        client = None
         try:
-            self._client = await establish_connection(
-                BleakClientWithServiceCache, ble_device, self.address
+            client = await establish_connection(
+                BleakClientWithServiceCache,
+                ble_device,
+                self.address,
+                disconnected_callback=self._on_disconnected,
             )
-            await self._client.start_notify(RSP_CHAR, self._on_notify)
+            # A Biscuit that rebooted has lost its clock: answer its first request.
+            self._time_sync_gate.reset()
+            self._client = client
+            await client.start_notify(RSP_CHAR, self._on_notify)
         except Exception:
             self.connect_failures += 1
+            self._client = None
+            if client is not None:
+                # The Biscuit accepts one central: a half-open client left
+                # behind here would lock every other client out of it.
+                await self._async_close(client)
             raise
+        if self._client is not client:
+            self.connect_failures += 1
+            raise RuntimeError(f"{self.address} disconnected while subscribing")
         self.connected = True
         self.last_error = ""
-        self.last_seen = time.time()
+        self._mark_seen()
         self._update_connection_path()
         self._notify_listeners()
         _LOGGER.info(
@@ -241,45 +296,93 @@ class BiscuitConnection:
         else:
             self.connection_path = "unknown"
 
-    async def async_disconnect(self) -> None:
-        if self._client is not None:
-            try:
-                await self._client.stop_notify(RSP_CHAR)
-            except Exception as exc:  # best-effort: link may already be gone
-                _LOGGER.debug("stop_notify during disconnect failed: %s", exc)
-            try:
-                await self._client.disconnect()
-            except Exception as exc:  # best-effort cleanup
-                _LOGGER.debug("disconnect failed: %s", exc)
-        self._client = None
+    async def _async_close(self, client) -> None:
+        """Best-effort teardown of a client this connection no longer owns."""
+        try:
+            await client.stop_notify(RSP_CHAR)
+        except Exception as exc:  # best-effort: link may already be gone
+            _LOGGER.debug("stop_notify during disconnect failed: %s", exc)
+        try:
+            await client.disconnect()
+        except Exception as exc:  # best-effort cleanup
+            _LOGGER.debug("disconnect failed: %s", exc)
+
+    @callback
+    def _mark_disconnected(self) -> None:
         self.connected = False
         self.scan_state = "idle"
+        # A partial line from this link must not be joined to the next one.
+        self._lines.reset()
+        # Drop a merged update that is still owed; the state is written now.
+        self._update_debouncer.async_cancel()
         self._notify_listeners()
+
+    @callback
+    def _on_disconnected(self, client) -> None:
+        """The link dropped (device out of range, proxy restart, peer reset).
+
+        Without this the connection kept reporting itself as up, and the next
+        command failed on the dead client instead of reconnecting.
+        """
+        if client is not self._client:
+            return  # a client we already let go of (deliberate disconnect)
+        self._client = None
+        self._mark_disconnected()
+        _LOGGER.info("Biscuit %s disconnected", self.address)
+
+    async def async_disconnect(self) -> None:
+        async with self._connect_lock:
+            client, self._client = self._client, None
+            if client is not None:
+                await self._async_close(client)
+            self._mark_disconnected()
 
     async def async_send(self, cmd: str) -> None:
         if not self.connected or self._client is None:
             await self.async_connect()
-        await self._client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
+        client = self._client
+        if client is None:
+            raise RuntimeError(f"{self.address} is not connected")
+        await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
 
     # -- notify handling -------------------------------------------------
 
-    def _on_notify(self, _char, data: bytearray) -> None:
+    def _mark_seen(self) -> None:
         self.last_seen = time.time()
-        self._buf += bytes(data).decode("utf-8", "replace")
-        while "\n" in self._buf:
-            line, self._buf = self._buf.split("\n", 1)
-            line = line.strip()
-            if line:
+        self._last_seen_monotonic = time.monotonic()
+
+    def _on_notify(self, _char, data: bytearray) -> None:
+        """One BLE notification. Runs on the event loop: keep the work bounded."""
+        if self._client is None:
+            return  # a late notification from a client already torn down
+        self._mark_seen()
+        for line in self._lines.feed(data):
+            try:
                 self._handle_line(line)
-        self._notify_listeners()
+            except Exception as exc:  # one bad line must not abort the batch
+                self._note_line_error(exc)
+        self._update_debouncer.async_schedule_call()
+
+    def _note_line_error(self, exc: Exception) -> None:
+        """Count a line that could not be processed; log at a bounded rate.
+
+        The line itself is untrusted and may hold personal data, so only the
+        exception type is logged.
+        """
+        self.line_errors += 1
+        if self._line_error_log_gate.allow(time.monotonic()):
+            _LOGGER.warning(
+                "could not process a line from %s (%s); %d so far",
+                self.address,
+                type(exc).__name__,
+                self.line_errors,
+            )
 
     def _handle_line(self, line: str) -> None:
         result = parse_line(line)
         if isinstance(result, BTObservation):
             if result.rssi < self.min_rssi:
                 return
-            if is_locally_administered(result.mac) and self.mac_mode == MacMode.TRUNCATED:
-                pass
             display_id = pseudonymise(result.mac, self.mac_mode, self.mac_hash_key)
             self.counts["bt"] += 1
             self.last_bt = {
@@ -302,16 +405,27 @@ class BiscuitConnection:
             self.counts["sta"] += 1
         elif isinstance(result, ErrorFrame):
             self.last_error = result.error
-        elif isinstance(result, TimeRequest):
-            self.hass.async_create_task(self._send_time_sync())
+        elif isinstance(result, TimeRequest) and self._time_sync_gate.allow(time.monotonic()):
+            # One answer is enough. Every request used to start a task and a
+            # GATT write, so a device repeating the line could queue them
+            # without bound.
+            self.hass.async_create_task(
+                self._send_time_sync(), name=f"{DOMAIN} time sync {self.address}"
+            )
 
     async def _send_time_sync(self) -> None:
         import datetime
 
         now = datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
         iso = now[:-2] + ":" + now[-2:]
+        # Written only to the live link. Going through async_send would
+        # reconnect, and a reply still queued when the entry is unloaded
+        # would then re-open a connection that nothing owns.
+        client = self._client
+        if client is None or not self.connected:
+            return
         try:
-            await self.async_send(f"TIME:SYNC:{iso}:")
+            await client.write_gatt_char(CMD_CHAR, f"TIME:SYNC:{iso}:".encode(), response=False)
         except Exception as exc:  # time sync is best-effort, not fatal
             _LOGGER.debug("time sync send failed: %s", exc)
 
@@ -322,10 +436,15 @@ class BiscuitConnection:
     # -- health / self-diagnostics --------------------------------------
 
     def seconds_since_seen(self) -> float | None:
-        """Seconds since any data was last received, or None if never."""
-        if self.last_seen is None:
+        """Seconds since any data was last received, or None if never.
+
+        Measured on the monotonic clock: a wall-clock step (NTP correction,
+        manual change) must not make a live Biscuit look stale or a dead one
+        look fresh.
+        """
+        if self._last_seen_monotonic is None:
             return None
-        return max(0.0, time.time() - self.last_seen)
+        return max(0.0, time.monotonic() - self._last_seen_monotonic)
 
     def is_available(self) -> bool:
         """Health signal for HA: connected and seen within the stale window.
@@ -335,10 +454,8 @@ class BiscuitConnection:
         """
         if not self.connected:
             return False
-        since = self.seconds_since_seen()
-        if since is None:
-            return True  # connected but idle (no scan running) is still "up"
-        return since < STALE_AFTER_SECONDS
+        since = self.seconds_since_seen()  # never None once connected
+        return since is not None and since < STALE_AFTER_SECONDS
 
     def health_snapshot(self) -> dict:
         since = self.seconds_since_seen()
@@ -352,4 +469,6 @@ class BiscuitConnection:
             "scan_state": self.scan_state,
             "counts": dict(self.counts),
             "last_error": self.last_error,
+            "dropped_lines": self._lines.dropped_lines,
+            "line_errors": self.line_errors,
         }
