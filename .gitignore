@@ -38,3 +38,6 @@ site/
 
 # Release build output
 dist/
+
+# Add-on build context staged by scripts/stage_addon.sh
+addon/rootfs/

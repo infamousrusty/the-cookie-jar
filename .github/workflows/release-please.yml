@@ -239,6 +239,11 @@ jobs:
           # Bridge source tarball (reproducible, from the released tree).
           git archive --format=tar.gz --prefix="the-cookie-jar-bridge-${version}/" \
               -o "dist/the-cookie-jar-bridge-${version}.tar.gz" HEAD -- bridge
+          # Home Assistant app (add-on) bundle: the add-on folder with the bridge
+          # staged into it, ready for the local apps directory. Built from the
+          # released commit in a temporary directory; reproducible (sorted,
+          # fixed owner and permissions, commit timestamp).
+          scripts/stage_addon.sh --bundle "dist/the-cookie-jar-addon-${version}.tar.gz"
           ( cd dist && sha256sum ./* > SHA256SUMS )
           cat dist/SHA256SUMS
 
@@ -274,6 +279,7 @@ jobs:
           subject-path: |
             dist/the-cookie-jar-integration-*.zip
             dist/the-cookie-jar-bridge-*.tar.gz
+            dist/the-cookie-jar-addon-*.tar.gz
 
       - name: Attach artefacts to the draft release
         # gh resolves the draft by its stored tag name even though the git tag
@@ -284,9 +290,10 @@ jobs:
         run: |
           count="$(gh release view "$TAG" --json assets --jq '.assets | length')"
           echo "Draft $TAG has $count assets."
-          # zip + tarball + SHA256SUMS + CycloneDX SBOM + SPDX SBOM = 5.
-          if [ "$count" -lt 5 ]; then
-            echo "::error::Expected at least 5 assets on $TAG, found $count. Not publishing."
+          # integration zip + bridge tarball + add-on bundle + SHA256SUMS
+          # + CycloneDX SBOM + SPDX SBOM = 6.
+          if [ "$count" -lt 6 ]; then
+            echo "::error::Expected at least 6 assets on $TAG, found $count. Not publishing."
             exit 1
           fi
 

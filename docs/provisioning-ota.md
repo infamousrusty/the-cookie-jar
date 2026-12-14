@@ -36,8 +36,8 @@ firmware's unsigned OTA — prefer it for any unit you can reflash.
    **Pins are not in the firmware image** — take them from the board schematic
    or a logic-analyser capture. Do not guess from the binary.
 2. Deploy the bridge:
-   - **HAOS:** build the add-on in `addon/` (set options in the add-on UI,
-     supply secrets via protected options / the Mosquitto service).
+   - **HAOS:** install the add-on from `addon/` and set its options in the
+     add-on UI, including the masked MQTT password (see `addon/README.md`).
    - **Linux host/Pi:** `bridge/systemd/biscuit-bridge.service` + a venv.
    - **Container:** `bridge/Dockerfile`.
 3. Issue the node its MQTT credentials + client cert (see Mosquitto README).

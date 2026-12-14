@@ -1,48 +1,119 @@
-#!/usr/bin/env bash
-# HA add-on launcher: translate add-on options + the Mosquitto service into the
-# environment the bridge expects, then exec it. The web UI is served on 8099 and
-# fronted by HA ingress.
+#!/usr/bin/with-contenv bashio
+# shellcheck shell=bash
+# The Cookie Jar launcher: turn the app's options into the bridge's
+# configuration, then exec the bridge. The web UI listens on 8099 and is only
+# reachable through Home Assistant ingress.
+#
+# The Supervisor writes the validated options to /data/options.json and nothing
+# else: it does not inject options as environment variables. So everything the
+# bridge needs is derived here:
+#
+#   - non-secret settings are rendered into /data/bridge.toml by one typed jq
+#     program (a value of the wrong type, or a missing one, stops the start);
+#   - secrets (MQTT password, MAC hash key) are passed in the environment of the
+#     bridge process only, never written into the TOML and never logged.
+#
+# COOKIE_JAR_DATA_DIR exists so the tests can run this script outside the image.
 set -euo pipefail
 
-CONFIG_PATH=/data/options.json
-get() { jq -r ".$1" "$CONFIG_PATH"; }
+data_dir="${COOKIE_JAR_DATA_DIR:-/data}"
+options="${data_dir}/options.json"
+config="${data_dir}/bridge.toml"
+key_file="${data_dir}/mac_hash.key"
 
-# Assign then export separately so a failing `get` is not masked (SC2155).
-TRANSPORT="$(get transport)"
-NODE_ID="$(get node_id)"
-MQTT_HOST="$(get mqtt_host)"
-MQTT_PORT="$(get mqtt_port)"
-MQTT_USERNAME="$(get mqtt_username)"
-export TRANSPORT NODE_ID MQTT_HOST MQTT_PORT MQTT_USERNAME
-export WEBUI_PORT=8099
+log() { echo "run.sh: $*" >&2; }
 
-# Secrets: MQTT_PASSWORD and MAC_HASH_KEY are injected by the Supervisor from
-# the add-on's protected options / a referenced secret. The CA cert is mounted
-# read-only from the /ssl share.
-export MQTT_CA_CERT="${MQTT_CA_CERT:-/ssl/mqtt-ca.crt}"
+if [ ! -r "${options}" ]; then
+  log "error: ${options} is missing or unreadable"
+  exit 1
+fi
 
-# Attacks are opt-in and audited; default off.
-if [ "$(get attacks_enabled)" = "true" ]; then export ATTACKS_ENABLED=true; fi
-export AUDIT_LOG=/data/biscuit-audit.log
+# Everything created below is private to the app (the audit log, the acceptance
+# ledger and the hash key live in the same directory).
+umask 077
 
-cat >/data/bridge.toml <<EOF
-transport = "${TRANSPORT}"
+# -- non-secret configuration -------------------------------------------------
+# @json yields a double-quoted, escaped string, which is also a valid TOML basic
+# string once DEL (the one control character JSON leaves bare and TOML forbids)
+# is escaped too, so an option value can never break out of its key.
+tmp="$(mktemp "${config}.XXXXXX")"
+trap 'rm -f "${tmp}"' EXIT
+jq -r --arg data_dir "${data_dir}" '
+  def str: if type == "string" then @json | gsub("\u007f"; "\\u007f")
+           else error("expected a string, got \(type)") end;
+  def opt: if . == null or . == "" then empty else str end;
+  def int: if type == "number" and . == floor then tostring
+           else error("expected an integer, got \(type)") end;
+  def bool: if type == "boolean" then tostring else error("expected a boolean, got \(type)") end;
 
-[ble]
-discover_interval = $(get ble_discover_interval)
+  "# Rendered from options.json by run.sh on every start. Do not edit.",
+  "transport = \(.transport | str)",
+  "",
+  "[ble]",
+  "discover_interval = \(.ble_discover_interval | int)",
+  "",
+  "[mqtt]",
+  "host = \(.mqtt_host | str)",
+  "port = \(.mqtt_port | int)",
+  "username = \(.mqtt_username | str)",
+  "tls = true",
+  "ca_cert = \(.mqtt_ca_cert | str)",
+  (.mqtt_client_cert | opt | "client_cert = \(.)"),
+  (.mqtt_client_key | opt | "client_key = \(.)"),
+  "",
+  "[privacy]",
+  "mac_mode = \(.mac_mode | str)",
+  "min_rssi = \(.min_rssi | int)",
+  "drop_randomised = \(.drop_randomised | bool)",
+  "",
+  "[webui]",
+  "enabled = true",
+  "port = 8099",
+  "",
+  "[attacks]",
+  "enabled = \(.attacks_enabled | bool)",
+  "audit_log = \("\($data_dir)/biscuit-audit.log" | str)",
+  "",
+  "[legal]",
+  "region = \(.legal_region | str)",
+  "acceptance_log = \("\($data_dir)/biscuit-acceptance.jsonl" | str)",
+  "",
+  "[node]",
+  "node_id = \(.node_id | str)",
+  "name = \(.name | str)"
+' "${options}" >"${tmp}"
+mv "${tmp}" "${config}"
+trap - EXIT
 
-[privacy]
-mac_mode = "$(get mac_mode)"
-min_rssi = $(get min_rssi)
-drop_randomised = $(get drop_randomised)
+# -- secrets ------------------------------------------------------------------
+mqtt_password="$(jq -r '.mqtt_password // ""' "${options}")"
+if [ -n "${mqtt_password}" ]; then
+  export MQTT_PASSWORD="${mqtt_password}"
+fi
 
-[webui]
-enabled = true
-port = 8099
+# MAC hash key: an operator-supplied key wins (set the same key on every node
+# that must produce comparable pseudonyms). Otherwise this install gets its own
+# random 256-bit key, generated once and kept in /data, so the privacy-preserving
+# default works without anyone having to invent a secret. Deleting the file
+# rotates the key and unlinks earlier pseudonyms from later ones.
+mac_hash_key="$(jq -r '.mac_hash_key // ""' "${options}")"
+if [ -z "${mac_hash_key}" ] && [ "$(jq -r '.mac_mode' "${options}")" = "hashed" ]; then
+  if [ ! -s "${key_file}" ]; then
+    key_tmp="$(mktemp "${key_file}.XXXXXX")"
+    head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n' >"${key_tmp}"
+    if [ "$(wc -c <"${key_tmp}")" -ne 64 ]; then
+      rm -f "${key_tmp}"
+      log "error: could not generate a MAC hash key"
+      exit 1
+    fi
+    mv "${key_tmp}" "${key_file}"
+    log "generated a per-install MAC hash key (${key_file})"
+  fi
+  mac_hash_key="$(cat "${key_file}")"
+fi
+if [ -n "${mac_hash_key}" ]; then
+  export MAC_HASH_KEY="${mac_hash_key}"
+fi
+unset mqtt_password mac_hash_key
 
-[node]
-node_id = "${NODE_ID}"
-name = "$(get name)"
-EOF
-
-exec python3 -m biscuit_bridge --config /data/bridge.toml
+exec python3 -m biscuit_bridge --config "${config}"
