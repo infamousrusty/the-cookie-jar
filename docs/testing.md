@@ -11,10 +11,14 @@ is treated as necessary but not sufficient for correctness.
 | Unit (hardware-independent) | Protocol parser, bounded line framing and rate gates (`stream.py`), command validation, catalogue, identity/pseudonymity, legal interlock, onboarding | `bridge/tests/` (pytest) | ✅ `ci.yml` |
 | Transport framing | The BLE and UART transports and the runner's time-request reply, with the radio and serial port replaced | `bridge/tests/test_transport_framing.py` | ✅ `ci.yml` |
 | Unit (wardrive receiver core) | Upload parser and its resource limits, database, token registry and quotas, classification, enrichment, exports, device events | `receiver/tests/` (pytest) | ✅ `ci.yml` |
+| Wardrive receiver service | The upload listener as a trust boundary, against a real HTTP server: TLS policy, lock-out, bearer authentication, quotas that fail closed, size caps and deadlines, single off-loop parse, idempotent replay, archive-then-index with rollback; the admin socket and its permissions; the command line; the service process over TLS, certificate reload and clean shutdown | `receiver/tests/test_service_*.py` (pytest + aiohttp) | ✅ `ci.yml` |
 | Property-based fuzzing | Protocol parser against generated and malformed input | `bridge/tests/test_parser_fuzz.py` (Hypothesis); an Atheris harness under `bridge/tests/fuzz/` for local or isolated runs | ✅ `ci.yml` (Hypothesis) |
 | Unified UI guard | Security headers and CSP on the `/app/` sub-app; source-level ban on HTML-string sinks in the frontend | `bridge/tests/test_webui_unified.py` | ✅ `ci.yml` |
 | Core-sync | Vendored core copies are byte-identical to the bridge source | `bridge/tests/test_core_sync.py` + `scripts/sync_core.sh` | ✅ `ci.yml` |
 | Version-sync | Integration manifest, add-on config and bridge package report the release version | `bridge/tests/test_version_sync.py` | ✅ `ci.yml` |
+| Add-on packaging contract | Digest-pinned base and Supervisor labels in the Dockerfile; manifest starts under the image's own init and ships no secret; `addon/run.sh` renders `options.json` into a configuration the real loader accepts, keeps secrets out of it, rejects a value of the wrong type and cannot be steered by an option value; the release bundle is reproducible | `bridge/tests/test_addon_packaging.py` | ✅ `ci.yml` |
+| Add-on image (amd64 and aarch64) | The image builds from the staged context; the shipped package is byte-identical to `bridge/biscuit_bridge`; the bridge suite passes on the image's own interpreter (a newer Python, on musl); the app starts under s6 against a real Mosquitto broker running the repository's reference configuration and ACL with mutual TLS, announces itself, serves the UI with its CSP, keeps secrets out of the log, reuses its hash key when the container is recreated and goes offline cleanly on stop | `scripts/addon_smoke.sh` | ✅ `home-assistant.yml` |
+| Add-on image vulnerability scan | Fixable HIGH and CRITICAL vulnerabilities, and embedded secrets, in the built image for each architecture | Trivy (image) | ✅ `home-assistant.yml` |
 | Workflow shell syntax | Every workflow `run:` block parses (`bash -n`); the checker fails closed when it has nothing to check | `scripts/check_workflow_shell.py`, `bridge/tests/test_workflow_shell.py` | ✅ `quality.yml`, `ci.yml` |
 | Static analysis | Lint (Ruff), types (mypy), Python SAST (Bandit, Semgrep) | repo-wide | ✅ `ci.yml`, `security.yml` |
 | Dependency and configuration audit | Known-vulnerable dependencies, Dockerfile and config misconfiguration | OSV-Scanner, Trivy | ✅ `dependency-audit.yml` |
@@ -22,7 +26,7 @@ is treated as necessary but not sufficient for correctness.
 | Distribution validation | Integration manifest, add-on config (HACS validation gated until public) | hassfest / add-on linter | ✅ `home-assistant.yml` |
 | Integration in Home Assistant | `biscuit_recon` loaded into a real Home Assistant core: set-up and the per-entry key, the Bluetooth notify path and its limits, connection life cycle, entities, services, diagnostics | `tests/ha_integration/` (pytest-homeassistant-custom-component) | ✅ `home-assistant.yml` |
 | Adapter layers (remaining) | `biscuit_recon` config flow and onboarding probe; `webui_app` request handlers | *roadmap* | ⏳ |
-| Integration | BLE/serial/MQTT transports against a peer | *roadmap* (Priority 3) | ⏳ |
+| Integration | BLE and serial transports against a peer (MQTT over mutual TLS is covered by the add-on image job) | *roadmap* (Priority 3) | ⏳ |
 | Hardware-in-the-loop | A real Biscuit via adapter or ESPHome proxy | *roadmap* (Priority 3) | ⏳ isolated runner |
 
 ## Coverage policy
@@ -32,11 +36,16 @@ parser, command validation, catalogue and identity modules — which is the
 security-sensitive, unit-testable surface. The gate (`pyproject.toml`,
 `fail_under`) sits at 85% against that set; the core is at ~96%.
 
-The wardrive receiver core has its own gate in `ci.yml`
-(`--cov=wardrive_receiver --cov-fail-under=72`; currently ~73%). The floor
-starts below the bridge's because `database.py` and `enrichment.py` arrived with
-thinner tests; it ratchets up to 85% as they gain unit tests and must never be
-lowered.
+The wardrive receiver has its own gate in `ci.yml`
+(`--cov=wardrive_receiver --cov-fail-under=80`; currently ~82%). It measures the
+whole package, the upload service included (its modules are at 93% or above,
+except the process wiring in `server.py`). The floor sits below the bridge's
+because `database.py` and `enrichment.py` arrived with thinner tests; it
+ratchets up to 85% as they gain unit tests and must never be lowered.
+
+The receiver service tests are written against properties, and each security
+control was checked by breaking it on purpose and confirming a test fails. A
+new control in the upload path needs a test that fails without it.
 
 The I/O and transport layers (`ble_transport`, `uart_reader`, `mqtt_publisher`,
 `webui`, `webui_app`, `runner`, `config`) are **excluded from the coverage
@@ -58,9 +67,9 @@ retained as regression cases.
 ## Running locally
 
 ```bash
-pip install -r requirements-dev.txt -r bridge/requirements.txt
+pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt
 pytest --cov                 # bridge unit tests + coverage gate
-pytest receiver/tests --cov=wardrive_receiver --cov-fail-under=72
+pytest receiver/tests --cov=wardrive_receiver --cov-fail-under=80
 pytest bridge/tests/test_core_sync.py   # core-sync only
 ```
 

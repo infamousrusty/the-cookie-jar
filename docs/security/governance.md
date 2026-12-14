@@ -232,6 +232,10 @@ Promote gate applies — §1a):
 - `Hassfest (integration manifest/validation)`, `Add-on linter`
 - `Build docs site (MkDocs)`, `ADR validation`
 
+`Add-on image (amd64)` and `Add-on image (aarch64)` run on every pull request
+and push but are not in the rulesets yet, so they do not gate a merge or a
+promotion until the owner adds them ([repo setup §3c](repo-setup.md)).
+
 **The three visibility-gated contexts** — `HACS validation (integration)`,
 `Analyze (Python)` (CodeQL) and `Dependency review (PR diff)` — are required on
 `staging` and `main`. While the repository is private their jobs are skipped on
@@ -359,7 +363,8 @@ that was pushed:
    - checks out the **released commit SHA** (the release PR's merge commit,
      now on `main`), because the tag does not exist yet, and verifies it is on
      `main`;
-   - builds the integration zip and the bridge source tarball;
+   - builds the integration zip, the bridge source tarball and the add-on
+     bundle (`scripts/stage_addon.sh --bundle`, reproducible);
    - produces **SHA-256 checksums** (`SHA256SUMS`);
    - generates an **SBOM** (CycloneDX + SPDX via Syft);
    - produces **build provenance** (GitHub Artifact Attestations, aiming at
@@ -397,6 +402,14 @@ that was pushed:
 > the PR. Do that before merging so the PR shows its checks. The release commit
 > is validated again, on its own SHA, by the push CI on `dev`, and that is what
 > the Promote gate and the tag gate read.
+>
+> **The release PR is kept up to date with `dev` automatically.** release-please
+> rewrites its branch only when the changelog changes, so a merge of a type
+> hidden from the changelog (`ci`, `docs`, `chore`, `test`) used to leave the
+> release PR behind `dev` and unmergeable under the up-to-date rule. The
+> `release-pr` job now merges `dev` into the release branch whenever it lacks
+> commits from `dev`. That update is made with the workflow token too, so the
+> same **Approve and run workflows** click applies to it.
 
 **If the `artefacts` job fails** (leaving an unpublished draft), re-run it with
 GitHub's **"Re-run failed jobs"**: this preserves the `release` job's

@@ -20,7 +20,7 @@ flowchart TD
     Q0 -- "No" --> PROXY["Proxy-only path"]
     Q0 -- "Yes" --> Q1{"Want native HA entities,<br/>or the fleet bridge + web UI + MQTT?"}
     Q1 -- "Native HA entities" --> INTEG["Custom integration<br/>(local adapter)"]
-    Q1 -- "Fleet bridge / web UI / MQTT" --> ADDON["Add-on<br/>(Biscuit Recon Bridge)"]
+    Q1 -- "Fleet bridge / web UI / MQTT" --> ADDON["Add-on<br/>(The Cookie Jar)"]
     PROXY --> INTEG2["Custom integration<br/>+ ESPHome Bluetooth Proxy"]
 
     classDef pick fill:#1f6feb22,stroke:#1f6feb,color:#c9d1d9;
@@ -31,7 +31,7 @@ flowchart TD
 |------|------------------------|---------|----------|
 | **Proxy-only** (recommended where you have ESPHome proxies) | No | Custom integration `biscuit_recon` + an ESPHome Bluetooth Proxy node | Distributed coverage, no host radio, native HA device + entities |
 | **Local adapter — integration** | Yes | Custom integration `biscuit_recon` | A single host with its own adapter, native HA entities |
-| **Local adapter — add-on** | Yes | Add-on `Biscuit Recon Bridge` | Fleet model with the bridge web UI and MQTT topic tree |
+| **Local adapter — add-on** | Yes | Add-on `The Cookie Jar` | Fleet model with the bridge web UI and MQTT topic tree |
 
 ## 2. Topology
 
@@ -57,7 +57,7 @@ flowchart LR
 flowchart LR
     B(["Biscuit"]) -. BLE GATT .-> ADDON
     subgraph HOST["HA host (with Bluetooth adapter)"]
-        ADDON["Biscuit Recon Bridge add-on<br/>(BLE ⇄ MQTT, web UI via ingress)"]
+        ADDON["The Cookie Jar add-on<br/>(BLE ⇄ MQTT, web UI via ingress)"]
     end
     ADDON -- "MQTT (TLS)" --> BROKER["Mosquitto broker"]
     BROKER --> HA["Home Assistant<br/>(MQTT discovery entities)"]
@@ -86,12 +86,11 @@ flowchart LR
 ### Path C — Add-on (local adapter, bridge + MQTT)
 
 1. The HA host must have a working Bluetooth adapter.
-2. Put the `addon/` directory under `/addons` on HAOS (or publish it as an
-   add-on repository), then install **Biscuit Recon Bridge** from
-   **Settings → Add-ons**.
-3. Configure the add-on options (MQTT broker + TLS CA, `node_id`, privacy mode,
-   and the `[legal]` region). Start the add-on; the web UI is available via the
-   ingress panel.
+2. Install **The Cookie Jar** from the release's add-on bundle; the steps are
+   in `addon/README.md`.
+3. Configure the add-on options (MQTT broker, password and TLS CA, `node_id`,
+   privacy mode and `legal_region`). Start the add-on; the web UI is available
+   via the ingress panel.
 4. Entities appear via MQTT discovery. See [mqtt-topics.md](mqtt-topics.md).
 
 ## 4. Pair (claim) a Biscuit

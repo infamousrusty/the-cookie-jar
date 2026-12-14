@@ -74,9 +74,22 @@ def _float(value: Any) -> float | None:
         return None
 
 
+# SQLite stores integers in at most eight signed bytes. Binding anything larger
+# raises OverflowError inside the insert, which would turn one hostile field
+# (``"Channel": 1e40``) into a failed upload. Out-of-range numbers are not
+# meaningful radio values, so they are dropped like any other unusable field;
+# the source record is still kept verbatim in ``raw_json``.
+_SQLITE_INT_MIN = -(2**63)
+_SQLITE_INT_MAX = 2**63 - 1
+
+
+def _storable_int(number: int) -> int | None:
+    return number if _SQLITE_INT_MIN <= number <= _SQLITE_INT_MAX else None
+
+
 def _int(value: Any) -> int | None:
     number = _float(value)
-    return int(number) if number is not None else None
+    return _storable_int(int(number)) if number is not None else None
 
 
 def _hex_int(value: Any) -> int | None:
@@ -84,7 +97,7 @@ def _hex_int(value: Any) -> int | None:
         return None
     try:
         raw = str(value).strip()
-        return int(raw, 16) if re.fullmatch(r"[0-9a-fA-F]{1,4}", raw) else int(raw)
+        return _storable_int(int(raw, 16) if re.fullmatch(r"[0-9a-fA-F]{1,4}", raw) else int(raw))
     except (TypeError, ValueError, OverflowError):
         return None
 
@@ -1341,10 +1354,18 @@ class WardriveDatabase:
         archive_relative_path: str,
         *,
         include_new_devices: bool = False,
+        records: list[dict[str, Any]] | None = None,
     ) -> int | tuple[int, list[dict[str, Any]]]:
+        """Index one archived upload in a single transaction.
+
+        ``records`` lets a caller that has already parsed the payload (the
+        ingest listener, via ``parser.parse_upload``) hand the rows over, so the
+        payload is parsed once (review finding S1). Without it the payload is
+        parsed here, which is what archive recovery relies on.
+        """
         upload_id = str(metadata["submission_id"])
         fmt = str(metadata["format"])
-        rows = extract_records(payload, fmt)
+        rows = extract_records(payload, fmt) if records is None else records
         prepared = [
             normalise_record(row, upload_id, i + 1, self.registry, self.rules)
             for i, row in enumerate(rows)

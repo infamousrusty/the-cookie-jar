@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Stage the add-on's build context, or bundle the add-on for a release.
+#
+# A Home Assistant app (add-on) is built with its own directory as the Docker
+# build context, so it cannot COPY from ../bridge. What the image needs is
+# copied next to the Dockerfile instead:
+#
+#   rootfs/requirements.txt   bridge runtime dependencies
+#   rootfs/biscuit_bridge/    the bridge package (no bytecode caches)
+#
+# The wardrive receiver is deliberately not staged yet: nothing in the image
+# runs it until the adapter re-platform lands, and unused code in a shipped
+# image is attack surface.
+#
+# Usage:
+#   scripts/stage_addon.sh
+#       Stage addon/rootfs/ (git-ignored) from the working tree, ready for
+#       `docker build addon`.
+#
+#   scripts/stage_addon.sh --bundle OUT.tar.gz
+#       Write the installable add-on folder as a tarball whose top-level
+#       directory is the add-on slug. Built from the HEAD commit only, in a
+#       temporary directory: uncommitted and untracked files never reach it and
+#       the working tree is not touched. Reproducible: sorted entries, fixed
+#       owner and permissions, timestamps from SOURCE_DATE_EPOCH (default: the
+#       HEAD commit).
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Copy the bridge package and its requirements from SRC_ROOT into DEST.
+stage() {
+  local src="$1" dest="$2"
+  rm -rf "${dest}"
+  mkdir -p "${dest}"
+  cp "${src}/bridge/requirements.txt" "${dest}/requirements.txt"
+  cp -R "${src}/bridge/biscuit_bridge" "${dest}/biscuit_bridge"
+  find "${dest}" -type d -name '__pycache__' -prune -exec rm -rf {} +
+  find "${dest}" -type f -name '*.py[cod]' -delete
+}
+
+case "${1:-}" in
+  "")
+    stage "${repo}" "${repo}/addon/rootfs"
+    echo "staged addon/rootfs: $(find "${repo}/addon/rootfs" -type f | wc -l) files"
+    ;;
+  --bundle)
+    out="${2:?--bundle needs an output path}"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "${tmp}"' EXIT
+    mkdir "${tmp}/src"
+    git -C "${repo}" archive HEAD addon bridge/biscuit_bridge bridge/requirements.txt |
+      tar -x -C "${tmp}/src"
+    slug="$(sed -n 's/^slug:[[:space:]]*//p' "${tmp}/src/addon/config.yaml" | tr -d '"')"
+    if [[ ! "${slug}" =~ ^[a-z0-9_]+$ ]]; then
+      echo "error: no usable slug in addon/config.yaml" >&2
+      exit 1
+    fi
+    mv "${tmp}/src/addon" "${tmp}/${slug}"
+    stage "${tmp}/src" "${tmp}/${slug}/rootfs"
+    epoch="${SOURCE_DATE_EPOCH:-$(git -C "${repo}" log -1 --format=%ct)}"
+    mkdir -p "$(dirname "${out}")"
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${epoch}" \
+      --mode='u=rwX,go=rX' -C "${tmp}" -cf - "${slug}" | gzip -n >"${out}"
+    echo "bundled ${out} (top-level directory: ${slug}/)"
+    ;;
+  *)
+    echo "usage: $0 [--bundle OUT.tar.gz]" >&2
+    exit 2
+    ;;
+esac

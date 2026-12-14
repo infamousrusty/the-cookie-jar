@@ -70,6 +70,18 @@ proposes SHA bumps weekly; review the upstream diff before merging.
 to a reviewed `master` commit; re-pin it (and update the date comment) when you
 bump it.
 
+Container images are pinned by tag **and digest**. Dependabot proposes bumps
+for the base images in `addon/Dockerfile` and `bridge/Dockerfile`. Two pins it
+cannot see are bumped by hand, tag and digest together:
+
+- the test broker in `scripts/addon_smoke.sh` (`broker_image`);
+- the QEMU binfmt image in `.github/workflows/home-assistant.yml`, which runs
+  privileged on the runner.
+
+Read the new digest from the registry rather than from a web page, for example
+`docker buildx imagetools inspect <image>:<tag>`, and let the `Add-on image`
+jobs prove the bump.
+
 ## Architecture Decision Records (ADRs)
 
 Significant architectural or security-relevant decisions are recorded as ADRs
