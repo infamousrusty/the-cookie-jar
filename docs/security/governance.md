@@ -298,6 +298,7 @@ binds to them today, so create them only if a future deploy step needs them.
 | `development` | Deployment branch rule: `dev` | none / dev-only |
 | `staging` | Branch rule: `staging` (+ reviewer if available) | staging-scoped |
 | `production` | Deployment branches: `main` + tags `v*` only; **Required reviewers** (the maintainer) + **wait timer** *if available — see note* | release-signing / production only |
+| `dockerhub` | Deployment branches: `main` only. Needed only if the Docker Hub mirror is enabled | the Docker Hub credential, and nothing else |
 
 > **Required reviewers and wait timers are only available on a public repo (any
 > plan) or GitHub Enterprise for private.** On a private Free/Pro/Team repo the
@@ -316,6 +317,14 @@ deployment-branch restriction never applied. Creating `production` with its
 mean anything**; add required reviewers on top where your plan offers them. This
 works because the release job runs on `main`, which `production` lists as an
 allowed deployment branch.
+
+The add-on image jobs (§4, step 5) bind to `production` as well and need no
+secret: GHCR is written with the workflow token and signing is keyless. The
+optional Docker Hub mirror is the one job that reads a stored credential, so
+that credential lives in its own **`dockerhub`** environment, declared by that
+job alone. Keeping it out of `production` means the jobs that build the
+release assets and the image, and run project code while doing so, can never
+read it. See [image publishing](image-publishing.md).
 
 > **The `Promote` workflow (§1a) uses no `environment:` — by design.** It always
 > runs from `main` (the run-from-main guard), so GitHub would evaluate `main` as
@@ -394,7 +403,14 @@ that was pushed:
      idempotent (a re-run leaves an existing tag in place);
    - **publishes** the release (`gh release edit "$TAG" --draft=false`) against
      the now-existing tag.
-5. Do not claim a SLSA level beyond what is actually satisfied.
+5. **Add-on image (off unless the repository variable `PUBLISH_ADDON_IMAGE`
+   is `true`).** After the release is published, three further jobs build,
+   test and scan the image for each architecture, push it to GHCR by digest,
+   assemble and tag the multi-arch index, sign it (keyless) and verify the
+   signature, and optionally mirror it to Docker Hub. They run after the
+   release exists, so they cannot block or alter it. Set-up, verification and
+   incident steps: [image publishing](image-publishing.md).
+6. Do not claim a SLSA level beyond what is actually satisfied.
 
 > **The release PR's own checks need a click.** release-please opens the PR
 > with the workflow token, and GitHub does not start workflows for pull requests

@@ -1,0 +1,148 @@
+# Build the Home Assistant app (add-on) image for one architecture, prove it
+# works, scan it, and - only when asked - push that same build to a registry.
+#
+# One definition, two callers:
+#
+#   home-assistant.yml   every pull request and weekly: build, test, scan.
+#                        Nothing is pushed.
+#   release-please.yml   on a release: the same steps, then the tested build is
+#                        pushed by digest. No tag is written here; the caller
+#                        assembles and tags the multi-arch index once every
+#                        architecture has passed.
+#
+# Why one build definition: the image that is pushed must be the image that was
+# tested. The push step repeats the build with identical inputs on the same
+# BuildKit instance, so every layer comes from the cache of the build that was
+# just tested and scanned; only the provenance and SBOM manifests are new.
+#
+# The caller checks out the commit to build and, for a push, logs in to the
+# registry first. This action never sees a registry credential as an input.
+name: Add-on image
+description: Build, test and scan the add-on image for one architecture; optionally push the tested build by digest.
+
+inputs:
+  arch:
+    description: Home Assistant architecture name (amd64 or aarch64).
+    required: true
+  platform:
+    description: OCI platform for that architecture (linux/amd64 or linux/arm64).
+    required: true
+  version:
+    description: Version stamped into the image labels; must equal `version` in addon/config.yaml.
+    required: true
+  revision:
+    description: Commit SHA the image is built from (org.opencontainers.image.revision).
+    required: true
+  push-image:
+    description: >-
+      Registry repository to push the tested build to, by digest and without a
+      tag (for example ghcr.io/owner/the-cookie-jar-addon). Empty: build, test
+      and scan only.
+    required: false
+    default: ""
+
+outputs:
+  digest:
+    description: Digest of the pushed single-architecture image (empty when nothing was pushed).
+    value: ${{ steps.push.outputs.digest }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+
+    # arm64 is emulated. The binfmt image runs privileged to register the
+    # emulator, so it is pinned by tag and digest like every other dependency.
+    - name: Set up QEMU (arm64 emulation)
+      if: ${{ inputs.arch != 'amd64' }}
+      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      with:
+        image: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+        platforms: arm64
+
+    # A BuildKit container builder: it can attach provenance and SBOM manifests
+    # and push by digest, which the Docker engine's built-in builder cannot.
+    # BuildKit builds the image that ships, so it is pinned by tag and digest
+    # (bumped by hand; see CONTRIBUTING.md).
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        driver-opts: image=docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+    - name: Stage the build context
+      shell: bash
+      run: scripts/stage_addon.sh
+
+    # The same inputs the Supervisor passes when it builds the app locally,
+    # loaded into the runner's Docker engine so it can be started and scanned.
+    # Attestations are off here: the engine's image store cannot hold them.
+    - name: Build the image under test
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      env:
+        # Keep the job summary; do not upload the build record as an artifact.
+        DOCKER_BUILD_RECORD_UPLOAD: "false"
+      with:
+        context: addon
+        platforms: ${{ inputs.platform }}
+        pull: true
+        load: true
+        provenance: false
+        sbom: false
+        build-args: |
+          BUILD_VERSION=${{ inputs.version }}
+          BUILD_ARCH=${{ inputs.arch }}
+        labels: |
+          org.opencontainers.image.revision=${{ inputs.revision }}
+        tags: the-cookie-jar-addon:ci-${{ inputs.arch }}
+
+    - name: Smoke, unit and integration tests in the image
+      shell: bash
+      env:
+        IMAGE: the-cookie-jar-addon:ci-${{ inputs.arch }}
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        pip install "$(grep -E '^PyYAML==' requirements-dev.txt | awk '{print $1}')"
+        scripts/addon_smoke.sh "${IMAGE}" "${PLATFORM}"
+
+    - name: Trivy image scan
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        scan-type: image
+        image-ref: the-cookie-jar-addon:ci-${{ inputs.arch }}
+        scanners: vuln,secret
+        severity: HIGH,CRITICAL
+        ignore-unfixed: true
+        exit-code: "1"
+        format: table
+
+    # Reached only if the tests and the scan passed. Identical inputs to the
+    # build above, so the layers are the tested ones, taken from the cache.
+    #   push-by-digest   the image is addressable by its digest only; no tag is
+    #                    created or moved by this step.
+    #   provenance       SLSA provenance with the full build definition
+    #                    (mode=max), attached to the image in the registry.
+    #   sbom             an SPDX SBOM of the image, generated by the pinned
+    #                    BuildKit Syft scanner and attached the same way.
+    # No secret is passed as a build argument: build arguments are recorded in
+    # the provenance.
+    - name: Push the tested build by digest
+      id: push
+      if: ${{ inputs.push-image != '' }}
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      env:
+        DOCKER_BUILD_RECORD_UPLOAD: "false"
+      with:
+        context: addon
+        platforms: ${{ inputs.platform }}
+        pull: true
+        provenance: mode=max
+        sbom: generator=docker.io/docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+        build-args: |
+          BUILD_VERSION=${{ inputs.version }}
+          BUILD_ARCH=${{ inputs.arch }}
+        labels: |
+          org.opencontainers.image.revision=${{ inputs.revision }}
+        outputs: type=image,name=${{ inputs.push-image }},push-by-digest=true,name-canonical=true,push=true
