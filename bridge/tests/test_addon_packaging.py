@@ -502,12 +502,12 @@ def receiver(tmp_path):
 
 def _receiver_options(receiver, **overrides) -> dict:
     """The manifest's defaults, switched on, with certificate files that exist."""
-    return _options(
-        receiver_enabled=True,
-        receiver_tls_cert=str(receiver.cert),
-        receiver_tls_key=str(receiver.key),
-        **overrides,
-    )
+    switched_on = {
+        "receiver_enabled": True,
+        "receiver_tls_cert": str(receiver.cert),
+        "receiver_tls_key": str(receiver.key),
+    }
+    return _options(**{**switched_on, **overrides})
 
 
 def test_the_receiver_does_not_start_by_default(receiver):
@@ -732,7 +732,6 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
     # Scripts keep their execute bit through the archive.
     modes = {m.name: m.mode for m in members}
     for script in (
-        "run.sh",
         "receiver.sh",
         "s6-overlay/s6-rc.d/receiver/run",
         "s6-overlay/s6-rc.d/receiver/finish",

@@ -115,6 +115,12 @@ in the current setup are recorded here rather than left implicit:
   administration socket has no authentication of its own: it is a Unix socket
   readable by the add-on's user alone, and the UI reaches a fixed set of
   operations on it (`docs/unified-ui.md`).
+- **The upload receiver is a network listener outside ingress** — it is off by
+  default, serves HTTPS only and authenticates every upload with a per-node
+  bearer token, and the add-on publishes its port only when the operator
+  assigns a host port. Once published it is reachable by whoever can reach
+  that port: it has no cap on simultaneous connections, so an internet-facing
+  deployment needs a reverse proxy in front (`addon/README.md`).
 - **Vendor firmware is untrusted** — `firmware/c5-eval/` holds vendor artefacts,
   not our source, and is excluded from scanning.
 
