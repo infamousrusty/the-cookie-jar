@@ -68,8 +68,9 @@ def test_supervisor_labels_match_the_manifest():
     assert sorted(label.group(1).split("|")) == sorted(MANIFEST["arch"])
 
 
-def test_dependencies_install_from_wheels_only():
+def test_dependencies_install_from_wheels_only_and_pip_is_removed():
     assert "--only-binary=:all:" in DOCKERFILE
+    assert "pip uninstall --yes --root-user-action=ignore pip" in DOCKERFILE
 
 
 # -- manifest -----------------------------------------------------------------

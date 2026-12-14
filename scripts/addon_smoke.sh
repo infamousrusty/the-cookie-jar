@@ -94,10 +94,12 @@ in_image sh -c 'for t in bash jq od head curl; do command -v "$t" >/dev/null || 
   test -x /run.sh && test -x /usr/bin/with-contenv && test -x /usr/bin/bashio && test -x /init'
 pass "launcher prerequisites (s6 init, with-contenv, bashio, jq)"
 
-# The base's unused, vulnerable extras must not come back with a base bump.
-leftovers="$(in_image sh -c 'command -v tempio; find / -xdev \( -name "setuptools-*.dist-info" -o -name "setuptools-*.whl" \) 2>/dev/null' || true)"
-[ -z "${leftovers}" ] || fail "unused build tooling is present in the image: ${leftovers}"
-pass "no tempio or setuptools in the runtime filesystem"
+# What the Dockerfile removes must not come back with a base bump.
+# shellcheck disable=SC2016 # expanded by the shell inside the image
+leftovers="$(in_image sh -c 'for t in tempio pip pip3; do command -v "$t"; done
+  if python3 -c "import pip" 2>/dev/null; then echo "the pip module"; fi')"
+[ -z "${leftovers}" ] || fail "removed tooling is present in the image: ${leftovers}"
+pass "no tempio and no pip in the runtime filesystem"
 
 manifest="find biscuit_bridge -type f ! -name '*.py[cod]' | LC_ALL=C sort | xargs sha256sum"
 shipped="$(in_image sh -c "cd /app && ${manifest}")"
@@ -112,14 +114,16 @@ echo "== 2. bridge unit tests on the image's interpreter"
 # ---------------------------------------------------------------------------
 test_deps="$(sed -n -E 's/^((pytest|PyYAML|hypothesis)==[^[:space:]]+).*/\1/p' "${repo}/requirements-dev.txt" | tr '\n' ' ')"
 [ "$(wc -w <<<"${test_deps}")" -eq 3 ] || fail "expected pytest, PyYAML and hypothesis pins in requirements-dev.txt"
-# The repository is mounted read-only; the test tools are installed into this
-# throwaway container only and never reach the image. CI=true selects
+# The repository is mounted read-only. The image ships without pip, so this
+# throwaway container bootstraps it from the standard library's bundled copy;
+# neither it nor the test tools reach the image. CI=true selects
 # Hypothesis's CI profile (no per-example deadline, no on-disk database), which
 # an emulated CPU and a read-only tree both need.
 docker run --rm --platform "${platform}" -v "${repo}:/src:ro" -w /src \
   -e PYTHONDONTWRITEBYTECODE=1 -e CI=true --entrypoint sh "${image}" -c "
     python3 --version &&
-    pip3 install --quiet --no-cache-dir --break-system-packages --root-user-action=ignore ${test_deps} &&
+    python3 -m ensurepip --default-pip >/dev/null &&
+    python3 -m pip install --quiet --no-cache-dir --break-system-packages --root-user-action=ignore --disable-pip-version-check ${test_deps} &&
     python3 -m pytest -p no:cacheprovider -o addopts= -q bridge/tests"
 pass "unit tests"
 

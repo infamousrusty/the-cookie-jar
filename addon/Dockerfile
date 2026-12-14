@@ -17,21 +17,23 @@ ARG BUILD_ARCH
 # monthly snapshot, so Alpine security fixes published since are applied at
 # build time (DL3017 objects that this makes a rebuild non-identical; for an
 # image built on the user's host, running unpatched OpenSSL and BusyBox is the
-# worse outcome, and CI rebuilds and re-tests the result weekly). Two things
-# the app never uses are removed from the runtime filesystem instead of being
-# carried with their vulnerabilities: tempio (a Go templating binary for
-# Supervisor-style service scripts) and setuptools (nothing is built from
-# source here; see --only-binary below).
+# worse outcome, and CI rebuilds and re-tests the result weekly). tempio, a Go
+# templating binary for Supervisor-style service scripts that this app never
+# runs, is removed from the runtime filesystem rather than carried with its
+# vulnerabilities.
 # hadolint ignore=DL3017
 RUN apk upgrade --no-cache \
-  && rm -f /usr/bin/tempio \
-  && pip3 uninstall --yes --root-user-action=ignore setuptools
+  && rm -f /usr/bin/tempio
 
 WORKDIR /app
 COPY rootfs/requirements.txt .
 # Wheels only: the image has no compiler, and refusing source distributions
-# means no package's build script runs during the image build.
-RUN pip3 install --no-cache-dir --break-system-packages --only-binary=:all: -r requirements.txt
+# means no package's build script runs during the image build. pip then removes
+# itself: a running app has no use for a package installer, and every current
+# pip vendors pkg_resources from setuptools 70.3.0, which image scanners report
+# against CVE-2025-47273.
+RUN pip3 install --no-cache-dir --break-system-packages --only-binary=:all: -r requirements.txt \
+  && python3 -m pip uninstall --yes --root-user-action=ignore pip
 COPY rootfs/biscuit_bridge/ ./biscuit_bridge/
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
