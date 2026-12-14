@@ -304,5 +304,5 @@ jobs:
           STAGING: ${{ steps.tips.outputs.src_sha }}
         run: |
           gh api -X POST "repos/${REPO}/issues/${PR}/comments" \
-            -f body="Promoted: main fast-forwarded to staging (${STAGING}). release-please will cut the release. This PR will close automatically once GitHub detects the commits on main." \
+            -f body="Promoted: main fast-forwarded to staging (${STAGING}). If the promoted commits include a merged release PR, release-please now cuts that release. This PR will close automatically once GitHub detects the commits on main." \
             >/dev/null || true

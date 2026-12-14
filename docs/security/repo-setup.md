@@ -379,6 +379,12 @@ Subsequent `feat`/`fix` commits auto-bump `-alpha.2`, `-alpha.3`…; set
 `"prerelease": false` in `release-please-config.json` when you are ready for the
 stable `1.0.0`. Full detail in [governance.md §4a](governance.md).
 
+> **This section describes the first release only.** It was cut when the
+> release PR still targeted `main`. Every later release follows
+> [governance.md §4](governance.md): the release PR targets `dev`, is promoted
+> `dev → staging → main`, and the release is created when its commit reaches
+> `main`. A `Release-As` commit, if one is ever needed again, goes into `dev`.
+>
 > **Do this first run with release immutability OFF.** The pipeline has not run
 > end-to-end before; keep the first alpha recoverable. Once you have confirmed
 > `v1.0.0-alpha.1` published with all its assets, turn immutability on.
