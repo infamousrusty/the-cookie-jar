@@ -119,6 +119,7 @@ items above cannot start.
 | Add the two `Add-on image` jobs to the required checks on `dev`, `staging`, `main` and the `v*` tag ruleset ([repo setup §3c](security/repo-setup.md)) | Nothing; until then a broken image does not block a merge |
 | Ruleset bypass scope (see [governance §2](security/governance.md)) | Nothing; a recorded residual risk |
 | Going public, and when | The go-public bundle |
+| Switch add-on image publishing on (repository variable `PUBLISH_ADDON_IMAGE`), and whether to mirror to Docker Hub ([image publishing](security/image-publishing.md)) | Nothing; until then no image is pushed or signed |
 | Legal review of the terms templates in `legal/terms/`; sign-off of the DPIA and privacy notice | Any distribution |
 | Provenance confirmation for the imported receiver modules and the bundled registry seed data | Any distribution |
 
@@ -126,9 +127,13 @@ Decided on 2026-12-14 and recorded:
 
 - **Add-on distribution during the private phase**
   ([ADR-0010](architecture/decisions/0010-add-on-distribution-private-phase.md)).
-  No registry; CI builds, tests and scans the image and each release ships an
-  add-on bundle. Home Assistant's own guidance prefers pre-built registry
-  images, so publishing one is part of the go-public bundle.
+  The add-on installs from a bundle that each release ships; CI builds, tests
+  and scans the image. Home Assistant's own guidance prefers pre-built
+  registry images. The pipeline that publishes a signed image to GHCR exists
+  and is off by default
+  ([ADR-0012](architecture/decisions/0012-publish-signed-add-on-images-to-ghcr-from-the-release-workflow.md));
+  making the package public and pointing the add-on at it is part of the
+  go-public bundle.
 - **Name and slug**
   ([ADR-0006](architecture/decisions/0006-unified-add-on-platform.md)). "The
   Cookie Jar" / `the_cookie_jar`.

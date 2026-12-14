@@ -366,6 +366,7 @@ first** (see "Read first").
 | `production` | yourself — **if available** (see note) | optional (e.g. 0–10 min), same availability | **Selected**: `main` only, plus tag pattern `v*` | release-signing / production-only secrets |
 | `staging` | optional, same availability | none | **Selected**: `staging` only | staging-scoped secrets |
 | `development` | none | none | **Selected**: `dev` only | dev-only / none |
+| `dockerhub` *(only if the Docker Hub mirror is enabled)* | none | none | **Selected**: `main` only | the Docker Hub credential only |
 
 > **Availability caveat.** **Required reviewers** and **Wait timer** only exist
 > on a **public** repo (any plan) or **GitHub Enterprise** for private. On a
@@ -388,6 +389,12 @@ keyless provenance, so it needs no long-lived signing secret today — only add
 one if you introduce extra signing.
 Never place a production secret at repo level (it would be readable by every
 workflow, including PR runs).
+
+**Add-on image publishing** needs no secret for GHCR. It is switched on by the
+repository variable `PUBLISH_ADDON_IMAGE` = `true`, and the optional Docker Hub
+mirror by `DOCKERHUB_IMAGE` plus the `dockerhub` environment above. The full
+owner steps, including the package settings to check after the first publish,
+are in [image publishing](image-publishing.md).
 
 ---
 

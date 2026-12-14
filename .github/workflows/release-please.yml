@@ -11,7 +11,11 @@
 #                 tag yet); the gated `artefacts` job then builds the assets,
 #                 attaches them to the draft, verifies them, waits for the
 #                 released commit's required CI checks, creates the vX.Y.Z tag
-#                 and publishes the release.
+#                 and publishes the release. After that, and only if the
+#                 repository variable PUBLISH_ADDON_IMAGE is "true", the
+#                 add-on image jobs at the end of this file build, test, scan,
+#                 push, sign and verify the multi-arch image
+#                 (docs/security/image-publishing.md).
 #
 # Why the release PR targets dev and not main: `staging` and `main` are
 # fast-forward mirrors of `dev`. A release PR merged straight into `main` would
@@ -407,3 +411,461 @@ jobs:
         # the release against a valid tag. With immutability enabled this
         # freezes the tag and assets permanently.
         run: gh release edit "$TAG" --draft=false
+
+  # ---------------------------------------------------------------------------
+  # Add-on image publication (docs/security/image-publishing.md).
+  #
+  # Runs only after the `artefacts` job has tagged and published the release,
+  # so a failure here can never block or alter a release; "Re-run failed jobs"
+  # resumes it. Three jobs, each with the narrowest permissions for its step:
+  #
+  #   addon-image             per architecture: build, test, scan, then push the
+  #                           tested build to GHCR by digest. No tag, no signing
+  #                           identity, no stored secret.
+  #   addon-image-index       assemble the multi-arch index from those digests,
+  #                           tag it with the version, sign it (keyless), verify
+  #                           the signature, attest provenance (public repos).
+  #   addon-image-dockerhub   optional: copy the signed index to Docker Hub by
+  #                           digest. The only job that can read the Docker Hub
+  #                           credential; it builds nothing and runs no project
+  #                           code.
+  #
+  # Switches (repository variables, set by the owner):
+  #   PUBLISH_ADDON_IMAGE   must be exactly "true" for any of this to run.
+  #   DOCKERHUB_IMAGE       docker.io/<namespace>/<name>; empty = no mirror.
+  # ---------------------------------------------------------------------------
+  addon-image:
+    name: Add-on image - build, test, scan & push (${{ matrix.arch }})
+    needs: [release, artefacts]
+    if: ${{ needs.release.outputs.release_created == 'true' && vars.PUBLISH_ADDON_IMAGE == 'true' }}
+    runs-on: ubuntu-latest
+    # The arm64 build and its tests run under emulation.
+    timeout-minutes: 60
+    environment: production
+    permissions:
+      contents: read
+      packages: write         # push to ghcr.io with the workflow token (no PAT)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+          - arch: aarch64
+            platform: linux/arm64
+    outputs:
+      # Identical for every matrix leg.
+      image: ${{ steps.meta.outputs.image }}
+      version: ${{ steps.meta.outputs.version }}
+    env:
+      TAG: ${{ needs.release.outputs.tag_name }}
+      SHA: ${{ needs.release.outputs.sha }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Checkout released commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          persist-credentials: false
+
+      - name: Resolve the image name and version
+        id: meta
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          # The Supervisor pulls <image>:<version>, with <version> taken from
+          # addon/config.yaml, so the tag must be exactly that value.
+          version="${TAG#v}"
+          stamped="$(sed -n 's/^version:[[:space:]]*"\([^"]*\)".*/\1/p' addon/config.yaml)"
+          if [ "${stamped}" != "${version}" ]; then
+            echo "::error::addon/config.yaml says version '${stamped}' but the release is '${version}'. Not publishing an image the Supervisor could not resolve."
+            exit 1
+          fi
+          # The build definition is read from the released commit. A release
+          # commit older than the image pipeline does not contain it.
+          if [ ! -f .github/actions/addon-image/action.yml ]; then
+            echo "::error::The released commit ${SHA} predates the image build action (.github/actions/addon-image). No image is published for ${TAG}."
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${OWNER,,}/the-cookie-jar-addon" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build, test, scan and push by digest
+        id: image
+        # `./`: the release is built by the build definition of the released
+        # commit, checked out above, together with that commit's Dockerfile and
+        # scripts. (zizmor suggests the newer `$/` form, which would take the
+        # action from the workflow's commit instead; actionlint 1.7.12 does not
+        # parse it. See the note in home-assistant.yml.)
+        uses: ./.github/actions/addon-image # zizmor: ignore[self-repository]
+        with:
+          arch: ${{ matrix.arch }}
+          platform: ${{ matrix.platform }}
+          version: ${{ steps.meta.outputs.version }}
+          revision: ${{ needs.release.outputs.sha }}
+          push-image: ${{ steps.meta.outputs.image }}
+
+      - name: Record the pushed digest
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The push step returned no usable digest ('${DIGEST}')."
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/digests"
+          printf '%s\n' "${DIGEST}" > "${RUNNER_TEMP}/digests/${ARCH}"
+          echo "Pushed ${ARCH}: ${DIGEST}"
+
+      - name: Hand the digest to the index job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: addon-image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 30
+
+  addon-image-index:
+    name: Add-on image - tag, sign & attest
+    needs: [release, addon-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      packages: write         # write the index, its tag and the signature to ghcr.io
+      id-token: write         # the OIDC identity that keyless signing binds to
+      attestations: write     # GitHub build provenance (public repositories only)
+    outputs:
+      image: ${{ needs.addon-image.outputs.image }}
+      version: ${{ needs.addon-image.outputs.version }}
+      digest: ${{ steps.index.outputs.digest }}
+    env:
+      IMAGE: ${{ needs.addon-image.outputs.image }}
+      VERSION: ${{ needs.addon-image.outputs.version }}
+      SHA: ${{ needs.release.outputs.sha }}
+      # The only identity a consumer should accept: this workflow, on main.
+      SIGNER_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release-please.yml@refs/heads/main
+      SIGNER_ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - name: Collect the per-architecture digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: addon-image-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Assemble and tag the multi-arch index
+        id: index
+        # Sources are given by digest, never by tag, so the index can only
+        # reference the images this run built and tested.
+        #
+        # A version tag is written once. If it already exists (a re-run after
+        # this job failed part-way), it is left where it is. Either way the
+        # index is then checked to reference exactly the manifests this run
+        # built, and nothing is signed unless it does: this job never signs
+        # content it did not build.
+        env:
+          SOURCE_URL: https://github.com/${{ github.repository }}
+          DIGEST_DIR: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          ref="${IMAGE}:${VERSION}"
+
+          # Every manifest digest an image reference resolves to: the platform
+          # image plus its provenance/SBOM manifest for a single-architecture
+          # push, all of them for the multi-arch index.
+          manifests_of() {
+            jq -r '(.manifests // [{digest: .digest}])[].digest' | LC_ALL=C sort -u
+          }
+          inspect() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}'
+          }
+
+          sources=()
+          for arch in amd64 aarch64; do
+            file="${DIGEST_DIR}/${arch}"
+            if [ ! -s "${file}" ]; then
+              echo "::error::No pushed digest was recorded for ${arch}."
+              exit 1
+            fi
+            digest="$(tr -d '[:space:]' < "${file}")"
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::The recorded digest for ${arch} is malformed."
+              exit 1
+            fi
+            sources+=("${IMAGE}@${digest}")
+          done
+
+          built="$(for source in "${sources[@]}"; do inspect "${source}" | manifests_of; done | LC_ALL=C sort -u)"
+          if [ -z "${built}" ]; then
+            echo "::error::Could not read the manifests this run pushed."
+            exit 1
+          fi
+
+          err="$(mktemp)"
+          if index="$(inspect "${ref}" 2> "${err}")"; then
+            echo "::warning::${ref} already exists. Version tags are written once, so it is not re-pointed; checking that it is this run's build."
+          elif grep -q -i -E 'not found|manifest[ _]unknown' "${err}"; then
+            docker buildx imagetools create \
+              --annotation "index:org.opencontainers.image.title=The Cookie Jar" \
+              --annotation "index:org.opencontainers.image.description=Home Assistant app: Biscuit BLE to MQTT bridge and admin UI" \
+              --annotation "index:org.opencontainers.image.source=${SOURCE_URL}" \
+              --annotation "index:org.opencontainers.image.revision=${SHA}" \
+              --annotation "index:org.opencontainers.image.version=${VERSION}" \
+              --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
+              --tag "${ref}" "${sources[@]}"
+            index="$(inspect "${ref}")"
+          else
+            cat "${err}" >&2
+            echo "::error::Could not tell whether ${ref} already exists."
+            exit 1
+          fi
+
+          digest="$(jq -r '.digest' <<< "${index}")"
+          published="$(manifests_of <<< "${index}")"
+          if [ "${published}" != "${built}" ]; then
+            echo "Manifests built by this run:" >&2
+            printf '  %s\n' "${built//$'\n'/$'\n'  }" >&2
+            echo "Manifests referenced by ${ref} (${digest}):" >&2
+            printf '  %s\n' "${published//$'\n'/$'\n'  }" >&2
+            echo "::error::${ref} does not reference exactly the images this run built. Not signing it. If the tag was left by an earlier, different build, delete that package version by hand and use 'Re-run failed jobs'."
+            exit 1
+          fi
+          if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Could not read the digest of ${ref}."
+            exit 1
+          fi
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "Index ${ref} is ${digest}"
+
+      - name: Sign the index (keyless)
+        # Cosign exchanges this job's OIDC token for a short-lived certificate
+        # that names this workflow and ref, signs the digest, and records the
+        # signing event in the public transparency log. There is no key to
+        # store, rotate or leak. The signature covers the index digest, and the
+        # index pins every platform image, provenance statement and SBOM by
+        # digest, so one signature covers them all.
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if cosign sign --yes "${IMAGE}@${DIGEST}"; then
+              exit 0
+            fi
+            echo "Signing attempt ${attempt} failed; retrying."
+            sleep $((2 ** attempt))
+          done
+          echo "::error::Could not sign ${IMAGE}@${DIGEST}. The image is tagged but unsigned; use 'Re-run failed jobs'."
+          exit 1
+
+      - name: Verify the signature as a consumer would
+        # The published verification procedure, run against what was just
+        # published: the exact workflow identity on main and the GitHub Actions
+        # issuer. A signature made from any other workflow or ref fails here.
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if cosign verify \
+              --certificate-identity "${SIGNER_IDENTITY}" \
+              --certificate-oidc-issuer "${SIGNER_ISSUER}" \
+              "${IMAGE}@${DIGEST}" > /dev/null; then
+              echo "Signature verified for ${IMAGE}@${DIGEST}"
+              exit 0
+            fi
+            echo "Verification attempt ${attempt} failed; retrying."
+            sleep $((2 ** attempt))
+          done
+          echo "::error::The signature on ${IMAGE}@${DIGEST} does not verify against ${SIGNER_IDENTITY}."
+          exit 1
+
+      - name: Build provenance attestation (GitHub)
+        # Same visibility gate, for the same reason, as the release assets'
+        # attestation above: not available to user-owned private repositories.
+        # The BuildKit provenance and SBOM inside the signed index are present
+        # regardless of visibility.
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.addon-image.outputs.image }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+
+      - name: Summarise
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          {
+            echo "### Add-on image published"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Image | \`${IMAGE}:${VERSION}\` |"
+            echo "| Digest | \`${DIGEST}\` |"
+            echo "| Commit | \`${SHA}\` |"
+            echo
+            echo "Verify:"
+            echo
+            echo '```sh'
+            echo "cosign verify \\"
+            echo "  --certificate-identity '${SIGNER_IDENTITY}' \\"
+            echo "  --certificate-oidc-issuer '${SIGNER_ISSUER}' \\"
+            echo "  ${IMAGE}@${DIGEST}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  addon-image-dockerhub:
+    name: Add-on image - mirror to Docker Hub
+    needs: [addon-image-index]
+    if: ${{ vars.DOCKERHUB_IMAGE != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # A dedicated environment: the Docker Hub credential is readable by this
+    # job only, and only from main (the environment's deployment-branch rule).
+    # It is deliberately not in `production`, whose jobs build and run code.
+    environment: dockerhub
+    permissions:
+      packages: read          # read the signed index from ghcr.io
+      id-token: write         # sign the Docker Hub copy; Docker OIDC login
+    env:
+      SOURCE: ${{ needs.addon-image-index.outputs.image }}
+      VERSION: ${{ needs.addon-image-index.outputs.version }}
+      DIGEST: ${{ needs.addon-image-index.outputs.digest }}
+      TARGET: ${{ vars.DOCKERHUB_IMAGE }}
+      SIGNER_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release-please.yml@refs/heads/main
+      SIGNER_ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - name: Validate the mirror target
+        run: |
+          set -euo pipefail
+          if [[ ! "${TARGET}" =~ ^docker\.io/[a-z0-9_-]+/[a-z0-9]+([._-]+[a-z0-9]+)*$ ]]; then
+            echo "::error::DOCKERHUB_IMAGE must look like docker.io/<namespace>/<name>, without a tag."
+            exit 1
+          fi
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::No signed index digest was handed over."
+            exit 1
+          fi
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Preferred: a Docker OIDC connection (Docker organisations on a Team or
+      # Business plan). The job's GitHub identity is exchanged for a Docker
+      # token that lives for minutes; nothing is stored.
+      - name: Log in to Docker Hub (OIDC connection)
+        if: ${{ vars.DOCKERHUB_OIDC_CONNECTION_ID != '' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTION_ID }}
+
+      # Otherwise: an access token held as a secret of the `dockerhub`
+      # environment (expiring, Read & Write, never Delete).
+      - name: Log in to Docker Hub (access token)
+        if: ${{ vars.DOCKERHUB_OIDC_CONNECTION_ID == '' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Confirm the source is the signed release image
+        # Never mirror on the strength of a job output alone: the digest must
+        # carry this workflow's signature in GHCR before it is copied.
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --certificate-identity "${SIGNER_IDENTITY}" \
+            --certificate-oidc-issuer "${SIGNER_ISSUER}" \
+            "${SOURCE}@${DIGEST}" > /dev/null
+          echo "Source ${SOURCE}@${DIGEST} is signed by ${SIGNER_IDENTITY}"
+
+      - name: Copy the index by digest
+        # A registry-to-registry copy of the index and everything it
+        # references; nothing is rebuilt, so the digest is the same in both
+        # registries. The version tag is written once and never moved.
+        run: |
+          set -euo pipefail
+          dst="${TARGET}:${VERSION}"
+          inspect() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}'
+          }
+          err="$(mktemp)"
+          if existing="$(inspect "${dst}" 2> "${err}")"; then
+            echo "${dst} already exists; not re-pointing it."
+          elif grep -q -i -E 'not found|manifest[ _]unknown' "${err}"; then
+            docker buildx imagetools create --tag "${dst}" "${SOURCE}@${DIGEST}"
+            existing="$(inspect "${dst}")"
+          else
+            cat "${err}" >&2
+            echo "::error::Could not tell whether ${dst} exists. The Docker Hub repository must be created by hand before the first mirror, and the credential needs Read & Write on it."
+            exit 1
+          fi
+          copied="$(jq -r '.digest' <<< "${existing}")"
+          if [ "${copied}" != "${DIGEST}" ]; then
+            echo "::error::${dst} is ${copied}, not the signed release digest ${DIGEST}. Not signing it."
+            exit 1
+          fi
+          echo "Mirrored ${dst} at ${DIGEST}"
+
+      - name: Sign the Docker Hub copy (keyless)
+        # Signatures are stored next to the image, per registry, so the copy
+        # gets its own. Same identity, same digest.
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if cosign sign --yes "${TARGET}@${DIGEST}"; then
+              exit 0
+            fi
+            echo "Signing attempt ${attempt} failed; retrying."
+            sleep $((2 ** attempt))
+          done
+          echo "::error::Could not sign ${TARGET}@${DIGEST}; use 'Re-run failed jobs'."
+          exit 1
+
+      - name: Verify the Docker Hub signature
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if cosign verify \
+              --certificate-identity "${SIGNER_IDENTITY}" \
+              --certificate-oidc-issuer "${SIGNER_ISSUER}" \
+              "${TARGET}@${DIGEST}" > /dev/null; then
+              echo "Signature verified for ${TARGET}@${DIGEST}"
+              exit 0
+            fi
+            echo "Verification attempt ${attempt} failed; retrying."
+            sleep $((2 ** attempt))
+          done
+          echo "::error::The signature on ${TARGET}@${DIGEST} does not verify."
+          exit 1

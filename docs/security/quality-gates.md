@@ -63,6 +63,13 @@ reason:
 | --- | --- | --- | --- |
 | `apk upgrade` in a Dockerfile (`DL3017`) | One `RUN` in `addon/Dockerfile` | The base image is pinned by digest and is a monthly snapshot. Without the upgrade the image ships whatever Alpine security fixes were published after the snapshot (the first image scan found fixable HIGH findings in OpenSSL, BusyBox, libxml2 and SQLite). The image is built on the user's host at install time, so patched packages matter more than a byte-identical rebuild. The `Add-on image` jobs rebuild, test and scan the result on every pull request and weekly. | Inline `# hadolint ignore=DL3017` with the justification above it. |
 
+One zizmor finding is waived inline, and is meant to be removed rather than to
+stand:
+
+| Finding | Scope | Why | Revisit |
+| --- | --- | --- | --- |
+| `self-repository` (use `$/…` instead of `./…` for an action in this repository) | The two `uses: ./.github/actions/addon-image` steps, in `home-assistant.yml` and `release-please.yml` | actionlint, the other half of the required Actions gate, rejects the `$/` form (1.7.12), and with `./` it also type-checks the step's inputs against the action. Both steps run straight after a checkout with `persist-credentials: false` and nothing writes to the workspace in between. In the release workflow `./` is also the intended meaning: the release is built by the released commit's own build definition. | When actionlint parses `$/`: switch `home-assistant.yml`, and decide the release workflow on its merits. |
+
 ### Dependency-scan risk tiering (OSV-Scanner)
 
 Dependency vulnerability scanning is split by what actually reaches a deployed
@@ -117,6 +124,7 @@ Dependency Review Action adds a third, PR-diff gate on top of this.
 | Deeper fuzzing (Atheris harness) | ✅ scaffolded (run locally / isolated runner) |
 | SBOM (CycloneDX + SPDX) + SHA256 checksums | ✅ in release pipeline |
 | SLSA build provenance attestation | ⏳ gated — activates when public (see note) |
+| Add-on image: push by digest, keyless signature verified in the pipeline, BuildKit provenance + SBOM in the signed index | ✅ in release pipeline, off until `PUBLISH_ADDON_IMAGE` is `true` ([image publishing](image-publishing.md)) |
 | CodeQL / code-scanning SARIF | ⏳ gated — activates when public / GHAS on |
 | Dependency Review Action | ⏳ gated — activates when public / GHAS on |
 
