@@ -143,6 +143,7 @@ async function overviewView(main) {
         stat("Node", s.name || "—"),
         stat("Transport", s.transport || "—"),
         stat("Connection", connected ? "connected" : "not connected", connected ? "ok" : ""),
+        stat("Broker", s.mqtt_connected ? "connected" : "not connected", s.mqtt_connected ? "ok" : "warn"),
         stat("Scan", s.scan_state || "idle", s.scan_state && s.scan_state !== "idle" ? "ok" : ""),
         stat("Bluetooth", String(s.counts ? s.counts.bt : 0)),
         stat("Access points", String(s.counts ? s.counts.ap : 0)),

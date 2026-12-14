@@ -101,6 +101,7 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
         "transport": state.get("transport"),
         "connected": state.get("connected"),
         "scan_state": state.get("scan_state"),
+        "mqtt_connected": bool(state.get("mqtt_connected")),
         "attacks_enabled": bool(state.get("attacks_enabled")),
         "counts": {
             "bt": counts.get("bt", 0),
