@@ -16,21 +16,43 @@ Use a dedicated CA for the fleet (not a public one). Example with `openssl`:
 # CA
 openssl genrsa -out ca.key 4096
 openssl req -x509 -new -nodes -key ca.key -sha256 -days 3650 \
-  -subj "/CN=biscuit-fleet-ca" -out ca.crt
+  -subj "/CN=biscuit-fleet-ca" \
+  -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" -out ca.crt
 
-# Broker server cert (CN/SAN must match how clients address the broker)
+# Extensions shared by every leaf certificate
+leaf_ext() { # EXTENDED_KEY_USAGE [SUBJECT_ALT_NAME]
+  echo "basicConstraints=critical,CA:FALSE"
+  echo "keyUsage=critical,digitalSignature,keyEncipherment"
+  echo "extendedKeyUsage=$1"
+  echo "subjectKeyIdentifier=hash"
+  echo "authorityKeyIdentifier=keyid"
+  if [ -n "${2:-}" ]; then echo "subjectAltName=$2"; fi
+}
+
+# Broker server cert (the SAN must match how clients address the broker;
+# the Mosquitto app is `core-mosquitto` to other apps on the same host)
 openssl genrsa -out server.key 2048
 openssl req -new -key server.key -subj "/CN=homeassistant.local" -out server.csr
 openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
-  -days 825 -sha256 -extfile <(printf "subjectAltName=DNS:homeassistant.local") \
+  -days 825 -sha256 \
+  -extfile <(leaf_ext serverAuth "DNS:homeassistant.local,DNS:core-mosquitto") \
   -out server.crt
 
 # Per-node client cert (repeat per node, with a unique CN = node id)
 openssl genrsa -out node-01.key 2048
 openssl req -new -key node-01.key -subj "/CN=biscuit-node-01" -out node-01.csr
 openssl x509 -req -in node-01.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
-  -days 825 -sha256 -out node-01.crt
+  -days 825 -sha256 -extfile <(leaf_ext clientAuth) -out node-01.crt
 ```
+
+The extensions are not optional. The add-on runs Python 3.13, whose default TLS
+verification is strict about RFC 5280: it rejects a CA certificate without
+`keyUsage` ("CA cert does not include key usage extension") and a leaf without
+an authority key identifier. A bare `openssl req -x509` CA fails that check.
+CI generates its test PKI with this recipe and connects the add-on to a broker
+running `mosquitto.conf` and `acl.conf` from this folder
+(`scripts/addon_smoke.sh`).
 
 Keep `ca.key` offline. Distribute `ca.crt` to every node (to verify the broker)
 and each node its own `node-XX.{crt,key}`. Rotate node certs on a schedule and

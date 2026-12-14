@@ -1,8 +1,9 @@
 """Bridge configuration loading and validation.
 
 Config is read from a TOML file (see ``config.example.toml``) with environment
-variable overrides so the same image can run as a Home Assistant add-on (which
-injects options as env vars) or standalone via systemd.
+variable overrides, so the same package runs standalone (systemd, a container)
+and as the Home Assistant add-on, whose launcher renders the TOML from the
+add-on options and passes only the secrets in the environment.
 
 Secrets (MQTT password, MAC-hash key, TLS material) are NEVER written to the
 repo. They come from the environment or from files referenced by path.

@@ -232,6 +232,10 @@ Promote gate applies — §1a):
 - `Hassfest (integration manifest/validation)`, `Add-on linter`
 - `Build docs site (MkDocs)`, `ADR validation`
 
+`Add-on image (amd64)` and `Add-on image (aarch64)` run on every pull request
+and push but are not in the rulesets yet, so they do not gate a merge or a
+promotion until the owner adds them ([repo setup §3c](repo-setup.md)).
+
 **The three visibility-gated contexts** — `HACS validation (integration)`,
 `Analyze (Python)` (CodeQL) and `Dependency review (PR diff)` — are required on
 `staging` and `main`. While the repository is private their jobs are skipped on
@@ -359,7 +363,8 @@ that was pushed:
    - checks out the **released commit SHA** (the release PR's merge commit,
      now on `main`), because the tag does not exist yet, and verifies it is on
      `main`;
-   - builds the integration zip and the bridge source tarball;
+   - builds the integration zip, the bridge source tarball and the add-on
+     bundle (`scripts/stage_addon.sh --bundle`, reproducible);
    - produces **SHA-256 checksums** (`SHA256SUMS`);
    - generates an **SBOM** (CycloneDX + SPDX via Syft);
    - produces **build provenance** (GitHub Artifact Attestations, aiming at

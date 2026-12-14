@@ -1,15 +1,36 @@
-# HA add-on image: reuse the bridge package on top of the HA base image.
-ARG BUILD_FROM
-FROM ${BUILD_FROM}
+# The Cookie Jar - Home Assistant app (add-on) image.
+#
+# The build context is this directory. Stage the bridge package into rootfs/
+# first with scripts/stage_addon.sh (CI and the release bundle both do).
+#
+# Base image: Home Assistant's Alpine + Python base (s6-overlay v3, bashio, jq),
+# pinned by tag AND digest so a rebuild is the same build. The Supervisor
+# stopped injecting BUILD_FROM in 2026.04.0 and no longer reads build.yaml, so
+# the base must be named here. Dependabot (docker ecosystem) proposes bumps.
+FROM ghcr.io/home-assistant/base-python:3.13-alpine3.24-2026.11.1@sha256:e14a9fedad75787271e3a782f7f8b041f7f198c3a768102d609163f8ce8018e4
 
-RUN apk add --no-cache python3 py3-pip
+# Provided by the Supervisor (and by CI) at build time.
+ARG BUILD_VERSION=dev
+ARG BUILD_ARCH
 
 WORKDIR /app
 COPY rootfs/requirements.txt .
-RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt
+# Wheels only: the image has no compiler, and refusing source distributions
+# means no package's build script runs during the image build.
+RUN pip3 install --no-cache-dir --break-system-packages --only-binary=:all: -r requirements.txt
 COPY rootfs/biscuit_bridge/ ./biscuit_bridge/
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
+
+# Labels the Supervisor reads when an image is not produced by the Home
+# Assistant builder actions, plus the standard OCI annotations.
+LABEL \
+  io.hass.version="${BUILD_VERSION}" \
+  io.hass.type="app" \
+  io.hass.arch="aarch64|amd64" \
+  org.opencontainers.image.title="The Cookie Jar" \
+  org.opencontainers.image.version="${BUILD_VERSION}" \
+  org.opencontainers.image.licenses="Apache-2.0"
 
 # Home Assistant add-ons run as root by design: the Supervisor owns /data and
 # the add-on's s6 init starts as root, and privilege is constrained by the

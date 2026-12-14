@@ -1,0 +1,336 @@
+"""The add-on's packaging contract: image definition, manifest and launcher.
+
+The image itself is built and exercised in CI (``scripts/addon_smoke.sh``).
+These tests pin the parts that can be checked without Docker, so a regression
+is caught by the ordinary test job and on a developer's machine:
+
+- the Dockerfile names a digest-pinned base (the Supervisor no longer injects
+  one) and carries the labels the Supervisor reads;
+- the manifest starts under the image's own s6 init and never ships a secret;
+- ``addon/run.sh`` turns ``options.json`` into a configuration the real loader
+  accepts, keeps secrets out of it, and cannot be steered by an option value.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tarfile
+from pathlib import Path
+
+import pytest
+import yaml
+
+from biscuit_bridge.config import load
+from biscuit_bridge.identity import MacMode
+
+REPO = Path(__file__).resolve().parents[2]
+ADDON = REPO / "addon"
+RUN_SH = ADDON / "run.sh"
+
+MANIFEST = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
+DOCKERFILE = (ADDON / "Dockerfile").read_text(encoding="utf-8")
+
+SECRET_OPTIONS = ("mqtt_password", "mac_hash_key")
+
+
+# -- image definition ---------------------------------------------------------
+
+
+def test_base_image_is_named_and_pinned_by_digest():
+    froms = re.findall(r"^FROM\s+(\S+)", DOCKERFILE, flags=re.MULTILINE)
+    assert len(froms) == 1
+    assert re.fullmatch(
+        r"ghcr\.io/home-assistant/base-python:[\w.\-]+@sha256:[0-9a-f]{64}", froms[0]
+    ), froms[0]
+
+
+def test_dockerfile_does_not_depend_on_an_injected_base():
+    # Supervisor 2026.04.0 stopped passing BUILD_FROM and reading build.yaml.
+    instructions = [
+        line for line in DOCKERFILE.splitlines() if line.strip() and not line.startswith("#")
+    ]
+    assert not any("BUILD_FROM" in line for line in instructions)
+    assert not (ADDON / "build.yaml").exists()
+    assert not (ADDON / "build.json").exists()
+
+
+def test_supervisor_labels_match_the_manifest():
+    assert 'io.hass.version="${BUILD_VERSION}"' in DOCKERFILE
+    assert 'io.hass.type="app"' in DOCKERFILE
+    label = re.search(r'io\.hass\.arch="([^"]+)"', DOCKERFILE)
+    assert label is not None
+    assert sorted(label.group(1).split("|")) == sorted(MANIFEST["arch"])
+
+
+def test_dependencies_install_from_wheels_only():
+    assert "--only-binary=:all:" in DOCKERFILE
+
+
+# -- manifest -----------------------------------------------------------------
+
+
+def test_manifest_identity_and_init():
+    assert MANIFEST["slug"] == "the_cookie_jar"
+    assert MANIFEST["name"] == "The Cookie Jar"
+    # s6-overlay v3 must be PID 1; Docker's own init would take its place.
+    assert MANIFEST["init"] is False
+
+
+def test_manifest_requests_no_broad_privilege():
+    for key in ("privileged", "full_access", "host_network", "host_pid", "docker_api"):
+        assert key not in MANIFEST, key
+    assert MANIFEST.get("apparmor", True) is True
+    assert MANIFEST["map"] == ["ssl:ro"]
+    assert "ports" not in MANIFEST  # ingress only
+
+
+def test_every_default_option_is_validated_by_the_schema():
+    assert set(MANIFEST["options"]) <= set(MANIFEST["schema"])
+    required = {k for k, v in MANIFEST["schema"].items() if not str(v).endswith("?")}
+    assert required == set(MANIFEST["options"])
+
+
+def test_secrets_are_masked_optional_and_have_no_default():
+    for name in SECRET_OPTIONS:
+        assert MANIFEST["schema"][name] == "password?"
+        assert name not in MANIFEST["options"]
+
+
+# -- launcher -----------------------------------------------------------------
+
+
+@pytest.fixture
+def launch(tmp_path, monkeypatch):
+    """Run addon/run.sh against a temporary /data with a stand-in for python3.
+
+    The stand-in records the argv and environment the bridge would be started
+    with. Returns ``run(options) -> (completed_process, started | None)``.
+    """
+    for tool in ("bash", "jq"):
+        assert shutil.which(tool), f"{tool} is required to test addon/run.sh"
+
+    data = tmp_path / "data"
+    data.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    record = tmp_path / "started.json"
+    stub = bin_dir / "python3"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'jq -n --arg argv "$*" --arg key "${MAC_HASH_KEY-}" --arg pw "${MQTT_PASSWORD-}" \\\n'
+        "  '{argv: $argv, MAC_HASH_KEY: $key, MQTT_PASSWORD: $pw}' > \"$RECORD\"\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "COOKIE_JAR_DATA_DIR": str(data),
+        "RECORD": str(record),
+    }
+    # The loader reads these from the environment too; keep the host's out.
+    for name in ("MAC_HASH_KEY", "MQTT_PASSWORD", "TRANSPORT", "NODE_ID", "MQTT_HOST"):
+        monkeypatch.delenv(name, raising=False)
+
+    def run(options: dict | None):
+        if options is not None:
+            (data / "options.json").write_text(json.dumps(options), encoding="utf-8")
+        record.unlink(missing_ok=True)
+        proc = subprocess.run(
+            ["bash", str(RUN_SH)], env=env, capture_output=True, text=True, timeout=30, check=False
+        )
+        started = json.loads(record.read_text(encoding="utf-8")) if record.exists() else None
+        return proc, started
+
+    run.data = data
+    return run
+
+
+def _options(**overrides) -> dict:
+    return {**MANIFEST["options"], **overrides}
+
+
+def _load(launch, started, monkeypatch):
+    """Load the rendered file the way the bridge will: file + secret env."""
+    for name in ("MAC_HASH_KEY", "MQTT_PASSWORD"):
+        if started[name]:
+            monkeypatch.setenv(name, started[name])
+    return load(str(launch.data / "bridge.toml"))
+
+
+def test_default_options_start_the_bridge_with_a_valid_configuration(launch, monkeypatch):
+    proc, started = launch(_options())
+    assert proc.returncode == 0, proc.stderr
+    assert started["argv"] == f"-m biscuit_bridge --config {launch.data / 'bridge.toml'}"
+
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.node.node_id == "node-01"
+    assert cfg.mqtt.host == "core-mosquitto"
+    assert cfg.mqtt.port == 8883
+    assert cfg.mqtt.tls is True
+    assert cfg.mqtt.ca_cert == "/ssl/mqtt-ca.crt"
+    assert cfg.mqtt.client_cert is None and cfg.mqtt.client_key is None
+    assert cfg.privacy.mac_mode is MacMode.HASHED
+    assert cfg.attacks.enabled is False
+    assert cfg.legal.region == "international"
+    assert cfg.legal.require_acceptance is True
+    # State must live on the persistent volume, not in the container layer.
+    assert cfg.attacks.audit_log == str(launch.data / "biscuit-audit.log")
+    assert cfg.legal.acceptance_log == str(launch.data / "biscuit-acceptance.jsonl")
+    assert cfg.webui.port == MANIFEST.get("ingress_port", 8099)
+
+
+def test_a_hash_key_is_generated_once_and_kept_private(launch):
+    _, first = launch(_options())
+    key_file = launch.data / "mac_hash.key"
+    assert re.fullmatch(r"[0-9a-f]{64}", first["MAC_HASH_KEY"])
+    assert key_file.read_text(encoding="utf-8") == first["MAC_HASH_KEY"]
+    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE((launch.data / "bridge.toml").stat().st_mode) == 0o600
+
+    _, second = launch(_options())
+    assert second["MAC_HASH_KEY"] == first["MAC_HASH_KEY"]
+
+
+def test_an_operator_supplied_hash_key_wins_and_nothing_is_generated(launch):
+    _, started = launch(_options(mac_hash_key="fleet-wide-shared-key-0123456789"))
+    assert started["MAC_HASH_KEY"] == "fleet-wide-shared-key-0123456789"
+    assert not (launch.data / "mac_hash.key").exists()
+
+
+@pytest.mark.parametrize("mode", ["raw", "truncated"])
+def test_no_hash_key_is_created_when_hashing_is_off(launch, mode):
+    proc, started = launch(_options(mac_mode=mode))
+    assert proc.returncode == 0, proc.stderr
+    assert started["MAC_HASH_KEY"] == ""
+    assert not (launch.data / "mac_hash.key").exists()
+
+
+def test_secrets_reach_the_process_but_not_the_file_or_the_log(launch):
+    proc, started = launch(_options(mqtt_password="correct horse battery staple"))
+    assert started["MQTT_PASSWORD"] == "correct horse battery staple"
+    rendered = (launch.data / "bridge.toml").read_text(encoding="utf-8")
+    for secret in (started["MQTT_PASSWORD"], started["MAC_HASH_KEY"]):
+        assert secret not in rendered
+        assert secret not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("option", "region"), [("GB", "uk_eu"), ("en-US", "us"), ("zz", "international")]
+)
+def test_legal_region_option_selects_the_terms_variant(launch, monkeypatch, option, region):
+    _, started = launch(_options(legal_region=option))
+    assert _load(launch, started, monkeypatch).legal.region == region
+
+
+def test_mutual_tls_paths_are_passed_through(launch, monkeypatch):
+    _, started = launch(
+        _options(mqtt_client_cert="/ssl/node-01.crt", mqtt_client_key="/ssl/node-01.key")
+    )
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.mqtt.client_cert == "/ssl/node-01.crt"
+    assert cfg.mqtt.client_key == "/ssl/node-01.key"
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        'x"\n[attacks]\nenabled = true\n#',
+        'x"""\n[mqtt]\ntls = false\n',
+        "back\\slash \\u0041 and 'quotes'",
+        "tab\tand\x00nul and\x7fdel",
+    ],
+)
+def test_an_option_value_cannot_break_out_of_its_key(launch, monkeypatch, hostile):
+    proc, started = launch(_options(name=hostile))
+    assert proc.returncode == 0, proc.stderr
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.node.name == hostile
+    assert cfg.attacks.enabled is False
+    assert cfg.mqtt.tls is True
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("min_rssi", "-95; rm -rf /"),
+        ("min_rssi", -95.5),
+        ("mqtt_port", "8883"),
+        ("attacks_enabled", "true"),
+        ("drop_randomised", 1),
+        ("node_id", 7),
+        ("ble_discover_interval", None),
+    ],
+)
+def test_a_value_of_the_wrong_type_stops_the_start(launch, option, value):
+    proc, started = launch(_options(**{option: value}))
+    assert proc.returncode != 0
+    assert started is None, "the bridge must not be started on a bad option"
+    assert not (launch.data / "bridge.toml").exists()
+    assert list(launch.data.glob("bridge.toml.*")) == []  # no temp file left behind
+
+
+def test_a_bad_option_does_not_replace_a_good_configuration(launch):
+    launch(_options())
+    good = (launch.data / "bridge.toml").read_bytes()
+    proc, started = launch(_options(mqtt_port="not-a-port"))
+    assert proc.returncode != 0 and started is None
+    assert (launch.data / "bridge.toml").read_bytes() == good
+
+
+def test_missing_options_file_is_an_error(launch):
+    proc, started = launch(None)
+    assert proc.returncode == 1
+    assert started is None
+    assert "options.json" in proc.stderr
+
+
+# -- release bundle -----------------------------------------------------------
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git (not present in the image)")
+def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
+    script = REPO / "scripts" / "stage_addon.sh"
+    digests = []
+    for name, umask in (("a", 0o022), ("b", 0o002)):
+        out = tmp_path / name / "addon.tar.gz"
+        subprocess.run(
+            ["bash", str(script), "--bundle", str(out)],
+            check=True,
+            capture_output=True,
+            timeout=60,
+            umask=umask,
+        )
+        digests.append(hashlib.sha256(out.read_bytes()).hexdigest())
+    assert digests[0] == digests[1]
+
+    committed = subprocess.run(
+        ["git", "-C", str(REPO), "show", "HEAD:addon/config.yaml"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    ).stdout
+    slug = yaml.safe_load(committed)["slug"]
+    with tarfile.open(tmp_path / "a" / "addon.tar.gz") as bundle:
+        members = bundle.getmembers()
+    names = {m.name for m in members}
+    assert all(n == slug or n.startswith(f"{slug}/") for n in names)
+    for needed in (
+        "config.yaml",
+        "Dockerfile",
+        "run.sh",
+        "rootfs/requirements.txt",
+        "rootfs/biscuit_bridge/__main__.py",
+        "rootfs/biscuit_bridge/webui_app/static/index.html",
+    ):
+        assert f"{slug}/{needed}" in names, needed
+    assert not any("__pycache__" in n or n.endswith((".pyc", ".pyo")) for n in names)
+    assert all(m.uid == 0 and m.gid == 0 for m in members)
+    assert not any(m.issym() or m.islnk() for m in members)
