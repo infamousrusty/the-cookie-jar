@@ -4,7 +4,9 @@
 name: The Cookie Jar
 version: "1.0.0-alpha.1" # x-release-please-version
 slug: the_cookie_jar
-description: Connect to Biscuit devices over BLE, scan, and publish to MQTT
+description: >-
+  Connect to Biscuit devices over BLE, scan, publish to MQTT, and optionally
+  receive wardrive uploads from nodes
 arch:
   - aarch64
   - amd64
@@ -27,14 +29,25 @@ host_dbus: true
 # use transport=uart instead of BLE.
 # uart: true
 
+# The upload receiver's HTTPS listener. Off twice over by default: nothing
+# listens until `receiver_enabled` is set, and no host port leads to it until
+# the operator gives one under Network (null = not published). It is not part
+# of ingress: nodes authenticate with their own bearer tokens.
+ports:
+  8443/tcp: null
+ports_description:
+  8443/tcp: Wardrive upload receiver (HTTPS). Only used when the receiver is enabled.
+
 # An MQTT broker must be present (the Mosquitto app provides the service). The
 # node connects with its own per-node account over TLS, set in the options
 # below, rather than with the shared service credentials.
 services:
   - mqtt:need
-# State (rendered configuration, audit log, acceptance ledger, MAC hash key)
-# lives in /data. The shared SSL store is mapped read-only for the broker CA
-# certificate and, with mutual TLS, this node's client certificate and key.
+# State (rendered configuration, audit log, acceptance ledger, MAC hash key,
+# and the receiver's archive, index and node credentials) lives in /data. The
+# shared SSL store is mapped read-only for the broker CA certificate, with
+# mutual TLS this node's client certificate and key, and the receiver's server
+# certificate and key.
 map:
   - ssl:ro
 options:
@@ -51,6 +64,11 @@ options:
   ble_discover_interval: 30
   attacks_enabled: false
   legal_region: "international"
+  receiver_enabled: false
+  receiver_tls_cert: "/ssl/fullchain.pem"
+  receiver_tls_key: "/ssl/privkey.pem"
+  receiver_retention_days: 14
+  receiver_trusted_proxies: []
 schema:
   transport: list(ble|uart)
   node_id: match(^[A-Za-z0-9_-]{1,64}$)
@@ -74,6 +92,17 @@ schema:
   # Which terms variant applies to this node. Country codes and locales are
   # accepted too; anything unrecognised falls back to `international`.
   legal_region: str
+  # The wardrive upload receiver. HTTPS only: there is no option to serve
+  # plain HTTP. Node tokens are issued in the admin UI ("Upload nodes").
+  receiver_enabled: bool
+  receiver_tls_cert: match(^/ssl/.+$)
+  receiver_tls_key: match(^/ssl/.+$)
+  # Uploads, and what was indexed from them, are deleted after this many days.
+  receiver_retention_days: int(1,365)
+  # Reverse proxies whose X-Forwarded-For is believed, as addresses or CIDR
+  # ranges. Leave empty unless one sits in front of the upload port.
+  receiver_trusted_proxies:
+    - str
 # The Supervisor stores options in /data/options.json, readable by this app
 # only. run.sh hands the two secrets to the bridge process and keeps them out of
 # the rendered configuration and the log. Certificates and keys stay as files

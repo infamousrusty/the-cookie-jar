@@ -69,3 +69,27 @@ configuration:
       Master switch. Off by default. Each use additionally requires the recorded
       terms acceptance and an explicit confirmation, and is written to the
       audit log.
+  receiver_enabled:
+    name: Enable the upload receiver
+    description: >-
+      Accept wardrive uploads from nodes over HTTPS on port 8443. Off by
+      default. Also give the port a host port under Network, and register
+      each node under "Upload nodes" in the app's interface to get its token.
+  receiver_tls_cert:
+    name: Receiver certificate
+    description: >-
+      Path under /ssl of the certificate (full chain) the upload port serves.
+      The receiver serves HTTPS only and does not start without it.
+  receiver_tls_key:
+    name: Receiver private key
+    description: Path under /ssl of the private key for that certificate.
+  receiver_retention_days:
+    name: Keep uploads for (days)
+    description: >-
+      Uploads and the observations indexed from them are deleted after this
+      many days (1 to 365).
+  receiver_trusted_proxies:
+    name: Trusted reverse proxies
+    description: >-
+      Addresses or CIDR ranges of reverse proxies in front of the upload port.
+      Only their X-Forwarded-For header is believed. Leave empty otherwise.
