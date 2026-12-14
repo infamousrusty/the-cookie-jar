@@ -1,0 +1,95 @@
+"""Entry point: run the BLE<->MQTT bridge (and optional web UI).
+
+    python -m biscuit_bridge --config /config/bridge.toml
+
+Transport "ble" (default) uses the Biscuit's documented GATT control surface for
+both observation and control. Transport "uart" runs the optional passive
+inter-MCU tap for observation only. Runs until SIGINT/SIGTERM.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import signal
+import sys
+import threading
+
+from . import __version__
+from .config import load
+from .mqtt_publisher import MqttPublisher
+from .runner import Runner
+
+log = logging.getLogger("biscuit_bridge")
+
+
+async def _amain(cfg) -> int:
+    pub = MqttPublisher(cfg)
+    runner = Runner(cfg, pub)
+
+    # Optional web UI (add-on device management view).
+    aiorunner = None
+    if cfg.webui.enabled:
+        try:
+            from . import webui
+
+            aiorunner = await webui.start(runner, cfg.webui.host, cfg.webui.port)
+        except Exception as exc:  # web UI is best-effort, not critical
+            log.warning("web UI failed to start: %s", exc)
+
+    # Optional UART passive tap feeding the same line handler.
+    uart_thread = None
+    if cfg.transport == "uart":
+        from .uart_reader import UartReader
+
+        reader = UartReader(cfg.serial)
+
+        def _pump():
+            reader.read_lines(runner._on_line)
+
+        uart_thread = threading.Thread(target=_pump, daemon=True)
+        uart_thread.start()
+
+    loop = asyncio.get_running_loop()
+
+    def _shutdown():
+        log.info("shutting down")
+        runner.stop()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _shutdown)
+        except NotImplementedError:  # pragma: no cover - non-unix
+            pass
+
+    try:
+        await runner.run()
+    finally:
+        if aiorunner is not None:
+            await aiorunner.cleanup()
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="biscuit_bridge")
+    ap.add_argument("--config", default="/config/bridge.toml")
+    ap.add_argument("--log-level", default="INFO")
+    ap.add_argument("--version", action="version", version=__version__)
+    args = ap.parse_args(argv)
+
+    logging.basicConfig(
+        level=getattr(logging, args.log_level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+
+    cfg = load(args.config)
+    log.info("starting bridge for node %s (transport=%s)", cfg.node.node_id, cfg.transport)
+    try:
+        return asyncio.run(_amain(cfg))
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Cookie Jar — Admin</title>
+  <link rel="stylesheet" href="assets/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#view">Skip to content</a>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">The Cookie Jar</span>
+      </div>
+      <div class="node-status" id="node-status" aria-live="polite"></div>
+    </header>
+    <div class="app-body">
+      <nav class="app-nav" id="nav" aria-label="Primary"></nav>
+      <main class="app-main" id="view" tabindex="-1">
+        <noscript>
+          <p class="notice">This admin UI needs JavaScript. It runs entirely
+          from the add-on over Home Assistant ingress; no third-party scripts
+          are loaded.</p>
+        </noscript>
+      </main>
+    </div>
+  </div>
+  <script type="module" src="assets/app.js"></script>
+</body>
+</html>
