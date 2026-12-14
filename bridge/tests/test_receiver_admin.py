@@ -39,6 +39,7 @@ from biscuit_bridge.receiver_admin import (  # noqa: E402
     clean_quota,
     project_sources,
     project_status,
+    read_limited,
     valid_source_id,
 )
 from biscuit_bridge.webui import build_app  # noqa: E402
@@ -70,6 +71,8 @@ class FakeReceiver:
         self.delay = 0.0
         self.issue_token = TOKEN
         self.issue_id: str | None = None
+        # Sent with every create and rotate answer; the UI must not pass it on.
+        self.issue_extra = {"token_sha256": "ab" * 32, "state_file": "/data/receiver/sources.json"}
 
     def app(self) -> web.Application:
         app = web.Application()
@@ -113,13 +116,19 @@ class FakeReceiver:
                 "enabled": True,
                 "quota_per_hour": body.get("quota_per_hour", 60),
             }
-            return web.json_response({"source_id": new_id, "token": self.issue_token}, status=201)
+            return web.json_response(
+                {"source_id": new_id, "token": self.issue_token, **self.issue_extra}, status=201
+            )
         source_id = path.split("/")[3] if path.startswith("/v1/sources/") else ""
         if source_id not in self.sources:
             return web.json_response({"error": "source_not_found"}, status=404)
         if method == "POST" and path.endswith("/rotate"):
             return web.json_response(
-                {"source_id": self.issue_id or source_id, "token": self.issue_token}
+                {
+                    "source_id": self.issue_id or source_id,
+                    "token": self.issue_token,
+                    **self.issue_extra,
+                }
             )
         if method == "PATCH":
             self.sources[source_id].update(body)
@@ -262,7 +271,7 @@ def test_registering_a_node_returns_its_token_once_and_never_logs_it(caplog):
     assert f"node {OTHER} registered from the admin UI" in caplog.text
 
 
-def test_rotate_disable_requota_and_revoke():
+def test_rotate_disable_requota_and_revoke(caplog):
     async def body(client, fake):
         results = {}
         async with client.post(f"/app/api/receiver/nodes/{NODE}/rotate", headers=WRITE) as resp:
@@ -280,7 +289,10 @@ def test_rotate_disable_requota_and_revoke():
             results["revoke"] = await _json(resp)
         return results, state, fake.sources, fake.calls
 
-    results, state, sources, calls = _serve(body)
+    with caplog.at_level(logging.DEBUG):
+        results, state, sources, calls = _serve(body)
+    assert TOKEN not in caplog.text and "token_sha256" not in caplog.text
+    assert f"node {NODE} token rotated from the admin UI" in caplog.text
     assert results["rotate"] == (200, {"source_id": NODE, "token": TOKEN})
     assert results["disable"] == (200, {"source_id": NODE})
     assert results["quota"] == (200, {"source_id": NODE})
@@ -573,6 +585,73 @@ def test_an_implausible_credential_answer_is_not_passed_on(issue_id, issue_token
             return await _json(resp)
 
     assert _serve(body) == (503, {"error": "receiver_bad_response"})
+
+
+@pytest.mark.parametrize(
+    ("issue_id", "issue_token"),
+    [("not-an-id", TOKEN), ("<script>", TOKEN), (NODE.upper(), TOKEN), (None, "short")],
+)
+def test_an_implausible_answer_to_a_registration_is_not_passed_on(issue_id, issue_token):
+    async def body(client, fake):
+        fake.issue_id, fake.issue_token = issue_id, issue_token
+        async with client.post(
+            "/app/api/receiver/nodes", json={"name": "x"}, headers=WRITE
+        ) as resp:
+            return await _json(resp)
+
+    assert _serve(body) == (503, {"error": "receiver_bad_response"})
+
+
+@pytest.mark.parametrize("status", [204, 301, 302, 304])
+def test_only_a_success_from_the_receiver_is_reported_as_one(status):
+    # A PATCH answer carries nothing the UI needs, so nothing else would notice.
+    async def body(client, fake):
+        fake.override = lambda: web.json_response({"source_id": NODE}, status=status)
+        async with client.patch(
+            f"/app/api/receiver/nodes/{NODE}", json={"enabled": False}, headers=WRITE
+        ) as resp:
+            return await _json(resp)
+
+    expected = (
+        (200, {"source_id": NODE}) if status == 204 else (503, {"error": "receiver_bad_response"})
+    )
+    assert _serve(body) == expected
+
+
+def test_a_valid_answer_padded_past_the_size_limit_is_an_outage():
+    # Cut at the limit it would still parse: the length is what refuses it.
+    async def body(client, fake):
+        padded = json.dumps({"source_id": NODE, "token": TOKEN}).encode() + b" " * (300 * 1024)
+        fake.override = lambda: web.Response(body=padded, content_type="application/json")
+        async with client.post(f"/app/api/receiver/nodes/{NODE}/rotate", headers=WRITE) as resp:
+            return await _json(resp)
+
+    assert _serve(body) == (503, {"error": "receiver_bad_response"})
+
+
+def test_an_answer_is_read_up_to_the_limit_and_no_further():
+    class Endless:
+        def __init__(self) -> None:
+            self.asked: list[int] = []
+
+        async def read(self, n: int = -1) -> bytes:
+            self.asked.append(n)
+            assert n >= 0, "an unbounded read"
+            return b"x" * min(n, 4)  # short reads, as a socket gives them
+
+    stream = Endless()
+    data = asyncio.run(read_limited(stream, 10))
+    assert len(data) == 11  # one past the limit, so the caller can tell
+    assert max(stream.asked) <= 11
+
+    class Short:
+        def __init__(self) -> None:
+            self.parts = [b"ab", b"c", b""]
+
+        async def read(self, n: int = -1) -> bytes:
+            return self.parts.pop(0)
+
+    assert asyncio.run(read_limited(Short(), 10)) == b"abc"
 
 
 def test_a_receiver_that_does_not_answer_in_time_is_an_outage(monkeypatch):
