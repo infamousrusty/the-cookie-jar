@@ -62,6 +62,14 @@ class StorageConfig:
 
     data_dir: Path = Path("/data/receiver")
     max_archive_bytes: int = 2048 * MIB
+    # Days an upload is kept, counted from when it was received. After that
+    # its raw archive and every observation indexed from it are deleted.
+    retention_days: int = 14
+    # Days an archive that could not be read or indexed is kept aside for
+    # inspection before it is deleted. It may hold capture data, so it is
+    # never kept indefinitely; the longest any upload can exist is
+    # retention_days + quarantine_days.
+    quarantine_days: int = 14
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,11 +219,19 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
         body_timeout=_number(ingest, "ingest", "body_timeout", defaults.body_timeout, 5, 900),
     )
 
-    storage = _table(raw, "storage", {"data_dir", "max_archive_mib"})
+    storage = _table(
+        raw, "storage", {"data_dir", "max_archive_mib", "retention_days", "quarantine_days"}
+    )
     storage_defaults = StorageConfig()
     storage_config = StorageConfig(
         data_dir=_path(storage, "storage", "data_dir", storage_defaults.data_dir),
         max_archive_bytes=_int(storage, "storage", "max_archive_mib", 2048, 64, 102_400) * MIB,
+        retention_days=_int(
+            storage, "storage", "retention_days", storage_defaults.retention_days, 1, 365
+        ),
+        quarantine_days=_int(
+            storage, "storage", "quarantine_days", storage_defaults.quarantine_days, 1, 365
+        ),
     )
 
     admin = _table(raw, "admin", {"socket"})

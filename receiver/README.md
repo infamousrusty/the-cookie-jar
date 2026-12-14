@@ -54,22 +54,23 @@ pip install -r receiver/requirements.txt
 PYTHONPATH=receiver python -m wardrive_receiver serve --config receiver.toml
 PYTHONPATH=receiver python -m wardrive_receiver add "Node North"   # prints the token once
 PYTHONPATH=receiver python -m wardrive_receiver list
+PYTHONPATH=receiver python -m wardrive_receiver status              # includes the last retention run
+PYTHONPATH=receiver python -m wardrive_receiver purge               # run retention now
 ```
 
-It is **not yet part of the add-on image**. Retention, quarantine and
-first-seen events (the rest of the orchestrator) land first, then the image
-runs it as a second service beside the bridge.
+It is **not yet part of the add-on image**: running it as a second service
+beside the bridge is the next step.
 
 | Module | Responsibility |
 | --- | --- |
 | `settings.py` | TOML configuration with strict validation: unknown keys, wrong types and unsafe combinations stop the start |
 | `ingest.py` | The upload endpoint and the order of its checks |
 | `limits.py` | Per-peer lock-out and the receiver-wide request ceiling |
-| `receiver.py` | Credentials, quotas, parse once, archive then index, all on a worker pool |
-| `archive.py` | The raw archive: staged, flushed, renamed into place |
+| `receiver.py` | Credentials, quotas, parse once, archive then index, recovery at start, retention, all on a worker pool |
+| `archive.py` | The raw archive: staged, flushed, renamed into place; removal; quarantine |
 | `state.py` | Atomic, owner-only JSON state |
 | `admin.py` | Node administration over a Unix socket |
-| `server.py` | TLS, the two listeners, certificate reload, shutdown |
+| `server.py` | TLS, the two listeners, certificate reload, the retention timer, shutdown |
 | `cli.py` | `serve`, and the client commands for the admin socket |
 
 ### Upload endpoint
@@ -135,6 +136,59 @@ path to it. The service is the only writer of the credential state: a change is
 made on a copy, written to disk, and only then put into effect, so memory and
 disk never disagree about which tokens work.
 
+### Retention
+
+An upload is kept for `retention_days` (default 14), counted from when it was
+received. After that its raw archive and every observation indexed from it are
+deleted. A run starts one minute after the service does and then every hour;
+`purge` on the command line runs one on demand. `status` shows the last run,
+and a run that could not finish says `"complete": false` and is logged as a
+warning.
+
+- **Archive first, then the index row.** A crash in between leaves a row whose
+  archive is gone, which the next run removes. The other order would leave an
+  archive with no row, and recovery at the next start would index it again.
+- **Deleted means overwritten.** The database runs with `secure_delete`, so a
+  purged observation is zeroed in the file and not left readable in free
+  pages. A test reads the database file to check.
+- **Receipt times are stored in one form** (UTC, `+00:00`). Retention compares
+  them as text against an index, so a time written as `Z`, with another
+  offset, or not readable as a time at all, could otherwise outlive its
+  period. Values an older version stored are rewritten at start; one that
+  cannot be read becomes "now", never "never".
+- **Oldest first, and a failure stops the run.** Retention does not step over
+  an upload it could not delete; it reports the failure and tries again an
+  hour later.
+- Each deletion writes an audit row (`retention_purge`) holding the upload id,
+  its hash and its record count, and nothing from the capture.
+- An `Idempotency-Key` is remembered exactly as long as its upload. Once the
+  upload is purged, the same key stores a new upload.
+
+The index names the archive path of each upload. Retention only ever deletes
+`archive/incoming/<day>/<upload>`; a row naming anything else is removed
+without touching a file.
+
+### Quarantine
+
+At start, anything under `archive/incoming/` that could not be indexed is
+dealt with by kind:
+
+| Found | What happens |
+| --- | --- |
+| An intact upload that was archived just before a crash | Indexed, before the listener opens |
+| A damaged entry: unreadable or oversized `metadata.json`, an id that does not match its directory, no payload or more than one, a stray file, a symbolic link | Moved to `archive/quarantine/`, with the reason |
+| An intact entry the indexer rejects | Moved to `archive/quarantine/` (`index_failed`) |
+| An entry that failed only because the disk or the database did | Left where it is, tried again at the next start |
+
+Quarantine moves and never deletes: the entry may be the only copy of an
+upload a node was told had been accepted. It is kept for `quarantine_days`
+(default 14) and then deleted by the retention run, because it may hold
+capture data and must not be kept indefinitely. The longest any upload can
+exist is therefore `retention_days` + `quarantine_days`. `status` shows how
+many entries are quarantined and their size. Quarantined bytes do not count
+against `max_archive_mib`. A symbolic link is moved as a link and never
+followed.
+
 ### Configuration
 
 ```toml
@@ -153,6 +207,8 @@ body_timeout = 120            # seconds, 5 to 900
 [storage]
 data_dir = "/data/receiver"
 max_archive_mib = 2048        # 64 to 102400
+retention_days = 14           # 1 to 365; uploads older than this are deleted
+quarantine_days = 14          # 1 to 365; unreadable archives are deleted after this
 
 [admin]
 socket = "/run/wardrive-receiver/admin.sock"
@@ -183,18 +239,28 @@ read.
   put a reverse proxy in front.
 - An upload with a valid format and no records is accepted and stored (a drive
   that saw nothing is a legitimate export).
+- Retention frees space inside the database file for reuse but does not shrink
+  the file, and the write-ahead log keeps recent pages until its next
+  checkpoint. Deleted rows are zeroed in the main file at once and in the log
+  when it is checkpointed.
+- Deletion is logical: on flash storage or a copy-on-write filesystem the
+  medium itself may keep old blocks. Disk encryption is the control for that,
+  and is outside this service.
+- A purge that keeps failing on the same upload holds up the uploads behind
+  it. It is visible in `status` and the log, and nothing yet raises an alert
+  (the diagnostics entity is still to come).
 
 ## Still to come
 
-The rest of the adapter, in order: the orchestrator's retention purge on a
-timer, quarantine for unreadable archives and first-seen device events (S2
-remainder, S10); running the service in the add-on image; the admin API under
-`data/*` with MQTT-discovery entities and split diagnostics (S3); lookup-list
-pinning (S8).
+The rest of the adapter, in order: running the service in the add-on image,
+with retention and the node tokens reachable from the add-on's own interface;
+then the admin API under `data/*` with MQTT-discovery entities, first-seen
+device events with an indexed lookup (S2 remainder) and split diagnostics
+(S3); lookup-list pinning (S8).
 
 ## Coverage
 
 The receiver tests run under this repo's CI with a dedicated coverage gate
-(`--cov=wardrive_receiver --cov-fail-under=80`). The floor sits below the
+(`--cov=wardrive_receiver --cov-fail-under=83`). The floor sits below the
 bridge's 85% and ratchets up as `database.py` and `enrichment.py` gain unit
 tests. See `../docs/testing.md`.

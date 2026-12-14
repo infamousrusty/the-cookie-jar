@@ -6,7 +6,10 @@ The event loop only ever awaits. Two locks order the work:
 * ``_state_lock`` serialises every change to the credential and quota state, so
   the file on disk always matches a state the registry actually passed through.
 * ``_accept_lock`` serialises accepted uploads, which makes "check the upload
-  id, archive, index" atomic with respect to a concurrent replay.
+  id, archive, index" atomic with respect to a concurrent replay. Retention
+  takes the same lock for each batch it deletes, so the archive size counter
+  has one writer at a time and a replayed upload sees its original either
+  wholly present or wholly gone.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
 from ..database import WardriveDatabase
@@ -46,6 +49,14 @@ _UNSUPPORTED_MEDIA = {
     "multipart_not_supported_by_single_payload_parser",
 }
 _ERROR_CODE = re.compile(r"[a-z0-9_]{1,80}")
+
+# Retention deletes in batches and gives the lock back between them, so a long
+# purge delays an upload by one batch at most: deleting a 5,000-row upload was
+# measured at about 60 ms on a fast disk, so a batch is well under the time one
+# upload takes to index. The cap bounds a single run at 10,000 uploads; a
+# backlog larger than that is finished by the next run.
+PURGE_BATCH = 10
+PURGE_MAX_BATCHES = 1000
 
 
 class IngestRejected(Exception):
@@ -124,6 +135,8 @@ class Receiver:
         self._executor: ThreadPoolExecutor | None = None
         self._state_lock = asyncio.Lock()
         self._accept_lock = asyncio.Lock()
+        self._purge_lock = asyncio.Lock()
+        self._last_purge: dict[str, Any] | None = None
         self._accepted = 0
         self._duplicates = 0
         self._started_at = time.time()
@@ -146,14 +159,53 @@ class Receiver:
             await self.stop()
             raise
         _LOGGER.info(
-            "receiver ready: sources=%d archive_bytes=%d recovered=%d unreadable=%d "
-            "archive_missing=%d",
+            "receiver ready: sources=%d archive_bytes=%d recovered=%d quarantined=%d "
+            "left_for_retry=%d archive_missing=%d",
             len(self._registry.sources),
             self._archive_bytes,
             recovery["indexed"],
-            recovery["failed"],
+            recovery["quarantined"],
+            recovery["deferred"],
             recovery["missing"],
         )
+
+    def _recover_sync(self, database: WardriveDatabase) -> dict[str, int]:
+        """Index what a crash left unindexed and set aside what never will index.
+
+        Three kinds of entry can be under ``incoming/`` without being in the
+        index. An intact upload archived just before a crash is indexed now,
+        before the listener can be asked to replay it. An entry that is
+        damaged, or that the indexer rejects, is quarantined: left in place it
+        would be re-read at every start and counted against the archive quota
+        for ever. An entry that failed only because the disk or the database
+        did is left where it is and tried again at the next start.
+        """
+        quarantined = 0
+        for reason, count in sorted(self._archive.quarantine_invalid_sync().items()):
+            quarantined += count
+            _LOGGER.warning("archive entries quarantined: reason=%s count=%d", reason, count)
+        failures: dict[str, str] = {}
+        recovery: dict[str, int] = database.restore_archive_sync(
+            self._archive.root, failures=failures
+        )
+        deferred = 0
+        for relative, kind in sorted(failures.items()):
+            if kind != "content":
+                deferred += 1
+                _LOGGER.error("archived upload not indexed, storage error: path=%s", relative)
+                continue
+            self._archive.quarantine_sync(self._archive.root / relative, "index_failed")
+            quarantined += 1
+            _LOGGER.warning("archive entries quarantined: reason=index_failed path=%s", relative)
+        rewritten = database.canonicalise_receipt_times_sync()
+        if rewritten:
+            _LOGGER.warning("receipt times rewritten to UTC: uploads=%d", rewritten)
+        return {
+            "indexed": recovery["indexed"],
+            "missing": recovery["missing"],
+            "quarantined": quarantined,
+            "deferred": deferred,
+        }
 
     def _start_sync(self) -> dict[str, int]:
         previous_umask = os.umask(0o077)
@@ -170,9 +222,7 @@ class Receiver:
             # offline registries from disk and refuses to run on an event loop.
             database = WardriveDatabase(self._data_dir / "wardrive.sqlite3")
             database.initialize_sync()
-            # An upload archived just before a crash was never indexed. Index it
-            # now, before the listener can be asked to replay it.
-            recovery: dict[str, int] = database.restore_archive_sync(self._archive.root)
+            recovery = self._recover_sync(database)
             self._db = database
             self._archive_bytes = self._archive.size_bytes_sync()
             return recovery
@@ -316,7 +366,16 @@ class Receiver:
             # so nothing may stay: a 5xx must mean "not stored", or a retry
             # would store the upload twice and recovery would re-index an
             # archive the sender was told had failed.
-            self._archive.remove_sync(relative)
+            try:
+                self._archive.remove_sync(relative)
+            except OSError as removal:
+                # It has left incoming/ (that is one rename) or it has not. If
+                # not, the next start quarantines or indexes it; say so now.
+                _LOGGER.error(
+                    "discarded upload not fully removed: upload_id=%s error=%s",
+                    upload_id,
+                    removal.strerror,
+                )
             _LOGGER.error(
                 "index failed, upload discarded: upload_id=%s error=%s",
                 upload_id,
@@ -331,6 +390,118 @@ class Receiver:
             parsed.format,
             sha256,
         )
+
+    # -- retention -----------------------------------------------------------
+
+    async def purge_expired(self, now: datetime | None = None) -> dict[str, Any]:
+        """Delete every upload older than the retention period. Return a summary.
+
+        Also deletes quarantined entries past their own period. Safe to call at
+        any time and from more than one place: runs do not overlap.
+        """
+        moment = (now or datetime.now(UTC)).astimezone(UTC)
+        cutoff = moment - timedelta(days=self.config.storage.retention_days)
+        purged = 0
+        freed = 0
+        complete = False
+        async with self._purge_lock:
+            for _ in range(PURGE_MAX_BATCHES):
+                async with self._accept_lock:
+                    count, batch_freed, outcome = await self._run(self._purge_batch_sync, cutoff)
+                purged += count
+                freed += batch_freed
+                if outcome != "more":
+                    complete = outcome == "done"
+                    break
+            quarantine_cutoff = moment - timedelta(days=self.config.storage.quarantine_days)
+            quarantine_expired, tidy = await self._run(self._tidy_sync, quarantine_cutoff)
+            complete = complete and tidy
+        summary: dict[str, Any] = {
+            "ran_at": moment.isoformat(timespec="seconds"),
+            "cutoff": cutoff.isoformat(timespec="seconds"),
+            "uploads_purged": purged,
+            "bytes_freed": freed,
+            "quarantine_expired": quarantine_expired,
+            "complete": complete,
+        }
+        self._last_purge = summary
+        _LOGGER.log(
+            logging.INFO if complete else logging.WARNING,
+            "retention run: purged=%d bytes_freed=%d quarantine_expired=%d complete=%s",
+            purged,
+            freed,
+            quarantine_expired,
+            complete,
+        )
+        return summary
+
+    def _purge_batch_sync(self, cutoff: datetime) -> tuple[int, int, str]:
+        """Delete one batch of expired uploads. Return (count, bytes, outcome).
+
+        The outcome is ``"done"`` when nothing expired is left, ``"more"`` when
+        the batch was full, and ``"failed"`` when the run must stop: retention
+        deletes oldest first and does not step over an upload it could not
+        delete, so a failure is reported, never skipped.
+
+        The archive goes first, then the index row. A crash in between leaves
+        a row whose archive is gone, which the next run deletes. The other
+        order would leave an archive with no row, and recovery would index it
+        again: the purged upload would come back.
+        """
+        database = self.database
+        try:
+            rows = database.uploads_received_before_sync(cutoff, PURGE_BATCH)
+        except sqlite3.Error as err:
+            _LOGGER.error("retention could not read the index: error=%s", type(err).__name__)
+            return 0, 0, "failed"
+        purged = 0
+        freed = 0
+        for row in rows:
+            upload_id = str(row["upload_id"])
+            try:
+                released = self._archive.remove_sync(str(row["archive_relative_path"]))
+            except ValueError:
+                # The index names a path that is not an archived upload. No
+                # file is touched on its word; the row itself is still expired.
+                released = 0
+                _LOGGER.warning(
+                    "retention: no archive at the indexed path: upload_id=%s", upload_id
+                )
+            except OSError as err:
+                _LOGGER.error(
+                    "retention stopped, archive not removed: upload_id=%s error=%s",
+                    upload_id,
+                    err.strerror,
+                )
+                return purged, freed, "failed"
+            self._archive_bytes = max(0, self._archive_bytes - released)
+            freed += released
+            try:
+                database.delete_upload_sync(upload_id, action="retention_purge")
+            except sqlite3.Error as err:
+                _LOGGER.error(
+                    "retention stopped, index row not removed: upload_id=%s error=%s",
+                    upload_id,
+                    type(err).__name__,
+                )
+                return purged, freed, "failed"
+            purged += 1
+        return purged, freed, "more" if len(rows) == PURGE_BATCH else "done"
+
+    def _tidy_sync(self, quarantine_cutoff: datetime) -> tuple[int, bool]:
+        """Expire the quarantine and drop emptied day directories.
+
+        Return (quarantined entries deleted, whether everything due was).
+        """
+        try:
+            expired, failed = self._archive.expire_quarantine_sync(quarantine_cutoff)
+            self._archive.prune_empty_days_sync()
+        except OSError as err:
+            _LOGGER.error("retention could not tidy the archive: error=%s", err.strerror)
+            return 0, False
+        if failed:
+            _LOGGER.error("retention could not delete quarantined entries: count=%d", failed)
+        return expired, failed == 0
 
     # -- administration ------------------------------------------------------
 
@@ -430,6 +601,7 @@ class Receiver:
 
     async def status(self) -> dict[str, Any]:
         stats = await self._run(self.database.stats_sync, self._archive_bytes)
+        quarantined, quarantine_bytes = await self._run(self._archive.quarantine_summary_sync)
         return {
             "uptime_seconds": int(time.time() - self._started_at),
             "sources": len(self._registry.sources),
@@ -440,4 +612,9 @@ class Receiver:
             "uploads": stats["uploads"],
             "observations": stats["observations"],
             "integrity_warnings": stats["integrity_warnings"],
+            "retention_days": self.config.storage.retention_days,
+            "quarantine_days": self.config.storage.quarantine_days,
+            "quarantined": quarantined,
+            "quarantine_bytes": quarantine_bytes,
+            "last_retention_run": self._last_purge,
         }
