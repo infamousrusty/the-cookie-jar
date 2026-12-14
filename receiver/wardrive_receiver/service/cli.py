@@ -23,6 +23,9 @@ from .state import StateError
 
 _DEFAULT_SOCKET = AdminConfig().socket
 _TIMEOUT = 15.0
+# A retention run answers when it has finished, and a backlog takes a while.
+# Giving up here does not stop the run: the service carries on.
+_PURGE_TIMEOUT = 900.0
 
 
 class AdminUnavailable(RuntimeError):
@@ -30,14 +33,15 @@ class AdminUnavailable(RuntimeError):
 
 
 class _UnixConnection(http.client.HTTPConnection):
-    def __init__(self, path: Path) -> None:
-        super().__init__("localhost", timeout=_TIMEOUT)
+    def __init__(self, path: Path, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
         self._path = path
+        self._timeout = timeout
 
     def connect(self) -> None:
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            connection.settimeout(_TIMEOUT)
+            connection.settimeout(self._timeout)
             connection.connect(str(self._path))
         except OSError:
             connection.close()
@@ -46,10 +50,14 @@ class _UnixConnection(http.client.HTTPConnection):
 
 
 def call(
-    socket_path: Path, method: str, path: str, body: dict[str, Any] | None = None
+    socket_path: Path,
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    timeout: float = _TIMEOUT,
 ) -> tuple[int, dict[str, Any]]:
     """Send one request to the admin socket and return (status, decoded body)."""
-    connection = _UnixConnection(socket_path)
+    connection = _UnixConnection(socket_path, timeout)
     try:
         encoded = None if body is None else json.dumps(body).encode("utf-8")
         headers = {} if encoded is None else {"Content-Type": "application/json"}
@@ -88,6 +96,7 @@ def _parser() -> argparse.ArgumentParser:
 
     client("status", "show what the running receiver holds")
     client("list", "list the registered nodes")
+    client("purge", "delete everything past its retention period now")
     add = client("add", "register a node and print its token once")
     add.add_argument("name")
     add.add_argument("--quota", type=int, help="uploads per rolling hour")
@@ -111,6 +120,8 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "GET", "/v1/status", None
     if command == "list":
         return "GET", "/v1/sources", None
+    if command == "purge":
+        return "POST", "/v1/retention/run", None
     if command == "add":
         body: dict[str, Any] = {"name": args.name}
         if args.quota is not None:
@@ -149,7 +160,8 @@ def main(argv: list[str] | None = None) -> int:
 
     method, path, body = _request(args)
     try:
-        status, result = call(args.socket, method, path, body)
+        timeout = _PURGE_TIMEOUT if args.command == "purge" else _TIMEOUT
+        status, result = call(args.socket, method, path, body, timeout)
     except AdminUnavailable as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
