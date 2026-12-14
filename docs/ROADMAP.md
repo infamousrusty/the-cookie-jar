@@ -47,7 +47,9 @@ in dependency order.
 
 | Item | Closes | Status |
 | --- | --- | --- |
-| Add-on packaging: stage the bridge and receiver packages into the add-on build context in CI, build both architectures, scan the image | The add-on image is not built or tested by CI today (`addon/Dockerfile` copies from a `rootfs/` that is staged by hand) | *next* |
+| Add-on packaging: stage the bridge into the add-on build context in CI, build both architectures, test and scan the image, ship an add-on bundle with each release | The add-on image was not built or tested by CI, and could not be built or started by a current Supervisor | *done* (the receiver is staged by the adapter re-platform, when the image first runs it) |
+| Runtime dependency lock: a hashed lock file for the add-on image so a rebuild installs the same wheels | `bridge/requirements.txt` holds version ranges; the image is pinned at its base but not at its Python packages | *next* |
+| Bridge start-up resilience: retry the first broker connection with back-off instead of exiting | The bridge exited if the broker was unreachable when it started | **done**: it starts without the broker, retries with back-off (1 s to 60 s), restates its retained state on every connect and shows the broker state in the UI |
 | Architecture decision records for the unified add-on platform, the separate ingest boundary, the web-component frontend and the fast-forward promotion model | Decisions made but not yet recorded as ADRs | *next* |
 | Receiver adapter re-platform onto the add-on runtime: bearer ingest listener and token handling; orchestrator (archive, quota, retention); admin API under `data/*` with MQTT-discovery entities and diagnostics | Review findings S1 (parse-once half), S2, S3, S6, S7, S8, S10 | *next* |
 | Data-subject rights and retention completeness: erase-by-MAC, suppress-by-SSID, retention covering the index, archives, diagnostics bundles and exports | UK GDPR storage limitation and erasure | *next* |
@@ -113,10 +115,22 @@ items above cannot start.
 
 | Decision | Blocks |
 | --- | --- |
-| Role of the `biscuit_recon` custom integration in the unified add-on platform. It is the only Bluetooth-proxy path ([ADR-0004](architecture/decisions/0004-proxy-node-custom-integration.md)) | The ADRs; unified UI stage 3 |
-| Add-on distribution: built locally on the host, or a CI-built image | Add-on packaging |
-| Add-on name and slug for the unified platform. Changing a slug after first install orphans the add-on's `/data` | Add-on packaging |
+| Add the two `Add-on image` jobs to the required checks on `dev`, `staging`, `main` and the `v*` tag ruleset ([repo setup §3c](security/repo-setup.md)) | Nothing; until then a broken image does not block a merge |
 | Ruleset bypass scope (see [governance §2](security/governance.md)) | Nothing; a recorded residual risk |
 | Going public, and when | The go-public bundle |
 | Legal review of the terms templates in `legal/terms/`; sign-off of the DPIA and privacy notice | Any distribution |
 | Provenance confirmation for the imported receiver modules and the bundled registry seed data | Any distribution |
+
+Decided on 2026-12-14, to be recorded as ADRs (the next item above):
+
+- **Add-on distribution during the private phase.** No registry. CI builds,
+  tests and scans the image for both architectures; each release ships an
+  add-on bundle that the Supervisor builds on the host. Home Assistant's own
+  guidance prefers pre-built registry images, so publishing one is part of the
+  go-public bundle.
+- **Name and slug.** "The Cookie Jar" / `the_cookie_jar`, renamed before any
+  release shipped the add-on.
+- **Role of the `biscuit_recon` integration.** Bluetooth-proxy transport only
+  ([ADR-0004](architecture/decisions/0004-proxy-node-custom-integration.md)),
+  with no user interface of its own; the add-on's UI is the single admin
+  surface.

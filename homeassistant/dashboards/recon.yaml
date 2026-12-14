@@ -37,7 +37,7 @@ views:
       - type: markdown
         content: >
           **Device management** (see, select, connect, start/stop scans) is in
-          the **Biscuit Recon Bridge** add-on panel. These controls mirror the
+          **The Cookie Jar** add-on's panel. These controls mirror the
           same commands over MQTT.
 
       - type: markdown
