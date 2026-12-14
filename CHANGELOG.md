@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.0.0-alpha.2](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.1...v1.0.0-alpha.2) (2026-12-14)
+
+
+### Features
+
+* **receiver:** import wardrive-manager HA-independent core with S1/S4/S9 hardening ([#17](https://github.com/infamousrusty/the-cookie-jar/issues/17)) ([ff2dcc6](https://github.com/infamousrusty/the-cookie-jar/commit/ff2dcc660247b4a9f38c083b328526fe5c29bcbe))
+* **webui:** unified admin UI shell with strict CSP baseline (Stage 1) ([#19](https://github.com/infamousrusty/the-cookie-jar/issues/19)) ([d57aecf](https://github.com/infamousrusty/the-cookie-jar/commit/d57aecf2513b4a9e459b6346952cad0935fcda53))
+
+
+### Bug Fixes
+
+* **ci:** Promote green gate checks required contexts only ([#25](https://github.com/infamousrusty/the-cookie-jar/issues/25)) ([093044d](https://github.com/infamousrusty/the-cookie-jar/commit/093044d3b717e9c07d1c597c7903f2cc7659ace7))
+* **ci:** Promote green-gate reads via GITHUB_TOKEN (App 403) ([#24](https://github.com/infamousrusty/the-cookie-jar/issues/24)) ([7e3969e](https://github.com/infamousrusty/the-cookie-jar/commit/7e3969e4d2a58659c529151ab34532450347e567))
+* **ci:** Promote job uses no environment (run-from-main collision) ([#23](https://github.com/infamousrusty/the-cookie-jar/issues/23)) ([d29a189](https://github.com/infamousrusty/the-cookie-jar/commit/d29a18989ed28910d60e956bbbccae321802fde9))
+* **ci:** verify promoted SHA via trunk checks + run CI on dev push ([#27](https://github.com/infamousrusty/the-cookie-jar/issues/27)) ([f8b74ce](https://github.com/infamousrusty/the-cookie-jar/commit/f8b74ceedca4f27b91741dfb48223b7b76c9b647))
+* **docs:** scope Lychee exclusion for the private sibling repo link ([#26](https://github.com/infamousrusty/the-cookie-jar/issues/26)) ([f93d7ef](https://github.com/infamousrusty/the-cookie-jar/commit/f93d7efa34b5914fe12d849b7ff986614d323c2b))
+* **release:** hold the alpha track, stamp versions, gate the tag on CI ([#28](https://github.com/infamousrusty/the-cookie-jar/issues/28)) ([61fd6c1](https://github.com/infamousrusty/the-cookie-jar/commit/61fd6c14161c3ac8d47f3274641d3d87eb2ad603))
+
 ## [1.0.0-alpha.1](https://github.com/infamousrusty/the-cookie-jar/compare/v0.1.1...v1.0.0-alpha.1) (2026-12-13)
 
 
