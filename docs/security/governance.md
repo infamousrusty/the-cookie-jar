@@ -32,6 +32,11 @@ A linear **dev → staging → main** flow, defence-in-depth at each gate:
 - Promotions run as a single manual `workflow_dispatch` action with a
   `direction` choice (see §1a). Direct pushes by anyone outside the ruleset
   bypass list are prohibited on all three.
+- **`main` only ever moves by fast-forward.** Nothing is merged into `main`
+  directly — not even the release commit: the release PR targets `dev` and is
+  promoted like any other change (§4). A commit that existed on `main` but not
+  on `dev` would fork the branches at the next merge into `dev` and make every
+  later fast-forward promotion impossible, so the model admits no such commit.
 - Releases are tagged `vX.Y.Z` on `main` only (see §4), never elsewhere.
 
 ### 1a. The Promote workflow & the promotion GitHub App
@@ -235,19 +240,35 @@ allowed deployment branch.
 
 ## 4. Release process (automated — see §9 of the standard)
 
-The whole flow lives in **one workflow, `release-please.yml`**, and follows a
+The whole flow lives in **one workflow, `release-please.yml`**. It follows a
 **draft → attach → verify → publish** sequence so it is compatible with GitHub
-**release immutability** (see §4b):
+**release immutability** (see §4b), and it has two modes selected by the branch
+that was pushed:
 
-1. Conventional-commit messages on `main` drive **release-please**, which
-   maintains `CHANGELOG.md` and opens a release PR with the next version.
-2. Merging the release PR creates a **draft** GitHub Release (`"draft": true`
-   in `release-please-config.json`). A draft has **no git tag yet** and fires no
+1. **On `dev` (trunk mode).** Conventional-commit messages on `dev` drive
+   **release-please**, which maintains `CHANGELOG.md` and keeps a release PR
+   open **against `dev`** with the next version. This mode never creates a
+   release.
+2. **Merging the release PR** (squash, into `dev`) creates the release commit:
+   the changelog plus the stamped version files (§4a). It is an ordinary trunk
+   commit — it gets push CI on its own SHA and is then promoted
+   `dev → staging → main` with the Promote workflow (§1a), passing through
+   `staging` like any other change. While it is waiting to be promoted and
+   released, release-please opens no further release PR.
+3. **On `main` (production mode).** The promotion's push to `main` runs the
+   workflow again. A guard first checks that every merged, still-unreleased
+   release PR's commit is actually on `main`; if one is not (a promotion that
+   stopped short of it), release creation is skipped and the promotion that
+   carries it will create the release instead. Otherwise release-please creates
+   a **draft** GitHub Release at the release commit (`"draft": true` in
+   `release-please-config.json`). A draft has **no git tag yet** and fires no
    `release` event — nothing is public at this point.
-3. The gated **`artefacts`** job (same workflow, `needs: release-please`,
+
+4. The gated **`artefacts`** job (same workflow, `needs: release`,
    `if: release_created == 'true'`, `environment: production`) then:
-   - checks out the **released commit SHA** (the release-PR merge commit on
-     `main`), because the tag does not exist yet, and verifies it is on `main`;
+   - checks out the **released commit SHA** (the release PR's merge commit,
+     now on `main`), because the tag does not exist yet, and verifies it is on
+     `main`;
    - builds the integration zip and the bridge source tarball;
    - produces **SHA-256 checksums** (`SHA256SUMS`);
    - generates an **SBOM** (CycloneDX + SPDX via Syft);
@@ -262,13 +283,14 @@ The whole flow lives in **one workflow, `release-please.yml`**, and follows a
    - **waits for the released commit's required checks** (bounded, 15 minutes).
      The `v*` tag ruleset requires the per-commit CI contexts to have passed on
      the commit a release tag points at, enforces that on tag creation, and does
-     not list the workflow token as a bypass actor. Those checks run on the same
-     push to `main` that started this workflow — in parallel with this job — so
-     without the wait the tag step is a race against CI. The step reads the
-     required set from the active tag rulesets (with a baked-in fallback list),
-     proceeds only when every context is green, and fails fast if one failed or
-     was cancelled. A release tag therefore never points at a commit whose CI
-     has not passed;
+     not list the workflow token as a bypass actor. The commit already passed
+     CI on `dev`, but the promotion's push to `main` re-runs the same workflows
+     on the same SHA (plus the `main`-only CodeQL context), in parallel with
+     this job, so without the wait the tag step is a race against CI. The step
+     reads the required set from the active tag rulesets (with a baked-in
+     fallback list), proceeds only when every context is green, and fails fast
+     if one failed or was cancelled. A release tag therefore never points at a
+     commit whose CI has not passed;
    - **creates the `vX.Y.Z` git tag** at the released commit via the git-refs
      API. This is required because publishing a draft through the REST API
      (`gh release edit --draft=false`) does **not** create the tag — it is
@@ -277,20 +299,42 @@ The whole flow lives in **one workflow, `release-please.yml`**, and follows a
      idempotent (a re-run leaves an existing tag in place);
    - **publishes** the release (`gh release edit "$TAG" --draft=false`) against
      the now-existing tag.
-4. Do not claim a SLSA level beyond what is actually satisfied.
+5. Do not claim a SLSA level beyond what is actually satisfied.
+
+> **The release PR's own checks need a click.** release-please opens the PR
+> with the workflow token, and GitHub does not start workflows for pull requests
+> created that way until a maintainer chooses **Approve and run workflows** on
+> the PR. Do that before merging so the PR shows its checks. The release commit
+> is validated again, on its own SHA, by the push CI on `dev`, and that is what
+> the Promote gate and the tag gate read.
 
 **If the `artefacts` job fails** (leaving an unpublished draft), re-run it with
-GitHub's **"Re-run failed jobs"**: this preserves the `release-please` job's
+GitHub's **"Re-run failed jobs"**: this preserves the `release` job's
 outputs and retries build → attach → wait → tag → publish against the same
 draft. The `--clobber` upload, the check wait, the tag-creation step and the
 publish step are idempotent. If the failure was the check wait (a required check
 failed, was cancelled or timed out on the released commit), first get that
 commit's CI green — re-run the failed workflow on it — and then re-run the
-failed job. Do **not** re-run the
-whole workflow (release-please would see the PR already merged and skip the
-job). There is deliberately no separate manual release workflow: under
-immutability a manual rebuild could only ever target a draft, which is exactly
-what "re-run failed jobs" already covers.
+failed job. Do **not** re-run the whole workflow: release-please has already
+marked the release PR as released, so it would find nothing to do and skip the
+`artefacts` job. There is deliberately no separate manual release workflow:
+under immutability a manual rebuild could only ever target a draft, which is
+exactly what "re-run failed jobs" already covers.
+
+**Cutting a release, end to end:**
+
+1. Open the release PR on `dev`, choose **Approve and run workflows**, and
+   squash-merge it once it is green.
+2. Wait for the `dev` push CI on the release commit.
+3. Run **Promote** `dev → staging`, then `staging → main` (approve the
+   promotion PR, re-run).
+4. The push to `main` creates the draft; the `artefacts` job builds, waits for
+   CI, tags and publishes. Nothing needs syncing back afterwards: `dev`,
+   `staging` and `main` are already on the release commit.
+
+Other changes may merge into `dev` while a release commit is in flight; they are
+simply not part of that release unless they are promoted with it. To keep a
+release to exactly what its changelog lists, promote before merging more.
 
 ### 4a. Pre-release (alpha) track and the initial `v1.0.0-alpha`
 
@@ -300,10 +344,12 @@ pre-releases and tags them `vX.Y.Z-alpha.N`. The same draft → attach → publi
 `artefacts` job (checksums, SBOM, provenance, the `production` gate) runs for a
 pre-release unchanged — no separate pre-release pipeline is needed.
 
-**Starting semantic versioning cleanly at `1.0.0-alpha.1`** (the repo has no
-prior tags, and conventional-commit computation alone would stay on `0.x`):
-pin the first version with a `Release-As` commit on `main`, made **after
-PR #3 has merged** (do not tag before then):
+**Starting semantic versioning cleanly at `1.0.0-alpha.1`** (the repo had no
+prior tags, and conventional-commit computation alone would have stayed on
+`0.x`): the first version was pinned with a `Release-As` commit. This is how
+`v1.0.0-alpha.1` was cut, when the release PR still targeted `main`; a
+`Release-As` footer used today goes on a commit merged into `dev`, where
+release-please now reads history:
 
 ```bash
 git switch main && git pull
@@ -313,11 +359,10 @@ git commit --allow-empty \
 git push
 ```
 
-release-please then opens a release PR for exactly `v1.0.0-alpha.1`. Merging it
-creates the draft pre-release; the `artefacts` job (behind the `production`
-deployment gate) attaches the assets and publishes it, which creates the
-`v1.0.0-alpha.1` tag. After this first tag the manifest tracks `1.0.0-alpha.1`,
-and subsequent commits produce `1.0.0-alpha.2`, `…-alpha.3`, and so on
+release-please then opened a release PR for exactly `v1.0.0-alpha.1`, and
+merging it produced the draft pre-release that was published as
+`v1.0.0-alpha.1`. Since that first tag the manifest tracks `1.0.0-alpha.1`, and
+subsequent commits produce `1.0.0-alpha.2`, `…-alpha.3`, and so on
 automatically.
 
 **The alpha counter is held by `"versioning": "prerelease"`.** release-please's
