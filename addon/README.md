@@ -10,8 +10,11 @@ thing here.
 
 ## Install
 
-There is no image registry during the private phase. The Supervisor builds the
-image on the host from this folder.
+The Supervisor builds the image on the host from this folder. A signed image
+can also be published to GHCR with each release, but this app does not pull
+it yet: the package is private while the repository is, and a host could only
+read it with a stored GitHub token (see
+[image publishing](../docs/security/image-publishing.md)).
 
 1. Download `the-cookie-jar-addon-<version>.tar.gz` from the
    [release](https://github.com/infamousrusty/the-cookie-jar/releases) and check

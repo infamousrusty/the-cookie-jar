@@ -47,6 +47,7 @@ nav:
       - Quality gates: security/quality-gates.md
       - Governance & release: security/governance.md
       - Repo setup walkthrough: security/repo-setup.md
+      - Image publishing: security/image-publishing.md
   - Legal & compliance: legal-compliance.md
   - Legal interlock: legal-interlock.md
   - Testing: testing.md
@@ -64,3 +65,4 @@ nav:
       - 0009 Fast-forward promotion: architecture/decisions/0009-fast-forward-promotion.md
       - 0010 Add-on distribution (private phase): architecture/decisions/0010-add-on-distribution-private-phase.md
       - 0011 Integration as proxy transport: architecture/decisions/0011-integration-as-proxy-transport.md
+      - 0012 Signed add-on images on GHCR: architecture/decisions/0012-publish-signed-add-on-images-to-ghcr-from-the-release-workflow.md

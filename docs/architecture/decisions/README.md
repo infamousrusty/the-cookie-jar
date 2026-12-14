@@ -19,3 +19,4 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0009 | [Promote by fast-forward from a single trunk](0009-fast-forward-promotion.md) | accepted | 2026-12-14 |
 | 0010 | [Distribute the add-on as a locally built bundle during the private phase](0010-add-on-distribution-private-phase.md) | accepted | 2026-12-14 |
 | 0011 | [Keep the biscuit_recon integration as a Bluetooth-proxy transport without a UI](0011-integration-as-proxy-transport.md) | accepted | 2026-12-14 |
+| 0012 | [Publish signed add-on images to GHCR from the release workflow](0012-publish-signed-add-on-images-to-ghcr-from-the-release-workflow.md) | accepted | 2026-12-14 |
