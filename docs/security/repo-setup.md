@@ -56,7 +56,7 @@ Do it in one sitting, in this order:
 | Allow merge commits | **off** | Squash-only keeps `main` linear and one-commit-per-PR. |
 | Allow squash merging | **on** | The single permitted merge method. |
 | Allow rebase merging | **off** | — |
-| Automatically delete head branches | **on** | Tidies merged feature branches. |
+| Automatically delete head branches | **on** | Tidies merged feature branches. It also deletes `staging` if a promotion PR is ever merged, because the Admin bypass covers the ruleset's deletion rule; §3a's deletion-only ruleset closes that gap. |
 | Allow auto-merge | optional (on) | Lets a PR merge itself once all gates pass; convenient for a solo maintainer. |
 | Always suggest updating pull request branches | optional (on) | — |
 
@@ -195,6 +195,23 @@ first, then **staging** (identical), then **dev**.
 Repeat for `staging` (same settings) and `dev` (same; optionally trim the
 required-check list to the core CI/lint checks for faster integration — but
 identical is simpler and safer).
+
+**Add one more ruleset that nobody can bypass: deletion only.** A bypass actor
+bypasses every rule in the ruleset it is listed on, "Restrict deletions"
+included, so while the Admin role is a bypass actor on the three rulesets above
+(the solo-phase arrangement) an administrator's merge can still auto-delete a
+long-lived branch. That is how `staging` was deleted on 14 December 2026
+(governance §1b). Rulesets layer and bypass is granted per ruleset, so a second
+ruleset closes the gap without touching the first three:
+
+1. **New ruleset → New branch ruleset**, name `long-lived-branches-no-delete`,
+   enforcement **Active**.
+2. **Bypass list**: leave **empty**.
+3. **Target branches**: include `dev`, `staging` and `main`.
+4. Tick **Restrict deletions** only. **Create.**
+
+It blocks nothing else: pushes, promotions and merges are still governed by the
+per-branch rulesets.
 
 ### 3b. Import the JSON instead (equivalent)
 
@@ -413,6 +430,8 @@ are in [governance.md §4b](governance.md).
 - [ ] §2: `dev` and `staging` exist, branched from `main`.
 - [ ] §3: three rulesets **Active**; a test PR shows every baseline check as
       **Required**; a direct `git push origin main` is rejected.
+- [ ] §3a: deletion-only ruleset on `dev`, `staging` and `main` with an
+      **empty** bypass list.
 - [ ] §4: `production` exists with the `main`/`v*` deployment restriction —
       **before** any release runs (add yourself as a required reviewer too if
       your plan offers it; on private Free/Pro/Team it won't appear — see §4).

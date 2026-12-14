@@ -137,8 +137,20 @@ jobs:
           SRC: ${{ steps.route.outputs.src }}
           TGT: ${{ steps.route.outputs.tgt }}
         run: |
-          src_sha="$(gh api "repos/${REPO}/git/ref/heads/${SRC}" --jq .object.sha)"
-          tgt_sha="$(gh api "repos/${REPO}/git/ref/heads/${TGT}" --jq .object.sha)"
+          # A long-lived branch can go missing: merging a promotion PR with the
+          # Merge button deletes its head branch (`staging`) when "Automatically
+          # delete head branches" is on. Say so, rather than a bare 404.
+          # (stderr: stdout is the captured return value.)
+          tip() {
+            local sha
+            if ! sha="$(gh api "repos/${REPO}/git/ref/heads/${1}" --jq .object.sha 2>/dev/null)" || [ -z "${sha}" ]; then
+              echo "::error::Branch '${1}' could not be read (deleted or renamed?). Promotion needs dev, staging and main to exist. Recovery: docs/security/governance.md section 1b." >&2
+              return 1
+            fi
+            printf '%s' "${sha}"
+          }
+          src_sha="$(tip "${SRC}")"
+          tgt_sha="$(tip "${TGT}")"
           echo "src_sha=${src_sha}" >> "$GITHUB_OUTPUT"
           echo "tgt_sha=${tgt_sha}" >> "$GITHUB_OUTPUT"
           echo "${SRC}=${src_sha} ${TGT}=${tgt_sha}"
@@ -164,7 +176,7 @@ jobs:
               echo "promote=true" >> "$GITHUB_OUTPUT"
               ;;
             *)
-              echo "::error::${TGT} is not a clean fast-forward of ${SRC} (status=${status}); refusing."
+              echo "::error::${TGT} is not a clean fast-forward of ${SRC} (status=${status}); refusing. ${TGT} holds a commit that ${SRC} does not - usually a promotion PR merged with the Merge button (a squash creates a new commit) or a direct push. Recovery: docs/security/governance.md section 1b."
               exit 1
               ;;
           esac
@@ -249,14 +261,34 @@ jobs:
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
         run: |
+          # The PR exists to carry the Code Owner approval - it must never be
+          # merged. The repository is squash-only, so its Merge button writes a
+          # NEW commit on main (main and dev then diverge and every later
+          # promotion is refused) and auto-deletes `staging`. Two guards: the
+          # title/body say so, and the PR is opened as a DRAFT, which GitHub
+          # will not merge but still lets the Code Owner approve. Draft PRs are
+          # plan-dependent on private repositories, so fall back to a normal PR
+          # where the API refuses one.
+          title="Promote staging to main (approve only - do NOT merge)"
+          # (No backticks in the body: plain text keeps the quoting trivial.)
+          body="$(printf '%s\n\n%s\n\n%s\n\n%s' \
+            '**Approve this PR. Do not merge it, and do not mark it ready for review.**' \
+            'It exists only to record the Code Owner approval for the staging -> main fast-forward. After approving, re-run **Promote** with direction "staging -> main" (confirm: promote); the workflow fast-forwards main and this PR then closes by itself.' \
+            'The Merge button squashes: it would put a new commit on main, make main and dev diverge so that every later promotion is refused, and delete the staging branch.' \
+            'Recovery if that happens: docs/security/governance.md, section 1b.')"
           number="$(gh api "repos/${REPO}/pulls?base=main&head=${OWNER}:staging&state=open" --jq '.[0].number // empty')"
           if [ -z "${number}" ]; then
-            number="$(gh api -X POST "repos/${REPO}/pulls" \
-              -f title="Promote staging to main" \
-              -f head="staging" -f base="main" \
-              -f body="Automated promotion PR. Approve (Code Owner) to allow the staging -> main fast-forward, then re-run Promote with direction 'staging -> main'." \
-              --jq '.number')"
-            echo "Opened promotion PR #${number}"
+            if number="$(gh api -X POST "repos/${REPO}/pulls" \
+              -f title="${title}" -f head="staging" -f base="main" \
+              -f body="${body}" -F draft=true --jq '.number' 2>/dev/null)" && [ -n "${number}" ]; then
+              echo "Opened promotion PR #${number} as a draft (cannot be merged)."
+            else
+              echo "::notice::Draft pull requests are not available here; opening a normal promotion PR. Approve it - do not merge it."
+              number="$(gh api -X POST "repos/${REPO}/pulls" \
+                -f title="${title}" -f head="staging" -f base="main" \
+                -f body="${body}" --jq '.number')"
+              echo "Opened promotion PR #${number}"
+            fi
           else
             echo "Reusing open promotion PR #${number}"
           fi
@@ -277,7 +309,7 @@ jobs:
             --jq "[.[] | select(.state == \"APPROVED\" and .user.login == \"${OWNER}\" and .commit_id == \"${STAGING}\")] | length")"
           if [ "${approved}" -lt 1 ]; then
             echo "::notice::PR #${PR} is not yet approved by the Code Owner for staging commit ${STAGING}."
-            echo "Approve PR #${PR} on GitHub, then re-run Promote (staging -> main) to promote. Stopping without promoting."
+            echo "Approve PR #${PR} on GitHub - do NOT merge it - then re-run Promote (staging -> main) to promote. Stopping without promoting."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"

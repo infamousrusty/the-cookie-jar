@@ -54,6 +54,17 @@ fast-forwards. Dispatch it (**Actions → Promote → Run workflow**) and choose
   approval); approve on GitHub; re-run it (same direction) to promote. Requires
   typing `promote` in the `confirm` input.
 
+> **The promotion PR is approve-only. Never merge it.** The repository permits
+> squash merges only, so the PR's Merge button does not fast-forward: it writes
+> a *new* commit on `main` with the same files and a different SHA. `main` and
+> `dev` then diverge, every later promotion is refused, and "Automatically
+> delete head branches" removes `staging`, because it is the PR's head branch.
+> The workflow guards against this twice: the PR's title and body say so, and
+> it is opened as a **draft**, which GitHub will not merge but still lets the
+> Code Owner approve. Leave it as a draft. Where the plan does not offer draft
+> PRs on a private repository the workflow falls back to a normal PR and only
+> the wording stands in the way. Recovery is in §1b.
+
 **The workflow is ref-agnostic.** Source and target are fixed by the `direction`
 input, not by the dispatch ref, so GitHub's “Use workflow from <branch>”
 selector never changes what is promoted. A guard nonetheless **requires the run
@@ -153,6 +164,47 @@ git push origin origin/dev:main   # requires a main-ruleset bypass actor
 
 After this the **Promote** entry appears in Actions and the normal flow takes
 over. This is only needed the first time the promotion tooling is introduced.
+
+### 1b. Recovering a broken mirror
+
+The model in §1 holds only while `staging` and `main` are ancestors of `dev`.
+Promote refuses anything else (`compare` must report `identical` or `ahead`) and
+names this section in its error. Two failures have a known recovery; both are
+consequences of merging a promotion PR instead of approving it.
+
+**`main` (or `staging`) holds a commit that `dev` does not.** First confirm the
+stray commit carries nothing unique: `git diff <trunk-commit> <stray-commit>`
+must be empty, where `<trunk-commit>` is the `dev` commit that was being
+promoted, and no tag or release may point at the stray commit. Then move the
+branch back onto the trunk commit, with a lease so that anything newer is not
+overwritten:
+
+```bash
+git fetch origin
+git push --force-with-lease=refs/heads/main:<stray-commit> \
+  origin <trunk-commit>:refs/heads/main
+```
+
+This is the one sanctioned force-push to `main`. It needs a ruleset bypass
+actor, it is the owner's decision each time, and it is not available once a
+release has been tagged on the stray commit: at that point the release is
+immutable (§4b) and the fix is a forward change through `dev`, not a rewrite.
+
+**`staging` was deleted.** Recreate it at the commit `main` is on (or at the
+trunk commit above, if `main` is being moved in the same recovery), then promote
+as usual. The `staging` ruleset matches by name and applies to the new branch
+immediately:
+
+```bash
+git push origin <commit>:refs/heads/staging
+```
+
+Afterwards `gh api repos/<owner>/<repo>/compare/main...dev --jq .status` must
+report `ahead` or `identical`, and the same for `staging...dev`.
+
+This happened once, on 14 December 2026: promotion PR #29 was merged, which put
+a squash commit on `main` and deleted `staging`. Both were recovered as above
+before any release was cut from the stray commit.
 
 ## 2. Branch-protection rulesets (apply in Settings → Rules → Rulesets)
 
