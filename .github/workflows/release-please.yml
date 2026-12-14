@@ -63,6 +63,51 @@ jobs:
           target-branch: dev
           skip-github-release: true
 
+      - name: Keep the release PR up to date with dev
+        # release-please rewrites its branch only when the release content
+        # changes. A merge of a type that is hidden from the changelog (ci,
+        # docs, chore, test, ...) changes nothing in it, so the action reports
+        # "remained the same" and leaves the release PR one commit behind dev.
+        # The dev ruleset requires branches to be up to date, so the PR then
+        # cannot be merged until someone presses "Update branch". This step is
+        # that button: it merges dev into the release branch when, and only
+        # when, the branch lacks commits from dev.
+        #
+        # The update is pinned to the head that was inspected
+        # (expected_head_sha), so a concurrent rewrite of the branch is never
+        # merged over: the call is refused and this job fails visibly instead.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          TRUNK: dev
+          RELEASE_BRANCH: release-please--branches--dev
+        run: |
+          set -eo pipefail
+          found="$(gh api "repos/${REPO}/pulls?state=open&base=${TRUNK}&head=${OWNER}:${RELEASE_BRANCH}&per_page=1" \
+            --jq '.[] | [.number, .head.sha] | @tsv')"
+          if [ -z "${found}" ]; then
+            echo "No open release PR on ${TRUNK}; nothing to update."
+            exit 0
+          fi
+          IFS=$'\t' read -r number head <<<"${found}"
+          status="$(gh api "repos/${REPO}/compare/${TRUNK}...${head}" --jq '.status')"
+          echo "Release PR #${number} at ${head}: compare ${TRUNK}...head = ${status}"
+          case "${status}" in
+            ahead)
+              echo "Already up to date with ${TRUNK}."
+              ;;
+            behind | diverged)
+              gh api -X PUT "repos/${REPO}/pulls/${number}/update-branch" \
+                -f "expected_head_sha=${head}" --jq '.message'
+              echo "::notice::Release PR #${number} was behind ${TRUNK}; merged ${TRUNK} into it. Its checks need \"Approve and run workflows\" before it can be merged."
+              ;;
+            *)
+              echo "::error::Unexpected compare status '${status}' for release PR #${number}."
+              exit 1
+              ;;
+          esac
+
   release:
     name: Create the draft release (main)
     # Production mode. Runs on the push that promotes commits to main (and by
