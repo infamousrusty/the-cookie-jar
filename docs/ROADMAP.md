@@ -1,52 +1,124 @@
 # Roadmap
 
-Planned work that is intentionally deferred. Items here are not yet
-implemented; they record decisions so the context is not lost.
+The ordered list of what is being worked on, what comes next, and what is
+deliberately parked. It is the in-repository source of truth for sequencing;
+design detail lives in the linked documents, not here.
 
-## Validation
+**Status key:** *in progress* (a pull request is open), *next* (committed, not
+started), *deferred* (parked behind a named trigger), *speculative* (not
+committed).
 
-### Hardware-in-the-loop (HIL) validation — *deferred*
+## Where the project is
+
+Shipped and on `main`:
+
+- The Biscuit control half: BLE↔MQTT bridge, Home Assistant add-on skeleton,
+  the `biscuit_recon` custom integration for the ESPHome Bluetooth-proxy path,
+  the first-run legal interlock and the three attack interlocks.
+- The engineering standard in CI: SHA-pinned actions, lint/type/test gates,
+  Gitleaks, Bandit, Semgrep, OSV-Scanner, Trivy and parser fuzzing
+  ([quality gates](security/quality-gates.md)).
+- The release pipeline (draft → attach → verify → tag → publish, checksums,
+  two SBOMs) and the first release, `v1.0.0-alpha.1`.
+- The `dev → staging → main` fast-forward promotion flow, with an
+  approve-only promotion PR and a recovery runbook
+  ([governance §1](security/governance.md)).
+- The wardrive pure-logic core under `receiver/` and stage 1 of the
+  [unified UI](unified-ui.md).
+
+## Now — prove the release path
+
+The release-path defects found after `v1.0.0-alpha.1` are fixed and on `main`:
+the pre-release track holds on `1.0.0-alpha.N`, the release version is stamped
+into the integration manifest, add-on config and bridge package, the release
+tag waits for the released commit's required checks, and the release PR is
+opened on `dev` so that `main` only ever moves by fast-forward
+([governance §4](security/governance.md)). What is left is to run it for real.
+
+| Item | Status |
+| --- | --- |
+| Cut `v1.0.0-alpha.2` through the new path. First real run of the `dev`-targeted release PR, the release-on-promotion step and tag creation under the `v*` tag ruleset | *next* (owner merges the release PR and promotes) |
+| Deletion-only ruleset on `dev`, `staging` and `main` with no bypass actors ([repository setup §3a](security/repo-setup.md)) | *next* (owner setting) |
+
+## Next — wardrive fold-in
+
+The committed work to make this one add-on platform with one admin UI. Listed
+in dependency order.
+
+| Item | Closes | Status |
+| --- | --- | --- |
+| Add-on packaging: stage the bridge and receiver packages into the add-on build context in CI, build both architectures, scan the image | The add-on image is not built or tested by CI today (`addon/Dockerfile` copies from a `rootfs/` that is staged by hand) | *next* |
+| Architecture decision records for the unified add-on platform, the separate ingest boundary, the web-component frontend and the fast-forward promotion model | Decisions made but not yet recorded as ADRs | *next* |
+| Receiver adapter re-platform onto the add-on runtime: bearer ingest listener and token handling; orchestrator (archive, quota, retention); admin API under `data/*` with MQTT-discovery entities and diagnostics | Review findings S1 (parse-once half), S2, S3, S6, S7, S8, S10 | *next* |
+| Data-subject rights and retention completeness: erase-by-MAC, suppress-by-SSID, retention covering the index, archives, diagnostics bundles and exports | UK GDPR storage limitation and erasure | *next* |
+| Unified UI stage 2: wardrive data views (observations, uploads, map with tiles off, devices, saved searches, export, review) | Review finding S5 in the new surface | *next* |
+| Unified UI stage 3: control views (devices, scan, catalogue) with the command allow-list | | *next* |
+| Unified UI stages 4–5: gated attack area with web-form terms acceptance; accessibility and map-fallback pass; retire `webui.py` and the legacy panel | Review finding S12; removes the last `innerHTML` / no-CSP surface | *next* |
+
+Review-finding identifiers (S1–S12) refer to the security review of the
+wardrive receiver carried out before its import; S1 (core half), S4 and S9 were
+closed by the import itself (see `receiver/README.md`).
+
+### Hardening alongside the fold-in
+
+Independent of each other; slotted between the items above.
+
+| Item | Status |
+| --- | --- |
+| `bash -n` gate over every workflow `run:` block | *next* |
+| Audit the `biscuit_recon` BLE/notify path for event-loop blocking and unbounded per-event work | *next* |
+| Tests for the adapter layers: a Home Assistant harness for `biscuit_recon` (coordinator, config flow, diagnostics), handler tests for `webui_app`, receiver coverage floor 72% → 85% | *next* |
+| Shared DPIA, privacy notice and Wireless Telegraphy Act 2006 s48 statement covering both halves of the platform | *next* (owner sign-off required) |
+| `CODEOWNERS` entry for `legal/` | *next* |
+
+## Later — deferred behind a trigger
+
+| Item | Trigger | Status |
+| --- | --- | --- |
+| **Go public** — one gated bundle: GitHub Advanced Security / CodeQL, Dependency Review, native secret scanning with push protection, SLSA build-provenance attestation, HACS validation and listing, environment required reviewers, a tightened Actions allow-list, private vulnerability reporting, a published docs site | The DPIA is signed and the legacy UI is retired. Going public is a deliberate data-protection trade-off, not only a feature unlock | *deferred* |
+| Leave alpha: `"prerelease": false` → stable `1.0.0`; supported-versions and backport policy | Fold-in complete and one clean upgrade cycle | *deferred* |
+| Hardware-in-the-loop validation (below) | Owner's independent hardware validation completes | *deferred* |
+| Transport integration tests (BLE / serial / MQTT against a peer), then fold the I/O layers into the coverage gate | A test peer or isolated runner exists | *deferred* |
+| Second maintainer: required approvals 0 → 1, Code Owner review on every ruleset | A second maintainer exists | *deferred* |
+| Tamper-resistant (append-only) storage for the acceptance ledger and audit log | A high-assurance deployment needs it | *deferred* |
+| Offline or self-hosted basemap for the map view | After unified UI stage 2 | *deferred* |
+| OpenSSF Scorecard, complexity metrics, DAST against the ingest listener, Atheris fuzzing on an isolated runner | After the adapter re-platform; Scorecard needs a public repository | *deferred* |
+| Firmware capability outside the documented BLE surface (GPS/GPX logging, 802.15.4 scanning, foxhunt) | A documented, confirmed command for each ([protocol](biscuit-ble-protocol.md)) | *speculative* |
+| Platform-side forwarding of captures to external sinks | After the adapter re-platform; needs its own privacy assessment | *speculative* |
+| Encryption at rest for the wardrive database | The DPIA concludes host and backup encryption are insufficient | *speculative* |
+
+### Hardware-in-the-loop (HIL) validation
 
 End-to-end validation against real Biscuit hardware and a live Home Assistant
-instance is **deferred**. The owner will independently validate Biscuit devices
-and Home Assistant for now, so automated HIL is not a near-term dependency.
-
-When picked up, HIL should cover:
+instance is **deferred**; the owner validates devices independently for now, so
+automated HIL is not a near-term dependency. When picked up it should cover:
 
 - a real BLE run against a Biscuit over both paths (local adapter **and**
   ESPHome Bluetooth Proxy, proxy-only);
-- the custom integration against a live HA instance (config flow, services,
-  sensors, binary sensor, diagnostics);
+- the custom integration against a live Home Assistant instance (config flow,
+  services, sensors, binary sensor, diagnostics);
 - confirmation of ESP32-C5 ESPHome support and board pin-outs for the
   recon-node firmware;
 - the first-run legal interlock exercised on hardware (acceptance recorded,
-  attack refused until all three interlocks are satisfied).
+  attack refused until all three interlocks are satisfied);
+- which GATT field carries the device serial (see [onboarding](onboarding.md)),
+  and the UART command framing, both still unconfirmed on hardware.
 
 This unblocks raising the coverage floor on the I/O layers (`ble_transport`,
-`uart_reader`, `mqtt_publisher`, `runner`, `webui`, `config`) that are currently
-excluded from the coverage gate pending integration/HIL tests.
+`uart_reader`, `mqtt_publisher`, `runner`, `webui`, `webui_app`, `config`) that
+are excluded from the coverage gate pending integration and HIL tests.
 
-## Features
+## Open decisions (repository owner)
 
-### Incoming-data endpoints — *deferred*
+These need the owner, not a pull request. Until each is decided, the dependent
+items above cannot start.
 
-Ingesting data *into* the fleet from external/incoming endpoints is roadmap, not
-current scope. The present system is observation-and-control outbound to
-Biscuits plus telemetry to Home Assistant.
-
-### Add-on web-form terms acceptance — *planned*
-
-The Home Assistant custom integration captures the first-run legal acceptance
-interactively in its config flow. The standalone bridge / add-on currently
-records acceptance via a headless CLI
-(`python -m biscuit_bridge.accept_terms`). A guided web-form acceptance in the
-add-on UI (`webui.py`) is planned so add-on operators get the same interactive
-experience.
-
-## Cross-references
-
-- The **dev → staging → main release flow** and repository governance settings
-  (branch protection, environments, best-practice/defence-in-depth repo
-  configuration) are being implemented in the CI/security-standard workstream
-  (see `SECURITY.md` and the GitHub Actions standard), not here, to avoid
-  duplicating that effort.
+| Decision | Blocks |
+| --- | --- |
+| Role of the `biscuit_recon` custom integration in the unified add-on platform. It is the only Bluetooth-proxy path ([ADR-0004](architecture/decisions/0004-proxy-node-custom-integration.md)) | The ADRs; unified UI stage 3 |
+| Add-on distribution: built locally on the host, or a CI-built image | Add-on packaging |
+| Add-on name and slug for the unified platform. Changing a slug after first install orphans the add-on's `/data` | Add-on packaging |
+| Ruleset bypass scope (see [governance §2](security/governance.md)) | Nothing; a recorded residual risk |
+| Going public, and when | The go-public bundle |
+| Legal review of the terms templates in `legal/terms/`; sign-off of the DPIA and privacy notice | Any distribution |
+| Provenance confirmation for the imported receiver modules and the bundled registry seed data | Any distribution |
