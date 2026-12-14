@@ -11,9 +11,8 @@ security tool and read `docs/security.md` (threat model) and
 **Do not open a public issue for a security vulnerability.**
 
 Report privately via GitHub's **"Report a vulnerability"** button on the
-repository's **Security** tab (Private Vulnerability Reporting). If that is not
-enabled, ask the maintainer to enable it (Settings → Code security → Private
-vulnerability reporting) before disclosing.
+repository's **Security** tab (Private Vulnerability Reporting, which is
+enabled for this repository).
 
 Please include: affected component and version, reproduction steps, impact, and
 any suggested remediation. You will receive an acknowledgement; coordinated
@@ -42,12 +41,15 @@ independent gates. Running on the push as well as the pull request means each
 commit is validated on its own SHA, which is what the promotion and release
 gates check (see `docs/security/governance.md` §1a and §4):
 
-- **Secret scanning** — Gitleaks (full git history on scheduled/`main` runs).
+- **Secret scanning** — Gitleaks (full git history on scheduled/`main` runs),
+  alongside GitHub secret scanning with push protection on the repository.
 - **Python SAST** — Bandit and Semgrep (`p/default` + `p/python`)
-  (`security.yml`).
+  (`security.yml`), and CodeQL with the `security-extended` suite on pull
+  requests, pushes to `main` and a weekly schedule (`codeql.yml`).
 - **Dependency, configuration and secret audit** — OSV-Scanner
-  (blocking on shipped dependencies, advisory on the dev toolchain) and Trivy
-  (`dependency-audit.yml`).
+  (blocking on shipped dependencies, advisory on the dev toolchain), Trivy, and
+  the Dependency Review Action on every pull request, failing on a new
+  dependency with a high-severity advisory (`dependency-audit.yml`).
 - **Static analysis / typing** — Ruff + mypy (`ci.yml`).
 - **Workflow security** — actionlint + zizmor (`quality.yml`).
 - **Supply chain** — all third-party Actions pinned to full-length commit SHAs;
@@ -56,12 +58,13 @@ gates check (see `docs/security/governance.md` §1a and §4):
 - **Unit tests + coverage** — pytest with coverage gates on the
   hardware-independent bridge core and on the wardrive receiver core, plus
   property-based fuzzing of the protocol parser.
-- **Distribution validation** — hassfest and the add-on linter
-  (`home-assistant.yml`); HACS validation is gated until the repository is
-  public.
+- **Distribution validation** — hassfest, HACS validation and the add-on
+  linter (`home-assistant.yml`).
 - **Release integrity** — releases are built from a draft, carry SHA-256
   checksums and CycloneDX + SPDX SBOMs, are tagged only after the released
-  commit's required checks pass, and are immutable once published.
+  commit's required checks pass, and are immutable once published. Releases
+  cut after the repository became public (after `v1.0.0-alpha.1`) also carry
+  a signed build-provenance attestation.
 
 See `docs/security/quality-gates.md` for the vulnerability-severity thresholds
 that block a merge or release.
@@ -74,12 +77,12 @@ in the current setup are recorded here rather than left implicit:
 - **Single maintainer** — independent human review is not always available.
   CODEOWNERS and required status checks still force a review step and
   conversation resolution, but a second reviewer should be added when possible.
-- **Private repository without GitHub Advanced Security** — CodeQL, code-scanning
-  SARIF ingestion, native secret scanning with push protection, and the
-  Dependency Review Action are **not active** on a private repo without GHAS.
-  The CI gates above compensate via self-contained tools that fail the build on
-  findings. Enabling GHAS (or making the repository public) activates the
-  deeper controls; see the checklist below.
+- **History from the private phase** — the repository was developed in private
+  until 14 December 2026. CodeQL, Dependency Review, GitHub secret scanning
+  and build provenance only became available at that point, so
+  `v1.0.0-alpha.1` was released without them (it was gated by Gitleaks,
+  Bandit, Semgrep, OSV-Scanner and Trivy) and carries no provenance
+  attestation.
 - **Ruleset bypass** — the repository Admin role is a bypass actor on every
   branch and tag ruleset, so the maintainer (and anything acting with the
   maintainer's credentials) can push past the required checks. This is what
@@ -87,14 +90,13 @@ in the current setup are recorded here rather than left implicit:
   in `docs/security/governance.md` §2 and is to be narrowed, not left
   indefinitely. The bypass covers the force-push and deletion rules too: a
   merged promotion PR once put a stray commit on `main` and auto-deleted
-  `staging` (recovered before any release; governance §1b). A deletion-only
-  ruleset with no bypass actors is the outstanding control.
-- **No human approval gate on release** — environment required reviewers and
-  wait timers are unavailable on a private repository on this plan, so the
-  `production` environment enforces only its deployment-branch restriction.
-- **Build provenance not yet attested** — artifact attestations are unavailable
-  for user-owned private repositories; releases ship checksums and SBOMs only
-  until the repository is public (`docs/security/quality-gates.md`).
+  `staging` (recovered before any release; governance §1b). Deletion is now
+  closed off separately: a `restrict-deletion` ruleset with no bypass actors
+  covers `dev`, `staging` and `main`.
+- **Human approval gate on release** — the `production` environment restricts
+  deployments to `main` and `v*`. Required reviewers are available now that
+  the repository is public; until the checklist item below is ticked, a
+  release is not held for a manual approval.
 - **Legacy web UI without a Content-Security-Policy** — the original add-on
   page (`webui.py`) is still served at the ingress root until the unified UI
   replaces it; the new surface under `/app/` enforces a strict CSP
@@ -121,20 +123,20 @@ owner must configure (cannot be set from a pull request):
       commits, force-pushes and deletion blocked; Code Owner review required on
       `main`. See governance §2 for the bypass actors.
 - [x] **`production` deployment environment**, restricted to `main` and `v*`,
-      created before the first release. Required reviewers are not available on
-      this plan while the repository is private.
+      created before the first release.
+- [x] **Deletion-only ruleset** with no bypass actors on `dev`, `staging` and
+      `main`.
 - [x] **Release immutability** enabled.
-- [ ] **Private vulnerability reporting** (Settings → Code security).
-- [ ] **Secret scanning + push protection** — requires GHAS on private repos, or
-      make the repository public.
-- [ ] **CodeQL / code scanning** — requires GHAS on private repos (the
-      `codeql.yml` workflow is in place and gated on visibility).
-- [ ] **Environment required reviewers** on `production` — available once the
-      repository is public.
+- [x] **Private vulnerability reporting** (Settings → Code security).
+- [x] **Secret scanning + push protection**.
+- [x] **CodeQL / code scanning** — runs from `codeql.yml` (advanced setup).
+- [ ] **Environment required reviewers** on `production`.
 - [ ] **GitHub Pages** — enable if the docs site is to be published
       (`docs.yml` builds it as an artefact until then).
-- [ ] **HACS listing prerequisites** — public repository, description, topics, a
-      published GitHub release, and a logo submitted to
+- [ ] **HACS listing prerequisites** — the repository is public and has a
+      description and a published release. Still needed: repository topics
+      (HACS validation fails without them) and brand assets, either a `brand/`
+      directory in the integration or a logo submitted to
       `home-assistant/brands` (the `brands` check is currently ignored in CI).
 
 The unticked items are sequenced in the [roadmap](docs/ROADMAP.md) under the

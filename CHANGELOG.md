@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.0.0-alpha.1](https://github.com/infamousrusty/the-cookie-jar/compare/v0.1.1...v1.0.0-alpha.1) (2026-12-13)
+## [1.0.0-alpha.1](https://github.com/infamousrusty/the-cookie-jar/releases/tag/v1.0.0-alpha.1) (2026-12-13)
 
 
 ### Features
@@ -21,7 +21,7 @@
 
 * release as 1.0.0-alpha.1 ([#13](https://github.com/infamousrusty/the-cookie-jar/issues/13)) ([9bc65c8](https://github.com/infamousrusty/the-cookie-jar/commit/9bc65c8fcb7f2c77a1e5ee5d1374c44f6e8b7bf2))
 
-## [0.1.1](https://github.com/infamousrusty/the-cookie-jar/compare/v0.1.0...v0.1.1) (2026-12-13)
+## 0.1.1 (2026-12-13, never tagged or published)
 
 
 ### Features

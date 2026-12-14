@@ -5,9 +5,10 @@ network. It reads the CSV files in this directory at startup and optionally over
 files from `/config/biscuit_wardrive_receiver/registry/`.
 
 The packaged CSVs are **seed entries**, not a complete registry snapshot. They include
-the two globally administered prefixes present in the bundled WiGLE sample export
-(`64FA2B` and `A42249`, both allocated to Sagemcom Broadband SAS), plus a small set of
-Bluetooth Company IDs and adopted service UUIDs needed for deterministic tests.
+two globally administered prefixes (`64FA2B` and `A42249`, both allocated to Sagemcom
+Broadband SAS) plus a small set of Bluetooth Company IDs and adopted service UUIDs, which
+is what the tests need to be deterministic. No capture data is bundled: test fixtures use
+these prefixes with made-up device halves, never an address observed in the field.
 
 To refresh full datasets in a controlled environment, run:
 

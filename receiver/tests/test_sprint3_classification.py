@@ -12,7 +12,7 @@ from wardrive_receiver.enrichment import OfflineRegistry
 def test_wifi_classification_and_ieee_vendor_lookup():
     row = {
         "Type": "WIFI",
-        "MAC": "64:fa:2b:07:0c:af",
+        "MAC": "64:fa:2b:00:00:01",
         "SSID": "sample-ap",
         "FirstSeen": "2026-10-12 00:06:19",
         "RSSI": "-91",
@@ -25,22 +25,22 @@ def test_wifi_classification_and_ieee_vendor_lookup():
     assert canonical["vendor_name"] == "Sagemcom Broadband SAS"
     assert canonical["vendor_prefix"] == "64FA2B"
     assert canonical["vendor_registry"] == "IEEE MA-L"
-    second = normalise_record({"Type": "WIFI", "MAC": "a4:22:49:a1:4a:0e"}, "a" * 32, 2)
+    second = normalise_record({"Type": "WIFI", "MAC": "a4:22:49:00:00:02"}, "a" * 32, 2)
     assert second["vendor_name"] == "Sagemcom Broadband SAS"
 
 
 def test_randomised_or_multicast_addresses_are_not_given_false_vendor():
     registry = OfflineRegistry.load()
     # The locally administered bit is set; OUI attribution is not reliable.
-    assert registry.lookup_vendor("02:FA:2B:07:0C:AF")["vendor_name"] is None
+    assert registry.lookup_vendor("02:FA:2B:00:00:01")["vendor_name"] is None
     # The multicast bit is set.
-    assert registry.lookup_vendor("01:FA:2B:07:0C:AF")["vendor_name"] is None
+    assert registry.lookup_vendor("01:FA:2B:00:00:01")["vendor_name"] is None
 
 
 def test_bluetooth_company_and_service_uuid_enrichment():
     row = {
         "Type": "BT",
-        "MAC": "A4:CB:8F:D1:C9:BD",
+        "MAC": "AA:BB:CC:00:00:03",
         "companyId": "0x004C",
         "serviceUUIDs": ["180F", "0000180a-0000-1000-8000-00805f9b34fb"],
     }
@@ -118,7 +118,7 @@ def test_profiles_sessions_and_enrichment_backfill_preserve_annotations(tmp_path
             "observations": [
                 {
                     "type": "WIFI",
-                    "mac": "64:fa:2b:07:0c:af",
+                    "mac": "64:fa:2b:00:00:01",
                     "ssid": "one",
                     "timestamp": "2026-10-12T10:00:00Z",
                     "rssi": -70,
@@ -127,7 +127,7 @@ def test_profiles_sessions_and_enrichment_backfill_preserve_annotations(tmp_path
                 },
                 {
                     "type": "WIFI",
-                    "mac": "64:fa:2b:07:0c:af",
+                    "mac": "64:fa:2b:00:00:01",
                     "ssid": "one",
                     "timestamp": "2026-10-12T10:05:00Z",
                     "rssi": -60,
@@ -200,7 +200,7 @@ def test_profiles_sessions_and_enrichment_backfill_preserve_annotations(tmp_path
     assert result["updated"] == 1 and result["done"]
     profile_list = db.device_profiles_sync(page=1, page_size=20)
     assert profile_list["total"] == 1
-    profile = db.device_profile_sync("64:fa:2b:07:0c:af", "WIFI")
+    profile = db.device_profile_sync("64:fa:2b:00:00:01", "WIFI")
     assert profile is not None
     assert profile["summary"]["observations"] == 2
     assert profile["summary"]["sessions"] == 1
