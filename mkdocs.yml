@@ -58,3 +58,9 @@ nav:
       - 0003 UART to BLE pivot: architecture/decisions/0003-uart-to-ble-pivot.md
       - 0004 Proxy-node custom integration: architecture/decisions/0004-proxy-node-custom-integration.md
       - 0005 Attack-command gating: architecture/decisions/0005-attack-command-gating.md
+      - 0006 Unified add-on platform: architecture/decisions/0006-unified-add-on-platform.md
+      - 0007 Separate ingest boundary: architecture/decisions/0007-separate-ingest-boundary.md
+      - 0008 Web-component admin UI: architecture/decisions/0008-web-component-admin-ui.md
+      - 0009 Fast-forward promotion: architecture/decisions/0009-fast-forward-promotion.md
+      - 0010 Add-on distribution (private phase): architecture/decisions/0010-add-on-distribution-private-phase.md
+      - 0011 Integration as proxy transport: architecture/decisions/0011-integration-as-proxy-transport.md

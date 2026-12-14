@@ -50,7 +50,7 @@ in dependency order.
 | Add-on packaging: stage the bridge into the add-on build context in CI, build both architectures, test and scan the image, ship an add-on bundle with each release | The add-on image was not built or tested by CI, and could not be built or started by a current Supervisor | *done* (the receiver is staged by the adapter re-platform, when the image first runs it) |
 | Runtime dependency lock: a hashed lock file for the add-on image so a rebuild installs the same wheels | `bridge/requirements.txt` holds version ranges; the image is pinned at its base but not at its Python packages | *next* |
 | Bridge start-up resilience: retry the first broker connection with back-off instead of exiting | The bridge exits if the broker is unreachable when it starts | *next* |
-| Architecture decision records for the unified add-on platform, the separate ingest boundary, the web-component frontend and the fast-forward promotion model | Decisions made but not yet recorded as ADRs | *next* |
+| Architecture decision records for the unified add-on platform, the separate ingest boundary, the web-component frontend, the fast-forward promotion model, add-on distribution and the integration's role | Decisions made but not recorded | *done* ([ADR-0006](architecture/decisions/0006-unified-add-on-platform.md) to [ADR-0011](architecture/decisions/0011-integration-as-proxy-transport.md)) |
 | Receiver adapter re-platform onto the add-on runtime: bearer ingest listener and token handling; orchestrator (archive, quota, retention); admin API under `data/*` with MQTT-discovery entities and diagnostics | Review findings S1 (parse-once half), S2, S3, S6, S7, S8, S10 | *next* |
 | Data-subject rights and retention completeness: erase-by-MAC, suppress-by-SSID, retention covering the index, archives, diagnostics bundles and exports | UK GDPR storage limitation and erasure | *next* |
 | Unified UI stage 2: wardrive data views (observations, uploads, map with tiles off, devices, saved searches, export, review) | Review finding S5 in the new surface | *next* |
@@ -121,16 +121,16 @@ items above cannot start.
 | Legal review of the terms templates in `legal/terms/`; sign-off of the DPIA and privacy notice | Any distribution |
 | Provenance confirmation for the imported receiver modules and the bundled registry seed data | Any distribution |
 
-Decided on 2026-12-14, to be recorded as ADRs (the next item above):
+Decided on 2026-12-14 and recorded:
 
-- **Add-on distribution during the private phase.** No registry. CI builds,
-  tests and scans the image for both architectures; each release ships an
-  add-on bundle that the Supervisor builds on the host. Home Assistant's own
-  guidance prefers pre-built registry images, so publishing one is part of the
-  go-public bundle.
-- **Name and slug.** "The Cookie Jar" / `the_cookie_jar`, renamed before any
-  release shipped the add-on.
-- **Role of the `biscuit_recon` integration.** Bluetooth-proxy transport only
-  ([ADR-0004](architecture/decisions/0004-proxy-node-custom-integration.md)),
-  with no user interface of its own; the add-on's UI is the single admin
-  surface.
+- **Add-on distribution during the private phase**
+  ([ADR-0010](architecture/decisions/0010-add-on-distribution-private-phase.md)).
+  No registry; CI builds, tests and scans the image and each release ships an
+  add-on bundle. Home Assistant's own guidance prefers pre-built registry
+  images, so publishing one is part of the go-public bundle.
+- **Name and slug**
+  ([ADR-0006](architecture/decisions/0006-unified-add-on-platform.md)). "The
+  Cookie Jar" / `the_cookie_jar`.
+- **Role of the `biscuit_recon` integration**
+  ([ADR-0011](architecture/decisions/0011-integration-as-proxy-transport.md)).
+  Bluetooth-proxy transport only, with no operator interface of its own.
