@@ -98,6 +98,8 @@ class Broker:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
+                # "Unable to open config file" here, for a file this user just
+                # wrote, is AppArmor confining the broker: see docs/testing.md.
                 raise RuntimeError((self.directory / "broker.log").read_text())
             try:
                 socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()

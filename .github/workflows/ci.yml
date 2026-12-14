@@ -58,11 +58,22 @@ jobs:
       # bridge/tests/test_mqtt_broker.py drives the bridge against a real
       # broker that each test starts on its own loopback port. The package
       # also starts a system-wide broker on 1883, which nothing here uses.
+      #
+      # Ubuntu's AppArmor package confines /usr/sbin/mosquitto to the
+      # configuration under /etc/mosquitto (profile "mosquitto", from 25.04).
+      # The confinement stays on: the profile's own extension point,
+      # local/mosquitto, is given one rule so that a test broker can read the
+      # files pytest writes for it, owned by the same user, and nothing more.
       - name: Install the MQTT broker for the integration tests
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends mosquitto
           sudo systemctl disable --now mosquitto.service
+          if [ -f /etc/apparmor.d/mosquitto ]; then
+            echo 'owner /tmp/pytest-of-*/** rwk,' |
+              sudo tee /etc/apparmor.d/local/mosquitto >/dev/null
+            sudo apparmor_parser --replace /etc/apparmor.d/mosquitto
+          fi
 
       - name: Vendored core is in sync
         run: |

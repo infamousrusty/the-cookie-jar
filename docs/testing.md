@@ -63,4 +63,14 @@ pytest bridge/tests/test_core_sync.py   # core-sync only
 The MQTT connection tests need the broker binary (`apt-get install mosquitto`,
 `brew install mosquitto`); each test starts its own on a loopback port.
 
+On Ubuntu 25.04 and later, AppArmor confines `/usr/sbin/mosquitto` to the
+configuration under `/etc/mosquitto`, so a test broker cannot read the files
+pytest writes for it and fails with "Unable to open config file". Leave the
+profile on and add one rule through its own extension point, as CI does:
+
+```bash
+echo 'owner /tmp/pytest-of-*/** rwk,' | sudo tee /etc/apparmor.d/local/mosquitto
+sudo apparmor_parser --replace /etc/apparmor.d/mosquitto
+```
+
 See `CONTRIBUTING.md` for the full local-check list.
