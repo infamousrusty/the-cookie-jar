@@ -94,6 +94,11 @@ in_image sh -c 'for t in bash jq od head curl; do command -v "$t" >/dev/null || 
   test -x /run.sh && test -x /usr/bin/with-contenv && test -x /usr/bin/bashio && test -x /init'
 pass "launcher prerequisites (s6 init, with-contenv, bashio, jq)"
 
+# The base's unused, vulnerable extras must not come back with a base bump.
+leftovers="$(in_image sh -c 'command -v tempio; find / -xdev \( -name "setuptools-*.dist-info" -o -name "setuptools-*.whl" \) 2>/dev/null' || true)"
+[ -z "${leftovers}" ] || fail "unused build tooling is present in the image: ${leftovers}"
+pass "no tempio or setuptools in the runtime filesystem"
+
 manifest="find biscuit_bridge -type f ! -name '*.py[cod]' | LC_ALL=C sort | xargs sha256sum"
 shipped="$(in_image sh -c "cd /app && ${manifest}")"
 source_tree="$(cd "${repo}/bridge" && sh -c "${manifest}")"

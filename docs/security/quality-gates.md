@@ -56,6 +56,13 @@ are re-reviewed whenever the affected component changes:
 | --- | --- | --- | --- |
 | Container runs as root (`missing-user` / `AVD-DS-0002`) | `addon/Dockerfile` only | Home Assistant add-ons run as root by design: the Supervisor owns `/data` and the s6 init starts as root. Privilege is constrained by the add-on's `config.yaml` (no `privileged`/`full_access`, minimal `map:`, `host_dbus` only) and AppArmor, not by a Dockerfile `USER` (which would break `/data` writes and BlueZ/D-Bus access). The standalone bridge image (`bridge/Dockerfile`) runs as a non-root uid and is **not** waived. | Semgrep: inline `# nosemgrep` in `addon/Dockerfile`. Trivy: path-scoped `.trivyignore.yaml`. |
 
+The add-on image also carries one inline Hadolint waiver, for the same kind of
+reason:
+
+| Finding | Scope | Why it stands | Where |
+| --- | --- | --- | --- |
+| `apk upgrade` in a Dockerfile (`DL3017`) | One `RUN` in `addon/Dockerfile` | The base image is pinned by digest and is a monthly snapshot. Without the upgrade the image ships whatever Alpine security fixes were published after the snapshot (the first image scan found fixable HIGH findings in OpenSSL, BusyBox, libxml2 and SQLite). The image is built on the user's host at install time, so patched packages matter more than a byte-identical rebuild. The `Add-on image` jobs rebuild, test and scan the result on every pull request and weekly. | Inline `# hadolint ignore=DL3017` with the justification above it. |
+
 ### Dependency-scan risk tiering (OSV-Scanner)
 
 Dependency vulnerability scanning is split by what actually reaches a deployed

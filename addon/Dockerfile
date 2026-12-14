@@ -13,6 +13,20 @@ FROM ghcr.io/home-assistant/base-python:3.13-alpine3.24-2026.11.1@sha256:e14a9fe
 ARG BUILD_VERSION=dev
 ARG BUILD_ARCH
 
+# Patch and trim the base before adding anything to it. The pinned base is a
+# monthly snapshot, so Alpine security fixes published since are applied at
+# build time (DL3017 objects that this makes a rebuild non-identical; for an
+# image built on the user's host, running unpatched OpenSSL and BusyBox is the
+# worse outcome, and CI rebuilds and re-tests the result weekly). Two things
+# the app never uses are removed from the runtime filesystem instead of being
+# carried with their vulnerabilities: tempio (a Go templating binary for
+# Supervisor-style service scripts) and setuptools (nothing is built from
+# source here; see --only-binary below).
+# hadolint ignore=DL3017
+RUN apk upgrade --no-cache \
+  && rm -f /usr/bin/tempio \
+  && pip3 uninstall --yes --root-user-action=ignore setuptools
+
 WORKDIR /app
 COPY rootfs/requirements.txt .
 # Wheels only: the image has no compiler, and refusing source distributions
