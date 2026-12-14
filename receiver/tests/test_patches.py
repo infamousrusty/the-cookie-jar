@@ -23,6 +23,7 @@ from wardrive_receiver.security import (
     REDACTED,
     SourceTokenRegistry,
     apply_export_privacy,
+    generate_token,
     share_safe_export_privacy,
     token_digest,
     valid_token,
@@ -119,19 +120,19 @@ def test_s9_rejects_invalid_coordinate_precision():
 
 
 def test_registry_persists_only_digests_and_authenticates():
-    token = "node-token-" + "A" * 32
+    token = generate_token()
     registry = SourceTokenRegistry()
     source_id = registry.add_source("Node North", token, quota_per_hour=60)
     serialised = json.dumps(registry.as_store_data())
     assert token not in serialised
     assert token_digest(token) in serialised
     assert registry.authenticate(token)["source_id"] == source_id
-    assert registry.authenticate("wrong-token-" + "B" * 32) is None
+    assert registry.authenticate(generate_token()) is None
     assert "token_hash" not in registry.list_sources()[0]
 
 
 def test_registry_rejects_duplicate_tokens_and_short_tokens():
-    token = "node-token-" + "C" * 32
+    token = generate_token()
     registry = SourceTokenRegistry()
     registry.add_source("A", token)
     with pytest.raises(ValueError, match="duplicate_token"):
