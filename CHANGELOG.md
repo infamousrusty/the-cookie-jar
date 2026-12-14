@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.0.0-alpha.2](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.1...v1.0.0-alpha.2) (2026-12-14)
+
+
+### Features
+
+* **addon:** make the add-on buildable, startable and tested in CI ([#37](https://github.com/infamousrusty/the-cookie-jar/issues/37)) ([e341249](https://github.com/infamousrusty/the-cookie-jar/commit/e34124988dc9b65e2b5bffe77f8c56eb896969ed))
+* **receiver:** bearer-token upload listener and node credential handling ([#39](https://github.com/infamousrusty/the-cookie-jar/issues/39)) ([fb9188d](https://github.com/infamousrusty/the-cookie-jar/commit/fb9188db94242ffc90054426b4db446773541fd7))
+* **receiver:** import wardrive-manager HA-independent core with S1/S4/S9 hardening ([#17](https://github.com/infamousrusty/the-cookie-jar/issues/17)) ([ff2dcc6](https://github.com/infamousrusty/the-cookie-jar/commit/ff2dcc660247b4a9f38c083b328526fe5c29bcbe))
+* **receiver:** retention purge on a timer and quarantine for unindexable archives ([#40](https://github.com/infamousrusty/the-cookie-jar/issues/40)) ([a35c9e5](https://github.com/infamousrusty/the-cookie-jar/commit/a35c9e500799c5be9a26f9156bd61b5f3d03bd96))
+* **release:** publish signed multi-arch add-on images to GHCR, off by default ([#45](https://github.com/infamousrusty/the-cookie-jar/issues/45)) ([7717fb8](https://github.com/infamousrusty/the-cookie-jar/commit/7717fb8f7498e52d9373d9b7eba0dc0df195f0a3))
+* **webui:** unified admin UI shell with strict CSP baseline (Stage 1) ([#19](https://github.com/infamousrusty/the-cookie-jar/issues/19)) ([d57aecf](https://github.com/infamousrusty/the-cookie-jar/commit/d57aecf2513b4a9e459b6346952cad0935fcda53))
+
+
+### Bug Fixes
+
+* **addon:** stop tracking the staged build context ([#44](https://github.com/infamousrusty/the-cookie-jar/issues/44)) ([6b45b55](https://github.com/infamousrusty/the-cookie-jar/commit/6b45b55a3395c9eb747442d71081a1a02077a5e1))
+* **biscuit_recon:** bound the Bluetooth notify path and fix the default hashed mode ([#42](https://github.com/infamousrusty/the-cookie-jar/issues/42)) ([96fa07d](https://github.com/infamousrusty/the-cookie-jar/commit/96fa07d6395ac416f800e6c1f92b7d108fca086b))
+* **bridge:** start without the MQTT broker and join it when it appears ([#41](https://github.com/infamousrusty/the-cookie-jar/issues/41)) ([2f7aaec](https://github.com/infamousrusty/the-cookie-jar/commit/2f7aaecb6bca0bc1316a86366c1ec2739a183a74))
+* **ci:** keep the release PR up to date with dev ([#38](https://github.com/infamousrusty/the-cookie-jar/issues/38)) ([9bf79fe](https://github.com/infamousrusty/the-cookie-jar/commit/9bf79fec93548d96a749cd90f0f1e58c8a87e0db))
+* **ci:** make the promotion PR approve-only and name the recovery path ([#32](https://github.com/infamousrusty/the-cookie-jar/issues/32)) ([a7e8561](https://github.com/infamousrusty/the-cookie-jar/commit/a7e856161717d8876e0489ea05bc5745a48cc7e5))
+* **ci:** Promote green gate checks required contexts only ([#25](https://github.com/infamousrusty/the-cookie-jar/issues/25)) ([093044d](https://github.com/infamousrusty/the-cookie-jar/commit/093044d3b717e9c07d1c597c7903f2cc7659ace7))
+* **ci:** Promote green-gate reads via GITHUB_TOKEN (App 403) ([#24](https://github.com/infamousrusty/the-cookie-jar/issues/24)) ([7e3969e](https://github.com/infamousrusty/the-cookie-jar/commit/7e3969e4d2a58659c529151ab34532450347e567))
+* **ci:** Promote job uses no environment (run-from-main collision) ([#23](https://github.com/infamousrusty/the-cookie-jar/issues/23)) ([d29a189](https://github.com/infamousrusty/the-cookie-jar/commit/d29a18989ed28910d60e956bbbccae321802fde9))
+* **ci:** verify promoted SHA via trunk checks + run CI on dev push ([#27](https://github.com/infamousrusty/the-cookie-jar/issues/27)) ([f8b74ce](https://github.com/infamousrusty/the-cookie-jar/commit/f8b74ceedca4f27b91741dfb48223b7b76c9b647))
+* **docs:** give slow hosts longer and more retries in the link check ([#35](https://github.com/infamousrusty/the-cookie-jar/issues/35)) ([8bede44](https://github.com/infamousrusty/the-cookie-jar/commit/8bede44de0e00ed46b7065ec758af833b195c95a))
+* **docs:** scope Lychee exclusion for the private sibling repo link ([#26](https://github.com/infamousrusty/the-cookie-jar/issues/26)) ([f93d7ef](https://github.com/infamousrusty/the-cookie-jar/commit/f93d7efa34b5914fe12d849b7ff986614d323c2b))
+* **release:** hold the alpha track, stamp versions, gate the tag on CI ([#28](https://github.com/infamousrusty/the-cookie-jar/issues/28)) ([61fd6c1](https://github.com/infamousrusty/the-cookie-jar/commit/61fd6c14161c3ac8d47f3274641d3d87eb2ad603))
+* **release:** open the release PR on dev and release when it reaches main ([#30](https://github.com/infamousrusty/the-cookie-jar/issues/30)) ([96c3c32](https://github.com/infamousrusty/the-cookie-jar/commit/96c3c322e39fe65d2e5d22c8ef54f469f7c2cd28))
+* **webui:** accept connections from the ingress gateway only ([#46](https://github.com/infamousrusty/the-cookie-jar/issues/46)) ([02dd487](https://github.com/infamousrusty/the-cookie-jar/commit/02dd487b55dff10018b29e0d95b9a0122d3ec52f))
+
 ## [1.0.0-alpha.1](https://github.com/infamousrusty/the-cookie-jar/compare/v0.1.1...v1.0.0-alpha.1) (2026-12-13)
 
 
