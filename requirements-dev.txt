@@ -12,5 +12,6 @@ pytest==9.2.0          # unit test runner
 pytest-cov==7.1.0      # coverage plug-in
 hypothesis==6.173.2    # property-based fuzzing of the parser
 yamllint==1.38.0       # YAML style/validation
+PyYAML==6.0.4          # workflow parsing for scripts/check_workflow_shell.py
 zizmor==1.33.1         # GitHub Actions security auditing
 semgrep==1.189.0       # pattern-based SAST

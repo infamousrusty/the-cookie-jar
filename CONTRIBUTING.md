@@ -30,7 +30,9 @@ npx --yes markdownlint-cli2 "**/*.md"        # Markdown (or use your editor plug
 
 GitHub Actions and shell scripts are validated in CI by actionlint, zizmor,
 ShellCheck and shfmt (`--indent 2 --case-indent`). Install those tools if you
-change workflows or scripts.
+change workflows or scripts. Every workflow `run:` block must also parse; check
+that locally with `python scripts/check_workflow_shell.py` (it needs only
+`bash` and PyYAML).
 
 ## The vendored core must stay in sync
 

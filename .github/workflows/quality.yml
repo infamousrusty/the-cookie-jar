@@ -34,12 +34,29 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: actionlint
-        run: actionlint -color
+        run: |
+          # actionlint lints `run:` blocks only when it finds shellcheck, and is
+          # silent when it does not. Fail closed and pass the path explicitly,
+          # so a runner image without shellcheck cannot switch the check off.
+          if ! sc="$(command -v shellcheck)"; then
+            echo "::error::shellcheck not found on the runner; actionlint would skip every run: block."
+            exit 1
+          fi
+          shellcheck --version
+          actionlint -color -shellcheck "${sc}"
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
+      - name: Shell syntax of every workflow run block (bash -n)
+        # Independent of shellcheck: the shell's own parser over each `run:`
+        # block. Catches the stray-`esac` class before a rarely-run, highly
+        # privileged workflow (release, promotion) meets it at run time.
+        run: |
+          pip install "$(grep -E '^PyYAML==' requirements-dev.txt | awk '{print $1}')"
+          python scripts/check_workflow_shell.py
 
       - name: Install zizmor
         run: pip install "$(grep -E '^zizmor==' requirements-dev.txt | awk '{print $1}')"
