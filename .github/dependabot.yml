@@ -44,9 +44,13 @@ updates:
     open-pull-requests-limit: 5
     labels: ["dependencies", "python"]
 
-  # GitHub Actions — keep pinned SHAs current (§7.2).
+  # GitHub Actions — keep pinned SHAs current (§7.2). "/" covers
+  # .github/workflows; a local composite action is only scanned when its own
+  # directory is listed.
   - package-ecosystem: github-actions
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/addon-image"
     schedule:
       interval: weekly
       day: monday

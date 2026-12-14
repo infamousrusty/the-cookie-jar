@@ -64,7 +64,7 @@ jobs:
       - name: zizmor (Actions security audit)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: zizmor .github/workflows
+        run: zizmor .github/workflows .github/actions
 
   yaml:
     name: YAML lint

@@ -51,12 +51,17 @@ RUN chmod +x /run.sh /receiver.sh \
     /etc/s6-overlay/s6-rc.d/receiver/run /etc/s6-overlay/s6-rc.d/receiver/finish
 
 # Labels the Supervisor reads when an image is not produced by the Home
-# Assistant builder actions, plus the standard OCI annotations.
+# Assistant builder actions, plus the standard OCI annotations. The source
+# label is what links a published image to this repository in the GitHub
+# Container registry, so that the package inherits the repository's access
+# permissions from its first publish.
 LABEL \
   io.hass.version="${BUILD_VERSION}" \
   io.hass.type="app" \
   io.hass.arch="aarch64|amd64" \
   org.opencontainers.image.title="The Cookie Jar" \
+  org.opencontainers.image.description="Home Assistant app: Biscuit BLE to MQTT bridge and admin UI" \
+  org.opencontainers.image.source="https://github.com/infamousrusty/the-cookie-jar" \
   org.opencontainers.image.version="${BUILD_VERSION}" \
   org.opencontainers.image.licenses="Apache-2.0"
 

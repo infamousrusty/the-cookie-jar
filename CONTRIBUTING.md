@@ -71,12 +71,16 @@ to a reviewed `master` commit; re-pin it (and update the date comment) when you
 bump it.
 
 Container images are pinned by tag **and digest**. Dependabot proposes bumps
-for the base images in `addon/Dockerfile` and `bridge/Dockerfile`. Two pins it
+for the base images in `addon/Dockerfile` and `bridge/Dockerfile`. Four pins it
 cannot see are bumped by hand, tag and digest together:
 
 - the test broker in `scripts/addon_smoke.sh` (`broker_image`);
-- the QEMU binfmt image in `.github/workflows/home-assistant.yml`, which runs
-  privileged on the runner.
+- in `.github/actions/addon-image/action.yml`, which builds the image in CI and
+  for a release:
+  - the QEMU binfmt image, which runs privileged on the runner;
+  - the BuildKit image (`driver-opts`), which builds the image that ships;
+  - the BuildKit Syft scanner (`sbom: generator=`), which writes the SBOM
+    attached to a published image.
 
 Read the new digest from the registry rather than from a web page, for example
 `docker buildx imagetools inspect <image>:<tag>`, and let the `Add-on image`
