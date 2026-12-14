@@ -259,6 +259,16 @@ The whole flow lives in **one workflow, `release-please.yml`**, and follows a
    - attaches all of the above to the **draft** release (`gh release upload
      --clobber`, which resolves the draft by its stored tag name);
    - verifies the expected assets are present;
+   - **waits for the released commit's required checks** (bounded, 15 minutes).
+     The `v*` tag ruleset requires the per-commit CI contexts to have passed on
+     the commit a release tag points at, enforces that on tag creation, and does
+     not list the workflow token as a bypass actor. Those checks run on the same
+     push to `main` that started this workflow — in parallel with this job — so
+     without the wait the tag step is a race against CI. The step reads the
+     required set from the active tag rulesets (with a baked-in fallback list),
+     proceeds only when every context is green, and fails fast if one failed or
+     was cancelled. A release tag therefore never points at a commit whose CI
+     has not passed;
    - **creates the `vX.Y.Z` git tag** at the released commit via the git-refs
      API. This is required because publishing a draft through the REST API
      (`gh release edit --draft=false`) does **not** create the tag — it is
@@ -271,8 +281,12 @@ The whole flow lives in **one workflow, `release-please.yml`**, and follows a
 
 **If the `artefacts` job fails** (leaving an unpublished draft), re-run it with
 GitHub's **"Re-run failed jobs"**: this preserves the `release-please` job's
-outputs and retries build → attach → tag → publish against the same draft. The
-`--clobber` upload, the tag-creation step and the publish step are idempotent. Do **not** re-run the
+outputs and retries build → attach → wait → tag → publish against the same
+draft. The `--clobber` upload, the check wait, the tag-creation step and the
+publish step are idempotent. If the failure was the check wait (a required check
+failed, was cancelled or timed out on the released commit), first get that
+commit's CI green — re-run the failed workflow on it — and then re-run the
+failed job. Do **not** re-run the
 whole workflow (release-please would see the PR already merged and skip the
 job). There is deliberately no separate manual release workflow: under
 immutability a manual rebuild could only ever target a draft, which is exactly
@@ -303,10 +317,36 @@ release-please then opens a release PR for exactly `v1.0.0-alpha.1`. Merging it
 creates the draft pre-release; the `artefacts` job (behind the `production`
 deployment gate) attaches the assets and publishes it, which creates the
 `v1.0.0-alpha.1` tag. After this first tag the manifest tracks `1.0.0-alpha.1`,
-and subsequent `feat`/`fix` commits produce `1.0.0-alpha.2`, `…-alpha.3`, and so
-on automatically. When the build is ready to leave alpha, set
-`"prerelease": false` in the config; the next release becomes the stable
-`1.0.0`.
+and subsequent commits produce `1.0.0-alpha.2`, `…-alpha.3`, and so on
+automatically.
+
+**The alpha counter is held by `"versioning": "prerelease"`.** release-please's
+default strategy does not do this: from `1.0.0-alpha.1` a `feat` commit bumps
+the minor and it proposes `1.1.0-alpha.1`, which implies a stable `1.0.0` that
+was never released. With the `prerelease` strategy, while the current version is
+a pre-release of `X.0.0` every release — `fix`, `feat` or breaking — increments
+only the pre-release number, so the track stays on `1.0.0-alpha.N` until it is
+deliberately ended. To leave alpha, set `"prerelease": false` in the config
+(keep the strategy): the next release drops the suffix and becomes the stable
+`1.0.0`. Re-enabling `"prerelease": true` after a stable release starts the next
+pre-release line at the following minor or major (for example `1.1.0-alpha`).
+
+**One version for every shipped component.** The repository is a single
+release-please package, so the release PR also stamps the version into the files
+that report it at runtime, via `extra-files` in `release-please-config.json`:
+
+| File | What reads it | Updater |
+| --- | --- | --- |
+| `custom_components/biscuit_recon/manifest.json` | Home Assistant (integration version) | `json`, `$.version` |
+| `addon/config.yaml` | Supervisor (add-on version and update detection) | `generic`, inline `x-release-please-version` annotation |
+| `bridge/biscuit_bridge/__init__.py` | `biscuit_bridge --version` | `generic`, inline annotation |
+
+The add-on manifest is listed as `generic`, never as `yaml` or a bare path:
+release-please's YAML updater re-serialises the whole document and would strip
+the file's comments. `manifest.json` is kept in the JSON updater's own output
+format so a release changes only its version line. `test_version_sync.py` fails
+the build if any of these drifts from `.release-please-manifest.json` or drops
+out of `extra-files`.
 
 ### 4b. Release immutability — enable it *after* the first alpha
 

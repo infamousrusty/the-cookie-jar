@@ -1,7 +1,7 @@
 # Home Assistant add-on manifest for the Biscuit BLE<->MQTT bridge.
 # Place this directory under /addons on HAOS (or publish via a repo) to install.
 name: Biscuit Recon Bridge
-version: "0.2.0"
+version: "1.0.0-alpha.1" # x-release-please-version
 slug: biscuit_bridge
 description: Connect to Biscuit devices over BLE, scan, and publish to MQTT
 arch:
