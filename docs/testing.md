@@ -14,6 +14,7 @@ is treated as necessary but not sufficient for correctness.
 | Property-based fuzzing | Protocol parser against generated and malformed input | `bridge/tests/test_parser_fuzz.py` (Hypothesis); an Atheris harness under `bridge/tests/fuzz/` for local or isolated runs | ✅ `ci.yml` (Hypothesis) |
 | Unified UI guard | Security headers and CSP on the `/app/` sub-app; source-level ban on HTML-string sinks in the frontend | `bridge/tests/test_webui_unified.py` | ✅ `ci.yml` |
 | Core-sync | Vendored core copies are byte-identical to the bridge source | `bridge/tests/test_core_sync.py` + `scripts/sync_core.sh` | ✅ `ci.yml` |
+| MQTT connection | The bridge against a real Mosquitto broker: starting with no broker and joining it later, an outage and the full restatement of retained state after it, refused credentials, a certificate that does not verify, clean shutdown and the Last Will, and the topic tree | `bridge/tests/test_mqtt_broker.py` (pytest + Mosquitto) | ✅ `ci.yml` |
 | Version-sync | Integration manifest, add-on config and bridge package report the release version | `bridge/tests/test_version_sync.py` | ✅ `ci.yml` |
 | Add-on packaging contract | Digest-pinned base and Supervisor labels in the Dockerfile; manifest starts under the image's own init and ships no secret; `addon/run.sh` renders `options.json` into a configuration the real loader accepts, keeps secrets out of it, rejects a value of the wrong type and cannot be steered by an option value; the release bundle is reproducible | `bridge/tests/test_addon_packaging.py` | ✅ `ci.yml` |
 | Add-on image (amd64 and aarch64) | The image builds from the staged context; the shipped package is byte-identical to `bridge/biscuit_bridge`; the bridge suite passes on the image's own interpreter (a newer Python, on musl); the app starts under s6 against a real Mosquitto broker running the repository's reference configuration and ACL with mutual TLS, announces itself, serves the UI with its CSP, keeps secrets out of the log, reuses its hash key when the container is recreated and goes offline cleanly on stop | `scripts/addon_smoke.sh` | ✅ `home-assistant.yml` |
@@ -24,15 +25,18 @@ is treated as necessary but not sufficient for correctness.
 | Secret scanning | Credentials in tree and history | Gitleaks | ✅ `security.yml` |
 | Distribution validation | Integration manifest, add-on config (HACS validation gated until public) | hassfest / add-on linter | ✅ `home-assistant.yml` |
 | Adapter layers | `biscuit_recon` coordinator, config flow and diagnostics under a Home Assistant harness; `webui_app` request handlers | *roadmap* | ⏳ |
-| Integration | BLE and serial transports against a peer (MQTT over mutual TLS is covered by the add-on image job) | *roadmap* (Priority 3) | ⏳ |
+| Integration | BLE and serial transports against a peer (the MQTT connection layer is covered by the broker tests above, and MQTT over mutual TLS by the add-on image job) | *roadmap* (Priority 3) | ⏳ |
 | Hardware-in-the-loop | A real Biscuit via adapter or ESPHome proxy | *roadmap* (Priority 3) | ⏳ isolated runner |
 
 ## Coverage policy
 
 Coverage is **measured on the hardware-independent core** — the protocol
 parser, command validation, catalogue and identity modules — which is the
-security-sensitive, unit-testable surface. The gate (`pyproject.toml`,
-`fail_under`) sits at 85% against that set; the core is at ~96%.
+security-sensitive, unit-testable surface, and on the MQTT publisher, which is
+tested against a real broker. The gate (`pyproject.toml`, `fail_under`) sits at
+85% against that set; it is at ~96%. Without the `mosquitto` binary the broker
+tests are skipped and a local run falls below the gate; CI installs the broker
+and fails if it is missing.
 
 The wardrive receiver has its own gate in `ci.yml`
 (`--cov=wardrive_receiver --cov-fail-under=80`; currently ~82%). It measures the
@@ -45,9 +49,9 @@ The receiver service tests are written against properties, and each security
 control was checked by breaking it on purpose and confirming a test fails. A
 new control in the upload path needs a test that fails without it.
 
-The I/O and transport layers (`ble_transport`, `uart_reader`, `mqtt_publisher`,
-`webui`, `webui_app`, `runner`, `config`) are **excluded from the coverage
-gate** because they require a BLE/serial/MQTT peer or an HTTP harness. They are
+The I/O and transport layers (`ble_transport`, `uart_reader`, `webui`,
+`webui_app`, `runner`, `config`) are **excluded from the coverage gate**
+because they require a BLE or serial peer or an HTTP harness. They are
 validated by integration and hardware-in-the-loop tests (see the
 [roadmap](ROADMAP.md)). As those land, the modules are folded back into the
 measured set and the threshold raised.
@@ -63,6 +67,19 @@ pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requi
 pytest --cov                 # bridge unit tests + coverage gate
 pytest receiver/tests --cov=wardrive_receiver --cov-fail-under=80
 pytest bridge/tests/test_core_sync.py   # core-sync only
+```
+
+The MQTT connection tests need the broker binary (`apt-get install mosquitto`,
+`brew install mosquitto`); each test starts its own on a loopback port.
+
+On Ubuntu 25.04 and later, AppArmor confines `/usr/sbin/mosquitto` to the
+configuration under `/etc/mosquitto`, so a test broker cannot read the files
+pytest writes for it and fails with "Unable to open config file". Leave the
+profile on and add one rule through its own extension point, as CI does:
+
+```bash
+echo 'owner /tmp/pytest-of-*/** rwk,' | sudo tee /etc/apparmor.d/local/mosquitto
+sudo apparmor_parser --replace /etc/apparmor.d/mosquitto
 ```
 
 See `CONTRIBUTING.md` for the full local-check list.
