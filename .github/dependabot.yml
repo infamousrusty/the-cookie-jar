@@ -32,6 +32,18 @@ updates:
     open-pull-requests-limit: 5
     labels: ["dependencies", "python"]
 
+  # Receiver runtime dependencies. The aiohttp floor there is a security
+  # requirement (see receiver/requirements.txt); updates only ever raise it.
+  - package-ecosystem: pip
+    directory: "/receiver"
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "python"]
+
   # GitHub Actions — keep pinned SHAs current (§7.2).
   - package-ecosystem: github-actions
     directory: "/"

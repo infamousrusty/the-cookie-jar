@@ -44,14 +44,18 @@ jobs:
           rm -f osv-scanner
           osv-scanner --version
       # Risk-tiered. The BLOCKING scan covers only what ships to users (the
-      # bridge runtime deps, mirrored by the integration manifest). The dev/CI
+      # bridge and receiver runtime deps; the bridge's are mirrored by the
+      # integration manifest). The dev/CI
       # toolchain (requirements-dev.txt, requirements-docs.txt) is scanned too
       # but ADVISORY: those are speculative transitive resolutions of pinned
       # tools (semgrep, mkdocs) that never reach a deployed node, are kept
       # current by weekly Dependabot (now with a cooldown), and otherwise churn
       # the gate on CVEs in code that is never executed in production.
       - name: Scan shipped dependencies (blocking)
-        run: osv-scanner scan source --lockfile bridge/requirements.txt
+        run: |
+          osv-scanner scan source \
+            --lockfile bridge/requirements.txt \
+            --lockfile receiver/requirements.txt
       - name: Scan dev/CI toolchain (advisory, non-blocking)
         continue-on-error: true
         run: |

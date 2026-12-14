@@ -32,6 +32,45 @@ def valid_token(token: str) -> bool:
     )
 
 
+# Floor for accepting a token into the registry (review finding S6). The
+# syntax check above admits ``"a" * 32``; these reject that class of input.
+GENERATED_TOKEN_BYTES = 32
+MIN_TOKEN_DISTINCT_CHARACTERS = 10
+MIN_TOKEN_ENTROPY_BITS = 100.0
+
+
+def token_is_strong(token: str) -> bool:
+    """Reject trivially weak tokens: few distinct characters or low entropy.
+
+    The estimate is the Shannon entropy of the token's own character
+    distribution times its length. It is a floor against repeated or padded
+    input, not a proof of randomness: a patterned string with a varied alphabet
+    passes. The real control is that tokens are generated here
+    (``generate_token``) and never chosen by an operator.
+    """
+    if not valid_token(token):
+        return False
+    body = token.rstrip("=")
+    counts: dict[str, int] = {}
+    for character in body:
+        counts[character] = counts.get(character, 0) + 1
+    if len(counts) < MIN_TOKEN_DISTINCT_CHARACTERS:
+        return False
+    length = len(body)
+    bits = -sum(count * math.log2(count / length) for count in counts.values())
+    return bits >= MIN_TOKEN_ENTROPY_BITS
+
+
+def generate_token() -> str:
+    """Return a new bearer token: 256 bits from the OS CSPRNG, URL-safe."""
+    while True:
+        token = secrets.token_urlsafe(GENERATED_TOKEN_BYTES)
+        # A CSPRNG output failing the floor is astronomically unlikely; the
+        # loop only guarantees the registry never refuses its own token.
+        if token_is_strong(token):
+            return token
+
+
 def token_digest(token: str) -> str:
     """Return a one-way digest; callers must enforce valid_token first."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -103,6 +142,8 @@ class SourceTokenRegistry:
     ) -> str:
         if not valid_token(token):
             raise ValueError("invalid_token")
+        if not token_is_strong(token):
+            raise ValueError("weak_token")
         if len(self.sources) >= MAX_SOURCE_COUNT:
             raise ValueError("maximum_sources")
         digest = token_digest(token)
@@ -127,6 +168,8 @@ class SourceTokenRegistry:
             raise ValueError("source_not_found")
         if not valid_token(token):
             raise ValueError("invalid_token")
+        if not token_is_strong(token):
+            raise ValueError("weak_token")
         digest = token_digest(token)
         if any(
             key != source_id and hmac.compare_digest(digest, source["token_hash"])
@@ -145,10 +188,22 @@ class SourceTokenRegistry:
             raise ValueError("source_not_found")
         self.sources[source_id]["quota_per_hour"] = self._normalise_quota(quota_per_hour)
 
-    def remove_source(self, source_id: str) -> None:
+    def set_source_enabled(self, source_id: str, enabled: bool) -> None:
+        """Suspend or resume one source without discarding its identity."""
         if source_id not in self.sources:
             raise ValueError("source_not_found")
-        if len(self.sources) <= 1:
+        self.sources[source_id]["enabled"] = bool(enabled)
+
+    def remove_source(self, source_id: str, *, allow_last: bool = False) -> None:
+        """Revoke a source.
+
+        ``allow_last`` lets a caller for which an empty registry is a valid
+        state (the add-on's ingest listener: no nodes, every upload refused)
+        revoke the only credential. Without it the last source is kept.
+        """
+        if source_id not in self.sources:
+            raise ValueError("source_not_found")
+        if len(self.sources) <= 1 and not allow_last:
             raise ValueError("last_source")
         del self.sources[source_id]
         self._request_times.pop(source_id, None)
