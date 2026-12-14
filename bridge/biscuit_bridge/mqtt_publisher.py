@@ -15,20 +15,44 @@ node offline if the bridge dies.
 
 Transport is MQTT over TLS by default; see ``config.py`` for the refusal to run
 without certificate verification.
+
+The broker does not have to be there. The connection is made in the
+background and retried with back-off, at start as well as after a loss, so the
+bridge (BLE control, the web UI) keeps running and joins the broker when it
+appears. While there is no connection nothing is queued: state that matters is
+retained on the broker and published again in full on every connect.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import ssl
+import threading
+from collections.abc import Callable
 
 import paho.mqtt.client as mqtt
 
 from .config import BridgeConfig
 from .parser import APObservation, BTObservation, STAObservation, Telemetry
 
+log = logging.getLogger("biscuit_bridge.mqtt")
+
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+
+# Seconds between connection attempts: doubled after each failure, from the
+# first value up to the second, and reset once the broker accepts the session.
+RECONNECT_MIN_DELAY = 1
+RECONNECT_MAX_DELAY = 60
+# Seconds one attempt may take to open the socket.
+CONNECT_TIMEOUT = 10.0
+# Backstop on paho's own queue of unacknowledged QoS 1 messages. Publishing is
+# refused while there is no connection, so this only bounds what can pile up
+# between a connection dying and that being noticed.
+MAX_QUEUED_MESSAGES = 256
+# Seconds shutdown waits for the "offline" status to reach the broker.
+OFFLINE_PUBLISH_TIMEOUT = 2.0
 
 
 def slugify(value: str) -> str:
@@ -37,21 +61,66 @@ def slugify(value: str) -> str:
     return value[:64] or "unknown"
 
 
+def describe_connect_error(error: OSError) -> str:
+    """One line saying why a connection attempt failed, for the log.
+
+    Only the error's class and the operating system's or TLS library's own
+    text: no address beyond what the configuration already holds, and never a
+    credential (none is involved before the broker answers).
+    """
+    if isinstance(error, ssl.SSLCertVerificationError):
+        detail = error.verify_message or "certificate verification failed"
+    elif isinstance(error, TimeoutError):
+        detail = "timed out"
+    else:
+        detail = error.strerror or str(error) or "no detail"
+    return f"{type(error).__name__}: {detail}"
+
+
+class _Client(mqtt.Client):
+    """paho's client, remembering why its last connection attempt failed.
+
+    paho retries a failed attempt by itself and reports only that it failed
+    (``on_connect_fail`` carries no reason). The reason is what an operator
+    needs: a refused port, a name that does not resolve and a certificate that
+    does not verify are three different faults.
+    """
+
+    last_connect_error = ""
+
+    def reconnect(self) -> mqtt.MQTTErrorCode:
+        try:
+            return super().reconnect()
+        except OSError as err:
+            self.last_connect_error = describe_connect_error(err)
+            raise
+
+
 class MqttPublisher:
     def __init__(self, cfg: BridgeConfig):
         self.cfg = cfg
         self.base = f"{cfg.node.base_topic}/{slugify(cfg.node.node_id)}"
         self.status_topic = f"{self.base}/status"
         self.cmd_topic = f"{self.base}/cmd"
-        self._client = mqtt.Client(
+        self._client = _Client(
+            mqtt.CallbackAPIVersion.VERSION2,
             client_id=f"biscuit-bridge-{slugify(cfg.node.node_id)}",
             protocol=mqtt.MQTTv5,
         )
         self._client.username_pw_set(cfg.mqtt.username, cfg.mqtt.password)
         self._client.will_set(self.status_topic, "offline", qos=1, retain=True)
+        self._client.reconnect_delay_set(RECONNECT_MIN_DELAY, RECONNECT_MAX_DELAY)
+        self._client.max_queued_messages_set(MAX_QUEUED_MESSAGES)
+        self._client.connect_timeout = CONNECT_TIMEOUT
         if cfg.mqtt.tls:
             self._configure_tls()
         self._on_command = None  # set by run loop
+        self._on_connected: Callable[[], None] | None = None
+        self._connected = threading.Event()
+        self._closing = False
+        # Written only on paho's network thread.
+        self._failures = 0
+        self._last_failure = ""
 
     def _configure_tls(self) -> None:
         ctx = ssl.create_default_context(cafile=self.cfg.mqtt.ca_cert)
@@ -65,25 +134,99 @@ class MqttPublisher:
     def set_command_handler(self, handler) -> None:
         self._on_command = handler
 
+    def set_connected_handler(self, handler: Callable[[], None]) -> None:
+        """Call ``handler`` (on paho's thread) each time the broker accepts us.
+
+        Nothing published while there was no connection was kept, so this is
+        where the owner of the retained state publishes it again.
+        """
+        self._on_connected = handler
+
+    @property
+    def is_connected(self) -> bool:
+        """True while the broker has accepted the session and it is up."""
+        return self._connected.is_set()
+
     def connect(self) -> None:
+        """Start connecting, in the background, and keep trying.
+
+        Returns at once and never raises for an unreachable broker: the first
+        attempt is made on paho's network thread like every later one.
+        """
         self._client.on_connect = self._handle_connect
+        self._client.on_connect_fail = self._handle_connect_fail
+        self._client.on_disconnect = self._handle_disconnect
         self._client.on_message = self._handle_message
-        self._client.connect(self.cfg.mqtt.host, self.cfg.mqtt.port, keepalive=30)
+        log.info("connecting to the MQTT broker at %s:%d", self.cfg.mqtt.host, self.cfg.mqtt.port)
+        self._client.connect_async(self.cfg.mqtt.host, self.cfg.mqtt.port, keepalive=30)
         self._client.loop_start()
 
     def disconnect(self) -> None:
+        self._closing = True
         try:
-            self._client.publish(self.status_topic, "offline", qos=1, retain=True)
+            if self.is_connected:
+                # A clean DISCONNECT suppresses the Last Will, so "offline" has
+                # to be delivered by hand, and given a moment to get there.
+                info = self._client.publish(self.status_topic, "offline", qos=1, retain=True)
+                try:
+                    info.wait_for_publish(OFFLINE_PUBLISH_TIMEOUT)
+                except (RuntimeError, ValueError):
+                    log.debug("the offline status was not confirmed before shutdown")
         finally:
-            self._client.loop_stop()
+            self._connected.clear()
+            # DISCONNECT is queued for the network thread to send, so it goes
+            # before the thread is stopped. With no connection it only marks
+            # the client as leaving, which ends the retry loop at once.
             self._client.disconnect()
+            self._client.loop_stop()
 
     # -- callbacks ---------------------------------------------------------
 
+    def _note_failure(self, reason: str) -> None:
+        """Log a failed attempt: loudly when it is news, quietly when it is not."""
+        self._failures += 1
+        changed = reason != self._last_failure
+        self._last_failure = reason
+        # 1st, 2nd, 4th, 8th ... so a long outage is not one line per attempt.
+        milestone = self._failures & (self._failures - 1) == 0
+        log.log(
+            logging.WARNING if changed or milestone else logging.DEBUG,
+            "cannot connect to the MQTT broker at %s:%d (%s); attempt %d, "
+            "retrying with back-off up to %d s",
+            self.cfg.mqtt.host,
+            self.cfg.mqtt.port,
+            reason,
+            self._failures,
+            RECONNECT_MAX_DELAY,
+        )
+
+    def _handle_connect_fail(self, client, userdata):
+        self._note_failure(client.last_connect_error or "connection failed")
+
     def _handle_connect(self, client, userdata, flags, reason_code, properties=None):
+        if reason_code.is_failure:
+            # The broker answered and said no: wrong credentials, not
+            # authorised, banned. paho goes on retrying with back-off.
+            self._note_failure(f"refused by the broker: {reason_code}")
+            return
+        if self._failures:
+            log.info("connected to the MQTT broker after %d failed attempt(s)", self._failures)
+        else:
+            log.info("connected to the MQTT broker")
+        self._failures = 0
+        self._last_failure = ""
+        self._connected.set()
         client.publish(self.status_topic, "online", qos=1, retain=True)
         client.subscribe(self.cmd_topic, qos=1)
         self._publish_discovery()
+        if self._on_connected is not None:
+            self._on_connected()
+
+    def _handle_disconnect(self, client, userdata, flags, reason_code, properties=None):
+        was_connected = self._connected.is_set()
+        self._connected.clear()
+        if was_connected and not self._closing:
+            log.warning("MQTT broker connection lost (%s); reconnecting", reason_code)
 
     def _handle_message(self, client, userdata, msg):
         if self._on_command is None:
@@ -96,9 +239,23 @@ class MqttPublisher:
 
     # -- publishing --------------------------------------------------------
 
+    def _publish(self, topic: str, payload: str, qos: int = 0, retain: bool = False) -> bool:
+        """Publish if there is a connection. Return whether it was handed over.
+
+        With no connection the message is dropped, not queued: observations
+        are only worth having live, and retained state is published again in
+        full on the next connect. Queueing instead would grow without bound for
+        as long as the broker stayed away, then deliver stale state first.
+        """
+        if not self._connected.is_set():
+            return False
+        return self._client.publish(topic, payload, qos=qos, retain=retain).rc == (
+            mqtt.MQTT_ERR_SUCCESS
+        )
+
     def publish_observation(self, obs: BTObservation, display_id: str) -> None:
         topic = f"{self.base}/observation/bt"
-        self._client.publish(
+        self._publish(
             topic,
             json.dumps(
                 {
@@ -113,7 +270,7 @@ class MqttPublisher:
         )
 
     def publish_ap(self, obs: APObservation) -> None:
-        self._client.publish(
+        self._publish(
             f"{self.base}/observation/ap",
             json.dumps(
                 {
@@ -130,7 +287,7 @@ class MqttPublisher:
         )
 
     def publish_sta(self, obs: STAObservation) -> None:
-        self._client.publish(
+        self._publish(
             f"{self.base}/observation/sta",
             json.dumps(
                 {
@@ -145,7 +302,7 @@ class MqttPublisher:
 
     def publish_devices(self, devices: list) -> None:
         """Retained list of Biscuit devices discovered in range."""
-        self._client.publish(
+        self._publish(
             f"{self.base}/devices",
             json.dumps({"devices": devices}),
             qos=1,
@@ -153,17 +310,17 @@ class MqttPublisher:
         )
 
     def publish_connected(self, address: str) -> None:
-        self._client.publish(f"{self.base}/connected", address or "", qos=1, retain=True)
+        self._publish(f"{self.base}/connected", address or "", qos=1, retain=True)
 
     def publish_scan_state(self, state: str) -> None:
         # state in {"idle","wifi","bt"}
-        self._client.publish(f"{self.base}/scan", state, qos=1, retain=True)
+        self._publish(f"{self.base}/scan", state, qos=1, retain=True)
 
     def publish_telemetry(self, tel: Telemetry) -> None:
-        self._client.publish(f"{self.base}/telemetry", json.dumps(tel.raw), qos=0, retain=True)
+        self._publish(f"{self.base}/telemetry", json.dumps(tel.raw), qos=0, retain=True)
 
     def publish_command_result(self, result: dict) -> None:
-        self._client.publish(f"{self.cmd_topic}/result", json.dumps(result), qos=1)
+        self._publish(f"{self.cmd_topic}/result", json.dumps(result), qos=1)
 
     def _publish_discovery(self) -> None:
         """Announce entities to Home Assistant via MQTT discovery."""
@@ -177,7 +334,7 @@ class MqttPublisher:
         dp = self.cfg.node.discovery_prefix
 
         # Availability sensor: last BT observation as JSON attributes.
-        self._client.publish(
+        self._publish(
             f"{dp}/sensor/biscuit_{node_slug}/bt/config",
             json.dumps(
                 {
@@ -195,7 +352,7 @@ class MqttPublisher:
         )
 
         # Last Wi-Fi AP observation.
-        self._client.publish(
+        self._publish(
             f"{dp}/sensor/biscuit_{node_slug}/ap/config",
             json.dumps(
                 {
@@ -213,7 +370,7 @@ class MqttPublisher:
         )
 
         # Currently connected Biscuit device (BLE address or empty).
-        self._client.publish(
+        self._publish(
             f"{dp}/sensor/biscuit_{node_slug}/connected/config",
             json.dumps(
                 {
@@ -229,7 +386,7 @@ class MqttPublisher:
         )
 
         # Scan state (idle / wifi / bt).
-        self._client.publish(
+        self._publish(
             f"{dp}/sensor/biscuit_{node_slug}/scan/config",
             json.dumps(
                 {
@@ -245,7 +402,7 @@ class MqttPublisher:
         )
 
         # Connectivity binary_sensor driven by the LWT status topic.
-        self._client.publish(
+        self._publish(
             f"{dp}/binary_sensor/biscuit_{node_slug}/link/config",
             json.dumps(
                 {

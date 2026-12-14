@@ -71,6 +71,32 @@ Passed through from the node's `{"v":1,...}` frame, e.g.:
 {"v":1,"c5Connected":true,"wroomHeap":41200,"c5Heap":98300,"temperatureC":41,"wroomCpuMhz":160,"c5CpuMhz":240,"c5State":"ready"}
 ```
 
+## Connection behaviour
+
+The bridge does not need the broker to be there when it starts. It connects in
+the background and keeps trying, with a delay that doubles from 1 second to a
+ceiling of 60 seconds, both at start and after a connection is lost. BLE
+control and the web UI run meanwhile; the Overview page shows whether the
+broker is connected.
+
+- **Nothing is queued while disconnected.** Observations are only useful live,
+  and a queue would grow for as long as the outage lasted. Messages published
+  with no connection are dropped.
+- **Retained state is restated on every connect:** `status` (`online`), the
+  discovery configurations, `devices`, `connected` and `scan`, with their
+  current values. A broker that lost its retained messages, or a state that
+  changed during the outage, is corrected as soon as the bridge is back.
+- **Refused is not connected.** If the broker rejects the credentials the node
+  never shows `online`; the bridge logs the broker's reason and retries,
+  because the account may be corrected on the broker.
+- **TLS verification is never relaxed by retrying.** A certificate that does
+  not verify fails in the handshake every time, before any credential is sent.
+- Failures are logged with their cause (refused, name not resolved, timed
+  out, certificate not verified): as a warning on the 1st, 2nd, 4th, 8th …
+  attempt and whenever the cause changes, at debug level otherwise.
+- On a clean stop the bridge publishes `offline` itself; if it dies, the
+  broker publishes the Last Will.
+
 ## Commands (HA → node)
 
 Published to `biscuit/<node_id>/cmd`:

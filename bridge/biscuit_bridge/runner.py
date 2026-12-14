@@ -85,6 +85,7 @@ class Runner:
             "scan_state": self.scan_state,
             "min_rssi": self.min_rssi,
             "counts": dict(self.counts),
+            "mqtt_connected": self.pub.is_connected,
             "last_error": self.last_error,
             "attacks_enabled": self.cfg.attacks.enabled,
             "legal_region": self.cfg.legal.region,
@@ -100,6 +101,9 @@ class Runner:
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
         self.pub.set_command_handler(self.enqueue_threadsafe)
+        self.pub.set_connected_handler(self._resync_threadsafe)
+        # Returns at once. A broker that is not there yet (or not any more) is
+        # retried in the background; BLE control and the web UI do not wait.
         self.pub.connect()
 
         tasks = [asyncio.create_task(self._command_loop())]
@@ -115,6 +119,22 @@ class Runner:
     def stop(self) -> None:
         if self._loop is not None:
             self._loop.call_soon_threadsafe(self._stop.set)
+
+    def _resync_threadsafe(self) -> None:
+        """Called from the paho MQTT thread each time the broker accepts us."""
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._publish_state)
+
+    def _publish_state(self) -> None:
+        """Publish the retained state in full.
+
+        Nothing is queued while the broker is away, so whatever changed in the
+        meantime (devices in range, the connected device, the scan state) is
+        stated again on every connect instead of being left as it last was.
+        """
+        self.pub.publish_devices([d.as_dict() for d in self.devices])
+        self.pub.publish_connected(self.connected)
+        self.pub.publish_scan_state(self.scan_state)
 
     async def _teardown(self) -> None:
         if self._ble is not None:
