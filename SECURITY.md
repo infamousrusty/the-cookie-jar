@@ -24,29 +24,44 @@ rotated**, not merely removed from the latest commit (git history retains it).
 
 ## Supported versions
 
-The project is pre-1.0 and single-maintainer. Only the latest `main` is
-supported; there are no backported security fixes to older revisions yet.
+The project is single-maintainer and on a pre-release (alpha) track: releases
+are tagged `v1.0.0-alpha.N` and there is no stable `1.0.0` yet. Only the latest
+`main` and the latest tagged pre-release are supported; there are no backported
+security fixes to older revisions.
 
 | Version | Supported |
 | ------- | --------- |
 | `main`  | ✅ |
-| tagged pre-releases | ⚠️ latest only |
+| latest tagged pre-release | ✅ |
+| older tagged pre-releases | ❌ — upgrade to the latest |
 
 ## Security controls in CI
 
-Every pull request and push to `main` runs, as independent gates:
+Every pull request, and every push to `dev` and `main`, runs these as
+independent gates. Running on the push as well as the pull request means each
+commit is validated on its own SHA, which is what the promotion and release
+gates check (see `docs/security/governance.md` §1a and §4):
 
 - **Secret scanning** — Gitleaks (full git history on scheduled/`main` runs).
-- **Python SAST** — Bandit (`security.yml`).
+- **Python SAST** — Bandit and Semgrep (`p/default` + `p/python`)
+  (`security.yml`).
+- **Dependency, configuration and secret audit** — OSV-Scanner
+  (blocking on shipped dependencies, advisory on the dev toolchain) and Trivy
+  (`dependency-audit.yml`).
 - **Static analysis / typing** — Ruff + mypy (`ci.yml`).
 - **Workflow security** — actionlint + zizmor (`quality.yml`).
 - **Supply chain** — all third-party Actions pinned to full-length commit SHAs;
-  Dependabot proposes updates (`.github/dependabot.yml`).
+  Dependabot proposes updates with a cooldown (`.github/dependabot.yml`).
 - **Least privilege** — workflows default to `permissions: contents: read`.
-- **Unit tests + coverage** — pytest with a coverage gate on the
-  hardware-independent core.
-- **Distribution validation** — hassfest, HACS and the add-on linter
-  (`home-assistant.yml`).
+- **Unit tests + coverage** — pytest with coverage gates on the
+  hardware-independent bridge core and on the wardrive receiver core, plus
+  property-based fuzzing of the protocol parser.
+- **Distribution validation** — hassfest and the add-on linter
+  (`home-assistant.yml`); HACS validation is gated until the repository is
+  public.
+- **Release integrity** — releases are built from a draft, carry SHA-256
+  checksums and CycloneDX + SPDX SBOMs, are tagged only after the released
+  commit's required checks pass, and are immutable once published.
 
 See `docs/security/quality-gates.md` for the vulnerability-severity thresholds
 that block a merge or release.
@@ -65,6 +80,25 @@ in the current setup are recorded here rather than left implicit:
   The CI gates above compensate via self-contained tools that fail the build on
   findings. Enabling GHAS (or making the repository public) activates the
   deeper controls; see the checklist below.
+- **Ruleset bypass** — the repository Admin role is a bypass actor on every
+  branch and tag ruleset, so the maintainer (and anything acting with the
+  maintainer's credentials) can push past the required checks. This is what
+  lets a sole maintainer merge at all under the current rules; it is recorded
+  in `docs/security/governance.md` §2 and is to be narrowed, not left
+  indefinitely. The bypass covers the force-push and deletion rules too: a
+  merged promotion PR once put a stray commit on `main` and auto-deleted
+  `staging` (recovered before any release; governance §1b). A deletion-only
+  ruleset with no bypass actors is the outstanding control.
+- **No human approval gate on release** — environment required reviewers and
+  wait timers are unavailable on a private repository on this plan, so the
+  `production` environment enforces only its deployment-branch restriction.
+- **Build provenance not yet attested** — artifact attestations are unavailable
+  for user-owned private repositories; releases ship checksums and SBOMs only
+  until the repository is public (`docs/security/quality-gates.md`).
+- **Legacy web UI without a Content-Security-Policy** — the original add-on
+  page (`webui.py`) is still served at the ingress root until the unified UI
+  replaces it; the new surface under `/app/` enforces a strict CSP
+  (`docs/unified-ui.md`).
 - **Web UI binds all interfaces** — required for Home Assistant ingress; the
   add-on exposes no host port. Justified in `bridge/biscuit_bridge/config.py`.
 - **Vendor firmware is untrusted** — `firmware/c5-eval/` holds vendor artefacts,
@@ -76,19 +110,27 @@ The full branch-protection, environment and release-flow specification is in
 [docs/security/governance.md](docs/security/governance.md). Summary of what the
 owner must configure (cannot be set from a pull request):
 
-- [ ] **Branch protection ruleset** on `main`: require pull requests, require the
-      CI / Quality / Security / Home Assistant status checks, dismiss stale
-      approvals, require conversation resolution, block force-pushes and
-      deletion, require CODEOWNERS review.
+- [x] **Branch rulesets** on `dev`, `staging` and `main`, and a tag ruleset on
+      `v*`: pull requests required (squash only), required status checks
+      (strict), stale approvals dismissed, conversation resolution, signed
+      commits, force-pushes and deletion blocked; Code Owner review required on
+      `main`. See governance §2 for the bypass actors.
+- [x] **`production` deployment environment**, restricted to `main` and `v*`,
+      created before the first release. Required reviewers are not available on
+      this plan while the repository is private.
+- [x] **Release immutability** enabled.
 - [ ] **Private vulnerability reporting** (Settings → Code security).
 - [ ] **Secret scanning + push protection** — requires GHAS on private repos, or
       make the repository public.
-- [ ] **CodeQL / code scanning** — requires GHAS on private repos (then enable
-      the Priority 2 `codeql.yml`).
-- [ ] **Protected deployment environments** (development / staging / production)
-      with required reviewers and scoped secrets, before any release automation.
+- [ ] **CodeQL / code scanning** — requires GHAS on private repos (the
+      `codeql.yml` workflow is in place and gated on visibility).
+- [ ] **Environment required reviewers** on `production` — available once the
+      repository is public.
 - [ ] **GitHub Pages** — enable if the docs site is to be published
       (`docs.yml` builds it as an artefact until then).
 - [ ] **HACS listing prerequisites** — public repository, description, topics, a
       published GitHub release, and a logo submitted to
       `home-assistant/brands` (the `brands` check is currently ignored in CI).
+
+The unticked items are sequenced in the [roadmap](docs/ROADMAP.md) under the
+go-public entry.
