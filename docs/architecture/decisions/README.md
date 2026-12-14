@@ -13,3 +13,9 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0003 | [Pivot from a passive UART tap to BLE GATT control](0003-uart-to-ble-pivot.md) | accepted | 2026-12-13 |
 | 0004 | [Deliver proxy-node control as a Home Assistant custom integration](0004-proxy-node-custom-integration.md) | accepted | 2026-12-13 |
 | 0005 | [Gate the offensive-command surface (defence in depth)](0005-attack-command-gating.md) | accepted | 2026-12-13 |
+| 0006 | [Run the platform as one Home Assistant add-on](0006-unified-add-on-platform.md) | accepted | 2026-12-14 |
+| 0007 | [Keep the upload ingest endpoint a separate boundary from the admin UI](0007-separate-ingest-boundary.md) | accepted | 2026-12-14 |
+| 0008 | [Build the admin UI as dependency-free web components under a strict CSP](0008-web-component-admin-ui.md) | accepted | 2026-12-14 |
+| 0009 | [Promote by fast-forward from a single trunk](0009-fast-forward-promotion.md) | accepted | 2026-12-14 |
+| 0010 | [Distribute the add-on as a locally built bundle during the private phase](0010-add-on-distribution-private-phase.md) | accepted | 2026-12-14 |
+| 0011 | [Keep the biscuit_recon integration as a Bluetooth-proxy transport without a UI](0011-integration-as-proxy-transport.md) | accepted | 2026-12-14 |

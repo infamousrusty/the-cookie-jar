@@ -2,9 +2,10 @@
 
 The `wardrive_receiver` package is the central ingest-and-index service for
 wardriving uploads produced by Biscuit nodes. It is being folded into this
-repository as a second Home Assistant **add-on** (ingress admin UI, a
-bearer-token ingest port for nodes, entities via MQTT discovery), unifying it
-with the Biscuit Recon bridge under one engineering, CI and release standard.
+repository's single Home Assistant **add-on**, The Cookie Jar, alongside the
+bridge (ingress admin UI, a separate bearer-token ingest port for nodes,
+entities via MQTT discovery), under one engineering, CI and release standard.
+See ADR-0006 and ADR-0007 under `docs/architecture/decisions/`.
 
 ## Provenance and licence
 
