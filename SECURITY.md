@@ -99,8 +99,13 @@ in the current setup are recorded here rather than left implicit:
   page (`webui.py`) is still served at the ingress root until the unified UI
   replaces it; the new surface under `/app/` enforces a strict CSP
   (`docs/unified-ui.md`).
-- **Web UI binds all interfaces** — required for Home Assistant ingress; the
-  add-on exposes no host port. Justified in `bridge/biscuit_bridge/config.py`.
+- **Web UI has no login of its own** — Home Assistant ingress authenticates the
+  user. In the add-on the UI binds all interfaces (ingress reaches it over the
+  container network), publishes no host port and refuses every peer except the
+  Supervisor's ingress gateway, so another add-on on the same host cannot use
+  it. Standalone, it listens on loopback and will not start on a network
+  interface without an allow-list (`bridge/biscuit_bridge/access.py`). A
+  standalone operator who exposes it must put an authenticating proxy in front.
 - **Vendor firmware is untrusted** — `firmware/c5-eval/` holds vendor artefacts,
   not our source, and is excluded from scanning.
 

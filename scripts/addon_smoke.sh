@@ -15,9 +15,11 @@
 #   3. Integration: start the image the way the Supervisor does (s6 as PID 1,
 #      options in /data/options.json, certificates under /ssl) against a real
 #      Mosquitto broker running this repository's reference configuration and
-#      ACL, with mutual TLS. Assert the node comes online, announces itself,
-#      serves the UI, keeps its secrets out of the log, survives a restart with
-#      the same hash key, and goes offline cleanly on stop.
+#      ACL, with mutual TLS, on a network laid out like the Supervisor's.
+#      Assert the node comes online, announces itself, serves the UI to the
+#      ingress gateway address and to nobody else, keeps its secrets out of the
+#      log, survives a restart with the same hash key, and goes offline cleanly
+#      on stop.
 #
 # Needs: docker, openssl, jq, python3 with PyYAML.
 set -euo pipefail
@@ -40,6 +42,13 @@ id="cj-smoke-$$"
 net="${id}-net"
 broker="${id}-broker"
 app="${id}-app"
+ingress="${id}-ingress"
+# The Supervisor's internal network: ingress requests always come from its
+# gateway address, and apps get theirs from the upper half of the subnet.
+hassio_subnet="172.30.32.0/23"
+hassio_gateway="172.30.32.1"
+hassio_app_range="172.30.33.0/24"
+ingress_ip="172.30.32.2"
 work="$(mktemp -d)"
 
 pass() { echo "ok    $*"; }
@@ -56,7 +65,7 @@ cleanup() {
     echo "---- broker log ----" >&2
     docker logs "${broker}" >&2 2>&1 || true
   fi
-  docker rm -f "${app}" "${broker}" >/dev/null 2>&1 || true
+  docker rm -f "${app}" "${broker}" "${ingress}" >/dev/null 2>&1 || true
   docker network rm "${net}" >/dev/null 2>&1 || true
   rm -rf "${work}" 2>/dev/null || true
   exit "${status}"
@@ -174,7 +183,11 @@ docker run --rm --user "$(id -u):$(id -g)" -v "${work}/broker:/mosquitto/config"
 # major will need these owned by uid 1883 instead.
 chmod -R a+rX "${work}/broker"
 
-docker network create "${net}" >/dev/null
+# Containers get addresses from the app range, so nothing but the stand-in
+# below can hold the ingress gateway's address.
+docker network create --subnet "${hassio_subnet}" --gateway "${hassio_gateway}" \
+  --ip-range "${hassio_app_range}" "${net}" >/dev/null ||
+  fail "cannot create a network on ${hassio_subnet} (is it in use on this host?)"
 docker run -d --name "${broker}" --network "${net}" --network-alias core-mosquitto \
   -v "${work}/broker:/mosquitto/config:ro" "${broker_image}" >/dev/null
 
@@ -236,16 +249,46 @@ grep -q "^homeassistant/sensor/biscuit_${node}/bt/config " <<<"${discovery}" ||
   fail "no Home Assistant discovery message for the node"
 pass "MQTT discovery published ($(wc -l <<<"${discovery}") entities)"
 
-ui_ok() { docker exec "${app}" curl -fsS -D /tmp/ui.headers -o /tmp/ui.json http://127.0.0.1:8099/app/api/overview 2>/dev/null; }
+# A stand-in for the Supervisor's ingress proxy: the same image (for its curl
+# and jq), idle, holding the gateway's address.
+docker run -d --name "${ingress}" --platform "${platform}" --network "${net}" \
+  --ip "${ingress_ip}" --entrypoint sleep "${image}" 3600 >/dev/null
+ui_ok() { docker exec "${ingress}" curl -fsS -D /tmp/ui.headers -o /tmp/ui.json "http://${app}:8099/app/api/overview" 2>/dev/null; }
 wait_for "the web UI" ui_ok
 # The overview is an allow-listed projection: it carries the node's display
 # name and state, not its id.
-docker exec "${app}" jq -e --arg name "$(jq -r '.name' "${work}/data/options.json")" \
+docker exec "${ingress}" jq -e --arg name "$(jq -r '.name' "${work}/data/options.json")" \
   '.name == $name and .transport == "ble" and .attacks_enabled == false' /tmp/ui.json >/dev/null ||
   fail "the UI overview does not describe this node"
-docker exec "${app}" grep -qi "^content-security-policy:.*default-src 'self'" /tmp/ui.headers ||
+docker exec "${ingress}" grep -qi "^content-security-policy:.*default-src 'self'" /tmp/ui.headers ||
   fail "the unified UI is served without its Content-Security-Policy"
-pass "unified UI answers on 8099 with its Content-Security-Policy"
+pass "unified UI answers the ingress gateway (${ingress_ip}) on 8099 with its Content-Security-Policy"
+
+# The UI has no login of its own, so every other peer must be refused: another
+# container on the same network (any other app on a real host), whatever it
+# claims in its headers, and a process inside the container itself.
+command_as() { # CONTAINER-OR-EMPTY URL -> HTTP status of an unauthenticated command
+  local curl_args=(-s -o /dev/null -w '%{http_code}' -X POST
+    -H 'Content-Type: application/json' -H "X-Forwarded-For: ${ingress_ip}"
+    -d '{"command":"disconnect"}' "$2")
+  if [ -n "$1" ]; then
+    docker exec "$1" curl "${curl_args[@]}"
+  else
+    docker run --rm --platform "${platform}" --network "${net}" --entrypoint curl \
+      "${image}" "${curl_args[@]}"
+  fi
+}
+[ "$(command_as "${ingress}" "http://${app}:8099/api/command")" = "200" ] ||
+  fail "the ingress gateway address cannot send a command"
+[ "$(command_as "" "http://${app}:8099/api/command")" = "403" ] ||
+  fail "another container on the network can send commands to the UI"
+[ "$(command_as "${app}" "http://127.0.0.1:8099/api/command")" = "403" ] ||
+  fail "a process inside the container can send commands to the UI"
+# To a file first: `grep -q` leaving early would fail the pipeline under pipefail.
+docker logs "${app}" >"${work}/refusals.log" 2>&1
+grep -q "refused a web UI request from 172\.30\.33\." "${work}/refusals.log" ||
+  fail "a refused peer is not reported in the log"
+pass "every peer but the ingress gateway is refused (403), and the refusal is logged"
 
 key_state() { docker exec "${app}" sh -c 'stat -c %a /data/mac_hash.key /data/bridge.toml | tr "\n" " "; cat /data/mac_hash.key'; }
 read -r key_mode toml_mode key <<<"$(key_state)"

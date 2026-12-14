@@ -34,7 +34,9 @@ async def _amain(cfg) -> int:
         try:
             from . import webui
 
-            aiorunner = await webui.start(runner, cfg.webui.host, cfg.webui.port)
+            aiorunner = await webui.start(
+                runner, cfg.webui.host, cfg.webui.port, cfg.webui.allowed_peers
+            )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)
 
