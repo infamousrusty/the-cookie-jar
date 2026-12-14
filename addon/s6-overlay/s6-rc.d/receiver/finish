@@ -1,0 +1,23 @@
+#!/bin/sh
+# Decide whether s6 restarts the receiver after it exits.
+#   $1  the launcher's exit code, or 256 if a signal killed it
+#   $2  the signal number, when $1 is 256
+# Exiting 125 here tells s6-supervise the stop is permanent.
+case "$1" in
+  0)
+    # Disabled in the options, or stopped on request: nothing to restart.
+    exit 125
+    ;;
+  2)
+    # The options or the stored state were refused. Restarting cannot fix
+    # that, and a loop would bury the one log line that says what is wrong.
+    echo "receiver: not restarted; fix the configuration and restart the app" >&2
+    exit 125
+    ;;
+esac
+echo "receiver: exited unexpectedly (code $1, signal ${2:-0})" >&2
+# A crash is restarted (s6 does that when this script exits 0). Five within a
+# minute is a crash loop: s6-permafailon says so and stops it, and leaves
+# the bridge running.
+exec s6-permafailon 60 5 1-255,SIGHUP,SIGINT,SIGQUIT,SIGABRT,SIGKILL,SIGSEGV,SIGTERM,SIGBUS \
+  sh -c 'exit 0'

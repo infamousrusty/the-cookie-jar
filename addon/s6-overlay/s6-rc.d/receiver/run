@@ -1,0 +1,5 @@
+#!/bin/sh
+# The upload receiver, supervised by s6 beside the bridge (the container's main
+# program, started from the image's CMD). All of the logic is in /receiver.sh,
+# where the tests can run it.
+exec /receiver.sh
