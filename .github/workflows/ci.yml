@@ -24,6 +24,11 @@ jobs:
     name: Python quality & tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # The MQTT broker tests skip when the broker is not installed, which is
+      # right on a laptop and wrong here: with this set its absence is a
+      # failure, so the suite cannot report green for tests that did not run.
+      BRIDGE_REQUIRE_BROKER: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,6 +54,15 @@ jobs:
 
       - name: Type analysis (mypy)
         run: mypy
+
+      # bridge/tests/test_mqtt_broker.py drives the bridge against a real
+      # broker that each test starts on its own loopback port. The package
+      # also starts a system-wide broker on 1883, which nothing here uses.
+      - name: Install the MQTT broker for the integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends mosquitto
+          sudo systemctl disable --now mosquitto.service
 
       - name: Vendored core is in sync
         run: |
