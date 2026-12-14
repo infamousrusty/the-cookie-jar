@@ -1,19 +1,23 @@
-# Home Assistant add-on manifest for the Biscuit BLE<->MQTT bridge.
-# Place this directory under /addons on HAOS (or publish via a repo) to install.
-name: Biscuit Recon Bridge
+# Home Assistant app (add-on) manifest for The Cookie Jar: the Biscuit
+# BLE<->MQTT bridge and its admin UI today, the unified platform as it grows.
+# Install from the release's add-on bundle; see README.md in this directory.
+name: The Cookie Jar
 version: "1.0.0-alpha.1" # x-release-please-version
-slug: biscuit_bridge
+slug: the_cookie_jar
 description: Connect to Biscuit devices over BLE, scan, and publish to MQTT
 arch:
   - aarch64
   - amd64
 boot: manual
+# The base image runs s6-overlay v3 as PID 1. Docker's own init (the default,
+# `init: true`) would take PID 1 instead and s6 then refuses to start.
+init: false
 
 # Web UI (device list / select / manage) served through HA ingress.
 # ingress_port and startup use their defaults (8099 / application).
 ingress: true
 panel_icon: mdi:radar
-panel_title: Biscuit Recon
+panel_title: The Cookie Jar
 
 # BLE transport needs host D-Bus access to BlueZ. The host must have a working
 # Bluetooth adapter.
@@ -23,11 +27,14 @@ host_dbus: true
 # use transport=uart instead of BLE.
 # uart: true
 
-# Pull broker details from the Mosquitto add-on.
+# An MQTT broker must be present (the Mosquitto app provides the service). The
+# node connects with its own per-node account over TLS, set in the options
+# below, rather than with the shared service credentials.
 services:
   - mqtt:need
-# The add-on keeps its own state (bridge.toml, audit log) in /data; it only
-# needs the shared SSL store (read-only) for the broker CA certificate.
+# State (rendered configuration, audit log, acceptance ledger, MAC hash key)
+# lives in /data. The shared SSL store is mapped read-only for the broker CA
+# certificate and, with mutual TLS, this node's client certificate and key.
 map:
   - ssl:ro
 options:
@@ -37,22 +44,37 @@ options:
   mqtt_host: "core-mosquitto"
   mqtt_port: 8883
   mqtt_username: "biscuit-node-01"
+  mqtt_ca_cert: "/ssl/mqtt-ca.crt"
   mac_mode: "hashed"
   min_rssi: -95
   drop_randomised: false
   ble_discover_interval: 30
   attacks_enabled: false
+  legal_region: "international"
 schema:
   transport: list(ble|uart)
-  node_id: str
+  node_id: match(^[A-Za-z0-9_-]{1,64}$)
   name: str
   mqtt_host: str
-  mqtt_port: int
+  mqtt_port: port
   mqtt_username: str
+  # `password` fields are masked in the UI. Optional (`?`) ones may be left out.
+  mqtt_password: password?
+  mqtt_ca_cert: str
+  # Mutual TLS: paths to this node's client certificate and key under /ssl.
+  mqtt_client_cert: str?
+  mqtt_client_key: str?
   mac_mode: list(raw|hashed|truncated)
+  # Leave empty for a key generated once per install and kept in /data.
+  mac_hash_key: password?
   min_rssi: int
   drop_randomised: bool
   ble_discover_interval: int
   attacks_enabled: bool
-# Secrets (MQTT password, MAC hash key, CA cert) are supplied through the
-# add-on's protected options / the Mosquitto service / the /ssl share, not here.
+  # Which terms variant applies to this node. Country codes and locales are
+  # accepted too; anything unrecognised falls back to `international`.
+  legal_region: str
+# The Supervisor stores options in /data/options.json, readable by this app
+# only. run.sh hands the two secrets to the bridge process and keeps them out of
+# the rendered configuration and the log. Certificates and keys stay as files
+# under the read-only /ssl share.

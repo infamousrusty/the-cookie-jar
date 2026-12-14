@@ -1,0 +1,71 @@
+---
+configuration:
+  transport:
+    name: Transport
+    description: >-
+      How the app reaches the Biscuit. "ble" observes and controls over
+      Bluetooth; "uart" is the optional passive serial tap (observe only).
+  node_id:
+    name: Node ID
+    description: >-
+      Stable identifier for this node. It becomes part of the MQTT topic
+      (biscuit/<node id>/...). Letters, digits, "-" and "_" only.
+  name:
+    name: Node name
+    description: The device name shown in Home Assistant.
+  mqtt_host:
+    name: MQTT host
+    description: Broker host name. It must match the broker's certificate.
+  mqtt_port:
+    name: MQTT port
+    description: The broker's TLS listener. Plain-text MQTT is not supported.
+  mqtt_username:
+    name: MQTT username
+    description: This node's own broker account.
+  mqtt_password:
+    name: MQTT password
+    description: Password for the account above.
+  mqtt_ca_cert:
+    name: Broker CA certificate
+    description: >-
+      Path under /ssl to the CA certificate that signed the broker's
+      certificate.
+  mqtt_client_cert:
+    name: Client certificate (mutual TLS)
+    description: >-
+      Optional. Path under /ssl to this node's certificate, for a broker that
+      requires client certificates.
+  mqtt_client_key:
+    name: Client key (mutual TLS)
+    description: Optional. Path under /ssl to the key for the client certificate.
+  mac_mode:
+    name: MAC address handling
+    description: >-
+      "hashed" replaces each address with a keyed hash, "truncated" keeps the
+      vendor prefix only, "raw" publishes addresses unchanged.
+  mac_hash_key:
+    name: MAC hash key
+    description: >-
+      Optional. Leave empty and a random key is generated once for this install
+      and kept in the app's private storage. Set the same key (at least 16
+      bytes, hex or text) on several nodes only if their pseudonyms must match.
+  min_rssi:
+    name: Minimum signal strength
+    description: Observations weaker than this (dBm) are dropped.
+  drop_randomised:
+    name: Drop randomised addresses
+    description: Discard observations whose MAC address is randomised.
+  ble_discover_interval:
+    name: Device re-scan interval
+    description: Seconds between scans for Biscuit devices in range.
+  legal_region:
+    name: Legal region
+    description: >-
+      Which terms variant this node is governed by: "uk_eu", "us" or
+      "international". A country code or locale (GB, en_GB) is accepted too.
+  attacks_enabled:
+    name: Enable offensive commands
+    description: >-
+      Master switch. Off by default. Each use additionally requires the recorded
+      terms acceptance and an explicit confirmation, and is written to the
+      audit log.

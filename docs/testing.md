@@ -15,13 +15,16 @@ is treated as necessary but not sufficient for correctness.
 | Unified UI guard | Security headers and CSP on the `/app/` sub-app; source-level ban on HTML-string sinks in the frontend | `bridge/tests/test_webui_unified.py` | ✅ `ci.yml` |
 | Core-sync | Vendored core copies are byte-identical to the bridge source | `bridge/tests/test_core_sync.py` + `scripts/sync_core.sh` | ✅ `ci.yml` |
 | Version-sync | Integration manifest, add-on config and bridge package report the release version | `bridge/tests/test_version_sync.py` | ✅ `ci.yml` |
+| Add-on packaging contract | Digest-pinned base and Supervisor labels in the Dockerfile; manifest starts under the image's own init and ships no secret; `addon/run.sh` renders `options.json` into a configuration the real loader accepts, keeps secrets out of it, rejects a value of the wrong type and cannot be steered by an option value; the release bundle is reproducible | `bridge/tests/test_addon_packaging.py` | ✅ `ci.yml` |
+| Add-on image (amd64 and aarch64) | The image builds from the staged context; the shipped package is byte-identical to `bridge/biscuit_bridge`; the bridge suite passes on the image's own interpreter (a newer Python, on musl); the app starts under s6 against a real Mosquitto broker running the repository's reference configuration and ACL with mutual TLS, announces itself, serves the UI with its CSP, keeps secrets out of the log, reuses its hash key when the container is recreated and goes offline cleanly on stop | `scripts/addon_smoke.sh` | ✅ `home-assistant.yml` |
+| Add-on image vulnerability scan | Fixable HIGH and CRITICAL vulnerabilities, and embedded secrets, in the built image for each architecture | Trivy (image) | ✅ `home-assistant.yml` |
 | Workflow shell syntax | Every workflow `run:` block parses (`bash -n`); the checker fails closed when it has nothing to check | `scripts/check_workflow_shell.py`, `bridge/tests/test_workflow_shell.py` | ✅ `quality.yml`, `ci.yml` |
 | Static analysis | Lint (Ruff), types (mypy), Python SAST (Bandit, Semgrep) | repo-wide | ✅ `ci.yml`, `security.yml` |
 | Dependency and configuration audit | Known-vulnerable dependencies, Dockerfile and config misconfiguration | OSV-Scanner, Trivy | ✅ `dependency-audit.yml` |
 | Secret scanning | Credentials in tree and history | Gitleaks | ✅ `security.yml` |
 | Distribution validation | Integration manifest, add-on config (HACS validation gated until public) | hassfest / add-on linter | ✅ `home-assistant.yml` |
 | Adapter layers | `biscuit_recon` coordinator, config flow and diagnostics under a Home Assistant harness; `webui_app` request handlers | *roadmap* | ⏳ |
-| Integration | BLE/serial/MQTT transports against a peer | *roadmap* (Priority 3) | ⏳ |
+| Integration | BLE and serial transports against a peer (MQTT over mutual TLS is covered by the add-on image job) | *roadmap* (Priority 3) | ⏳ |
 | Hardware-in-the-loop | A real Biscuit via adapter or ESPHome proxy | *roadmap* (Priority 3) | ⏳ isolated runner |
 
 ## Coverage policy

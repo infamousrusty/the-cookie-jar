@@ -313,6 +313,17 @@ never reports, or you simply never added it). These are the real job names on
 - `ADR validation`
 - `Build docs site (MkDocs)`
 
+**Add-on image — add to `dev`, `staging`, `main` and the `v*` tag ruleset:**
+
+- `Add-on image (amd64)`
+- `Add-on image (aarch64)`
+
+They build the add-on image, run its tests and scan it. The `aarch64` job is
+emulated and takes several minutes longer than the rest of CI. They are not in
+the importable JSON above; add them in the UI. When you add them to the `v*`
+ruleset, add the same two names to the fallback list in
+`.github/workflows/release-please.yml` ("Wait for the required checks").
+
 **Add these once the repo is public / GHAS is on** (they report `skipped` while
 private, so adding them early is harmless but gives false assurance — add them
 when they actually run):
@@ -402,6 +413,9 @@ checks, **creates the `v1.0.0-alpha.1` tag** and then **publishes** the release.
 The build-provenance attestation is skipped while the repository is private and
 returns automatically when it is public. If that job fails, use **"Re-run failed
 jobs"** (not a whole-workflow re-run) to retry against the same draft.
+Releases cut after the add-on packaging change also carry the add-on bundle
+(`the-cookie-jar-addon-<version>.tar.gz`): six assets, and the job refuses to
+publish with fewer.
 Subsequent releases stay on the alpha line (`-alpha.2`, `-alpha.3`…) because the
 config uses the `prerelease` versioning strategy; set `"prerelease": false` in
 `release-please-config.json` when you are ready for the stable `1.0.0`. Full
