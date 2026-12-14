@@ -1,8 +1,8 @@
 #!/usr/bin/with-contenv bashio
 # shellcheck shell=bash
 # The Cookie Jar launcher: turn the app's options into the bridge's
-# configuration, then exec the bridge. The web UI listens on 8099 and is only
-# reachable through Home Assistant ingress.
+# configuration, then exec the bridge. The web UI listens on 8099 and accepts
+# connections from Home Assistant's ingress gateway only.
 #
 # The Supervisor writes the validated options to /data/options.json and nothing
 # else: it does not inject options as environment variables. So everything the
@@ -32,13 +32,20 @@ fi
 # ledger and the hash key live in the same directory).
 umask 077
 
+# The web UI has no login: ingress authenticates the user. The container sits
+# on a network shared with every other app on the host, so the UI must refuse
+# everyone but the Supervisor's ingress gateway, whose address is fixed
+# (developers.home-assistant.io, "Presenting your app"). It binds all
+# interfaces because that gateway reaches it over the container network.
+ingress_gateway="172.30.32.2"
+
 # -- non-secret configuration -------------------------------------------------
 # @json yields a double-quoted, escaped string, which is also a valid TOML basic
 # string once DEL (the one control character JSON leaves bare and TOML forbids)
 # is escaped too, so an option value can never break out of its key.
 tmp="$(mktemp "${config}.XXXXXX")"
 trap 'rm -f "${tmp}"' EXIT
-jq -r --arg data_dir "${data_dir}" '
+jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" '
   def str: if type == "string" then @json | gsub("\u007f"; "\\u007f")
            else error("expected a string, got \(type)") end;
   def opt: if . == null or . == "" then empty else str end;
@@ -68,7 +75,9 @@ jq -r --arg data_dir "${data_dir}" '
   "",
   "[webui]",
   "enabled = true",
+  "host = \("0.0.0.0" | str)",
   "port = 8099",
+  "allowed_peers = [\($ingress_gateway | str)]",
   "",
   "[attacks]",
   "enabled = \(.attacks_enabled | bool)",

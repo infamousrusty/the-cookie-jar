@@ -35,9 +35,15 @@ min_rssi = -95
 drop_randomised = false
 
 [webui]
-enabled = true              # the add-on device list / select / manage page
-host = "0.0.0.0"
+enabled = true              # the device list / select / manage page
+# The UI has no login of its own, so it listens on loopback by default. To
+# reach it from elsewhere, bind an interface AND name who may connect: an
+# authenticating reverse proxy or an admin host. Everyone else gets 403, and a
+# non-loopback host with an empty allowed_peers stops the bridge from starting.
+# (The Home Assistant add-on sets both itself: all interfaces, ingress only.)
+host = "127.0.0.1"
 port = 8099
+# allowed_peers = ["192.0.2.10", "198.51.100.0/28"]
 
 [attacks]
 # Master switch for offensive commands (deauth, beacon/BLE spam, evil portal,

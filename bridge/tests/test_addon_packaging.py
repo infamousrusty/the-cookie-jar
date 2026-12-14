@@ -14,6 +14,7 @@ is caught by the ordinary test job and on a developer's machine:
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from biscuit_bridge.access import INGRESS_GATEWAY, peer_allowed
 from biscuit_bridge.config import load
 from biscuit_bridge.identity import MacMode
 
@@ -185,6 +187,26 @@ def test_default_options_start_the_bridge_with_a_valid_configuration(launch, mon
     assert cfg.attacks.audit_log == str(launch.data / "biscuit-audit.log")
     assert cfg.legal.acceptance_log == str(launch.data / "biscuit-acceptance.jsonl")
     assert cfg.webui.port == MANIFEST.get("ingress_port", 8099)
+
+
+def test_the_ui_accepts_the_ingress_gateway_and_nobody_else(launch, monkeypatch):
+    # The container is on a network shared with every other app on the host,
+    # and the UI has no login of its own: ingress is the only client.
+    proc, started = launch(_options())
+    assert proc.returncode == 0, proc.stderr
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.webui.enabled is True
+    assert cfg.webui.host == "0.0.0.0"
+    assert cfg.webui.allowed_peers == (ipaddress.ip_network(f"{INGRESS_GATEWAY}/32"),)
+    assert INGRESS_GATEWAY == "172.30.32.2"
+    assert peer_allowed(INGRESS_GATEWAY, cfg.webui.allowed_peers)
+    for stranger in ("172.30.32.1", "172.30.32.3", "172.30.33.1", "127.0.0.1", "::1"):
+        assert not peer_allowed(stranger, cfg.webui.allowed_peers), stranger
+
+
+def test_no_option_widens_who_may_reach_the_ui():
+    # The allow-list is a property of the platform, not a setting.
+    assert not [name for name in MANIFEST["schema"] if "peer" in name or "webui" in name]
 
 
 def test_a_hash_key_is_generated_once_and_kept_private(launch):

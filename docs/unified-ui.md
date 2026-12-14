@@ -16,6 +16,14 @@ security posture. It is implemented in `bridge/biscuit_bridge/webui_app/`.
   reverse-proxies to the add-on over its ingress path; the browser only ever
   talks to HA's origin. The UI exposes no public port, which gives same-origin
   for free (no CORS, no cross-origin tokens) and makes login HA's, not ours.
+- **Ingress is the only client.** Because the UI trusts ingress to have
+  authenticated the user, it must not be reachable any other way. The add-on's
+  container shares a network with every other add-on on the host, so the
+  listener refuses every peer except the Supervisor's ingress gateway
+  (`172.30.32.2`) with a 403, before any route is matched. The peer is the
+  address of the TCP connection; forwarding headers are never consulted. The
+  rule covers the legacy page, the unified UI and their APIs alike
+  (`bridge/biscuit_bridge/access.py`, applied in `webui.py`).
 - **One backend, two namespaces.** A single internal API serves `control/*`
   (the bridge runner) and `data/*` (the wardrive pure-logic core imported under
   `receiver/`). The frontend is one app shell that lazy-loads each domain's

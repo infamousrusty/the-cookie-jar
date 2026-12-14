@@ -79,8 +79,10 @@ the host needs outbound access to `ghcr.io` and `pypi.org` once.
 - The attack audit log and the terms-acceptance ledger are written to `/data`,
   which is included in Home Assistant backups. So is the hash key: protect
   backups accordingly.
-- The web UI opens from the app's panel through ingress. No port is published
-  on the host.
+- The web UI opens from the app's panel through ingress, which is what
+  authenticates you. No port is published on the host, and the UI refuses
+  connections from anything but Home Assistant's ingress gateway, so another
+  app on the same host cannot reach it.
 
 ## How CI covers this folder
 
