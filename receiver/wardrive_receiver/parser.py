@@ -160,6 +160,36 @@ def parse_payload(
     return fmt, len(extract_records(payload, fmt, limits))
 
 
+@dataclass(frozen=True, slots=True)
+class ParsedUpload:
+    """One upload, parsed exactly once."""
+
+    format: str
+    records: list[dict[str, Any]]
+    source_metadata: dict[str, Any]
+
+
+def parse_upload(
+    payload: bytes, content_type: str | None, limits: ParserLimits | None = None
+) -> ParsedUpload:
+    """Detect the format and parse the payload a single time (review finding S1).
+
+    The ingest path needs the format, the records and the envelope metadata.
+    Calling ``parse_payload``, ``extract_records`` and
+    ``extract_source_metadata`` in turn would load a JSON body three times;
+    this returns all three from one load. CPU-bound: call it from a worker
+    thread, never from an event loop.
+    """
+    limits = limits or DEFAULT_LIMITS
+    fmt = detect_format(payload, content_type)
+    if fmt == "json":
+        value = _load_json(payload, limits)
+        return ParsedUpload(
+            fmt, _records_from_json(value, limits), _source_metadata_from_json(value)
+        )
+    return ParsedUpload(fmt, extract_records(payload, fmt, limits), {})
+
+
 def extract_records(
     payload: bytes, payload_format: str, limits: ParserLimits | None = None
 ) -> list[dict[str, Any]]:
@@ -179,19 +209,20 @@ def _enforce_record_cap(count: int, limits: ParserLimits) -> None:
         raise PayloadError("too_many_records")
 
 
-def extract_json_records(
-    payload: bytes, limits: ParserLimits | None = None
-) -> list[dict[str, Any]]:
-    limits = limits or DEFAULT_LIMITS
+def _load_json(payload: bytes, limits: ParserLimits) -> Any:
+    """Decode and load a JSON payload once, after the nesting-depth pre-scan."""
     try:
         text = payload.decode("utf-8-sig", errors="strict")
     except UnicodeDecodeError as err:
         raise PayloadError("invalid_json") from err
     _check_json_depth(text, limits.max_json_depth)
     try:
-        value: Any = json.loads(text)
+        return json.loads(text)
     except (json.JSONDecodeError, RecursionError) as err:
         raise PayloadError("invalid_json") from err
+
+
+def _records_from_json(value: Any, limits: ParserLimits) -> list[dict[str, Any]]:
     try:
         if isinstance(value, list):
             _enforce_record_cap(len(value), limits)
@@ -214,6 +245,13 @@ def extract_json_records(
         return [value]
     except RecursionError as err:
         raise PayloadError("invalid_json_nesting") from err
+
+
+def extract_json_records(
+    payload: bytes, limits: ParserLimits | None = None
+) -> list[dict[str, Any]]:
+    limits = limits or DEFAULT_LIMITS
+    return _records_from_json(_load_json(payload, limits), limits)
 
 
 def _extract_biscuit_observations_v1(
@@ -253,6 +291,10 @@ def extract_source_metadata(payload: bytes, payload_format: str) -> dict[str, An
         value = json.loads(payload.decode("utf-8-sig", errors="strict"))
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         return {}
+    return _source_metadata_from_json(value)
+
+
+def _source_metadata_from_json(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict) or value.get("format") != "biscuit-observations":
         return {}
     metadata: dict[str, Any] = {
