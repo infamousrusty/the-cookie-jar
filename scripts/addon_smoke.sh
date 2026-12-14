@@ -229,8 +229,11 @@ pass "MQTT discovery published ($(wc -l <<<"${discovery}") entities)"
 
 ui_ok() { docker exec "${app}" curl -fsS -D /tmp/ui.headers -o /tmp/ui.json http://127.0.0.1:8099/app/api/overview 2>/dev/null; }
 wait_for "the web UI" ui_ok
-docker exec "${app}" jq -e --arg node "${node}" '.node_id == $node' /tmp/ui.json >/dev/null ||
-  fail "the UI overview does not describe ${node}"
+# The overview is an allow-listed projection: it carries the node's display
+# name and state, not its id.
+docker exec "${app}" jq -e --arg name "$(jq -r '.name' "${work}/data/options.json")" \
+  '.name == $name and .transport == "ble" and .attacks_enabled == false' /tmp/ui.json >/dev/null ||
+  fail "the UI overview does not describe this node"
 docker exec "${app}" grep -qi "^content-security-policy:.*default-src 'self'" /tmp/ui.headers ||
   fail "the unified UI is served without its Content-Security-Policy"
 pass "unified UI answers on 8099 with its Content-Security-Policy"
