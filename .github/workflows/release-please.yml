@@ -1,11 +1,11 @@
 # Release automation (changelog + versioning + artefacts). On pushes to main,
 # release-please maintains a release PR from Conventional Commits. Merging it
 # creates a DRAFT GitHub Release (no git tag yet); the gated `artefacts` job then
-# builds the assets, attaches them to the draft, verifies them, and publishes the
-# release — which is the moment the vX.Y.Z tag is created. Draft-then-publish is
-# required so the pipeline works with GitHub release immutability enabled
-# (assets cannot be added to an already-published release). See
-# docs/security/governance.md §4.
+# builds the assets, attaches them to the draft, verifies them, waits for the
+# released commit's required CI checks, creates the vX.Y.Z tag and publishes the
+# release. Draft-then-publish is required so the pipeline works with GitHub
+# release immutability enabled (assets cannot be added to an already-published
+# release). See docs/security/governance.md §4.
 name: Release Please
 
 on:
@@ -45,13 +45,16 @@ jobs:
     needs: release-please
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Build is ~2 min; the remainder is headroom for the bounded wait on the
+    # released commit's required checks (see the wait step below).
+    timeout-minutes: 30
     # Approval + scoped secrets gate. The `production` environment's
     # deployment-branch rules (main + v*) gate this job; add required reviewers
     # once the repo supports them (docs/security/governance.md §3).
     environment: production
     permissions:
       contents: write        # upload assets to and publish the draft release
+      checks: read            # read the released commit's check-runs (tag gate)
       id-token: write         # keyless signing for provenance
       attestations: write     # record build provenance (SLSA L2 aim)
     env:
@@ -150,14 +153,98 @@ jobs:
             exit 1
           fi
 
+      - name: Wait for the required checks on the released commit
+        # A release tag must only ever point at a commit whose CI has passed.
+        # The `v*` tag ruleset enforces exactly that on tag creation (required
+        # status checks, `do_not_enforce_on_create: false`), and the workflow
+        # token is not a bypass actor — so creating the tag before the checks
+        # finish is rejected. Those checks run on the SAME push to main that
+        # started this workflow, i.e. in parallel with this job, which makes the
+        # tag step a race: it only wins while CI happens to be faster than
+        # build + SBOM + upload. This step removes the race by waiting (bounded)
+        # until every required context is green on the released commit, and it
+        # fails fast if one of them failed or was cancelled.
+        #
+        # The required set is read from the repository's ACTIVE TAG rulesets
+        # (union of their required status checks) so the ruleset stays the single
+        # source of truth. The union is deliberately not filtered by each
+        # ruleset's ref pattern: a superset can only make this gate stricter.
+        # The baked-in list is a fail-safe used only if the rulesets API is
+        # unreadable; keep it in sync with the `v*` ruleset (governance §2).
+        env:
+          SHA: ${{ needs.release-please.outputs.sha }}
+          REPO: ${{ github.repository }}
+          WAIT_SECONDS: "900"
+          POLL_SECONDS: "15"
+        run: |
+          set -eo pipefail
+          required='[]'
+          ids="$(gh api "repos/${REPO}/rulesets?targets=tag&per_page=100" \
+            --jq '.[] | select(.enforcement == "active") | .id' 2>/dev/null || true)"
+          for id in ${ids}; do
+            contexts="$(gh api "repos/${REPO}/rulesets/${id}" \
+              --jq '[.rules[] | select(.type == "required_status_checks")
+                     | .parameters.required_status_checks[].context]' \
+              2>/dev/null || echo '[]')"
+            required="$(jq -n --argjson a "${required}" --argjson b "${contexts}" '$a + $b | unique')"
+          done
+          if [ "$(printf '%s' "${required}" | jq 'length')" -eq 0 ]; then
+            echo "::warning::could not read required checks from the tag rulesets; using the baked-in fallback list."
+            required='["ADR validation","Add-on linter","Analyze (Python)","Build docs site (MkDocs)","Dockerfile lint (Hadolint) (addon/Dockerfile)","Dockerfile lint (Hadolint) (bridge/Dockerfile)","GitHub Actions validation (actionlint + zizmor)","Hassfest (integration manifest/validation)","Markdown lint","OSV-Scanner (shipped deps; toolchain advisory)","Pattern SAST (Semgrep)","Python SAST (Bandit)","Python quality & tests","Secret scan (Gitleaks)","Shell lint (ShellCheck + shfmt)","Trivy (deps, config & secrets)","YAML lint"]'
+          fi
+          echo "Gating tag ${TAG} on $(printf '%s' "${required}" | jq 'length') required checks at ${SHA}."
+
+          deadline=$(( $(date +%s) + WAIT_SECONDS ))
+          while :; do
+            # Project each check-run down to the four fields used and feed the
+            # set to jq on stdin: a full check-run object is ~3 KB, so passing
+            # the raw list as a jq argument hits the kernel's 128 KiB
+            # per-argument limit ("Argument list too long") at ~40 runs, which
+            # a single CI re-run on the commit is enough to reach.
+            runs="$(gh api "repos/${REPO}/commits/${SHA}/check-runs?per_page=100" \
+              --paginate --jq '.check_runs[] | {id, name, status, conclusion}' | jq -s '.')"
+            # Latest run per required context (a re-run supersedes the earlier
+            # attempt): ok = success/skipped/neutral; waiting = not reported yet
+            # or still running; failing = any other completed conclusion.
+            report="$(printf '%s' "${runs}" | jq --argjson req "${required}" '
+              . as $runs
+              | [ $req[] as $ctx
+                | ($runs | map(select(.name == $ctx)) | sort_by(.id) | last) as $cr
+                | { context: $ctx,
+                    state: (if $cr == null then "waiting"
+                            elif $cr.status != "completed" then "waiting"
+                            elif ($cr.conclusion | IN("success","skipped","neutral")) then "ok"
+                            else "failing" end),
+                    conclusion: ($cr.conclusion // "none") } ]')"
+            failing="$(printf '%s' "${report}" | jq '[.[] | select(.state == "failing")] | length')"
+            waiting="$(printf '%s' "${report}" | jq '[.[] | select(.state == "waiting")] | length')"
+            if [ "${failing}" -ne 0 ]; then
+              printf '%s' "${report}" | jq -r '.[] | select(.state == "failing") | "  \(.conclusion)\t\(.context)"'
+              echo "::error::${failing} required check(s) did not pass on the released commit ${SHA}. Not tagging. Fix or re-run the failed/cancelled CI on that commit, then use 'Re-run failed jobs' on this run; the draft release and its assets are kept."
+              exit 1
+            fi
+            if [ "${waiting}" -eq 0 ]; then
+              echo "All required checks are green on ${SHA}."
+              break
+            fi
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              printf '%s' "${report}" | jq -r '.[] | select(.state == "waiting") | "  waiting\t\(.context)"'
+              echo "::error::Timed out after ${WAIT_SECONDS}s waiting for ${waiting} required check(s) on ${SHA}. Not tagging. Once CI on that commit is green, use 'Re-run failed jobs' on this run."
+              exit 1
+            fi
+            echo "Waiting for ${waiting} required check(s) on ${SHA}..."
+            sleep "${POLL_SECONDS}"
+          done
+
       - name: Create the release tag
         # Publishing a DRAFT release through the REST API (`gh release edit
         # --draft=false`) does NOT create the git tag: the request is rejected
         # with HTTP 422 "Published releases must have a valid tag". (Only the
         # web UI's Publish button creates the tag on publish.) So create the
-        # tag ref at the released commit first, then publish against it. This
-        # step is idempotent: on a re-run the tag already exists and is left
-        # in place.
+        # tag ref at the released commit first, then publish against it. The
+        # previous step has already proven the commit satisfies the `v*` tag
+        # ruleset's required checks. This step is idempotent: on a re-run the
+        # tag already exists and is left in place.
         env:
           SHA: ${{ needs.release-please.outputs.sha }}
         run: |

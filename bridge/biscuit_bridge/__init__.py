@@ -5,4 +5,4 @@ republishes it to Home Assistant over MQTT (with discovery), keeping the stock
 Biscuit firmware intact. See the package README and docs/ for the design.
 """
 
-__version__ = "0.1.0"
+__version__ = "1.0.0-alpha.1"  # x-release-please-version

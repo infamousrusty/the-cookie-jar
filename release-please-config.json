@@ -9,7 +9,23 @@
       "bump-patch-for-minor-pre-major": true,
       "draft": true,
       "prerelease": true,
-      "prerelease-type": "alpha"
+      "prerelease-type": "alpha",
+      "versioning": "prerelease",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "custom_components/biscuit_recon/manifest.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "generic",
+          "path": "addon/config.yaml"
+        },
+        {
+          "type": "generic",
+          "path": "bridge/biscuit_bridge/__init__.py"
+        }
+      ]
     }
   }
 }

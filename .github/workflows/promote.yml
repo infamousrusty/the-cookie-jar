@@ -216,10 +216,16 @@ jobs:
             echo "::warning::could not read required checks from branch rules; using the baked-in fallback list."
             required='["Markdown lint","Python quality & tests","GitHub Actions validation (actionlint + zizmor)","YAML lint","Shell lint (ShellCheck + shfmt)","Dockerfile lint (Hadolint) (bridge/Dockerfile)","Dockerfile lint (Hadolint) (addon/Dockerfile)","Secret scan (Gitleaks)","Trivy (deps, config & secrets)","Python SAST (Bandit)","Pattern SAST (Semgrep)","OSV-Scanner (shipped deps; toolchain advisory)","Hassfest (integration manifest/validation)","Add-on linter","ADR validation","Build docs site (MkDocs)"]'
           fi
+          # Project each check-run down to the four fields used and feed the set
+          # to jq on stdin: a full check-run object is ~3 KB, so passing the raw
+          # list as a jq argument hits the kernel's 128 KiB per-argument limit
+          # ("Argument list too long") at ~40 runs on one SHA — reached as soon
+          # as a commit has CI on both dev and main, or a CI re-run.
           runs="$(gh api "repos/${REPO}/commits/${SRC_SHA}/check-runs?per_page=100" \
-            --paginate --jq '.check_runs[]' | jq -s '.')"
-          report="$(jq -n --argjson req "${required}" --argjson runs "${runs}" '
-            [ $req[] as $ctx
+            --paginate --jq '.check_runs[] | {id, name, status, conclusion}' | jq -s '.')"
+          report="$(printf '%s' "${runs}" | jq --argjson req "${required}" '
+            . as $runs
+            | [ $req[] as $ctx
               | ($runs | map(select(.name == $ctx)) | sort_by(.id) | last) as $cr
               | { context: $ctx,
                   state: (if $cr == null then "missing"
