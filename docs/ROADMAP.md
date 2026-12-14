@@ -67,8 +67,9 @@ Independent of each other; slotted between the items above.
 
 | Item | Status |
 | --- | --- |
-| Audit the `biscuit_recon` BLE/notify path for event-loop blocking and unbounded per-event work | *next* |
-| Tests for the adapter layers: a Home Assistant harness for `biscuit_recon` (coordinator, config flow, diagnostics), handler tests for `webui_app`, receiver coverage floor 72% → 85% | *next* |
+| Audit the `biscuit_recon` BLE/notify path for event-loop blocking and unbounded per-event work | **done**: bounded line framing shared with the bridge transports, coalesced entity updates, rate-limited time replies, per-entry MAC hash key (the default hashed mode failed without one), connection life cycle fixes, audit writes off the event loop |
+| Tests for the adapter layers: a Home Assistant harness for `biscuit_recon` (coordinator, config flow, diagnostics), handler tests for `webui_app`, receiver coverage floor 72% → 85% | *in progress*: the harness, the connection, set-up, entities, services and diagnostics are done (`tests/ha_integration/`); the config flow, the onboarding probe, a coverage gate for the integration, `webui_app` handlers and the receiver floor remain |
+| `biscuit_recon`: reconnect by itself after the link drops (today the drop is shown and the next command reconnects), and re-evaluate the stale window on a timer and decide whether an idle Biscuit should count as stale | *next* (needs a hardware answer: does an idle Biscuit send anything?) |
 | Shared DPIA, privacy notice and Wireless Telegraphy Act 2006 s48 statement covering both halves of the platform | *next* (owner sign-off required) |
 
 ## Later — deferred behind a trigger

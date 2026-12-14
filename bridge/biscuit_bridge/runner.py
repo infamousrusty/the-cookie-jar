@@ -19,6 +19,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
+from concurrent.futures import Future
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -41,8 +43,18 @@ from .parser import (
     Unknown,
     parse_line,
 )
+from .stream import TIME_SYNC_MIN_INTERVAL, MinInterval
 
 log = logging.getLogger("biscuit_bridge.runner")
+
+
+def _log_time_sync_failure(future: Future) -> None:
+    """Time sync is best-effort, but a failure should not vanish unseen."""
+    if future.cancelled():
+        return
+    exc = future.exception()
+    if exc is not None:
+        log.debug("time sync reply failed: %s", exc)
 
 
 class Runner:
@@ -63,6 +75,8 @@ class Runner:
         self.min_rssi: int = cfg.privacy.min_rssi
         self.counts = {"bt": 0, "ap": 0, "sta": 0}
         self.last_error: str = ""
+        # A device can ask for the time as often as it likes; answer sparingly.
+        self._time_sync_gate = MinInterval(TIME_SYNC_MIN_INTERVAL)
 
     # -- command intake --------------------------------------------------
 
@@ -291,11 +305,23 @@ class Runner:
             self.last_error = result.error
             log.warning("device error: %s", result.error)
         elif isinstance(result, TimeRequest):
-            # Answer the time request on the next loop iteration.
-            if self._ble is not None and self._loop is not None:
-                asyncio.run_coroutine_threadsafe(self._ble.send_time_sync(), self._loop)
+            self._answer_time_request()
         elif isinstance(result, Unknown):
             log.debug("unparsed (%s): %r", result.reason, result.line[:80])
+
+    def _answer_time_request(self) -> None:
+        """Reply to TIME:REQUEST: on the loop, at most once per interval.
+
+        Every request used to start a GATT write, so a device that repeated
+        the line could queue writes without bound.
+        """
+        ble, loop = self._ble, self._loop
+        if ble is None or loop is None:
+            return
+        if not self._time_sync_gate.allow(time.monotonic()):
+            return
+        future = asyncio.run_coroutine_threadsafe(ble.send_time_sync(), loop)
+        future.add_done_callback(_log_time_sync_failure)
 
     def _handle_bt(self, obs: BTObservation) -> None:
         if obs.rssi < self.min_rssi:

@@ -47,10 +47,10 @@ jobs:
           pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt
 
       - name: Ruff lint
-        run: ruff check bridge custom_components scripts receiver
+        run: ruff check bridge custom_components scripts receiver tests
 
       - name: Ruff format check
-        run: ruff format --check bridge custom_components scripts receiver
+        run: ruff format --check bridge custom_components scripts receiver tests
 
       - name: Type analysis (mypy)
         run: mypy

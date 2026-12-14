@@ -7,8 +7,9 @@ the exact command framing is not yet confirmed on hardware.
 
 The reader is resilient to a desynced stream: it reads bytes, splits on LF, and
 hands whole lines to the caller. Partial trailing data is buffered until the
-next newline. It reconnects with capped backoff if the port disappears (USB
-re-enumeration, unplug).
+next newline, within a hard cap: a line longer than the cap is dropped whole
+(see ``stream.LineAssembler``). It reconnects with capped backoff if the port
+disappears (USB re-enumeration, unplug).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ except ImportError:  # pragma: no cover - import guard for test environments
     serial = None
 
 from .config import SerialConfig
+from .stream import LineAssembler
 
 log = logging.getLogger("biscuit_bridge.uart")
 
@@ -33,7 +35,7 @@ class UartReader:
             raise RuntimeError("pyserial is not installed; install requirements.txt to read a port")
         self.cfg = cfg
         self._port: serial.Serial | None = None
-        self._buf = bytearray()
+        self._lines = LineAssembler()
         self._stop = False
 
     def stop(self) -> None:
@@ -65,15 +67,9 @@ class UartReader:
                 continue
             if not chunk:
                 continue
-            self._buf.extend(chunk)
-            # Bound the buffer so a newline-free flood cannot grow memory.
-            if len(self._buf) > 8192:
-                del self._buf[:-512]
-            while b"\n" in self._buf:
-                raw, _, rest = self._buf.partition(b"\n")
-                self._buf = bytearray(rest)
+            for line in self._lines.feed(chunk):
                 try:
-                    on_line(raw.decode("utf-8", "replace"))
+                    on_line(line)
                 except Exception:
                     # A handler fault must never kill the reader loop.
                     log.exception("line handler raised")
@@ -84,5 +80,5 @@ class UartReader:
                 self._port.close()
         except Exception as exc:  # best-effort close before re-open
             log.debug("serial close on reopen failed: %s", exc)
-        self._buf.clear()
+        self._lines.reset()
         self._open()

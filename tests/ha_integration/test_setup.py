@@ -1,0 +1,291 @@
+"""The config entry as Home Assistant runs it: set-up, entities, services,
+diagnostics. These cover what only a real core can show: that the default
+configuration works end to end, and what reaches the state machine."""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from fakes import ADDRESS
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import EVENT_STATE_CHANGED
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+import custom_components.biscuit_recon as integration
+from custom_components.biscuit_recon.const import (
+    AUDIT_LOG_FILENAME,
+    CONF_ADDRESS,
+    CONF_MAC_HASH_KEY,
+    DOMAIN,
+    OPT_MAC_MODE,
+    UPDATE_COOLDOWN_SECONDS,
+)
+from custom_components.biscuit_recon.diagnostics import async_get_config_entry_diagnostics
+
+BT_LINE = b"DATA:BT:Tag,11:22:33:44:55:66,-60,BLE\n"
+
+pytestmark = pytest.mark.usefixtures("mock_bluetooth")
+
+
+def new_entry(hass, *, data=None, options=None) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Biscuit",
+        data={CONF_ADDRESS: ADDRESS, **(data or {})},
+        options=options or {},
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def set_up(hass, entry) -> None:
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+
+
+@pytest.fixture
+async def entry(hass, link):
+    """A loaded entry with the default options; unloaded again afterwards."""
+    entry = new_entry(hass)
+    await set_up(hass, entry)
+    yield entry
+    if entry.state is ConfigEntryState.LOADED:
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+def state_of(hass, platform: str, suffix: str):
+    """State of one of the entry's entities, found by unique id.
+
+    Entity ids are derived from names and differ between Home Assistant
+    releases; unique ids are the integration's own and do not.
+    """
+    entity_id = er.async_get(hass).async_get_entity_id(platform, DOMAIN, f"{ADDRESS}_{suffix}")
+    assert entity_id is not None, suffix
+    return hass.states.get(entity_id)
+
+
+async def cooldown(hass) -> None:
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + timedelta(seconds=UPDATE_COOLDOWN_SECONDS + 0.1)
+    )
+    await hass.async_block_till_done()
+
+
+# -- the per-entry key ---------------------------------------------------------
+
+
+async def test_set_up_creates_a_secret_key_once_and_keeps_it(hass, link, entry):
+    key = entry.data[CONF_MAC_HASH_KEY]
+    assert len(bytes.fromhex(key)) == 32
+    assert entry.runtime_data.mac_hash_key == bytes.fromhex(key)
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.data[CONF_MAC_HASH_KEY] == key  # pseudonyms stay stable
+    assert entry.data[CONF_ADDRESS] == ADDRESS  # the rest of the data is intact
+
+
+async def test_two_entries_get_different_keys(hass, link):
+    first = new_entry(hass)
+    second = MockConfigEntry(domain=DOMAIN, title="Other", data={CONF_ADDRESS: "AA:BB:CC:00:00:02"})
+    second.add_to_hass(hass)
+    await set_up(hass, first)  # setting up the domain loads every entry of it
+    assert second.state is ConfigEntryState.LOADED
+    assert first.data[CONF_MAC_HASH_KEY] != second.data[CONF_MAC_HASH_KEY]
+    for item in (first, second):
+        assert await hass.config_entries.async_unload(item.entry_id)
+
+
+@pytest.mark.parametrize("stored", ["", "not hex", "abcd", 12345])
+async def test_an_unusable_stored_key_is_replaced_and_reported(hass, link, stored, caplog):
+    entry = new_entry(hass, data={CONF_MAC_HASH_KEY: stored})
+    with caplog.at_level(logging.WARNING, logger=integration.__name__):
+        await set_up(hass, entry)
+    assert len(bytes.fromhex(entry.data[CONF_MAC_HASH_KEY])) == 32
+    assert any("unusable" in r.message for r in caplog.records)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_key_is_created_in_every_mode_so_switching_to_hashed_works(hass, link):
+    entry = new_entry(hass, options={OPT_MAC_MODE: "raw"})
+    await set_up(hass, entry)
+    assert CONF_MAC_HASH_KEY in entry.data
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+# -- default configuration, end to end -----------------------------------------
+
+
+async def test_default_mode_shows_a_pseudonym_for_a_bluetooth_observation(hass, link, entry):
+    """Regression: with no key the default (hashed) mode raised on every
+    Bluetooth observation, so none was ever counted or shown."""
+    link.client.send(BT_LINE)
+    await hass.async_block_till_done()
+
+    state = state_of(hass, "sensor", "bt")
+    assert len(state.state) == 24
+    assert "11:22:33" not in json.dumps(state.as_dict(), default=str)
+    assert state_of(hass, "sensor", "scan").attributes["bt"] == 1
+    assert entry.runtime_data.line_errors == 0
+
+
+async def test_a_scan_writes_entity_state_at_a_bounded_rate(hass, link, entry):
+    changes = []
+    hass.bus.async_listen(EVENT_STATE_CHANGED, lambda event: changes.append(event))
+
+    for _ in range(300):
+        link.client.send(BT_LINE)
+    await hass.async_block_till_done()
+    first_burst = len(changes)
+    await cooldown(hass)
+
+    entities = len(hass.states.async_entity_ids())
+    assert first_burst <= entities  # one write per entity, not one per notification
+    assert len(changes) <= 2 * entities
+    assert state_of(hass, "sensor", "scan").attributes["bt"] == 300
+
+
+async def test_a_dropped_link_is_shown_by_the_entities(hass, link, entry):
+    assert state_of(hass, "sensor", "link").state == "connected"
+    assert state_of(hass, "binary_sensor", "connectivity").state == "on"
+    link.drop()
+    await hass.async_block_till_done()
+    assert state_of(hass, "sensor", "link").state == "disconnected"
+    assert state_of(hass, "binary_sensor", "connectivity").state == "off"
+    assert state_of(hass, "sensor", "scan").state == "unavailable"
+
+
+async def test_unload_closes_the_link(hass, link, entry):
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert link.client.closed is True
+
+
+async def test_set_up_succeeds_when_the_biscuit_is_not_reachable_yet(hass, link):
+    link.reachable = False
+    entry = new_entry(hass)
+    await set_up(hass, entry)
+    assert state_of(hass, "sensor", "link").state == "disconnected"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+# -- services ------------------------------------------------------------------
+
+
+def device_id(hass, entry) -> str:
+    [device] = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    return device.id
+
+
+async def test_stop_scan_is_written_to_the_biscuit(hass, link, entry):
+    await hass.services.async_call(
+        DOMAIN, "stop_scan", {"device_id": device_id(hass, entry)}, blocking=True
+    )
+    assert link.client.writes == [b"CMD:stopscan:"]
+
+
+async def test_a_scan_command_is_written_and_sets_the_scan_state(hass, link, entry):
+    await hass.services.async_call(
+        DOMAIN,
+        "run_command",
+        {"device_id": device_id(hass, entry), "key": "scan_ap"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert link.client.writes == [b"CMD:scanap:"]
+    assert state_of(hass, "sensor", "scan").state == "scan_ap"
+
+
+async def test_an_audited_command_is_on_disk_before_it_is_sent(hass, link, entry, monkeypatch):
+    order = []
+    real_append = integration._append_audit_line
+    real_write = link.client.write_gatt_char
+
+    def recording_append(path, line):
+        real_append(path, line)
+        order.append("audit")
+
+    async def recording_write(char, data, response=False):
+        order.append("send")
+        await real_write(char, data, response=response)
+
+    monkeypatch.setattr(integration, "_append_audit_line", recording_append)
+    monkeypatch.setattr(link.client, "write_gatt_char", recording_write)
+
+    await hass.services.async_call(
+        DOMAIN,
+        "run_command",
+        {"device_id": device_id(hass, entry), "key": "fw_updateall"},
+        blocking=True,
+    )
+    assert order == ["audit", "send"]
+    [line] = Path(hass.config.path(AUDIT_LOG_FILENAME)).read_text().splitlines()
+    assert json.loads(line)["ok"] is True
+
+
+async def test_a_refused_attack_is_audited_off_the_event_loop(hass, link, entry, monkeypatch):
+    loop_thread = threading.get_ident()
+    writer_threads = []
+    real = integration._append_audit_line
+
+    def recording(path, line):
+        writer_threads.append(threading.get_ident())
+        real(path, line)
+
+    monkeypatch.setattr(integration, "_append_audit_line", recording)
+
+    with pytest.raises(HomeAssistantError, match="refused"):
+        await hass.services.async_call(
+            DOMAIN,
+            "run_command",
+            {"device_id": device_id(hass, entry), "key": "atk_deauth_basic", "args": "ap=1"},
+            blocking=True,
+        )
+
+    assert writer_threads and loop_thread not in writer_threads
+    [line] = Path(hass.config.path(AUDIT_LOG_FILENAME)).read_text().splitlines()
+    record = json.loads(line)
+    assert (record["command"], record["ok"], record["attack"]) == ("atk_deauth_basic", False, True)
+    assert link.client.writes == []  # nothing was sent
+
+
+async def test_an_audit_write_failure_is_reported_not_raised(hass, link, entry, caplog):
+    blocked = Path(hass.config.path(AUDIT_LOG_FILENAME))
+    blocked.mkdir()  # a directory where the log file should be
+    with (
+        caplog.at_level(logging.ERROR, logger=integration.__name__),
+        pytest.raises(HomeAssistantError, match="refused"),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "run_command",
+            {"device_id": device_id(hass, entry), "key": "atk_deauth_basic", "args": "ap=1"},
+            blocking=True,
+        )
+    assert any("audit write failed" in r.message for r in caplog.records)
+
+
+# -- diagnostics ---------------------------------------------------------------
+
+
+async def test_diagnostics_never_contain_the_key_or_an_address(hass, link, entry):
+    link.client.send(BT_LINE)
+    dump = json.dumps(await async_get_config_entry_diagnostics(hass, entry), default=str)
+    assert entry.data[CONF_MAC_HASH_KEY] not in dump
+    assert ADDRESS not in dump
+    assert "11:22:33" not in dump
+    assert '"dropped_lines": 0' in dump

@@ -19,6 +19,8 @@ DIS_SOFTWARE_CHAR = "00002a28-0000-1000-8000-00805f9b34fb"  # Software Revision 
 CONF_SERIAL = "serial"
 CONF_FIRMWARE = "firmware"
 CONF_CLAIM_BY_MAC = "claim_by_mac"
+# Per-entry secret for the hashed MAC mode (hex). Created at set-up, never shown.
+CONF_MAC_HASH_KEY = "mac_hash_key"
 
 # Config/option keys
 CONF_ADDRESS = "address"
@@ -35,3 +37,11 @@ ACCEPTANCE_LOG_FILENAME = "biscuit-acceptance.jsonl"
 
 # Device is considered to have dropped if nothing has been seen for this long.
 STALE_AFTER_SECONDS = 120
+
+# Entity state is written at most once per this many seconds while notifications
+# stream in (the first update is immediate, the rest are merged).
+UPDATE_COOLDOWN_SECONDS = 1.0
+
+# A line that cannot be processed is counted every time but logged at most once
+# per this many seconds.
+LINE_ERROR_LOG_INTERVAL_SECONDS = 60.0
