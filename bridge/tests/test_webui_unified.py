@@ -34,6 +34,7 @@ class StubRunner:
             "devices": [{"address": "AA:BB:CC:DD:EE:FF", "name": "Biscuit"}],
             "connected": "AA:BB:CC:DD:EE:FF",
             "scan_state": "wifi",
+            "mqtt_connected": True,
             "min_rssi": -95,
             "last_error": "secret-internal-detail",
             "attacks_enabled": True,
@@ -122,9 +123,11 @@ def test_overview_projection_is_allowlisted():
             "transport",
             "connected",
             "scan_state",
+            "mqtt_connected",
             "attacks_enabled",
             "counts",
         }
+        assert data["mqtt_connected"] is True
         assert set(data["counts"]) == {"bt", "ap", "sta"}
         assert data["attacks_enabled"] is True
         assert data["counts"]["sta"] == 3

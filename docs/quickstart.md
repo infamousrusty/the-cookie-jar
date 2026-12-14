@@ -165,4 +165,4 @@ After that, every offensive command still needs its per-command confirmation.
 | Attack command refused `terms_not_accepted` | First-run terms not accepted for this device | Accept the terms (see §5) |
 | Attack refused `attacks_disabled` | Master switch off | Enable it (requires terms first) |
 | Attack refused `attack_requires_confirm` | Missing/incorrect per-command confirm | Pass `confirm` equal to the command key |
-| MQTT entities missing (add-on) | Broker/TLS misconfig | Check CA cert and broker reachability; see [security.md](security.md) |
+| MQTT entities missing (add-on) | Broker/TLS misconfig | The Overview page shows whether the broker is connected and the add-on log gives the cause; the bridge keeps retrying, so no restart is needed once it is fixed. Check CA cert and broker reachability; see [security.md](security.md) |

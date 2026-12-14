@@ -23,7 +23,7 @@ ruff check bridge custom_components scripts receiver tests           # lint
 ruff format --check bridge custom_components scripts receiver tests  # formatting
 mypy                                         # type analysis (bridge core)
 bandit -r bridge/biscuit_bridge custom_components/biscuit_recon -c pyproject.toml
-pytest --cov                                 # unit tests + coverage gate
+pytest --cov                                 # unit tests + coverage gate (MQTT tests need mosquitto installed)
 yamllint --strict .                          # YAML
 npx --yes markdownlint-cli2 "**/*.md"        # Markdown (or use your editor plug-in)
 ```
