@@ -8,11 +8,17 @@ is treated as necessary but not sufficient for correctness.
 
 | Layer | What it covers | Where | Runs in CI |
 | --- | --- | --- | --- |
-| Unit (hardware-independent) | Protocol parser, command validation, catalogue, identity/pseudonymity | `bridge/tests/` (pytest) | ✅ `ci.yml` |
+| Unit (hardware-independent) | Protocol parser, command validation, catalogue, identity/pseudonymity, legal interlock, onboarding | `bridge/tests/` (pytest) | ✅ `ci.yml` |
+| Unit (wardrive receiver core) | Upload parser and its resource limits, database, token registry and quotas, classification, enrichment, exports, device events | `receiver/tests/` (pytest) | ✅ `ci.yml` |
+| Property-based fuzzing | Protocol parser against generated and malformed input | `bridge/tests/test_parser_fuzz.py` (Hypothesis); an Atheris harness under `bridge/tests/fuzz/` for local or isolated runs | ✅ `ci.yml` (Hypothesis) |
+| Unified UI guard | Security headers and CSP on the `/app/` sub-app; source-level ban on HTML-string sinks in the frontend | `bridge/tests/test_webui_unified.py` | ✅ `ci.yml` |
 | Core-sync | Vendored core copies are byte-identical to the bridge source | `bridge/tests/test_core_sync.py` + `scripts/sync_core.sh` | ✅ `ci.yml` |
-| Static analysis | Lint (Ruff), types (mypy), Python SAST (Bandit) | repo-wide | ✅ `ci.yml`, `security.yml` |
+| Version-sync | Integration manifest, add-on config and bridge package report the release version | `bridge/tests/test_version_sync.py` | ✅ `ci.yml` |
+| Static analysis | Lint (Ruff), types (mypy), Python SAST (Bandit, Semgrep) | repo-wide | ✅ `ci.yml`, `security.yml` |
+| Dependency and configuration audit | Known-vulnerable dependencies, Dockerfile and config misconfiguration | OSV-Scanner, Trivy | ✅ `dependency-audit.yml` |
 | Secret scanning | Credentials in tree and history | Gitleaks | ✅ `security.yml` |
-| Distribution validation | Integration manifest, HACS, add-on config | hassfest / HACS / add-on linter | ✅ `home-assistant.yml` |
+| Distribution validation | Integration manifest, add-on config (HACS validation gated until public) | hassfest / add-on linter | ✅ `home-assistant.yml` |
+| Adapter layers | `biscuit_recon` coordinator, config flow and diagnostics under a Home Assistant harness; `webui_app` request handlers | *roadmap* | ⏳ |
 | Integration | BLE/serial/MQTT transports against a peer | *roadmap* (Priority 3) | ⏳ |
 | Hardware-in-the-loop | A real Biscuit via adapter or ESPHome proxy | *roadmap* (Priority 3) | ⏳ isolated runner |
 
@@ -21,13 +27,20 @@ is treated as necessary but not sufficient for correctness.
 Coverage is **measured on the hardware-independent core** — the protocol
 parser, command validation, catalogue and identity modules — which is the
 security-sensitive, unit-testable surface. The gate (`pyproject.toml`,
-`fail_under`) currently sits at 85% against that set; the core is at ~93%.
+`fail_under`) sits at 85% against that set; the core is at ~96%.
+
+The wardrive receiver core has its own gate in `ci.yml`
+(`--cov=wardrive_receiver --cov-fail-under=72`; currently ~73%). The floor
+starts below the bridge's because `database.py` and `enrichment.py` arrived with
+thinner tests; it ratchets up to 85% as they gain unit tests and must never be
+lowered.
 
 The I/O and transport layers (`ble_transport`, `uart_reader`, `mqtt_publisher`,
-`webui`, `runner`, `config`) are **excluded from the coverage gate** because
-they require a BLE/serial/MQTT peer. They are validated by integration and
-hardware-in-the-loop tests (Priority 3). As those land, the modules are folded
-back into the measured set and the threshold raised.
+`webui`, `webui_app`, `runner`, `config`) are **excluded from the coverage
+gate** because they require a BLE/serial/MQTT peer or an HTTP harness. They are
+validated by integration and hardware-in-the-loop tests (see the
+[roadmap](ROADMAP.md)). As those land, the modules are folded back into the
+measured set and the threshold raised.
 
 Coverage is a signal, not a proof: it is used alongside meaningful assertions,
 regression tests and review. Crash-inducing fuzz inputs (Priority 3) are
@@ -37,7 +50,8 @@ retained as regression cases.
 
 ```bash
 pip install -r requirements-dev.txt -r bridge/requirements.txt
-pytest --cov                 # unit tests + coverage gate
+pytest --cov                 # bridge unit tests + coverage gate
+pytest receiver/tests --cov=wardrive_receiver --cov-fail-under=72
 pytest bridge/tests/test_core_sync.py   # core-sync only
 ```
 

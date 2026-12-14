@@ -1,9 +1,10 @@
 # Repository governance & release flow
 
-This is the drafted governance specification for `the-cookie-jar`. Most of it
-is **applied by the repository owner in GitHub settings** — it cannot be set
-from a pull request. Treat this as the authoritative checklist; §2 of the
-engineering standard is the source.
+This is the governance specification for `the-cookie-jar`. Most of it is
+**applied by the repository owner in GitHub settings** — it cannot be set from a
+pull request. Treat this as the authoritative record of what is configured and
+why; §2 of the engineering standard is the source. Where the live configuration
+deliberately differs from the target, both are stated.
 
 > **Single-maintainer residual risk.** This project currently has one
 > maintainer, so *independent* human review is not always available. Required
@@ -208,41 +209,78 @@ before any release was cut from the stray commit.
 
 ## 2. Branch-protection rulesets (apply in Settings → Rules → Rulesets)
 
-Create one ruleset per protected branch. Recommended for **`main`** (apply the
-same to `staging`, and a lighter variant to `dev`):
+Four rulesets are active: one per protected branch and one for release tags.
 
-- **Target**: `main` (a second ruleset targets `staging`; `dev` gets a lighter
-  variant: require a PR and the required checks only).
-- Require a pull request before merging:
-  - Required approvals: **0 while you are the sole maintainer** (GitHub forbids
-    self-approval, so **1** — or requiring Code Owner review — would deadlock
-    your own merges); raise to **1** when a second maintainer exists.
-  - **Dismiss stale approvals** when new commits are pushed.
-  - **Require review from Code Owners**: **off while solo** (you cannot be your
-    own code-owner reviewer); turn on with a second maintainer. If you want it on
-    solo, add yourself to the ruleset **bypass list** so you can still merge.
-  - Require conversation resolution before merging.
-- Require status checks to pass (and require branches up to date):
-  - `Python quality & tests`
-  - `GitHub Actions validation (actionlint + zizmor)`
-  - `YAML lint`, `Markdown lint`, `Shell lint (ShellCheck + shfmt)`,
-    `Dockerfile lint (Hadolint)`
-  - `Secret scan (Gitleaks)`, `Python SAST (Bandit)`
-  - `Pattern SAST (Semgrep)`
-  - `OSV-Scanner (shipped deps; toolchain advisory)`
-  - `Trivy (deps, config & secrets)`
-  - `Hassfest (integration manifest/validation)`, `Add-on linter`
-  - `Build docs site (MkDocs)`, `ADR validation`
-  - (once the repo is public / GHAS is on) `HACS validation (integration)`,
-    `CodeQL`, `Dependency review (PR diff)`
+| Ruleset | Target | Pull request rule | Required checks | Other rules |
+| --- | --- | --- | --- | --- |
+| `dev` | branch `dev` | required; squash only; 0 approvals; stale approvals dismissed; conversation resolution | the 16 per-commit CI contexts below, strict | signed commits; no force-push; no deletion; required deployment `development` |
+| `staging` | branch `staging` | as `dev` | the 16, plus the three visibility-gated contexts | as `dev`, with required deployment `staging` |
+| `main` | branch `main` | as `dev`, plus **Code Owner review** | as `staging` | as `dev`, with required deployment `production` |
+| `v*` | tags `refs/tags/v*` | n/a | the 16, plus `Analyze (Python)`; enforced on tag creation | signed commits; linear history; no force-push; no deletion |
 
-  > Use the check names exactly as they appear on a recent PR (Settings →
-  > Rulesets autocompletes from observed checks). The OSV-Scanner check reports
-  > a single status: its toolchain scan is advisory (non-blocking) and does not
-  > affect the check result, so it is safe to require.
-- **Block force pushes.** **Restrict deletions.**
-- **Require signed commits** (recommended).
-- **Do not allow bypass** (no administrator bypass where practical).
+**The 16 per-commit CI contexts** (the trunk's required set, and the bar the
+Promote gate applies — §1a):
+
+- `Python quality & tests`
+- `GitHub Actions validation (actionlint + zizmor)`
+- `YAML lint`, `Markdown lint`, `Shell lint (ShellCheck + shfmt)`
+- `Dockerfile lint (Hadolint) (bridge/Dockerfile)`,
+  `Dockerfile lint (Hadolint) (addon/Dockerfile)`
+- `Secret scan (Gitleaks)`, `Python SAST (Bandit)`, `Pattern SAST (Semgrep)`
+- `OSV-Scanner (shipped deps; toolchain advisory)`
+- `Trivy (deps, config & secrets)`
+- `Hassfest (integration manifest/validation)`, `Add-on linter`
+- `Build docs site (MkDocs)`, `ADR validation`
+
+**The three visibility-gated contexts** — `HACS validation (integration)`,
+`Analyze (Python)` (CodeQL) and `Dependency review (PR diff)` — are required on
+`staging` and `main`. While the repository is private their jobs are skipped on
+a pull request, and a skipped job satisfies a required check, so they pass
+vacuously today and start to bite when the repository goes public. They never
+exist on a push-promoted commit, which is why the Promote gate uses the 16 and
+not this longer list (§1a).
+
+> Use the check names exactly as they appear on a recent PR (Settings →
+> Rulesets autocompletes from observed checks). The OSV-Scanner check reports
+> a single status: its toolchain scan is advisory (non-blocking) and does not
+> affect the check result, so it is safe to require.
+
+### Review requirements while there is one maintainer
+
+- **Required approvals: 0.** GitHub forbids self-approval, so requiring 1 would
+  deadlock the maintainer's own pull requests. Raise to **1** when a second
+  maintainer exists.
+- **Code Owner review: on for `main` only.** The only pull requests into `main`
+  are promotion PRs (opened by the promotion App, §1a) and release PRs (opened
+  by release-please). Neither is authored by the maintainer, so the maintainer
+  can review them as Code Owner. It stays off on `dev` and `staging`, where it
+  would deadlock ordinary feature PRs; turn it on there with a second
+  maintainer.
+
+### Bypass actors — a recorded residual risk
+
+The target is no bypass at all. The live configuration is:
+
+| Ruleset | Bypass actors (mode `always`) |
+| --- | --- |
+| `dev` | repository Admin role |
+| `staging`, `main` | repository Admin role; the promotion GitHub App (§1a) |
+| `v*` | repository Admin role |
+
+The App's bypass is by design: a fast-forward is a direct push, and it is how
+the Promote workflow advances `staging` and `main` after its own gates pass. The
+**Admin-role bypass is a residual risk, accepted for now and to be narrowed**:
+
+- It is currently load-bearing. `dev` and `staging` require a successful
+  deployment to the `development` and `staging` environments, and no workflow
+  deploys to either (§3), so a merge into those branches can only complete
+  through the bypass. Removing the required-deployment rule from `dev` and
+  `staging` removes that dependency.
+- Mode `always` covers direct pushes, not only pull-request merges, and applies
+  to anything acting with the maintainer's credentials — including automation
+  run on the maintainer's behalf. Narrowing it to pull requests only on `main`
+  is the intended end state once nothing in the routine flow needs a direct
+  maintainer push.
 
 ## 3. Deployment environments (Settings → Environments)
 
@@ -447,6 +485,11 @@ out of `extra-files`.
 
 ### 4b. Release immutability — enable it *after* the first alpha
 
+> **Status: enabled.** Immutability is on for the repository and
+> `v1.0.0-alpha.1` reports as immutable, so every release is frozen on publish.
+> The sequencing below is kept as the rationale for how the first release was
+> cut and as the procedure for any future repository set up the same way.
+
 GitHub **release immutability** freezes a release's tag and assets permanently
 once it is **published**: assets can no longer be added, changed or removed, and
 the tag cannot be moved. Attempting to upload an asset to an already-published
@@ -478,22 +521,34 @@ on is the point of the draft-based pipeline.
 
 ## 5. Owner-action checklist
 
-- [ ] Create `dev` and `staging` branches off `main`.
-- [ ] Create the three rulesets (§2).
-- [ ] Set up the promotion GitHub App and add it to the `staging` + `main`
+Done:
+
+- [x] Create `dev` and `staging` branches off `main`.
+- [x] Create the branch rulesets and the `v*` tag ruleset (§2).
+- [x] Set up the promotion GitHub App and add it to the `staging` + `main`
       ruleset bypass lists; set `PROMOTE_APP_ID` / `PROMOTE_APP_PRIVATE_KEY`
       (§1a).
-- [ ] Create the three environments with protection (§3), especially
-      `production` required reviewers.
-- [ ] Add release-signing secrets to the `production` environment only.
-- [ ] Enable required signed commits (optional but recommended).
-- [ ] Revisit approval count (1 → 2) when a second maintainer joins.
-- [ ] After PR #3 merges to `main`, cut `v1.0.0-alpha.1` with the `Release-As`
-      commit (§4a) **with release immutability OFF**, approve the `production`
-      deployment, and confirm the published release carries `SHA256SUMS`, both
-      SBOMs and the provenance attestation.
-- [ ] **Enable release immutability after `v1.0.0-alpha.1` is confirmed good**
-      (§4b), so `…-alpha.2` onward are frozen.
+- [x] Create the `production` environment with its `main` / `v*`
+      deployment-branch restriction (§3).
+- [x] Require signed commits (all four rulesets).
+- [x] Cut `v1.0.0-alpha.1` (§4a). It carries the integration zip, the bridge
+      tarball, `SHA256SUMS` and both SBOMs; the provenance attestation is
+      skipped while the repository is private.
+- [x] Enable release immutability (§4b).
+
+Open:
+
+- [ ] Add the deletion-only ruleset on `dev`, `staging` and `main` with an
+      empty bypass list ([repo-setup §3a](repo-setup.md)), so that no bypass
+      actor and no auto-delete can remove a long-lived branch (§1b).
+- [ ] Remove the required-deployment rule from the `dev` and `staging`
+      rulesets, then narrow the Admin-role bypass (§2).
+- [ ] Add required reviewers to `production` — available once the repository is
+      public (§3).
+- [ ] Add release-signing secrets to the `production` environment only, if and
+      when a signing step is introduced.
+- [ ] Raise required approvals to 1 and turn on Code Owner review on `dev` and
+      `staging` when a second maintainer joins.
 
 See `SECURITY.md` for the GHAS / secret-scanning / CodeQL items that also need
-owner action.
+owner action, and the [roadmap](../ROADMAP.md) for how they are sequenced.
