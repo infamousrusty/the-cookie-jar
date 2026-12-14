@@ -24,6 +24,10 @@
 #       the working tree is not touched. Reproducible: sorted entries, fixed
 #       owner and permissions, timestamps from SOURCE_DATE_EPOCH (default: the
 #       HEAD commit).
+#
+#       The bundle is the build-from-source install: its manifest has no
+#       `image:` key, so the Supervisor builds the image on the host from the
+#       bundled Dockerfile instead of pulling the published one.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,6 +61,15 @@ case "${1:-}" in
       exit 1
     fi
     mv "${tmp}/src/addon" "${tmp}/${slug}"
+    # Drop the registry image, and the comment lines directly above it, so this
+    # copy builds locally. Everything else in the manifest stays as committed.
+    awk '
+      /^#/ { held = held $0 "\n"; next }
+      /^image:/ { held = ""; next }
+      { printf "%s", held; held = ""; print }
+      END { printf "%s", held }
+    ' "${tmp}/${slug}/config.yaml" >"${tmp}/config.yaml"
+    mv "${tmp}/config.yaml" "${tmp}/${slug}/config.yaml"
     stage "${tmp}/src" "${tmp}/${slug}/rootfs"
     epoch="${SOURCE_DATE_EPOCH:-$(git -C "${repo}" log -1 --format=%ct)}"
     mkdir -p "$(dirname "${out}")"

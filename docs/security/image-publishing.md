@@ -2,16 +2,20 @@
 
 How the Home Assistant app (add-on) image is published, which credentials that
 takes, how to verify a published image, and what to do when something goes
-wrong. The decision and its trade-offs are recorded in
-[ADR-0012](../architecture/decisions/0012-publish-signed-add-on-images-to-ghcr-from-the-release-workflow.md).
+wrong. The decisions and their trade-offs are recorded in
+[ADR-0012](../architecture/decisions/0012-publish-signed-add-on-images-to-ghcr-from-the-release-workflow.md)
+(publishing) and
+[ADR-0013](../architecture/decisions/0013-install-the-add-on-from-the-published-image.md)
+(installing from the image).
 
-Publishing is **off by default**. Nothing on this page happens until the owner
-sets the repository variable `PUBLISH_ADDON_IMAGE` to `true`.
+Publishing is controlled by the repository variable `PUBLISH_ADDON_IMAGE`,
+which must be `true`. The add-on's manifest names the published image, so the
+release workflow **will not publish a release** while the variable is anything
+else: see [How a host gets the image](#how-a-host-gets-the-image).
 
-**Decision (2026-12-14):** publish to GHCR from the next release, with the
-package kept private and no Docker Hub mirror. The add-on keeps installing from
-the release bundle; the package goes public, and the add-on is pointed at it,
-with the go-public bundle.
+**Decisions (2026-12-14):** publish to GHCR with each release, no Docker Hub
+mirror. The repository became public the same day; the GHCR package is public
+and the Supervisor pulls the image.
 
 ## What is published
 
@@ -22,18 +26,42 @@ with the go-public bundle.
 | Tag | Exactly `version` from `addon/config.yaml` (for example `1.0.0-alpha.2`). No `latest`. |
 | Signature | Cosign keyless, over the index digest |
 | In the index | Per platform: SLSA provenance (`mode=max`) and an SPDX SBOM, as BuildKit attestations |
-| GitHub attestation | Build provenance, once the repository is public |
+| GitHub attestation | Build provenance, stored with the image and in the repository's attestations |
 | Optional mirror | `docker.io/<namespace>/the-cookie-jar-addon:<version>`, the same digest |
 
-`addon/config.yaml` has no `image:` key, so the Supervisor still builds the app
-from the release bundle. Adding `image:` is a go-public step: while the package
-is private a host could pull it only with a stored GitHub classic token.
+## How a host gets the image
+
+`repository.yaml` at the repository root makes this repository an app
+repository, and `addon/config.yaml` declares
+`image: ghcr.io/infamousrusty/the-cookie-jar-addon`. The Supervisor reads the
+manifest from `main` and pulls `<image>:<version>` without credentials, so the
+package has to be **public**.
+
+Three things follow from that.
+
+- **The release is held unless the image will be pushed.** Before the release
+  is tagged, the `artefacts` job checks that the manifest's image is the name
+  the workflow publishes and that `PUBLISH_ADDON_IMAGE` is `true`. If either
+  fails, the release stays a draft with no tag. Set the variable (or fix the
+  name by pull request) and release again.
+- **There is a gap after each release.** The manifest on `main` names the new
+  version as soon as the release is promoted; the image is pushed once the
+  release job has finished and both architectures have been built, tested and
+  scanned, which takes tens of minutes. An install or update in that gap fails
+  on the pull and works when retried.
+- **A failed image job leaves a release without its image** until **Re-run
+  failed jobs** completes. Check the release run to the end.
+
+The release bundle is the other install path. Its manifest has no `image:` key
+(`scripts/stage_addon.sh --bundle` removes it), so the Supervisor builds the
+image on the host from the bundled Dockerfile.
 
 ## How it runs
 
 The jobs are in `.github/workflows/release-please.yml` and run only after the
 `artefacts` job has tagged and published the release. A failure here cannot
-block or change a release; **Re-run failed jobs** resumes it.
+block or change a release; **Re-run failed jobs** resumes it, and until it has
+the release's image is missing.
 
 1. **`addon-image`** (one per architecture). Checks out the released commit and
    runs `.github/actions/addon-image`, the same action CI runs on every pull
@@ -70,13 +98,16 @@ None of this can be done from a pull request.
 ### Switch publishing on
 
 **Settings → Secrets and variables → Actions → Variables → New repository
-variable**: `PUBLISH_ADDON_IMAGE` = `true`. Any other value, or no variable,
-means the image jobs are skipped.
+variable**: `PUBLISH_ADDON_IMAGE` = `true` (letter case is ignored). With any
+other value, or no variable, no image is pushed and a release whose manifest
+declares the image is held as a draft.
 
-Publishing from a private repository has two consequences to accept first:
+Two things to know:
 
-- The GHCR package is created **private**. It inherits the repository's access
-  permissions, not its visibility.
+- The GHCR package is created **private** by its first push, whatever the
+  repository's visibility. It inherits the repository's access permissions, not
+  its visibility. It has to be made public by hand (next section) before a
+  manifest that declares the image reaches `main`.
 - Keyless signing records the repository name, the workflow path, the ref, the
   commit SHA and the run URL in Sigstore's **public** transparency log. The
   entry is permanent. No source code is recorded.
@@ -91,8 +122,10 @@ On the package's settings page (profile → **Packages** → the package →
    Admin to **Write** if the selector offers it: Admin also allows deleting
    versions.
 3. **Inherit access from source repository** stays on.
-4. Visibility stays **Private** until go-public. Making a package public
-   **cannot be reversed**, and the image contains the bridge source.
+4. Verify the first image while the package is still private (signed in, see
+   [Verifying an image](#verifying-an-image)), then change visibility to
+   **Public** under **Danger Zone → Change visibility**. This **cannot be
+   reversed**. Confirm with a pull that is not signed in.
 5. Never run a "delete untagged versions" clean-up on this package. The
    platform images, attestations and signatures are untagged or carry digest
    tags; deleting them breaks the release tag.
@@ -132,9 +165,11 @@ readable only by the mirror job, which builds nothing and runs no project code.
 
 ## Verifying an image
 
-Needs `cosign` 3.x, `docker buildx` and `jq`. While the package is private, log
-in first (`docker login ghcr.io`) with a short-lived classic token that has
-only `read:packages`.
+Needs `cosign` 3.x, `docker buildx` and `jq`. The package is public, so no
+login is needed. For a package that is still private (the first image, before
+its visibility is changed), log in first (`docker login ghcr.io`) with a
+short-lived classic token that has only `read:packages`, and delete the token
+afterwards.
 
 ```sh
 IMAGE=ghcr.io/infamousrusty/the-cookie-jar-addon
@@ -159,7 +194,7 @@ git rev-parse "v${VERSION}^{commit}"
 docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{json .Provenance}}'
 docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{json .SBOM}}'
 
-# 5. Public phase only: the GitHub build provenance attestation.
+# 5. The GitHub build provenance attestation.
 gh attestation verify "oci://${IMAGE}@${DIGEST}" -R infamousrusty/the-cookie-jar
 ```
 
@@ -188,7 +223,9 @@ GHCR image are unaffected.
 ## Revocation and incidents
 
 **Stop publishing first.** Set `PUBLISH_ADDON_IMAGE` to anything but `true`
-(and remove `DOCKERHUB_IMAGE`). No further image job can start.
+(and remove `DOCKERHUB_IMAGE`). No further image job can start, and because
+the manifest declares the image, no further release can be published until the
+variable is set again.
 
 | Event | Steps |
 | --- | --- |

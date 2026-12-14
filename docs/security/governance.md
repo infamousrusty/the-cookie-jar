@@ -403,13 +403,17 @@ that was pushed:
      idempotent (a re-run leaves an existing tag in place);
    - **publishes** the release (`gh release edit "$TAG" --draft=false`) against
      the now-existing tag.
-5. **Add-on image (off unless the repository variable `PUBLISH_ADDON_IMAGE`
-   is `true`).** After the release is published, three further jobs build,
-   test and scan the image for each architecture, push it to GHCR by digest,
-   assemble and tag the multi-arch index, sign it (keyless) and verify the
-   signature, and optionally mirror it to Docker Hub. They run after the
-   release exists, so they cannot block or alter it. Set-up, verification and
-   incident steps: [image publishing](image-publishing.md).
+5. **Add-on image (needs the repository variable `PUBLISH_ADDON_IMAGE` =
+   `true`).** The add-on's manifest names the registry image the Supervisor
+   pulls, so before the tag is created the `artefacts` job checks that the
+   image will be pushed under that name; if not, the release stays a draft.
+   After the release is published, three further jobs build, test and scan
+   the image for each architecture, push it to GHCR by digest, assemble and
+   tag the multi-arch index, sign it (keyless) and verify the signature, and
+   optionally mirror it to Docker Hub. They cannot alter the release, but
+   until they finish its image is missing, so follow the run to the end.
+   Set-up, verification and incident steps:
+   [image publishing](image-publishing.md).
 6. Do not claim a SLSA level beyond what is actually satisfied.
 
 > **The release PR's own checks need a click.** release-please opens the PR

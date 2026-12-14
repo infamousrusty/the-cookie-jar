@@ -230,6 +230,36 @@ jobs:
               ;;
           esac
 
+      - name: Check the add-on's image will be published
+        # addon/config.yaml names the registry image the Supervisor pulls for
+        # this version. A release whose image is never pushed cannot be
+        # installed or updated to, and a published release is immutable, so
+        # stop here, while the release is still a draft with no tag, unless the
+        # image jobs below will run and will push to the declared name. A
+        # manifest without `image:` builds on the host and needs no image.
+        env:
+          PUBLISH: ${{ vars.PUBLISH_ADDON_IMAGE }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          declared="$(sed -n 's/^image:[[:space:]]*//p' addon/config.yaml |
+            sed -e 's/[[:space:]]*#.*$//' -e 's/[[:space:]]*$//' | tr -d "\"'")"
+          if [ -z "${declared}" ]; then
+            echo "addon/config.yaml declares no image; nothing to check."
+            exit 0
+          fi
+          # Keep in step with the name the addon-image job resolves.
+          expected="ghcr.io/${OWNER,,}/the-cookie-jar-addon"
+          if [ "${declared}" != "${expected}" ]; then
+            echo "::error::addon/config.yaml declares image '${declared}' but this workflow publishes '${expected}'. Not publishing ${TAG}."
+            exit 1
+          fi
+          if [ "${PUBLISH,,}" != "true" ]; then
+            echo "::error::addon/config.yaml declares image '${declared}' but the repository variable PUBLISH_ADDON_IMAGE is not 'true', so no image would be pushed for ${TAG}. Set the variable, or remove the image key, before releasing."
+            exit 1
+          fi
+          echo "The image jobs will push ${declared}:${TAG#v}."
+
       - name: Build artefacts
         run: |
           version="${TAG#v}"
@@ -488,8 +518,9 @@ jobs:
             echo "::error::The released commit ${SHA} predates the image build action (.github/actions/addon-image). No image is published for ${TAG}."
             exit 1
           fi
+          image="ghcr.io/${OWNER,,}/the-cookie-jar-addon"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/${OWNER,,}/the-cookie-jar-addon" >> "$GITHUB_OUTPUT"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

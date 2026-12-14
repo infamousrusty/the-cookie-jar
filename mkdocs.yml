@@ -66,3 +66,4 @@ nav:
       - 0010 Add-on distribution (private phase): architecture/decisions/0010-add-on-distribution-private-phase.md
       - 0011 Integration as proxy transport: architecture/decisions/0011-integration-as-proxy-transport.md
       - 0012 Signed add-on images on GHCR: architecture/decisions/0012-publish-signed-add-on-images-to-ghcr-from-the-release-workflow.md
+      - 0013 Install from the published image: architecture/decisions/0013-install-the-add-on-from-the-published-image.md

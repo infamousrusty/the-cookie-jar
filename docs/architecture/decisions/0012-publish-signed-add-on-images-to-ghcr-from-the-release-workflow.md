@@ -75,6 +75,8 @@ this repository's in-image tests and scan.
 ADR-0010 still describes how the add-on is installed. `addon/config.yaml` gets
 no `image:` key here: while the package is private, a host could only pull it
 with a stored GitHub classic token. Setting `image:` is a go-public step.
+[ADR-0013](0013-install-the-add-on-from-the-published-image.md) takes that
+step.
 
 ### Consequences
 

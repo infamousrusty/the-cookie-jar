@@ -1,10 +1,18 @@
 # Home Assistant app (add-on) manifest for The Cookie Jar: the Biscuit
 # BLE<->MQTT bridge and its admin UI today, the unified platform as it grows.
-# Install from the release's add-on bundle; see README.md in this directory.
+# Installed from the app store (add this repository) or built from the release
+# bundle; see README.md in this directory.
 name: The Cookie Jar
 version: "1.0.0-alpha.1" # x-release-please-version
 slug: the_cookie_jar
 description: Connect to Biscuit devices over BLE, scan, and publish to MQTT
+url: https://github.com/infamousrusty/the-cookie-jar/tree/main/addon
+# The Supervisor pulls <image>:<version> instead of building on the host. The
+# release workflow pushes and signs exactly that tag, and refuses to publish a
+# release whose image it would not push (docs/security/image-publishing.md).
+# One multi-arch name: the registry index resolves the host's architecture.
+# The release bundle drops this key, so the bundle still builds from source.
+image: ghcr.io/infamousrusty/the-cookie-jar-addon
 arch:
   - aarch64
   - amd64

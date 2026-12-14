@@ -39,6 +39,7 @@ MANIFEST = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
 DOCKERFILE = (ADDON / "Dockerfile").read_text(encoding="utf-8")
 
 SECRET_OPTIONS = ("mqtt_password", "mac_hash_key")
+PUBLISHED_IMAGE = "ghcr.io/infamousrusty/the-cookie-jar-addon"
 
 
 # -- image definition ---------------------------------------------------------
@@ -83,6 +84,38 @@ def test_manifest_identity_and_init():
     assert MANIFEST["name"] == "The Cookie Jar"
     # s6-overlay v3 must be PID 1; Docker's own init would take its place.
     assert MANIFEST["init"] is False
+
+
+def test_manifest_names_the_published_image():
+    # The Supervisor pulls <image>:<version>. One multi-arch name, no
+    # per-architecture placeholder, and no tag or digest: the tag is `version`.
+    image = MANIFEST["image"]
+    assert image == PUBLISHED_IMAGE
+    assert "{arch}" not in image
+    assert ":" not in image and "@" not in image
+    assert image == image.lower()
+
+
+def test_the_release_workflow_publishes_the_image_the_manifest_names():
+    # The name is spelt in three places: the manifest, the pre-tag guard and
+    # the job that pushes. A release must not publish under any other name.
+    workflow = (REPO / ".github" / "workflows" / "release-please.yml").read_text(encoding="utf-8")
+    registry, owner, name = PUBLISHED_IMAGE.split("/")
+    spelt = "/".join((registry, "${OWNER,,}", name))
+    assert workflow.count(f'expected="{spelt}"') == 1
+    assert workflow.count(f'image="{spelt}"') == 1
+    source = re.search(r'org\.opencontainers\.image\.source="([^"]+)"', DOCKERFILE)
+    assert source is not None
+    assert source.group(1).lower() == f"https://github.com/{owner}/the-cookie-jar"
+
+
+def test_the_repository_can_be_added_to_the_app_store():
+    # The Supervisor only treats a git repository as an app repository when
+    # repository.yaml is at its root.
+    listing = yaml.safe_load((REPO / "repository.yaml").read_text(encoding="utf-8"))
+    assert listing["name"] == MANIFEST["name"]
+    assert listing["url"] == "https://github.com/infamousrusty/the-cookie-jar"
+    assert "@" not in listing.get("maintainer", "")  # no personal address in the listing
 
 
 def test_manifest_requests_no_broad_privilege():
@@ -381,9 +414,20 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         text=True,
         timeout=30,
     ).stdout
-    slug = yaml.safe_load(committed)["slug"]
+    committed_manifest = yaml.safe_load(committed)
+    slug = committed_manifest["slug"]
     with tarfile.open(tmp_path / "a" / "addon.tar.gz") as bundle:
         members = bundle.getmembers()
+        bundled = bundle.extractfile(f"{slug}/config.yaml")
+        assert bundled is not None
+        bundled_text = bundled.read().decode("utf-8")
+    # The bundle is the build-from-source install: no registry image, so the
+    # Supervisor builds from the bundled Dockerfile. Nothing else changes.
+    bundled_manifest = yaml.safe_load(bundled_text)
+    assert "image" not in bundled_manifest
+    assert "ghcr.io/infamousrusty/the-cookie-jar-addon" not in bundled_text
+    assert bundled_manifest == {k: v for k, v in committed_manifest.items() if k != "image"}
+    assert "x-release-please-version" in bundled_text
     names = {m.name for m in members}
     assert all(n == slug or n.startswith(f"{slug}/") for n in names)
     for needed in (

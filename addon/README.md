@@ -10,11 +10,26 @@ thing here.
 
 ## Install
 
-The Supervisor builds the image on the host from this folder. A signed image
-can also be published to GHCR with each release, but this app does not pull
-it yet: the package is private while the repository is, and a host could only
-read it with a stored GitHub token (see
-[image publishing](../docs/security/image-publishing.md)).
+The Supervisor pulls a pre-built image,
+`ghcr.io/infamousrusty/the-cookie-jar-addon:<version>`, for `amd64` and
+`aarch64`. Each release builds it, runs the tests inside it, scans it and
+signs it; see [image publishing](../docs/security/image-publishing.md) for how
+to verify one.
+
+1. In Home Assistant open **Settings**, then **App store**, and choose
+   **Repositories** from the three-dot menu.
+2. Add `https://github.com/infamousrusty/the-cookie-jar` and close the dialog.
+3. Install **The Cookie Jar** from the new repository's section.
+
+The host needs outbound access to `github.com` and `ghcr.io`. Updates are
+offered by the Supervisor. For a short while after a release the new version
+is listed before its image has been pushed: an update that fails on the pull
+works when retried.
+
+### Build from source instead
+
+Each release also carries a bundle whose manifest names no registry image, so
+the Supervisor builds the image on the host.
 
 1. Download `the-cookie-jar-addon-<version>.tar.gz` from the
    [release](https://github.com/infamousrusty/the-cookie-jar/releases) and check
@@ -22,16 +37,17 @@ read it with a stored GitHub token (see
 2. Extract it into the host's local apps directory: the `local_apps` share
    over Samba or SSH (named `addons` on older installations). The archive's
    top-level folder is the slug, `the_cookie_jar`.
-3. In Home Assistant open **Settings**, then **App store**, choose **Check for
-   updates** from the three-dot menu, and install **The Cookie Jar** from the
-   local apps section.
+3. In **App store**, choose **Check for updates** from the three-dot menu and
+   install **The Cookie Jar** from the local apps section.
 
-To build from a checkout instead, run `scripts/stage_addon.sh` (it copies the
-bridge package into `addon/rootfs/`, which the Dockerfile expects) and copy the
-`addon/` folder to the host as `the_cookie_jar/`.
+The build downloads the pinned base image and the Python dependencies, so the
+host needs outbound access to `ghcr.io` and `pypi.org`. A local install and a
+repository install are separate apps with separate `/data`; use one.
 
-The first build downloads the pinned base image and the Python dependencies, so
-the host needs outbound access to `ghcr.io` and `pypi.org` once.
+To build from a checkout, run `scripts/stage_addon.sh` (it copies the bridge
+package into `addon/rootfs/`, which the Dockerfile expects), copy the `addon/`
+folder to the host as `the_cookie_jar/` and delete the `image:` line from its
+`config.yaml`.
 
 > **Renamed from `biscuit_bridge`.** The Supervisor keys an app's `/data` by its
 > slug, so an existing `biscuit_bridge` install is a different app: uninstall

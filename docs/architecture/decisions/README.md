@@ -17,6 +17,7 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0007 | [Keep the upload ingest endpoint a separate boundary from the admin UI](0007-separate-ingest-boundary.md) | accepted | 2026-12-14 |
 | 0008 | [Build the admin UI as dependency-free web components under a strict CSP](0008-web-component-admin-ui.md) | accepted | 2026-12-14 |
 | 0009 | [Promote by fast-forward from a single trunk](0009-fast-forward-promotion.md) | accepted | 2026-12-14 |
-| 0010 | [Distribute the add-on as a locally built bundle during the private phase](0010-add-on-distribution-private-phase.md) | accepted | 2026-12-14 |
+| 0010 | [Distribute the add-on as a locally built bundle during the private phase](0010-add-on-distribution-private-phase.md) | superseded | 2026-12-14 |
 | 0011 | [Keep the biscuit_recon integration as a Bluetooth-proxy transport without a UI](0011-integration-as-proxy-transport.md) | accepted | 2026-12-14 |
 | 0012 | [Publish signed add-on images to GHCR from the release workflow](0012-publish-signed-add-on-images-to-ghcr-from-the-release-workflow.md) | accepted | 2026-12-14 |
+| 0013 | [Install the add-on from the published image](0013-install-the-add-on-from-the-published-image.md) | accepted | 2026-12-14 |
