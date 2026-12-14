@@ -51,6 +51,27 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _utc_iso(value: Any) -> str:
+    """Return a receipt time in one canonical form: UTC, ISO 8601, ``+00:00``.
+
+    Retention compares ``uploads.received_at`` as text, against an index.
+    That is only correct if every stored value has the same shape, and senders
+    of the original integration wrote both ``Z`` and ``+00:00``. A value with
+    no zone is taken as UTC; one that cannot be read is replaced by now, so an
+    upload can never be given a receipt time that hides it from retention.
+    """
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return _now()
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    try:
+        return parsed.astimezone(UTC).isoformat()
+    except (OverflowError, ValueError):
+        return _now()
+
+
 def _key(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value).lower())
 
@@ -777,6 +798,10 @@ class WardriveDatabase:
             conn.execute("PRAGMA busy_timeout=15000")
             conn.execute("PRAGMA synchronous=FULL")
             conn.execute("PRAGMA temp_store=MEMORY")
+            # Overwrite deleted rows with zeros. Without it a purged or erased
+            # observation stays readable in the file's free pages until SQLite
+            # happens to reuse them. Costs extra writes on delete only.
+            conn.execute("PRAGMA secure_delete=ON")
             with conn:
                 yield conn
         finally:
@@ -1395,7 +1420,7 @@ class WardriveDatabase:
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     upload_id,
-                    str(metadata.get("received_at", _now())),
+                    _utc_iso(metadata.get("received_at")),
                     fmt,
                     str(metadata.get("content_type", "")),
                     actual_sha256,
@@ -1461,14 +1486,27 @@ class WardriveDatabase:
         return (len(prepared), new_devices) if include_new_devices else len(prepared)
 
     @_serialized_sync_operation
-    def restore_archive_sync(self, archive_root: Path, verify: bool = False) -> dict[str, int]:
-        """Index missing archives; optionally re-hash every retained source to verify integrity."""
+    def restore_archive_sync(
+        self,
+        archive_root: Path,
+        verify: bool = False,
+        failures: dict[str, str] | None = None,
+    ) -> dict[str, int]:
+        """Index missing archives; optionally re-hash every retained source to verify integrity.
+
+        ``failures``, when given, is filled with one entry per archive that
+        could not be indexed: its directory relative to ``archive_root`` mapped
+        to ``"storage"`` (the disk or the database failed; the same archive may
+        index next time) or ``"content"`` (the archive itself cannot be indexed
+        and never will be). The caller decides what to do with each kind.
+        """
         indexed = 0
         failed = 0
         verified = 0
         mismatched = 0
         present: set[str] = set()
         for metadata_path in archive_root.glob("incoming/*/*/metadata.json"):
+            relative = str(metadata_path.parent.relative_to(archive_root)).replace(os.sep, "/")
             try:
                 metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
                 upload_id = str(metadata["submission_id"])
@@ -1479,6 +1517,8 @@ class WardriveDatabase:
                 exists = self.upload_exists_sync(upload_id)
                 if len(payload_files) != 1:
                     failed += 1
+                    if failures is not None:
+                        failures[relative] = "content"
                     if exists:
                         status = "payload_missing" if not payload_files else "payload_ambiguous"
                         with self._connect() as db:
@@ -1524,11 +1564,19 @@ class WardriveDatabase:
                 metadata["payload_sha256"] = str(
                     metadata.get("payload_sha256") or hashlib.sha256(payload).hexdigest()
                 )
-                relative = str(metadata_path.parent.relative_to(archive_root)).replace(os.sep, "/")
                 self.ingest_upload_sync(payload, metadata, relative)
                 indexed += 1
-            except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, sqlite3.Error):
+            except (OSError, sqlite3.Error):
                 failed += 1
+                if failures is not None:
+                    failures[relative] = "storage"
+            except Exception:
+                # Deliberately broad. One archive that cannot be indexed, for a
+                # reason nobody listed in advance, must not stop every other
+                # archive from being recovered or the process from starting.
+                failed += 1
+                if failures is not None:
+                    failures[relative] = "content"
         # Never delete indexed observations automatically during recovery. The archive may
         # be on a temporarily unavailable or manually restored filesystem. Mark missing
         # originals so the administrator can investigate; explicit UI deletion is audited.
@@ -2006,6 +2054,54 @@ class WardriveDatabase:
             )
             db.execute("DELETE FROM uploads WHERE upload_id=?", (upload_id,))
         return True
+
+    @_serialized_sync_operation
+    def canonicalise_receipt_times_sync(self) -> int:
+        """Rewrite receipt times stored in any other form. Return how many changed.
+
+        Rows written before ``_utc_iso`` existed may carry ``Z``, another
+        offset, no zone or text that is not a time at all. Retention compares
+        the column as text, so such a row could outlive its retention period,
+        in the worst case for ever. Run once at start; it is a no-op on a
+        database this version wrote.
+        """
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT upload_id,received_at FROM uploads WHERE received_at NOT LIKE '%+00:00'"
+            ).fetchall()
+            for row in rows:
+                db.execute(
+                    "UPDATE uploads SET received_at=? WHERE upload_id=?",
+                    (_utc_iso(row["received_at"]), row["upload_id"]),
+                )
+        return len(rows)
+
+    @_serialized_sync_operation
+    def upload_ids_sync(self) -> set[str]:
+        """Return the id of every indexed upload, in one query."""
+        with self._connect() as db:
+            return {str(row[0]) for row in db.execute("SELECT upload_id FROM uploads")}
+
+    @_serialized_sync_operation
+    def uploads_received_before_sync(
+        self, cutoff: datetime, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """Return the oldest uploads received before ``cutoff``, for retention.
+
+        Uses the ``received_at`` index; relies on ``_utc_iso`` having stored
+        every receipt time in one canonical form.
+        """
+        if cutoff.tzinfo is None:
+            raise ValueError("cutoff must be timezone-aware")
+        limit = min(max(1, int(limit)), 1000)
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT upload_id,received_at,archive_relative_path FROM uploads
+                   WHERE received_at < ? ORDER BY received_at LIMIT ?""",
+                (cutoff.astimezone(UTC).isoformat(), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     @_serialized_sync_operation
     def audit_log_sync(self, page: int = 1, page_size: int = 50) -> dict[str, Any]:

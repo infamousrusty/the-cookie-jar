@@ -11,7 +11,7 @@ is treated as necessary but not sufficient for correctness.
 | Unit (hardware-independent) | Protocol parser, bounded line framing and rate gates (`stream.py`), command validation, catalogue, identity/pseudonymity, legal interlock, onboarding | `bridge/tests/` (pytest) | ✅ `ci.yml` |
 | Transport framing | The BLE and UART transports and the runner's time-request reply, with the radio and serial port replaced | `bridge/tests/test_transport_framing.py` | ✅ `ci.yml` |
 | Unit (wardrive receiver core) | Upload parser and its resource limits, database, token registry and quotas, classification, enrichment, exports, device events | `receiver/tests/` (pytest) | ✅ `ci.yml` |
-| Wardrive receiver service | The upload listener as a trust boundary, against a real HTTP server: TLS policy, lock-out, bearer authentication, quotas that fail closed, size caps and deadlines, single off-loop parse, idempotent replay, archive-then-index with rollback; the admin socket and its permissions; the command line; the service process over TLS, certificate reload and clean shutdown | `receiver/tests/test_service_*.py` (pytest + aiohttp) | ✅ `ci.yml` |
+| Wardrive receiver service | The upload listener as a trust boundary, against a real HTTP server: TLS policy, lock-out, bearer authentication, quotas that fail closed, size caps and deadlines, single off-loop parse, idempotent replay, archive-then-index with rollback; retention (what is deleted and when, interrupted runs, restarts, deletion from the database file itself) and quarantine of archives that cannot be indexed; the admin socket and its permissions; the command line; the service process over TLS, certificate reload, the retention timer and clean shutdown | `receiver/tests/test_service_*.py` (pytest + aiohttp) | ✅ `ci.yml` |
 | Property-based fuzzing | Protocol parser against generated and malformed input | `bridge/tests/test_parser_fuzz.py` (Hypothesis); an Atheris harness under `bridge/tests/fuzz/` for local or isolated runs | ✅ `ci.yml` (Hypothesis) |
 | Unified UI guard | Security headers and CSP on the `/app/` sub-app; source-level ban on HTML-string sinks in the frontend | `bridge/tests/test_webui_unified.py` | ✅ `ci.yml` |
 | Core-sync | Vendored core copies are byte-identical to the bridge source | `bridge/tests/test_core_sync.py` + `scripts/sync_core.sh` | ✅ `ci.yml` |
@@ -41,7 +41,7 @@ tests are skipped and a local run falls below the gate; CI installs the broker
 and fails if it is missing.
 
 The wardrive receiver has its own gate in `ci.yml`
-(`--cov=wardrive_receiver --cov-fail-under=80`; currently ~82%). It measures the
+(`--cov=wardrive_receiver --cov-fail-under=83`; currently ~84%). It measures the
 whole package, the upload service included (its modules are at 93% or above,
 except the process wiring in `server.py`). The floor sits below the bridge's
 because `database.py` and `enrichment.py` arrived with thinner tests; it
@@ -73,7 +73,7 @@ retained as regression cases.
 ```bash
 pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt
 pytest --cov                 # bridge unit tests + coverage gate
-pytest receiver/tests --cov=wardrive_receiver --cov-fail-under=80
+pytest receiver/tests --cov=wardrive_receiver --cov-fail-under=83
 pytest bridge/tests/test_core_sync.py   # core-sync only
 ```
 

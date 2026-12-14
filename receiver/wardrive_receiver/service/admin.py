@@ -96,6 +96,10 @@ async def get_status(request: web.Request) -> web.Response:
     return web.json_response(await request.app[RECEIVER].status())
 
 
+async def run_retention(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[RECEIVER].purge_expired())
+
+
 async def list_sources(request: web.Request) -> web.Response:
     return web.json_response({"sources": request.app[RECEIVER].list_sources()})
 
@@ -138,6 +142,7 @@ def build_admin_app(receiver: Receiver) -> web.Application:
     app = web.Application(middlewares=[_errors], client_max_size=_MAX_BODY_BYTES)
     app[RECEIVER] = receiver
     app.router.add_get("/v1/status", get_status)
+    app.router.add_post("/v1/retention/run", run_retention)
     app.router.add_get("/v1/sources", list_sources)
     app.router.add_post("/v1/sources", add_source)
     app.router.add_post("/v1/sources/{source_id}/rotate", rotate_source)

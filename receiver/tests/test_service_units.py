@@ -273,7 +273,7 @@ def test_removal_is_confined_to_the_archive(tmp_path):
     outside = tmp_path / "keep"
     outside.mkdir()
     for escape in ("../keep", "incoming/../../keep", "/etc", "staging", "incoming"):
-        with pytest.raises(ValueError, match="escapes the archive"):
+        with pytest.raises(ValueError, match="not an archived upload"):
             archive.remove_sync(escape)
     assert outside.exists()
     archive.remove_sync(relative)
