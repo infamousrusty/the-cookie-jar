@@ -55,6 +55,49 @@ jobs:
           # which is a manual submission (see SECURITY.md / CONTRIBUTING.md).
           ignore: brands
 
+  integration-tests:
+    # Runs the integration inside a real Home Assistant core. hassfest checks
+    # the manifest and structure; this checks behaviour (set-up, entities,
+    # services, the Bluetooth notify path). The core version is the one the
+    # pinned harness targets (requirements-ha-test.txt).
+    name: Integration tests (Home Assistant core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements-ha-test.txt
+
+      - name: Install the Home Assistant test harness
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-ha-test.txt
+
+      # Home Assistant installs a component's requirements at run time, so the
+      # harness does not bring the Bluetooth stack. Install the versions this
+      # Home Assistant release pins, under its own constraints file.
+      - name: Install the Bluetooth stack that Home Assistant release pins
+        run: |
+          constraints="$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
+          python scripts/ha_test_requirements.py > "$RUNNER_TEMP/ha-components.txt"
+          cat "$RUNNER_TEMP/ha-components.txt"
+          pip install -r "$RUNNER_TEMP/ha-components.txt" -c "$constraints"
+
+      - name: Integration tests + coverage
+        run: >-
+          pytest -c tests/ha_integration/pytest.ini tests/ha_integration
+          --cov
+          --cov-config=tests/ha_integration/.coveragerc
+          --cov-report=term-missing
+
   addon:
     name: Add-on linter
     runs-on: ubuntu-latest

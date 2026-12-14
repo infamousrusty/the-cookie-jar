@@ -40,6 +40,12 @@ Bluetooth source — a local adapter **or** an ESPHome Bluetooth Proxy with
 - **Options:** per device — `attacks_enabled` (default off), **region** (terms
   of use), MAC handling (data minimisation), RSSI floor.
 
+In the default **hashed** MAC mode an observed Bluetooth address is shown as a
+keyed hash. The key is a random 32-byte secret created for each Biscuit when it
+is first set up and kept in the config entry; it is never shown, logged or put
+in diagnostics. Removing a Biscuit and adding it again creates a new key, so
+pseudonyms from before no longer match (that is how to rotate it).
+
 ## Device health & diagnostics
 
 Per-node health is surfaced through Home Assistant's own mechanisms, which
@@ -52,6 +58,15 @@ matters for proxy-only deployments that need to see when a Biscuit drops:
   drop;
 - a redacted **diagnostics** download from the device page (device identifiers
   are personal data and are redacted).
+
+A dropped link is noticed when it happens and shown at once; the next command
+reconnects. The integration does not yet reconnect by itself.
+
+Everything a Biscuit sends is treated as untrusted. A line longer than 2,048
+bytes is dropped whole, entity state is written at most once a second while a
+scan streams results (the first result immediately), and a repeated
+`TIME:REQUEST:` is answered at most once every 10 seconds. The health
+attributes count `dropped_lines` and `line_errors`.
 
 ## Attacks (three-interlock gated)
 

@@ -18,6 +18,7 @@ from .const import (
     CONF_ADDRESS,
     CONF_CLAIM_BY_MAC,
     CONF_FIRMWARE,
+    CONF_MAC_HASH_KEY,
     OPT_ATTACKS_ENABLED,
     OPT_REGION,
 )
@@ -35,6 +36,9 @@ TO_REDACT = {
     "source",
     "accepted_by",
     "serial",
+    # Not included in the snapshot today; listed so that it cannot leak if the
+    # entry's data is ever added to it.
+    CONF_MAC_HASH_KEY,
 }
 
 

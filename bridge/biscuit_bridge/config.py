@@ -15,7 +15,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .identity import MacMode
+from .identity import MIN_KEY_BYTES, MacMode
 from .legal import normalise_region
 
 
@@ -143,8 +143,13 @@ class BridgeConfig:
                 "mqtt.tls_insecure=True disables certificate verification; "
                 "this is not permitted. Supply a correct ca_cert instead"
             )
-        if self.privacy.mac_mode == MacMode.HASHED and len(self.privacy.mac_hash_key) < 16:
-            raise ValueError("privacy.mac_mode=hashed requires MAC_HASH_KEY of >= 16 bytes")
+        if (
+            self.privacy.mac_mode == MacMode.HASHED
+            and len(self.privacy.mac_hash_key) < MIN_KEY_BYTES
+        ):
+            raise ValueError(
+                f"privacy.mac_mode=hashed requires MAC_HASH_KEY of >= {MIN_KEY_BYTES} bytes"
+            )
         if not self.node.node_id.replace("-", "").replace("_", "").isalnum():
             raise ValueError("node.node_id must be alphanumeric with - or _ only")
 
