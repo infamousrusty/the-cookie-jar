@@ -9,6 +9,14 @@ which holds the rationale; the exact values here are accurate to what is on
 Do it in one sitting, in this order:
 **repo settings → branches → rulesets → environments → first release.**
 
+> **Status for this repository.** Steps 1 to 5a have been carried out:
+> the rulesets, the `production` environment, the first release
+> (`v1.0.0-alpha.1`) and release immutability are all in place. What remains is
+> §1c, which applies when the repository goes public. The live configuration
+> and the open owner actions are recorded in
+> [governance.md §2 and §5](governance.md); this page is kept as the procedure
+> and its checklist (§6) is left unticked so it can be reused.
+
 ---
 
 ## Read first — two things that bite if skipped
@@ -387,14 +395,17 @@ git push
 
 `release-please` opens a release PR for exactly `v1.0.0-alpha.1`. Merge it → a
 **draft** pre-release is created (no tag yet) → the `artefacts` job in
-`release-please.yml` runs behind the `production` deployment gate, attaches
-`SHA256SUMS`, both SBOMs (CycloneDX + SPDX) and the build-provenance attestation
-to the draft, verifies them, and then **publishes** the release — which is when
-the `v1.0.0-alpha.1` tag is created. If that job fails, use **"Re-run failed
+`release-please.yml` runs behind the `production` deployment gate, attaches the
+integration zip, the bridge tarball, `SHA256SUMS` and both SBOMs (CycloneDX +
+SPDX) to the draft, verifies them, waits for the released commit's required
+checks, **creates the `v1.0.0-alpha.1` tag** and then **publishes** the release.
+The build-provenance attestation is skipped while the repository is private and
+returns automatically when it is public. If that job fails, use **"Re-run failed
 jobs"** (not a whole-workflow re-run) to retry against the same draft.
-Subsequent `feat`/`fix` commits auto-bump `-alpha.2`, `-alpha.3`…; set
-`"prerelease": false` in `release-please-config.json` when you are ready for the
-stable `1.0.0`. Full detail in [governance.md §4a](governance.md).
+Subsequent releases stay on the alpha line (`-alpha.2`, `-alpha.3`…) because the
+config uses the `prerelease` versioning strategy; set `"prerelease": false` in
+`release-please-config.json` when you are ready for the stable `1.0.0`. Full
+detail in [governance.md §4a](governance.md).
 
 > **This section describes the first release only.** It was cut when the
 > release PR still targeted `main`. Every later release follows
@@ -435,11 +446,10 @@ are in [governance.md §4b](governance.md).
 - [ ] §4: `production` exists with the `main`/`v*` deployment restriction —
       **before** any release runs (add yourself as a required reviewer too if
       your plan offers it; on private Free/Pro/Team it won't appear — see §4).
-- [ ] §5: first alpha cut with immutability **off**; published release shows
-      the zip, bridge tarball, `SHA256SUMS`, both SBOMs and the provenance
-      attestation.
-- [ ] §5a: release immutability turned **on** after `v1.0.0-alpha.1` is
-      confirmed good.
+- [ ] §5: first alpha cut; published release shows the integration zip, bridge
+      tarball, `SHA256SUMS` and both SBOMs (plus the provenance attestation
+      once the repository is public).
+- [ ] §5a: release immutability turned **on**.
 - [ ] §1c (on going public): GHAS, secret scanning + push protection,
       Dependabot alerts/updates, private vulnerability reporting all on; then
       add the three public-only checks to each ruleset (§3c).
