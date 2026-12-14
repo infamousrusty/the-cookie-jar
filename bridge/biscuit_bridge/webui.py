@@ -10,16 +10,28 @@ Endpoints (all relative, so they work under the ingress path prefix):
   GET  ./            -> the single-page UI
   GET  ./api/state   -> JSON snapshot (devices, connection, scan state, counts)
   POST ./api/command -> {"command": "...", ...}  enqueues a validated command
+
+There is no login here: Home Assistant ingress authenticates the user. So the
+listener refuses any peer that is not on ``webui.allowed_peers`` (the ingress
+gateway, in the add-on) before a request reaches any handler; see ``access.py``.
 """
 
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 
 from aiohttp import web
 
 from . import webui_app
+from .access import IpNetwork, check_listener, peer_allowed
 from .catalogue import CATALOGUE
+from .stream import MinInterval
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from aiohttp.typedefs import Middleware
 
 log = logging.getLogger("biscuit_bridge.webui")
 
@@ -167,8 +179,51 @@ loadCatalogue(); refresh(); setInterval(refresh, 2000);
 """
 
 
-def build_app(runner) -> web.Application:
-    app = web.Application()
+# A refused peer can retry as fast as it likes; the log line cannot.
+_REFUSAL_LOG_INTERVAL_SECONDS = 60.0
+
+_Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+
+
+def _peer(request: web.Request) -> str | None:
+    """The address of the TCP connection. Never taken from request headers."""
+    transport = request.transport
+    peername = transport.get_extra_info("peername") if transport is not None else None
+    if isinstance(peername, tuple | list) and peername and isinstance(peername[0], str):
+        return peername[0]
+    return None
+
+
+def _peer_guard(allowed: tuple[IpNetwork, ...]) -> Middleware:
+    """Middleware: answer 403 to any peer that is not on the allow-list.
+
+    Installed on the top-level app, so it runs before every handler, the
+    unified UI sub-app and its static files included.
+    """
+    gate = MinInterval(_REFUSAL_LOG_INTERVAL_SECONDS)
+
+    @web.middleware
+    async def guard(request: web.Request, handler: _Handler) -> web.StreamResponse:
+        peer = _peer(request)
+        if peer_allowed(peer, allowed):
+            return await handler(request)
+        refused_since = gate.suppressed
+        if gate.allow(time.monotonic()):
+            gate.suppressed = 0
+            log.warning(
+                "refused a web UI request from %s: not in webui.allowed_peers "
+                "(%d more refused since the last report)",
+                peer or "an unknown peer",
+                refused_since,
+            )
+        # Nothing about the UI is disclosed to a peer that may not use it.
+        raise web.HTTPForbidden(text="Forbidden\n")
+
+    return guard
+
+
+def build_app(runner, allowed_peers: tuple[IpNetwork, ...] = ()) -> web.Application:
+    app = web.Application(middlewares=[_peer_guard(allowed_peers)])
 
     async def index(_req):
         return web.Response(text=_PAGE, content_type="text/html")
@@ -220,11 +275,27 @@ def build_app(runner) -> web.Application:
     return app
 
 
-async def start(runner, host: str, port: int) -> web.AppRunner:
-    app = build_app(runner)
-    aiorunner = web.AppRunner(app)
+async def start(
+    runner, host: str, port: int, allowed_peers: tuple[IpNetwork, ...] = ()
+) -> web.AppRunner:
+    # The configuration loader has checked this already; a listener is too
+    # easy to start from other code to rely on that alone.
+    check_listener(host, allowed_peers)
+    app = build_app(runner, allowed_peers)
+    # No per-request access log. Every legitimate request comes from the one
+    # gateway address, so the log would identify nobody, and it would let a
+    # refused peer write a line per request, which the guard's own report is
+    # rate-limited to avoid.
+    aiorunner = web.AppRunner(app, access_log=None)
     await aiorunner.setup()
     site = web.TCPSite(aiorunner, host, port)
     await site.start()
-    log.info("web UI on %s:%s", host, port)
+    log.info(
+        "web UI on %s:%s (%s)",
+        host,
+        port,
+        "peers allowed: " + ", ".join(str(network) for network in allowed_peers)
+        if allowed_peers
+        else "loopback only",
+    )
     return aiorunner

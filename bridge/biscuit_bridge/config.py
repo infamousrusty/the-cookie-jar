@@ -16,6 +16,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .access import IpNetwork, check_listener, parse_peers
 from .identity import MIN_KEY_BYTES, MacMode
 from .legal import normalise_region
 
@@ -43,13 +44,16 @@ class BleConfig:
 @dataclass
 class WebUiConfig:
     enabled: bool = True
-    # Bind to all interfaces inside the add-on container: Home Assistant ingress
-    # connects to the add-on over the internal Docker network, so loopback would
-    # make the UI unreachable. The add-on publishes NO host port (ingress only),
-    # so this does not expose the UI on the host. Standalone deployments must
-    # firewall the port or override `host` to a specific interface.
-    host: str = "0.0.0.0"  # nosec B104 - required for HA ingress; see note above
+    # The UI has no authentication of its own, so it listens on loopback unless
+    # the deployment says otherwise. The add-on's launcher binds all interfaces
+    # (ingress reaches the container over the internal Docker network) and sets
+    # allowed_peers to the ingress gateway, so no other container can use it.
+    host: str = "127.0.0.1"
     port: int = 8099
+    # Addresses or CIDR ranges that may connect; everyone else gets 403. Empty
+    # means no restriction, which is accepted on a loopback bind only: off
+    # loopback, validate() refuses an empty list. See access.py.
+    allowed_peers: tuple[IpNetwork, ...] = ()
 
 
 @dataclass
@@ -153,6 +157,8 @@ class BridgeConfig:
             )
         if not self.node.node_id.replace("-", "").replace("_", "").isalnum():
             raise ValueError("node.node_id must be alphanumeric with - or _ only")
+        if self.webui.enabled:
+            check_listener(self.webui.host, self.webui.allowed_peers)
 
 
 def _coerce_key(value: str) -> bytes:
@@ -195,8 +201,9 @@ def load(path: str | None = None) -> BridgeConfig:
     w = data.get("webui", {})
     cfg.webui = WebUiConfig(
         enabled=bool(w.get("enabled", cfg.webui.enabled)),
-        host=w.get("host", cfg.webui.host),
+        host=str(w.get("host", cfg.webui.host)),
         port=int(os.environ.get("WEBUI_PORT", w.get("port", cfg.webui.port))),
+        allowed_peers=parse_peers(w.get("allowed_peers", [])),
     )
 
     a = data.get("attacks", {})
