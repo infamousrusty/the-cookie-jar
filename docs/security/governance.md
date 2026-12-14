@@ -397,7 +397,7 @@ that was pushed:
 > the PR. Do that before merging so the PR shows its checks. The release commit
 > is validated again, on its own SHA, by the push CI on `dev`, and that is what
 > the Promote gate and the tag gate read.
-
+>
 > **The release PR is kept up to date with `dev` automatically.** release-please
 > rewrites its branch only when the changelog changes, so a merge of a type
 > hidden from the changelog (`ci`, `docs`, `chore`, `test`) used to leave the
