@@ -17,6 +17,7 @@ standard). These are the policy; the CI workflows are the enforcement.
 | Formatting / lint failure | **Block** |
 | Required static-analysis failure (Ruff, mypy, Bandit) | **Block** |
 | Workflow security finding (actionlint, zizmor) | **Block** |
+| Workflow `run:` block that does not parse (`bash -n`), or shellcheck missing for actionlint | **Block** |
 | Distribution-validation failure (hassfest/HACS/add-on) | **Block** |
 | Unapproved licence (dependency) | **Block** release |
 | Missing required provenance | **Block** release (once release automation lands) |
@@ -98,6 +99,7 @@ Dependency Review Action adds a third, PR-diff gate on top of this.
 | Python SAST (Bandit) | ✅ active |
 | Lint/format/type (Ruff, mypy) | ✅ active |
 | Workflow security (actionlint, zizmor) | ✅ active |
+| Workflow shell syntax (`bash -n` over every `run:` block; actionlint fails closed without shellcheck) | ✅ active |
 | Dependency update automation (Dependabot) | ✅ active |
 | Unit tests + coverage gate | ✅ active |
 | HA distribution validation | ✅ active |

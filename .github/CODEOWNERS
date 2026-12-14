@@ -29,6 +29,16 @@
 /custom_components/biscuit_recon/core/commands.py    @infamousrusty
 /custom_components/biscuit_recon/services.yaml       @infamousrusty
 
+# --- Legal terms & acceptance interlock (gate in front of the attack surface) ---
+# The terms text is hash-anchored: a change here changes what users accept.
+/legal/                                     @infamousrusty
+/custom_components/biscuit_recon/legal/     @infamousrusty
+/bridge/biscuit_bridge/legal.py             @infamousrusty
+/bridge/biscuit_bridge/accept_terms.py      @infamousrusty
+/custom_components/biscuit_recon/core/legal.py       @infamousrusty
+/custom_components/biscuit_recon/legal_store.py      @infamousrusty
+/scripts/terms_hash.py                      @infamousrusty
+
 # --- Protocol parsing & device I/O (untrusted input boundary) ---
 /bridge/biscuit_bridge/parser.py            @infamousrusty
 /bridge/biscuit_bridge/ble_transport.py     @infamousrusty

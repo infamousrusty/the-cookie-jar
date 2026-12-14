@@ -65,11 +65,9 @@ Independent of each other; slotted between the items above.
 
 | Item | Status |
 | --- | --- |
-| `bash -n` gate over every workflow `run:` block | *next* |
 | Audit the `biscuit_recon` BLE/notify path for event-loop blocking and unbounded per-event work | *next* |
 | Tests for the adapter layers: a Home Assistant harness for `biscuit_recon` (coordinator, config flow, diagnostics), handler tests for `webui_app`, receiver coverage floor 72% → 85% | *next* |
 | Shared DPIA, privacy notice and Wireless Telegraphy Act 2006 s48 statement covering both halves of the platform | *next* (owner sign-off required) |
-| `CODEOWNERS` entry for `legal/` | *next* |
 
 ## Later — deferred behind a trigger
 
