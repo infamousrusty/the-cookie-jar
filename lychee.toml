@@ -2,6 +2,31 @@
 # Consumed by the "External link check (Lychee)" job in .github/workflows/docs.yml
 # (passed explicitly via `--config lychee.toml`).
 
+# --- What counts as a pass ---------------------------------------------------
+# 200/206 are ordinary successes. 429 means the host is rate-limiting the
+# checker, which proves the URL is served; it is not a dead link.
+accept = ["200", "206", "429"]
+
+# --- Slow hosts --------------------------------------------------------------
+# A timeout is not evidence that a link is dead, but it is not evidence that it
+# is alive either, so timeouts are NOT accepted (`accept_timeouts` stays off: a
+# decommissioned host that silently drops connections looks exactly like a slow
+# one). Instead each request gets longer to answer and more attempts, spaced
+# out, before the link is declared failed. standards-oui.ieee.org timed out
+# once (14 Dec 2026, 1 run in 8) under the previous 20 s / 2-retry settings.
+# If a host still fails intermittently under these, exclude that one URL below
+# with its rationale; do not relax the settings for every link.
+timeout = 30          # seconds, connect to response finished (default 20)
+max_retries = 4       # per request (default 3; the job used to pass 2)
+retry_wait_time = 5   # seconds before the first retry; lychee doubles it each time
+# Worst case for one unresponsive link: 5 attempts x 30 s + 5+10+20+40 s of
+# back-off = under 4 minutes, inside the job's 10-minute limit.
+
+# Be a polite client: a few requests at a time per host, never a burst.
+host_concurrency = 2
+host_request_interval = "500ms"
+
+# --- Exclusions --------------------------------------------------------------
 # Scoped exclusions, each with a rationale. Keep this list minimal: exclude only
 # hosts/URLs that are intentionally unreachable to an unauthenticated checker,
 # never to paper over a genuinely dead or moved link.
