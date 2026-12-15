@@ -1,7 +1,7 @@
 # Container image for the Biscuit UART->MQTT bridge.
 # Runs standalone (docker run) or as the base for the Home Assistant add-on in
 # ../addon. Non-root, minimal, no build toolchain in the final layer.
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 # Create an unprivileged user; access to the serial device is granted at run
 # time via --device and group membership, not by running as root.
