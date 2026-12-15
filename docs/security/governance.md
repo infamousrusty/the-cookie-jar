@@ -216,7 +216,15 @@ Four rulesets are active: one per protected branch and one for release tags.
 | `dev` | branch `dev` | required; squash only; 0 approvals; stale approvals dismissed; conversation resolution | the 16 per-commit CI contexts below, strict | signed commits; no force-push; no deletion; required deployment `development` |
 | `staging` | branch `staging` | as `dev` | the 16, plus the three visibility-gated contexts | as `dev`, with required deployment `staging` |
 | `main` | branch `main` | as `dev`, plus **Code Owner review** | as `staging` | as `dev`, with required deployment `production` |
-| `v*` | tags `refs/tags/v*` | n/a | the 16, plus `Analyze (Python)`; enforced on tag creation | signed commits; linear history; no force-push; no deletion |
+| `v*` | tags `refs/tags/v*` | n/a | the 16, plus `Analyze (Python)`; enforced on tag creation | signed commits; no force-push; no deletion. **Not** "require linear history": see below |
+
+> **No "require linear history" on the tag ruleset.** GitHub evaluates that
+> rule over the whole history behind a new tag, and this repository's history
+> contains merge commits from before squash-only merging (13 December 2026).
+> With the rule on, no release tag can ever be created by the workflow: the
+> first automated tag, `v1.0.0-alpha.2`, was refused with "This branch must not
+> contain merge commits". Linear history is a branch property and is kept by
+> squash-only merging and fast-forward promotion.
 
 **The 16 per-commit CI contexts** (the trunk's required set, and the bar the
 Promote gate applies — §1a):
@@ -297,7 +305,8 @@ binds to them today, so create them only if a future deploy step needs them.
 | --- | --- | --- |
 | `development` | Deployment branch rule: `dev` | none / dev-only |
 | `staging` | Branch rule: `staging` (+ reviewer if available) | staging-scoped |
-| `production` | Deployment branches: `main` + tags `v*` only; **Required reviewers** (the maintainer) + **wait timer** *if available — see note* | release-signing / production only |
+| `production` | Deployment branches: `main` + tags `v*` only; **Required reviewer**: the maintainer; **wait timer: 0** | release-signing / production only |
+| `release-image` | Deployment branches: `main` only; no reviewers, no wait timer | none |
 | `dockerhub` | Deployment branches: `main` only. Needed only if the Docker Hub mirror is enabled | the Docker Hub credential, and nothing else |
 
 > **Required reviewers and wait timers are only available on a public repo (any
@@ -308,6 +317,13 @@ binds to them today, so create them only if a future deploy step needs them.
 > required status checks on `main` (§2) it is the meaningful gate. Making the
 > repo public is the clean unlock for the reviewer gate (and the GHAS/HACS/CodeQL
 > checks). See the setup walkthrough's §4 for the step-by-step.
+
+**One approval per release.** Only the `artefacts` job uses `production`: it
+is the job that creates the tag and publishes the immutable release, so its
+approval is the human gate on the one step that cannot be undone. The image
+jobs run afterwards in `release-image`, which asks nobody; they publish nothing
+that the approved release does not already commit to. A wait timer adds delay
+without adding a decision, so it stays at 0.
 
 The `artefacts` job in `release-please.yml` binds to the **`production`**
 environment, so the environment must exist **before the first release** —
