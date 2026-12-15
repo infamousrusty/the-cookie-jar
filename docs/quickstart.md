@@ -98,7 +98,7 @@ flowchart LR
    - `tls`: a broker with a certificate, on this host or another. Needs the
      CA certificate in `/ssl`, and `mqtt_host`, `mqtt_port`, `mqtt_username`
      and `mqtt_password` for the node's own account
-     ([broker set-up](../homeassistant/mosquitto/README.md)). This is the
+     (broker set-up: `homeassistant/mosquitto/README.md`). This is the
      profile to use when the broker is on another machine or the host runs
      apps you do not fully trust.
 
