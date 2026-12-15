@@ -15,11 +15,12 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.entity import DeviceInfo, EntityCategory
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CONF_ADDRESS, CONF_FIRMWARE, CONF_SERIAL, DOMAIN
+from .const import CONF_ADDRESS
 from .coordinator import BiscuitConnection
+from .entity import biscuit_device_info
 
 
 async def async_setup_entry(
@@ -39,15 +40,7 @@ class BiscuitConnectivity(BinarySensorEntity):
         self._conn = conn
         self._address = address
         self._attr_unique_id = f"{address}_connectivity"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, address)},
-            connections={("bluetooth", address)},
-            name=entry.title,
-            manufacturer="BiscuitProject",
-            model="Biscuit (BLE)",
-            serial_number=entry.data.get(CONF_SERIAL),
-            sw_version=entry.data.get(CONF_FIRMWARE),
-        )
+        self._attr_device_info = biscuit_device_info(entry, address)
 
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(self._conn.add_listener(self._handle_update))

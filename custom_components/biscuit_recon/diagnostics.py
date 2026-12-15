@@ -2,15 +2,22 @@
 
 Home Assistant's diagnostics mechanism lets a user download a redacted snapshot
 of a device's state to attach to a bug report. Device identifiers (BLE address,
-observed MAC/BSSID) are personal data under the UK GDPR, so they are redacted;
-the health and interlock state that is actually useful for diagnosis is kept.
+observed MAC/BSSID) and the names observed devices and networks give themselves
+are personal data under the UK GDPR, so they are redacted; the health and
+interlock state that is actually useful for diagnosis is kept.
+
+Redaction is done twice over. Known keys are redacted by name, and then every
+remaining string is searched for anything shaped like a hardware address: a
+value such as the name of the scanner that reaches the Biscuit is worth
+keeping, and Home Assistant appends the scanner's own address to it.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
-from homeassistant.components.diagnostics import async_redact_data
+from homeassistant.components.diagnostics import REDACTED, async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
@@ -36,10 +43,29 @@ TO_REDACT = {
     "source",
     "accepted_by",
     "serial",
+    # What an observed device or network calls itself ("Sam's iPhone").
+    "name",
+    "ssid",
     # Not included in the snapshot today; listed so that it cannot leak if the
     # entry's data is ever added to it.
     CONF_MAC_HASH_KEY,
 }
+
+# Six octets separated by colons or hyphens, not part of a longer hex run.
+_HARDWARE_ADDRESS = re.compile(
+    r"(?<![0-9A-Fa-f:-])[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}(?![0-9A-Fa-f:-])"
+)
+
+
+def _scrub_addresses(value: Any) -> Any:
+    """Replace every hardware address inside any string of ``value``."""
+    if isinstance(value, str):
+        return _HARDWARE_ADDRESS.sub(REDACTED, value)
+    if isinstance(value, dict):
+        return {key: _scrub_addresses(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrub_addresses(item) for item in value]
+    return value
 
 
 async def async_get_config_entry_diagnostics(
@@ -76,4 +102,4 @@ async def async_get_config_entry_diagnostics(
         "last_bt": conn.last_bt,
         "last_ap": conn.last_ap,
     }
-    return async_redact_data(data, TO_REDACT)
+    return _scrub_addresses(async_redact_data(data, TO_REDACT))
