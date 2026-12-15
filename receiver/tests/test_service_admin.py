@@ -259,6 +259,10 @@ def test_the_number_of_nodes_is_bounded(tmp_path):
 def test_socket_directory_must_be_private():
     root = short_directory()
     try:
+        # Deliberately too open: this is the condition the service must refuse.
+        # The directory is new, empty and removed below. Static analysis flags
+        # the mode (CodeQL py/overly-permissive-file); no narrower mode can
+        # express "not private", so the finding is expected here.
         os.chmod(root, 0o755)
         with pytest.raises(ConfigError, match="mode 0700"):
             prepare_socket_path(root / "admin.sock")
@@ -317,6 +321,8 @@ def _certificate(directory: Path, name: str) -> tuple[Path, Path]:
 
 def _served_certificate(port: int) -> bytes:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    # Never offer TLS 1.0/1.1, whatever this interpreter's defaults are.
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     with (
