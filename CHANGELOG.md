@@ -30,7 +30,7 @@
 * **release:** open the release PR on dev and release when it reaches main ([#30](https://github.com/infamousrusty/the-cookie-jar/issues/30)) ([96c3c32](https://github.com/infamousrusty/the-cookie-jar/commit/96c3c322e39fe65d2e5d22c8ef54f469f7c2cd28))
 * **webui:** accept connections from the ingress gateway only ([#46](https://github.com/infamousrusty/the-cookie-jar/issues/46)) ([02dd487](https://github.com/infamousrusty/the-cookie-jar/commit/02dd487b55dff10018b29e0d95b9a0122d3ec52f))
 
-## [1.0.0-alpha.1](https://github.com/infamousrusty/the-cookie-jar/compare/v0.1.1...v1.0.0-alpha.1) (2026-12-13)
+## [1.0.0-alpha.1](https://github.com/infamousrusty/the-cookie-jar/releases/tag/v1.0.0-alpha.1) (2026-12-13)
 
 
 ### Features
@@ -51,7 +51,7 @@
 
 * release as 1.0.0-alpha.1 ([#13](https://github.com/infamousrusty/the-cookie-jar/issues/13)) ([9bc65c8](https://github.com/infamousrusty/the-cookie-jar/commit/9bc65c8fcb7f2c77a1e5ee5d1374c44f6e8b7bf2))
 
-## [0.1.1](https://github.com/infamousrusty/the-cookie-jar/compare/v0.1.0...v0.1.1) (2026-12-13)
+## 0.1.1 (2026-12-13, never tagged or published)
 
 
 ### Features

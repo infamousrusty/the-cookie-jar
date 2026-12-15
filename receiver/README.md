@@ -9,12 +9,12 @@ See ADR-0006 and ADR-0007 under `docs/architecture/decisions/`.
 
 ## Provenance and licence
 
-The core modules here were imported from
-[`infamousrusty/wardrive-manager_haos`](https://github.com/infamousrusty/wardrive-manager_haos)
-at commit `9fd9604` (integration v2.6.1) and are maintained here going forward.
-The upstream repository shipped without a `LICENSE`; as part of this repository
-the code is licensed under this repo's root **Apache-2.0** licence
-(`../LICENSE`), resolving the review's licensing finding.
+The core modules here were imported from the maintainer's earlier
+`wardrive-manager_haos` project at commit `9fd9604` (integration v2.6.1) and
+are maintained here going forward. That repository is private, so it is named
+here for provenance and not linked. It shipped without a `LICENSE`; as part of
+this repository the code is licensed under this repo's root **Apache-2.0**
+licence (`../LICENSE`), resolving the review's licensing finding.
 
 ## The pure-logic core
 
@@ -132,8 +132,10 @@ digests in `sources.json` (S6, S7). There is no way to choose a token and no
 way to read one back.
 
 Node administration goes through the admin socket, a Unix socket (mode 0600 in
-a directory the service requires to be 0700 and its own). There is no network
-path to it. The service is the only writer of the credential state: a change is
+a directory the service requires to be 0700 and its own). The service offers
+no network path to it. The bridge's admin UI is a client of it
+(`docs/unified-ui.md`, "Upload nodes"): it exposes node management, and only
+that, to a user Home Assistant has authenticated. The service is the only writer of the credential state: a change is
 made on a copy, written to disk, and only then put into effect, so memory and
 disk never disagree about which tokens work.
 
@@ -253,11 +255,11 @@ read.
 
 ## Still to come
 
-The rest of the adapter, in order: running the service in the add-on image,
-with retention and the node tokens reachable from the add-on's own interface;
-then the admin API under `data/*` with MQTT-discovery entities, first-seen
-device events with an indexed lookup (S2 remainder) and split diagnostics
-(S3); lookup-list pinning (S8).
+The service runs in the add-on image as an optional second service, with node
+management in the add-on's own interface (`addon/README.md`). The rest of the
+adapter, in order: the admin API under `data/*` with MQTT-discovery entities,
+first-seen device events with an indexed lookup (S2 remainder) and split
+diagnostics (S3); lookup-list pinning (S8).
 
 ## Coverage
 

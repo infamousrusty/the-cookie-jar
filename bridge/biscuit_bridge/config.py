@@ -57,6 +57,15 @@ class WebUiConfig:
 
 
 @dataclass
+class ReceiverConfig:
+    # Admin socket of the wardrive receiver service, when one runs beside the
+    # bridge (the add-on sets this when the receiver is enabled). With it, the
+    # admin UI can register upload nodes and issue their tokens. Unset, the UI
+    # says the receiver is not enabled and offers nothing.
+    admin_socket: str | None = None
+
+
+@dataclass
 class AttacksConfig:
     # Master switch for offensive commands. OFF by default. Even when True, each
     # attack invocation still needs an explicit per-invocation confirmation.
@@ -132,6 +141,7 @@ class BridgeConfig:
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
     node: NodeConfig = field(default_factory=NodeConfig)
     webui: WebUiConfig = field(default_factory=WebUiConfig)
+    receiver: ReceiverConfig = field(default_factory=ReceiverConfig)
     attacks: AttacksConfig = field(default_factory=AttacksConfig)
     legal: LegalConfig = field(default_factory=LegalConfig)
 
@@ -159,6 +169,9 @@ class BridgeConfig:
             raise ValueError("node.node_id must be alphanumeric with - or _ only")
         if self.webui.enabled:
             check_listener(self.webui.host, self.webui.allowed_peers)
+        socket_path = self.receiver.admin_socket
+        if socket_path is not None and not Path(socket_path).is_absolute():
+            raise ValueError("receiver.admin_socket must be an absolute path")
 
 
 def _coerce_key(value: str) -> bytes:
@@ -205,6 +218,12 @@ def load(path: str | None = None) -> BridgeConfig:
         port=int(os.environ.get("WEBUI_PORT", w.get("port", cfg.webui.port))),
         allowed_peers=parse_peers(w.get("allowed_peers", [])),
     )
+
+    r = data.get("receiver", {})
+    admin_socket = r.get("admin_socket")
+    if admin_socket is not None and (not isinstance(admin_socket, str) or not admin_socket):
+        raise ValueError("receiver.admin_socket must be a non-empty path")
+    cfg.receiver = ReceiverConfig(admin_socket=admin_socket)
 
     a = data.get("attacks", {})
     # Env override is explicit and uppercase so enabling attacks is deliberate.

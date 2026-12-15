@@ -40,6 +40,12 @@ listener** with its own hardening. It is deliberately not part of the UI origin
 and never shares its authentication. The UI only *shows* ingest results; it does
 not host the ingest port.
 
+The UI does administer the nodes that may upload (see
+[Upload nodes](#upload-nodes)). That goes through the receiver's local
+administration socket, not through the ingest listener, so the two boundaries
+stay separate: a node's token is good for uploading and nothing else, and the
+ingest port offers no administration.
+
 This separation is a design decision, not an accident of layering. It supports:
 
 - Biscuits that post-upload their captures to external sinks (WiGLE, wdgwars, a
@@ -72,6 +78,16 @@ principles. The controls below are enforced in code, not left to convention.
   markup. Link and resource URLs are scheme-checked (`http(s)` / `mailto` only).
 - **Admin-only, server-side.** Authorisation is enforced on the server behind
   ingress, not by hiding controls in the client.
+- **Ingress gateway only.** The listener refuses every peer that is not on its
+  allow-list before any route runs (`bridge/biscuit_bridge/access.py`).
+- **No cross-site writes.** Every request that changes state, on the legacy
+  page's command route as well as under `/app/`, must carry the header
+  `X-Cookie-Jar-Request: 1` and must not be marked cross-site by the browser
+  (`Sec-Fetch-Site`). A page on another site cannot add a custom header without
+  a CORS preflight, which nothing here answers, so it cannot make a signed-in
+  browser send a command or mint a credential. Ingress's session cookie already
+  prevents this; the check does not depend on it. Request bodies must be JSON,
+  small, and hold only the expected fields.
 - **Least-privilege commands.** Control actions go through the same validated
   command queue as MQTT; the UI has no privileged path.
 - **No third-party calls without consent.** The map ships with tiles off by
@@ -124,3 +140,34 @@ is proven before any data touches the DOM:
 
 The legacy `webui.py` index keeps serving unchanged at `/` until Stage 5, so no
 existing functionality regresses.
+
+### Upload nodes
+
+The first `data/*` view, brought forward because the receiver is unusable in
+the add-on without it: a Home Assistant user has no shell from which to run
+the receiver's command line.
+
+- **What it does.** Lists the registered nodes and the receiver's state;
+  registers a node; rotates a node's token; disables, enables or revokes a
+  node; sets its hourly quota.
+- **How it reaches the receiver.** The bridge is configured with the path of
+  the receiver's administration socket (`[receiver] admin_socket`) and calls it
+  through one module, `bridge/biscuit_bridge/receiver_admin.py`. Without that
+  setting the view says the receiver is not enabled and every write answers
+  404.
+- **Not a proxy.** The browser cannot name a path on the socket. Five fixed
+  operations exist; a node id must be sixteen hexadecimal digits before it is
+  put into a URL; names and quotas are checked before anything is sent; the
+  retention and any later administration call are not reachable from here
+  until a view is written for them.
+- **What comes back.** The receiver's answers are reduced to known fields of
+  known types (status counters, and each node's id, name, state and quota).
+  Its error codes are compared with a known list, never echoed. An answer that
+  is too large, not JSON, a redirect, or a token that does not look like one is
+  reported as an outage.
+- **The token.** Shown once, in the answer to the request that created or
+  rotated it, with `Cache-Control: no-store`. It is held in one form field
+  until the operator dismisses it, is never written to the log, and cannot be
+  read back: a lost token is replaced by rotating it.
+- **Destructive actions ask twice.** Rotating (the old token stops working at
+  once) and revoking need a second click within five seconds.

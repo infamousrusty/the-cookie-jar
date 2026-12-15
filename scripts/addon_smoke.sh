@@ -7,11 +7,12 @@
 #
 # Three layers, cheapest first:
 #
-#   1. Static: labels, architecture, version, tools the launcher needs, and the
-#      shipped package being byte-identical to bridge/biscuit_bridge.
-#   2. Unit: the bridge test suite on the image's own interpreter and installed
-#      dependencies (CI's test job runs an older Python on glibc; the image is a
-#      newer Python on musl).
+#   1. Static: labels, architecture, version, tools the launchers need, and the
+#      shipped packages being byte-identical to bridge/biscuit_bridge and
+#      receiver/wardrive_receiver.
+#   2. Unit: the bridge and receiver test suites on the image's own interpreter
+#      and installed dependencies (CI's test job runs an older Python on glibc;
+#      the image is a newer Python on musl).
 #   3. Integration: start the image the way the Supervisor does (s6 as PID 1,
 #      options in /data/options.json, certificates under /ssl) against a real
 #      Mosquitto broker running this repository's reference configuration and
@@ -19,7 +20,9 @@
 #      Assert the node comes online, announces itself, serves the UI to the
 #      ingress gateway address and to nobody else, keeps its secrets out of the
 #      log, survives a restart with the same hash key, and goes offline cleanly
-#      on stop.
+#      on stop. The upload receiver must stay off by default; switched on, it
+#      must issue a node token through the UI, accept an upload over TLS with
+#      it, come back after being killed, and shut down cleanly.
 #
 # Needs: docker, openssl, jq, python3 with PyYAML.
 set -euo pipefail
@@ -98,10 +101,26 @@ in_image python3 -c \
   'import aiohttp, bleak, paho.mqtt.client, serial; import biscuit_bridge.runner, biscuit_bridge.webui, biscuit_bridge.webui_app'
 pass "runtime dependencies and the bridge import"
 
+# One dependency resolution serves both programs: the receiver's floor for
+# aiohttp (it closes idle connections only from 3.14.4) must have won.
+in_image python3 -c '
+import aiohttp, wardrive_receiver.service.server
+assert tuple(int(p) for p in aiohttp.__version__.split(".")[:3]) >= (3, 14, 4), aiohttp.__version__'
+pass "the receiver imports, on an aiohttp new enough for it"
+
 # shellcheck disable=SC2016 # expanded by the shell inside the image
 in_image sh -c 'for t in bash jq od head curl; do command -v "$t" >/dev/null || { echo "missing $t" >&2; exit 1; }; done
   test -x /run.sh && test -x /usr/bin/with-contenv && test -x /usr/bin/bashio && test -x /init'
 pass "launcher prerequisites (s6 init, with-contenv, bashio, jq)"
+
+# shellcheck disable=SC2016 # expanded by the shell inside the image
+in_image sh -c 'test -x /receiver.sh &&
+  test -x /etc/s6-overlay/s6-rc.d/receiver/run && test -x /etc/s6-overlay/s6-rc.d/receiver/finish &&
+  test "$(cat /etc/s6-overlay/s6-rc.d/receiver/type)" = longrun &&
+  test -e /etc/s6-overlay/user-bundles.d/user/contents.d/receiver &&
+  test "$(cat /etc/s6-overlay/user-bundles.d/user/type)" = bundle &&
+  test -x /command/s6-permafailon'
+pass "the receiver is an s6 service in the user bundle"
 
 # What the Dockerfile removes must not come back with a base bump.
 # shellcheck disable=SC2016 # expanded by the shell inside the image
@@ -118,8 +137,16 @@ if [ -z "${shipped}" ] || [ "${shipped}" != "${source_tree}" ]; then
 fi
 pass "shipped package is byte-identical to bridge/biscuit_bridge ($(wc -l <<<"${shipped}") files)"
 
+manifest="find wardrive_receiver -type f ! -name '*.py[cod]' | LC_ALL=C sort | xargs sha256sum"
+shipped="$(in_image sh -c "cd /app && ${manifest}")"
+source_tree="$(cd "${repo}/receiver" && sh -c "${manifest}")"
+if [ -z "${shipped}" ] || [ "${shipped}" != "${source_tree}" ]; then
+  fail "the shipped package differs from receiver/wardrive_receiver"
+fi
+pass "shipped package is byte-identical to receiver/wardrive_receiver ($(wc -l <<<"${shipped}") files)"
+
 # ---------------------------------------------------------------------------
-echo "== 2. bridge unit tests on the image's interpreter"
+echo "== 2. bridge and receiver unit tests on the image's interpreter"
 # ---------------------------------------------------------------------------
 test_deps="$(sed -n -E 's/^((pytest|PyYAML|hypothesis)==[^[:space:]]+).*/\1/p' "${repo}/requirements-dev.txt" | tr '\n' ' ')"
 [ "$(wc -w <<<"${test_deps}")" -eq 3 ] || fail "expected pytest, PyYAML and hypothesis pins in requirements-dev.txt"
@@ -133,8 +160,9 @@ docker run --rm --platform "${platform}" -v "${repo}:/src:ro" -w /src \
     python3 --version &&
     python3 -m ensurepip --default-pip >/dev/null &&
     python3 -m pip install --quiet --no-cache-dir --break-system-packages --root-user-action=ignore --disable-pip-version-check ${test_deps} &&
-    python3 -m pytest -p no:cacheprovider -o addopts= -q bridge/tests"
-pass "unit tests"
+    python3 -m pytest -p no:cacheprovider -o addopts= -q bridge/tests &&
+    python3 -m pytest -p no:cacheprovider -o addopts= -q receiver/tests"
+pass "unit tests (bridge and receiver)"
 
 # ---------------------------------------------------------------------------
 echo "== 3. integration: real start against a mutual-TLS broker"
@@ -165,6 +193,8 @@ leaf() { # NAME EXTENDED_KEY_USAGE [SUBJECT_ALT_NAME]
     -CAcreateserial -days 2 -sha256 -extfile "${certs}/$1.ext" -out "${certs}/$1.crt" 2>/dev/null
 }
 leaf server serverAuth "DNS:core-mosquitto,DNS:localhost"
+# The upload receiver's certificate: nodes reach it by the app's name here.
+leaf receiver serverAuth "DNS:${app}"
 leaf "biscuit-${node}" clientAuth
 leaf homeassistant clientAuth
 rm -f "${certs}/ca.key" "${certs}"/*.csr "${certs}"/*.ext "${certs}/ca.srl"
@@ -229,6 +259,7 @@ json.dump(options, sys.stdout)
 PY
 cp "${certs}/ca.crt" "${work}/ssl/mqtt-ca.crt"
 cp "${certs}/biscuit-${node}.crt" "${certs}/biscuit-${node}.key" "${work}/ssl/"
+cp "${certs}/receiver.crt" "${certs}/receiver.key" "${work}/ssl/"
 chmod -R a+rX "${work}/ssl"
 
 # No --init: the manifest sets `init: false`, so the image's own s6 is PID 1.
@@ -267,9 +298,10 @@ pass "unified UI answers the ingress gateway (${ingress_ip}) on 8099 with its Co
 # The UI has no login of its own, so every other peer must be refused: another
 # container on the same network (any other app on a real host), whatever it
 # claims in its headers, and a process inside the container itself.
-command_as() { # CONTAINER-OR-EMPTY URL -> HTTP status of an unauthenticated command
+command_as() { # CONTAINER-OR-EMPTY URL [WRITE-HEADER-VALUE] -> HTTP status of an unauthenticated command
   local curl_args=(-s -o /dev/null -w '%{http_code}' -X POST
     -H 'Content-Type: application/json' -H "X-Forwarded-For: ${ingress_ip}"
+    -H "X-Cookie-Jar-Request: ${3-1}"
     -d '{"command":"disconnect"}' "$2")
   if [ -n "$1" ]; then
     docker exec "$1" curl "${curl_args[@]}"
@@ -289,6 +321,32 @@ docker logs "${app}" >"${work}/refusals.log" 2>&1
 grep -q "refused a web UI request from 172\.30\.33\." "${work}/refusals.log" ||
   fail "a refused peer is not reported in the log"
 pass "every peer but the ingress gateway is refused (403), and the refusal is logged"
+
+# Second, independent control on writes: even from the gateway address, a
+# command without the header the UI's own script sends is refused, because a
+# page on another site could make a signed-in browser send exactly that.
+[ "$(command_as "${ingress}" "http://${app}:8099/api/command" 0)" = "403" ] ||
+  fail "a command without the same-origin request header is accepted"
+pass "a command a cross-site page could send is refused (403)"
+
+# The upload receiver is off unless the operator turns it on: its service ran,
+# said so, and stopped; nothing listens on its port; the UI offers nothing.
+ingest_url="https://${app}:8443/api/biscuit_wardrive/v1/ingest"
+docker cp "${certs}/ca.crt" "${ingress}:/tmp/fleet-ca.crt"
+as_ingress() { docker exec -i "${ingress}" "$@"; }
+receiver_view() { as_ingress curl -fsS "http://${app}:8099/app/api/receiver" 2>/dev/null; }
+docker logs "${app}" >"${work}/default.log" 2>&1
+grep -q "the upload receiver is off" "${work}/default.log" ||
+  fail "the receiver service did not report that it is off"
+[ "$(receiver_view | jq -c .)" = '{"enabled":false}' ] ||
+  fail "the UI does not report the receiver as off"
+if as_ingress curl -sk -m 5 -o /dev/null "${ingest_url}"; then
+  fail "something listens on the upload port although the receiver is off"
+fi
+if docker exec "${app}" test -e /data/receiver.toml -o -e /data/receiver; then
+  fail "a disabled receiver left state in /data"
+fi
+pass "the upload receiver is off by default: no listener, no state, bridge unaffected"
 
 key_state() { docker exec "${app}" sh -c 'stat -c %a /data/mac_hash.key /data/bridge.toml | tr "\n" " "; cat /data/mac_hash.key'; }
 read -r key_mode toml_mode key <<<"$(key_state)"
@@ -321,5 +379,81 @@ wait_for "the recreated node to report online" status_is online
 read -r _ _ key_after <<<"$(key_state)"
 [ "${key_after}" = "${key}" ] || fail "the MAC hash key changed when the container was recreated"
 pass "a recreated container reuses the hash key from /data and reconnects"
+
+# ---------------------------------------------------------------------------
+echo "== 4. integration: the upload receiver, switched on"
+# ---------------------------------------------------------------------------
+docker stop -t 30 "${app}" >/dev/null
+docker rm "${app}" >/dev/null
+jq '.receiver_enabled = true | .receiver_tls_cert = "/ssl/receiver.crt" | .receiver_tls_key = "/ssl/receiver.key"' \
+  "${work}/data/options.json" >"${work}/options.next"
+cat "${work}/options.next" >"${work}/data/options.json"
+start_app
+wait_for "the node to report online beside the receiver" status_is online
+
+receiver_ready() { [ "$(receiver_view | jq -r '.reachable')" = "true" ]; }
+wait_for "the receiver to answer the admin UI" receiver_ready
+[ "$(receiver_view | jq -c '[.status.sources, (.sources | length)]')" = "[0,0]" ] ||
+  fail "a new receiver does not start empty"
+pass "the receiver runs as a second service and the admin UI reaches it"
+
+upload() { # TOKEN IDEMPOTENCY-KEY -> HTTP status of one small capture
+  printf '%s\n' 'WigleWifi-1.6,appRelease=1.0,model=Biscuit' \
+    'MAC,SSID,Type,FirstSeen,CurrentLatitude,CurrentLongitude,RSSI,AccuracyMeters' \
+    'AA:BB:CC:DD:EE:FF,smoke-network,WIFI,2026-10-12 00:01:00,54.5,-1.1,-58,8' |
+    as_ingress curl -s -o /dev/null -w '%{http_code}' --cacert /tmp/fleet-ca.crt \
+      -H "Authorization: Bearer $1" -H "Idempotency-Key: $2" -H 'Content-Type: text/csv' \
+      --data-binary @- "${ingest_url}"
+}
+[ "$(upload "not-a-token" first)" = "401" ] || fail "an upload without a valid token is not refused"
+if as_ingress curl -s -m 5 -o /dev/null "http://${app}:8443/api/biscuit_wardrive/v1/ingest"; then
+  fail "the upload port answers plain HTTP"
+fi
+
+# The path a Home Assistant user takes: register the node in the admin UI.
+issued="$(as_ingress curl -fsS -X POST -H 'Content-Type: application/json' \
+  -H 'X-Cookie-Jar-Request: 1' -d '{"name":"smoke node","quota_per_hour":5}' \
+  "http://${app}:8099/app/api/receiver/nodes")"
+token="$(jq -r '.token' <<<"${issued}")"
+[[ "${token}" =~ ^[A-Za-z0-9_-]{43}$ ]] || fail "the admin UI did not issue a node token"
+[ "$(upload "${token}" first)" = "200" ] || fail "an upload with the issued token is not accepted"
+[ "$(receiver_view | jq -c '[.status.sources, .status.uploads, .status.observations]')" = "[1,1,1]" ] ||
+  fail "the accepted upload is not in the receiver's index"
+pass "a node registered in the admin UI uploads over TLS; without its token: 401; plain HTTP: no answer"
+
+read -r toml_mode dir_mode <<<"$(docker exec "${app}" stat -c %a /data/receiver.toml /data/receiver | tr '\n' ' ')"
+if [ "${toml_mode}" != "600" ] || [ "${dir_mode}" != "700" ]; then
+  fail "the receiver's configuration or state directory is readable by others"
+fi
+pass "receiver state is private (receiver.toml 600, /data/receiver 700)"
+
+# Supervision: kill the receiver outright. s6 must bring it back, with the
+# node still registered, and the bridge must not notice. ([r] keeps the pattern
+# from matching the shell that runs it.)
+# shellcheck disable=SC2016 # expanded by the shell inside the container
+docker exec "${app}" sh -c 'for p in /proc/[0-9]*; do
+    if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "wardrive_receive[r] serve"; then kill -9 "${p#/proc/}"; fi
+  done'
+receiver_down_seen() { # to a file first, as above: `grep -q` and pipefail
+  docker logs "${app}" >"${work}/supervision.log" 2>&1
+  grep -q "receiver: exited unexpectedly (code 256, signal 9)" "${work}/supervision.log"
+}
+wait_for "s6 to notice the killed receiver" receiver_down_seen
+wait_for "the receiver to come back" receiver_ready
+[ "$(upload "${token}" second)" = "200" ] || fail "the restarted receiver does not accept the node's token"
+status_is online || fail "the bridge went offline when the receiver was killed"
+pass "a killed receiver is restarted by s6 with its nodes intact; the bridge stays online"
+
+docker stop -t 30 "${app}" >/dev/null
+docker logs "${app}" >"${work}/receiver.log" 2>&1
+grep -q "wardrive_receiver.service.server: shutting down" "${work}/receiver.log" ||
+  fail "the receiver was killed instead of shutting down on stop"
+grep "shutting down" "${work}/receiver.log" | grep -v wardrive_receiver >"${work}/bridge-stop.log" || true
+[ -s "${work}/bridge-stop.log" ] || fail "the bridge was killed instead of shutting down on stop"
+if grep -q -F -e "${token}" -e "${node_pw}" "${work}/receiver.log"; then
+  fail "a node token or the broker password appears in the log"
+fi
+wait_for "the node to report offline" status_is offline
+pass "clean shutdown of both programs; no token in the log"
 
 echo "== all add-on smoke checks passed for ${platform}"

@@ -13,18 +13,28 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
 * **Same-origin, ingress-only.** The browser only ever reaches this behind
   Home Assistant ingress; there is no public port and no cross-origin surface,
   so ``connect-src`` / ``form-action`` are ``'self'`` and framing is same-origin.
-* **No feature logic here yet.** Stage 1 ships the shell and a single read-only
-  overview snapshot. Control and data views arrive in later stages behind
-  ``control/*`` and ``data/*``.
+* **Writes are same-origin by construction.** Every state-changing request
+  must carry a custom header, which a cross-site page cannot send without a
+  CORS preflight this app never answers, and must not be marked cross-site by
+  the browser's Fetch Metadata. Ingress's own session cookie already stops a
+  cross-site request; this holds if that ever changes.
+* **Narrow feature surface.** The shell, a read-only overview, and management
+  of the wardrive receiver's upload nodes (``api/receiver``), which reaches the
+  receiver through ``receiver_admin`` only. Other control and data views
+  arrive in later stages behind ``control/*`` and ``data/*``.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
+
+from ..access import WRITE_HEADER, write_refusal
+from ..receiver_admin import ReceiverAdmin, ReceiverError, ReceiverUnavailable, read_limited
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
@@ -88,6 +98,114 @@ async def _security_headers(
     return response
 
 
+# The largest request body any route here accepts (a node name and a quota).
+_MAX_BODY_BYTES = 4096
+
+
+def _api_error(status: int, code: str) -> web.Response:
+    return web.json_response({"error": code}, status=status)
+
+
+@web.middleware
+async def same_origin_writes(
+    request: web.Request,
+    handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+) -> web.StreamResponse:
+    """Refuse a state-changing request that a cross-site page could have sent.
+
+    The decision is ``access.write_refusal``. The top-level app installs this
+    too, for the device command route; it is repeated on this sub-app so that
+    the sub-app is safe wherever it is mounted.
+    """
+    refusal = write_refusal(
+        request.method, request.headers.get(WRITE_HEADER), request.headers.get("Sec-Fetch-Site")
+    )
+    if refusal is not None:
+        return _api_error(403, refusal)
+    return await handler(request)
+
+
+async def _json_object(request: web.Request, allowed: frozenset[str]) -> dict[str, Any]:
+    """Read a small JSON object with only the expected keys, or refuse."""
+    if request.content_type != "application/json":
+        raise ReceiverError(415, "json_required")
+    raw = await read_limited(request.content, _MAX_BODY_BYTES)
+    if len(raw) > _MAX_BODY_BYTES:
+        raise ReceiverError(413, "body_too_large")
+    try:
+        data = json.loads(raw) if raw else {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ReceiverError(400, "invalid_json") from None
+    if not isinstance(data, dict):
+        raise ReceiverError(400, "invalid_json")
+    if set(data) - allowed:
+        raise ReceiverError(400, "unknown_field")
+    return data
+
+
+def _receiver_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
+    """Upload-node management, proxied to the receiver's admin socket.
+
+    Every answer is ``no-store``: two of them carry a token that is shown once.
+    """
+
+    def answer(data: dict[str, Any], status: int = 200) -> web.Response:
+        return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
+
+    def guarded(
+        action: Callable[[ReceiverAdmin, web.Request], Awaitable[web.Response]],
+    ) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+        async def handler(request: web.Request) -> web.StreamResponse:
+            if admin is None:
+                return answer({"error": "receiver_not_enabled"}, 404)
+            try:
+                return await action(admin, request)
+            except ReceiverError as err:
+                return answer({"error": err.code}, err.status)
+
+        return handler
+
+    async def overview(_request: web.Request) -> web.StreamResponse:
+        if admin is None:
+            return answer({"enabled": False})
+        try:
+            return answer({"enabled": True, "reachable": True, **await admin.overview()})
+        except ReceiverUnavailable:
+            # Enabled but not answering: starting, stopped, or refused its
+            # configuration. The add-on log says which.
+            return answer({"enabled": True, "reachable": False})
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+
+    async def add(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"name", "quota_per_hour"}))
+        return answer(await admin_.add(body.get("name"), body.get("quota_per_hour")), 201)
+
+    async def rotate(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.rotate(request.match_info["source_id"]))
+
+    async def update(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"enabled", "quota_per_hour"}))
+        return answer(
+            await admin_.update(
+                request.match_info["source_id"],
+                enabled=body.get("enabled"),
+                quota_per_hour=body.get("quota_per_hour"),
+            )
+        )
+
+    async def remove(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.remove(request.match_info["source_id"]))
+
+    return [
+        web.get("/api/receiver", overview),
+        web.post("/api/receiver/nodes", guarded(add)),
+        web.post("/api/receiver/nodes/{source_id}/rotate", guarded(rotate)),
+        web.patch("/api/receiver/nodes/{source_id}", guarded(update)),
+        web.delete("/api/receiver/nodes/{source_id}", guarded(remove)),
+    ]
+
+
 def _overview_snapshot(runner: Runner) -> dict[str, object]:
     """Read-only, presentation-shaped projection of the runner state.
 
@@ -111,14 +229,17 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
     }
 
 
-def build_shell_app(runner: Runner) -> web.Application:
+def build_shell_app(runner: Runner, receiver_admin: ReceiverAdmin | None = None) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
     Mount under the parent app, e.g.::
 
         parent.add_subapp("/app/", build_shell_app(runner))
+
+    ``receiver_admin`` is the client for the wardrive receiver's admin socket,
+    or ``None`` where no receiver runs beside the bridge.
     """
-    app = web.Application(middlewares=[_security_headers])
+    app = web.Application(middlewares=[_security_headers, same_origin_writes])
 
     async def index(_req: web.Request) -> web.StreamResponse:
         return web.FileResponse(
@@ -133,6 +254,7 @@ def build_shell_app(runner: Runner) -> web.Application:
         [
             web.get("/", index),
             web.get("/api/overview", overview),
+            *_receiver_routes(receiver_admin),
             # Static assets under a dedicated, non-root prefix so they never
             # shadow the explicit routes above. index.html references them as
             # ``assets/app.css`` / ``assets/app.js`` (relative to /app/).
