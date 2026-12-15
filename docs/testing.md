@@ -30,7 +30,7 @@ is treated as necessary but not sufficient for correctness.
 | Dependency and configuration audit | Known-vulnerable dependencies, Dockerfile and config misconfiguration | OSV-Scanner, Trivy | ✅ `dependency-audit.yml` |
 | Secret scanning | Credentials in tree and history | Gitleaks | ✅ `security.yml` |
 | Distribution validation | Integration manifest, add-on config (HACS validation gated until public) | hassfest / add-on linter | ✅ `home-assistant.yml` |
-| Integration in Home Assistant | `biscuit_recon` loaded into a real Home Assistant core: set-up and the per-entry key, the Bluetooth notify path and its limits, connection life cycle, entities, services, diagnostics | `tests/ha_integration/` (pytest-homeassistant-custom-component) | ✅ `home-assistant.yml` |
+| Integration in Home Assistant | `biscuit_recon` loaded into a real Home Assistant core: set-up and the per-entry key, the Bluetooth notify path and its limits, connection life cycle, entities, services and what they refuse, diagnostics; the options flow with the terms step (nothing is armed or recorded until the terms are accepted by name, the acceptance is per device, region and terms version, and a damaged acceptance record is never an acceptance and is never added to); the three interlocks at the moment an attack command is sent; the acceptance record on disk on its own | `tests/ha_integration/` (pytest-homeassistant-custom-component) | ✅ `home-assistant.yml`, coverage floor 95% |
 | Adapter layers (remaining) | `biscuit_recon` config flow and onboarding probe; `webui_app` request handlers | *roadmap* | ⏳ |
 | Integration | BLE and serial transports against a peer (the MQTT connection layer is covered by the broker tests above, and MQTT over mutual TLS by the add-on image job) | *roadmap* (Priority 3) | ⏳ |
 | Hardware-in-the-loop | A real Biscuit via adapter or ESPHome proxy | *roadmap* (Priority 3) | ⏳ isolated runner |
@@ -63,11 +63,11 @@ validated by integration and hardware-in-the-loop tests (see the
 [roadmap](ROADMAP.md)). As those land, the modules are folded back into the
 measured set and the threshold raised.
 
-The Home Assistant suite reports coverage of the integration's own modules
+The Home Assistant suite measures the integration's own modules
 (`tests/ha_integration/.coveragerc`; the vendored core is measured at its
-source). It has no gate yet: the connection class, entities, set-up and
-diagnostics are covered, the config flow and onboarding probe are not, and the
-gate is set when those tests land (see the [roadmap](ROADMAP.md)).
+source) and fails below **95%**. It stands at 99%: the config flow, the
+options flow and the acceptance record are covered in full, and what is left
+is defensive code a test cannot reach through the integration's own interface.
 
 Coverage is a signal, not a proof: it is used alongside meaningful assertions,
 regression tests and review. Crash-inducing fuzz inputs (Priority 3) are

@@ -8,7 +8,8 @@ file-backed, append-only, hash-chained ledger under the HA config directory.
 
 The ledger is written append-only and each entry links to the previous entry's
 hash, so truncation/editing/reordering is detectable. It is read fail-closed: a
-broken ledger is treated as "not accepted".
+broken ledger, or one that cannot be read at all, is treated as "not accepted",
+and nothing is ever appended to it (``LedgerError``).
 """
 
 from __future__ import annotations
@@ -24,6 +25,10 @@ from .core import legal
 from .core.legal import AcceptanceRecord
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class LedgerError(RuntimeError):
+    """The ledger is not an intact, readable chain, or could not be written."""
 
 
 def append_audit_line(config_dir: str, entry: dict) -> None:
@@ -80,27 +85,43 @@ class AcceptanceLedger:
         self.path = Path(config_dir) / ACCEPTANCE_LOG_FILENAME
 
     def entries(self) -> list[dict]:
+        """Every entry, oldest first; [] if there is no ledger yet.
+
+        Raises OSError if the file cannot be read and ValueError if a line is
+        not a JSON object (that covers invalid JSON and bytes that are not
+        UTF-8, which are both subclasses of ValueError).
+        """
         if not self.path.is_file():
             return []
         out: list[dict] = []
         with open(self.path, encoding="utf-8") as fh:
-            for line in fh:
+            for lineno, line in enumerate(fh, 1):
                 line = line.strip()
-                if line:
-                    out.append(json.loads(line))
+                if not line:
+                    continue
+                entry = json.loads(line)
+                if not isinstance(entry, dict):
+                    raise ValueError(f"line {lineno} is not a JSON object")
+                out.append(entry)
         return out
 
     def verify(self) -> bool:
         try:
             return legal.verify_chain(self.entries())
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             return False
 
     def is_accepted(self, device_id: str, region: str, *, version: int | None = None) -> bool:
         try:
             entries = self.entries()
-        except (OSError, json.JSONDecodeError):
-            _LOGGER.error("acceptance ledger %s unreadable; treating as not accepted", self.path)
+        except (OSError, ValueError) as exc:
+            # The class only: it tells damage from a permission problem, and
+            # no byte of the file reaches the log.
+            _LOGGER.error(
+                "acceptance ledger %s unreadable (%s); treating as not accepted",
+                self.path,
+                type(exc).__name__,
+            )
             return False
         if not legal.verify_chain(entries):
             _LOGGER.error(
@@ -119,13 +140,17 @@ class AcceptanceLedger:
     ) -> dict:
         """Append an acceptance for the current terms version of ``region``.
 
-        Returns the written ledger entry. Raises RuntimeError if the existing
-        ledger is broken (never silently extends a corrupt chain).
+        Returns the written ledger entry. Raises LedgerError if the existing
+        ledger is broken or unreadable (a corrupt chain is never silently
+        extended) or if the entry could not be written.
         """
         variant = legal.variant_for(region)
-        entries = self.entries()
+        try:
+            entries = self.entries()
+        except (OSError, ValueError) as exc:
+            raise LedgerError(f"ledger {self.path} cannot be read ({type(exc).__name__})") from exc
         if entries and not legal.verify_chain(entries):
-            raise RuntimeError(f"ledger {self.path} failed integrity check")
+            raise LedgerError(f"ledger {self.path} failed integrity check")
         record = AcceptanceRecord(
             device_id=device_id,
             region=region,
@@ -137,10 +162,15 @@ class AcceptanceLedger:
         )
         entry = legal.chain_entry(record, legal.last_hash(entries))
         line = json.dumps(entry, sort_keys=True)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.path, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as exc:
+            raise LedgerError(
+                f"ledger {self.path} cannot be written ({type(exc).__name__})"
+            ) from exc
         _LOGGER.warning("ACCEPTANCE %s", line)
         return entry

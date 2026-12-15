@@ -254,10 +254,14 @@ def verify_chain(entries: Sequence[dict]) -> bool:
     """True if the ledger is an unbroken, untampered hash chain from genesis.
 
     Any reordering, insertion, deletion, or field edit breaks a link and returns
-    False — the property that makes the ledger tamper-evident.
+    False — the property that makes the ledger tamper-evident. So does an entry
+    that is not a JSON object at all: a ledger is read from a file anyone with
+    access to the host can damage, and "cannot tell" must mean "not intact".
     """
     prev = GENESIS_HASH
     for entry in entries:
+        if not isinstance(entry, dict):
+            return False
         if entry.get("prev_hash") != prev:
             return False
         expected = compute_record_hash(_core_of(entry), prev)
@@ -295,7 +299,12 @@ def is_accepted(
             continue
         if entry.get("region") != region:
             continue
-        if int(entry.get("terms_version", -1)) != want_version:
+        # Compared as it is stored. Coercing here would raise on a value that
+        # is not a number, and would accept "1" or 1.9 as version 1.
+        recorded = entry.get("terms_version")
+        if isinstance(recorded, bool) or not isinstance(recorded, int):
+            continue
+        if recorded != want_version:
             continue
         if require_hash_match and anchor is not None and entry.get("terms_sha256") != anchor.sha256:
             continue
