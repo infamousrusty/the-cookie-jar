@@ -118,11 +118,35 @@ class _Client(mqtt.Client):
     def reconnect(self) -> mqtt.MQTTErrorCode:
         try:
             if self.before_attempt is not None:
-                self.before_attempt()
+                self._prepare()
             return super().reconnect()
         except OSError as err:
             self.last_connect_error = describe_connect_error(err)
             raise
+
+    def _prepare(self) -> None:
+        try:
+            self.before_attempt()  # type: ignore[misc]  # checked by the caller
+        except OSError:
+            raise
+        except Exception as err:
+            # Anything else would end paho's network thread without a word,
+            # and with it every later attempt. Reported as a failed attempt
+            # instead; the type only, since the cause is a defect, not input.
+            log.exception("could not prepare the connection attempt")
+            raise OSError(
+                f"could not prepare the connection attempt ({type(err).__name__})"
+            ) from err
+
+    def aim(self, host: str, port: int) -> None:
+        """Set where the next attempt goes. Only with no connection open.
+
+        paho's own ``host`` and ``port`` setters refuse between
+        ``connect_async()`` and the first connection, which is exactly when
+        the announced broker becomes known.
+        """
+        self._host = host
+        self._port = port
 
     def _create_socket_connection(self) -> socket.socket:
         # paho resolves the name inside socket.create_connection(), so the
@@ -294,8 +318,7 @@ class MqttPublisher:
         self.findings = ()
         previous = self._target
         self._use(target)
-        self._client.host = target.host
-        self._client.port = target.port
+        self._client.aim(target.host, target.port)
         if previous is None or previous.notes != target.notes:
             for note in target.notes:
                 log.warning("%s", note)

@@ -325,6 +325,8 @@ def test_default_options_start_the_bridge_with_a_valid_configuration(launch, mon
 
     cfg = _load(launch, started, monkeypatch)
     assert cfg.node.node_id == "node-01"
+    # No profile is chosen for the operator: a new install asks.
+    assert cfg.mqtt.connection == "ask" and cfg.mqtt.service_provider is None
     assert cfg.mqtt.host == "core-mosquitto"
     assert cfg.mqtt.port == 8883
     assert cfg.mqtt.tls is True
@@ -410,6 +412,64 @@ def test_mutual_tls_paths_are_passed_through(launch, monkeypatch):
     cfg = _load(launch, started, monkeypatch)
     assert cfg.mqtt.client_cert == "/ssl/node-01.crt"
     assert cfg.mqtt.client_key == "/ssl/node-01.key"
+
+
+@pytest.mark.parametrize("profile", ["ask", "homeassistant", "tls"])
+def test_the_connection_profile_is_passed_on_as_chosen(launch, monkeypatch, profile):
+    _, started = launch(_options(mqtt_connection=profile))
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.mqtt.connection == profile
+    # Whatever the profile, the rendered file never says "no TLS": plain MQTT
+    # is derived by the bridge from the Supervisor's entry, never configured.
+    assert cfg.mqtt.tls is True
+
+
+def test_an_install_made_before_the_profile_option_existed_asks(launch, monkeypatch):
+    # An upgrade leaves options.json without the new key. That must read as
+    # "nothing chosen", never as a profile picked on the operator's behalf.
+    options = _options()
+    del options["mqtt_connection"]
+    proc, started = launch(options)
+    assert proc.returncode == 0, proc.stderr
+    assert _load(launch, started, monkeypatch).mqtt.connection == "ask"
+
+
+def test_another_broker_app_is_accepted_only_when_named(launch, monkeypatch):
+    _, started = launch(_options(mqtt_service_provider="a0d7b954_emqx"))
+    assert _load(launch, started, monkeypatch).mqtt.service_provider == "a0d7b954_emqx"
+    _, started = launch(_options(mqtt_service_provider=""))
+    assert _load(launch, started, monkeypatch).mqtt.service_provider is None
+
+
+def test_a_profile_the_bridge_does_not_know_stops_at_its_loader(launch, monkeypatch):
+    # The Supervisor's schema refuses this first. If it ever did not, the
+    # bridge must not start on a profile it would have to guess at.
+    _, started = launch(_options(mqtt_connection="plain"))
+    with pytest.raises(ValueError, match=r"mqtt\.connection must be one of"):
+        _load(launch, started, monkeypatch)
+
+
+def test_the_manifest_offers_three_profiles_and_no_other_way_to_weaken_the_link():
+    assert MANIFEST["options"]["mqtt_connection"] == "ask"
+    assert MANIFEST["schema"]["mqtt_connection"] == "list(ask|homeassistant|tls)"
+    assert MANIFEST["schema"]["mqtt_service_provider"].endswith("?")  # optional, no default
+    assert "mqtt_service_provider" not in MANIFEST["options"]
+    # Reading the announced broker needs the service declared; "want" because
+    # a node whose broker is elsewhere does not need this host to have one.
+    assert MANIFEST["services"] == ["mqtt:want"]
+    # No switch for TLS or for verification: the profile is the only choice.
+    broker_options = {name for name in MANIFEST["schema"] if name.startswith("mqtt_")}
+    assert broker_options == {
+        "mqtt_connection",
+        "mqtt_service_provider",
+        "mqtt_host",
+        "mqtt_port",
+        "mqtt_username",
+        "mqtt_password",
+        "mqtt_ca_cert",
+        "mqtt_client_cert",
+        "mqtt_client_key",
+    }
 
 
 def test_the_bridge_is_told_it_runs_as_the_app(launch, monkeypatch):
