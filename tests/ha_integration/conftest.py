@@ -42,7 +42,9 @@ def link():
         patch.object(
             coordinator.bluetooth, "async_ble_device_from_address", fake.device_from_address
         ),
-        patch.object(coordinator.bluetooth, "async_scanner_devices_by_address", return_value=[]),
+        patch.object(
+            coordinator.bluetooth, "async_scanner_devices_by_address", fake.scanner_devices
+        ),
         patch("bleak_retry_connector.establish_connection", fake.establish),
     ):
         yield fake

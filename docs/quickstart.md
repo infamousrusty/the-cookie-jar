@@ -124,9 +124,17 @@ See [onboarding.md](onboarding.md) for the full model.
    (Link, Scan state, Last BT/AP, **Last seen**, **Connection path**) and a
    **Connectivity** binary sensor is created.
 
-If the claim fails with *could not connect*, the Biscuit is out of range or the
-phone app is still connected. For *firmware/serial mismatch* or *not readable*,
-see [onboarding.md](onboarding.md).
+If the claim does not connect, the message says which of three things is wrong:
+
+| Message | Meaning | What to do |
+| --- | --- | --- |
+| No adapter or proxy can hear this Biscuit | Home Assistant has no advertisement from that address | Check the address, power and range, and disconnect the phone app |
+| Heard only through a scanner that cannot open connections | A proxy forwards the advertisement but offers no connection. Under **Settings → Devices & services → Bluetooth → Advertisement monitor** the device shows `connectable: false` | Put a proxy with **active connections** in range: `esphome/bluetooth-proxy-node.yaml`, or `bluetooth_proxy: active: true` in your own configuration. `esphome/biscuit-recon-node.yaml` is passive by design and cannot carry the connection |
+| A connectable adapter/proxy hears it, but the connection failed | The connection was attempted | Disconnect the phone app (one central at a time) and check the proxy has a free connection slot. The Home Assistant log has the reason |
+
+A Biscuit that only a passive scanner hears is also **not auto-discovered**:
+discovery needs a connectable advertisement. For *firmware/serial mismatch* or
+*not readable*, see [onboarding.md](onboarding.md).
 
 **Add-on (Path C):** open the ingress web UI, pick the Biscuit from the device
 list, and connect.

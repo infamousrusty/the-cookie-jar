@@ -7,6 +7,25 @@ import asyncio
 ADDRESS = "AA:BB:CC:DD:EE:FF"
 
 
+class Scanner:
+    """The part of a Bluetooth scanner the integration reads: its identity."""
+
+    def __init__(self, source: str, name: str | None = None) -> None:
+        self.source = source
+        self.name = name
+
+
+class ScannerDevice:
+    """One scanner's view of a device, as the Bluetooth manager returns it."""
+
+    def __init__(self, scanner: Scanner) -> None:
+        self.scanner = scanner
+
+
+class CharacteristicNotFound(Exception):
+    """What a read of a characteristic the device does not have raises."""
+
+
 class FakeClient:
     """The part of a bleak client the integration uses, with fault injection."""
 
@@ -34,6 +53,12 @@ class FakeClient:
         if self._link.close_error is not None:
             raise self._link.close_error
 
+    async def read_gatt_char(self, char) -> bytearray:
+        self._link.reads.append(char)
+        if char not in self._link.readable:
+            raise CharacteristicNotFound(char)
+        return bytearray(self._link.readable[char])
+
     async def write_gatt_char(self, _char, data, response=False) -> None:
         if self._link.write_error is not None:
             raise self._link.write_error
@@ -45,11 +70,19 @@ class FakeClient:
 
 
 class FakeLink:
-    """Stands in for ``establish_connection`` and the device lookup."""
+    """Stands in for ``establish_connection`` and the Bluetooth manager's lookups.
+
+    ``reachable`` is whether a scanner that can open connections hears the
+    device; ``passive_scanners`` are scanners that hear it and cannot connect
+    (a proxy without active connections).
+    """
 
     def __init__(self) -> None:
         self.clients: list[FakeClient] = []
         self.reachable = True
+        self.passive_scanners: list[Scanner] = []
+        self.readable: dict[str, bytes] = {}  # characteristic -> value
+        self.reads: list[str] = []
         self.establish_error: Exception | None = None
         self.subscribe_error: Exception | None = None
         self.close_error: Exception | None = None
@@ -64,7 +97,13 @@ class FakeLink:
         return self.clients[-1]
 
     def device_from_address(self, _hass, _address, connectable=True):
-        return object() if self.reachable else None
+        """Like the manager: the passive history holds every scanner's devices."""
+        if self.reachable or (not connectable and self.passive_scanners):
+            return object()
+        return None
+
+    def scanner_devices(self, _hass, _address, connectable=True):
+        return [] if connectable else [ScannerDevice(s) for s in self.passive_scanners]
 
     async def establish(self, _cls, _device, _name, disconnected_callback=None, **_kwargs):
         self.establishing += 1
