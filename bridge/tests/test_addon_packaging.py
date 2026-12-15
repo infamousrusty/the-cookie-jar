@@ -8,7 +8,9 @@ is caught by the ordinary test job and on a developer's machine:
   one) and carries the labels the Supervisor reads;
 - the manifest starts under the image's own s6 init and never ships a secret;
 - ``addon/run.sh`` turns ``options.json`` into a configuration the real loader
-  accepts, keeps secrets out of it, and cannot be steered by an option value.
+  accepts, keeps secrets out of it, and cannot be steered by an option value;
+- the upload receiver is a second s6 service that is off by default, serves
+  HTTPS only, and is restarted after a crash but not after a refusal.
 """
 
 from __future__ import annotations
@@ -21,7 +23,9 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -34,6 +38,14 @@ from biscuit_bridge.identity import MacMode
 REPO = Path(__file__).resolve().parents[2]
 ADDON = REPO / "addon"
 RUN_SH = ADDON / "run.sh"
+RECEIVER_SH = ADDON / "receiver.sh"
+S6 = ADDON / "s6-overlay"
+SERVICE = S6 / "s6-rc.d" / "receiver"
+
+# The receiver's own loader, to check what receiver.sh renders. It is a
+# separate package with no dependency beyond the standard library here.
+sys.path.insert(0, str(REPO / "receiver"))
+from wardrive_receiver.service import settings as receiver_settings  # noqa: E402
 
 MANIFEST = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
 DOCKERFILE = (ADDON / "Dockerfile").read_text(encoding="utf-8")
@@ -75,6 +87,85 @@ def test_dependencies_install_from_wheels_only_and_pip_is_removed():
     assert "pip uninstall --yes --root-user-action=ignore pip" in DOCKERFILE
 
 
+def test_both_programs_dependencies_are_resolved_together():
+    # Two pip runs could leave the second program's floor unmet or downgrade
+    # the first's packages; one run resolves both or fails the build.
+    installs = re.findall(r"pip3 install[^&]*", DOCKERFILE)
+    assert len(installs) == 1
+    assert "-r requirements.txt" in installs[0]
+    assert "-r requirements-receiver.txt" in installs[0]
+
+
+def test_the_bridge_stays_the_main_program_and_the_receiver_is_a_service():
+    assert re.search(r'^CMD \["/run\.sh"\]$', DOCKERFILE, flags=re.MULTILINE)
+    assert "ENTRYPOINT" not in DOCKERFILE  # the base image's s6 init
+    assert "COPY rootfs/wardrive_receiver/ ./wardrive_receiver/" in DOCKERFILE
+    assert "COPY run.sh receiver.sh /" in DOCKERFILE
+    assert "COPY s6-overlay/ /etc/s6-overlay/" in DOCKERFILE
+
+
+# -- the receiver's s6 service ------------------------------------------------
+
+
+def test_the_service_definition_is_complete():
+    assert (SERVICE / "type").read_text(encoding="utf-8") == "longrun\n"
+    assert (SERVICE / "dependencies.d" / "base").exists()
+    for script in ("run", "finish"):
+        assert os.access(SERVICE / script, os.X_OK), script
+    assert os.access(RECEIVER_SH, os.X_OK)
+    assert "exec /receiver.sh" in (SERVICE / "run").read_text(encoding="utf-8")
+    # In the `user` bundle, where s6-overlay 3.2 wants it. Defining the bundle
+    # under s6-rc.d still works but is deprecated and warns on every start.
+    assert (S6 / "user-bundles.d" / "user" / "contents.d" / "receiver").exists()
+    assert not (S6 / "s6-rc.d" / "user").exists()
+    everything = sorted(str(p.relative_to(S6)) for p in S6.rglob("*") if p.is_file())
+    assert everything == [
+        "s6-rc.d/receiver/dependencies.d/base",
+        "s6-rc.d/receiver/finish",
+        "s6-rc.d/receiver/run",
+        "s6-rc.d/receiver/type",
+        "user-bundles.d/user/contents.d/receiver",
+    ]
+
+
+def _finish(tmp_path, *arguments: str):
+    """Run the finish script with a stand-in for s6-permafailon on the PATH."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    record = tmp_path / "permafailon.args"
+    record.unlink(missing_ok=True)
+    stub = bin_dir / "s6-permafailon"
+    stub.write_text(f'#!/bin/sh\necho "$*" > "{record}"\nexit 0\n', encoding="utf-8")
+    stub.chmod(0o755)
+    proc = subprocess.run(
+        ["sh", str(SERVICE / "finish"), *arguments],
+        env={"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    return proc, record.read_text(encoding="utf-8") if record.exists() else None
+
+
+@pytest.mark.parametrize("code", ["0", "2"])
+def test_a_disabled_stopped_or_refused_receiver_is_not_restarted(tmp_path, code):
+    # 125 from a finish script is s6's "permanent failure": no restart.
+    proc, asked = _finish(tmp_path, code, "0")
+    assert proc.returncode == 125
+    assert asked is None
+
+
+@pytest.mark.parametrize(("code", "signal"), [("1", "0"), ("3", "0"), ("255", "0"), ("256", "9")])
+def test_a_crashed_receiver_is_restarted_until_it_is_a_crash_loop(tmp_path, code, signal):
+    proc, asked = _finish(tmp_path, code, signal)
+    assert proc.returncode == 0  # s6 restarts the service
+    assert f"code {code}, signal {signal}" in proc.stderr
+    # Five deaths in sixty seconds, by any exit code or a fatal signal.
+    assert asked is not None and asked.startswith("60 5 1-255,")
+    assert "SIGKILL" in asked and "SIGSEGV" in asked
+
+
 # -- manifest -----------------------------------------------------------------
 
 
@@ -90,7 +181,34 @@ def test_manifest_requests_no_broad_privilege():
         assert key not in MANIFEST, key
     assert MANIFEST.get("apparmor", True) is True
     assert MANIFEST["map"] == ["ssl:ro"]
-    assert "ports" not in MANIFEST  # ingress only
+
+
+def test_the_only_port_is_the_upload_receiver_and_it_is_not_published():
+    # The UI is ingress only. The receiver's port exists so an operator can
+    # give it a host port; until they do, nothing outside the host reaches it.
+    assert MANIFEST["ports"] == {"8443/tcp": None}
+    assert set(MANIFEST["ports_description"]) == set(MANIFEST["ports"])
+
+
+def test_the_receiver_is_off_by_default_and_has_no_plain_http_option():
+    assert MANIFEST["options"]["receiver_enabled"] is False
+    assert MANIFEST["schema"]["receiver_enabled"] == "bool"
+    for name in ("receiver_tls_cert", "receiver_tls_key"):
+        # Under the read-only /ssl share, like every other certificate.
+        assert MANIFEST["schema"][name] == "match(^/ssl/.+$)"
+        assert MANIFEST["options"][name].startswith("/ssl/")
+    assert MANIFEST["schema"]["receiver_retention_days"] == "int(1,365)"
+    assert MANIFEST["options"]["receiver_trusted_proxies"] == []
+    receiver_options = {name for name in MANIFEST["schema"] if name.startswith("receiver_")}
+    assert receiver_options == {
+        "receiver_enabled",
+        "receiver_tls_cert",
+        "receiver_tls_key",
+        "receiver_retention_days",
+        "receiver_trusted_proxies",
+    }
+    translated = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
+    assert set(MANIFEST["schema"]) <= set(translated["configuration"])
 
 
 def test_every_default_option_is_validated_by_the_schema():
@@ -314,6 +432,215 @@ def test_missing_options_file_is_an_error(launch):
     assert "options.json" in proc.stderr
 
 
+def test_the_admin_ui_is_told_where_the_receiver_is_only_when_it_runs(launch, monkeypatch):
+    proc, started = launch(_options())
+    assert proc.returncode == 0, proc.stderr
+    assert _load(launch, started, monkeypatch).receiver.admin_socket is None
+
+    proc, started = launch(_options(receiver_enabled=True))
+    assert proc.returncode == 0, proc.stderr
+    assert _load(launch, started, monkeypatch).receiver.admin_socket == RECEIVER_SOCKET
+
+
+# -- the receiver's launcher --------------------------------------------------
+
+RECEIVER_SOCKET = "/run/wardrive-receiver/admin.sock"
+
+
+@pytest.fixture
+def receiver(tmp_path):
+    """Run addon/receiver.sh against a temporary /data with a stand-in python3.
+
+    Returns ``run(options) -> (completed_process, started | None)``, where
+    ``started`` holds the argv and working directory the receiver would get.
+    ``run.cert`` and ``run.key`` are files that exist, for the TLS options.
+    """
+    for tool in ("bash", "jq"):
+        assert shutil.which(tool), f"{tool} is required to test addon/receiver.sh"
+
+    data = tmp_path / "data"
+    app = tmp_path / "app"
+    bin_dir = tmp_path / "bin"
+    for directory in (data, app, bin_dir):
+        directory.mkdir()
+    record = tmp_path / "started.json"
+    stub = bin_dir / "python3"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'jq -n --arg argv "$*" --arg cwd "$(pwd)" \'{argv: $argv, cwd: $cwd}\' > "$RECORD"\n',
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    cert, key = tmp_path / "fullchain.pem", tmp_path / "privkey.pem"
+    cert.write_text("certificate\n", encoding="utf-8")
+    key.write_text("key\n", encoding="utf-8")
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "COOKIE_JAR_DATA_DIR": str(data),
+        "COOKIE_JAR_APP_DIR": str(app),
+        "RECORD": str(record),
+    }
+
+    def run(options: dict | None):
+        if options is not None:
+            (data / "options.json").write_text(json.dumps(options), encoding="utf-8")
+        record.unlink(missing_ok=True)
+        proc = subprocess.run(
+            ["bash", str(RECEIVER_SH)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        started = json.loads(record.read_text(encoding="utf-8")) if record.exists() else None
+        return proc, started
+
+    run.data, run.app, run.cert, run.key = data, app, cert, key
+    return run
+
+
+def _receiver_options(receiver, **overrides) -> dict:
+    """The manifest's defaults, switched on, with certificate files that exist."""
+    switched_on = {
+        "receiver_enabled": True,
+        "receiver_tls_cert": str(receiver.cert),
+        "receiver_tls_key": str(receiver.key),
+    }
+    return _options(**{**switched_on, **overrides})
+
+
+def test_the_receiver_does_not_start_by_default(receiver):
+    proc, started = receiver(_options())
+    assert proc.returncode == 0  # the finish script reads 0 as "do not restart"
+    assert started is None
+    assert not (receiver.data / "receiver.toml").exists()
+    assert not (receiver.data / "receiver").exists()
+    assert "receiver_enabled" in proc.stderr
+
+
+@pytest.mark.parametrize("value", ["true", "yes", 1, None, [True]])
+def test_only_a_real_true_turns_the_receiver_on(receiver, value):
+    proc, started = receiver(_receiver_options(receiver, receiver_enabled=value))
+    assert (proc.returncode, started) == (0, None)
+
+
+def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(receiver):
+    proc, started = receiver(
+        _receiver_options(
+            receiver,
+            receiver_retention_days=30,
+            receiver_trusted_proxies=["192.0.2.10", "10.0.0.0/8"],
+        )
+    )
+    assert proc.returncode == 0, proc.stderr
+    rendered = receiver.data / "receiver.toml"
+    assert started["argv"] == f"-m wardrive_receiver serve --config {rendered}"
+    # s6 starts a service in its service directory; the package is in /app.
+    assert started["cwd"] == str(receiver.app)
+    assert stat.S_IMODE(rendered.stat().st_mode) == 0o600
+
+    cfg = receiver_settings.load(rendered)
+    assert str(cfg.ingest.host) == "0.0.0.0"
+    assert [f"{cfg.ingest.port}/tcp"] == list(MANIFEST["ports"])
+    assert (cfg.ingest.tls_cert, cfg.ingest.tls_key) == (receiver.cert, receiver.key)
+    assert cfg.ingest.require_https is True
+    assert [str(network) for network in cfg.ingest.trusted_proxies] == [
+        "192.0.2.10/32",
+        "10.0.0.0/8",
+    ]
+    # State on the persistent volume, in its own directory.
+    assert cfg.storage.data_dir == receiver.data / "receiver"
+    assert cfg.storage.retention_days == 30
+    # Where run.sh tells the admin UI to look.
+    assert str(cfg.admin.socket) == RECEIVER_SOCKET
+
+
+def test_the_two_launchers_agree_on_the_admin_socket():
+    for script in (RUN_SH, RECEIVER_SH):
+        assert f'"{RECEIVER_SOCKET}"' in script.read_text(encoding="utf-8"), script.name
+
+
+def test_tls_cannot_be_turned_off_from_the_options(receiver):
+    # Whatever is in options.json, the rendered file requires HTTPS and names a
+    # certificate: there is no key an operator, or a hostile value, can set.
+    options = _receiver_options(receiver, require_https=False, receiver_require_https=False)
+    proc, _ = receiver(options)
+    assert proc.returncode == 0, proc.stderr
+    ingest = tomllib.loads((receiver.data / "receiver.toml").read_text(encoding="utf-8"))["ingest"]
+    assert ingest["require_https"] is True
+    assert ingest["tls_cert"] and ingest["tls_key"]
+
+
+@pytest.mark.parametrize("missing", ["receiver_tls_cert", "receiver_tls_key"])
+def test_a_missing_certificate_is_refused_in_words(receiver, missing):
+    proc, started = receiver(_receiver_options(receiver, **{missing: "/ssl/not-there.pem"}))
+    assert proc.returncode == 2  # refused: the finish script does not restart
+    assert started is None
+    assert missing in proc.stderr and "/ssl/not-there.pem" in proc.stderr
+    assert "HTTPS only" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("receiver_retention_days", "14"),
+        ("receiver_retention_days", 14.5),
+        ("receiver_retention_days", None),
+        ("receiver_trusted_proxies", "192.0.2.10"),
+        ("receiver_trusted_proxies", [1]),
+        ("receiver_tls_cert", 5),
+        ("receiver_tls_cert", "relative/fullchain.pem"),
+        ("receiver_tls_key", ""),
+    ],
+)
+def test_a_receiver_option_of_the_wrong_type_stops_the_start(receiver, option, value):
+    proc, started = receiver(_receiver_options(receiver))
+    assert proc.returncode == 0, proc.stderr
+    good = (receiver.data / "receiver.toml").read_bytes()
+
+    proc, started = receiver(_receiver_options(receiver, **{option: value}))
+    assert proc.returncode == 2
+    assert started is None
+    # A bad option never replaces a good configuration, and leaves no debris.
+    assert (receiver.data / "receiver.toml").read_bytes() == good
+    assert sorted(p.name for p in receiver.data.iterdir()) == ["options.json", "receiver.toml"]
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        '/ssl/a"\nrequire_https = false\n#',
+        "/ssl/a\x7f\\",
+        '/ssl/"""\n[admin]\nsocket = "/tmp/x"\n',
+    ],
+)
+def test_a_receiver_option_value_cannot_break_out_of_its_key(receiver, hostile):
+    proc, started = receiver(_receiver_options(receiver, receiver_tls_cert=hostile))
+    # The file named does not exist, so the start is refused; what matters is
+    # that the value stayed a value in what was rendered.
+    assert proc.returncode == 2 and started is None
+    rendered = tomllib.loads((receiver.data / "receiver.toml").read_text(encoding="utf-8"))
+    assert rendered["ingest"]["tls_cert"] == hostile
+    assert rendered["ingest"]["require_https"] is True
+    assert rendered["admin"]["socket"] == RECEIVER_SOCKET
+
+
+def test_an_out_of_range_value_is_left_to_the_receiver_to_refuse(receiver):
+    # The Supervisor's schema bounds it; if that is bypassed, the receiver's
+    # own loader still does, and its refusal (exit 2) is not restarted either.
+    proc, started = receiver(_receiver_options(receiver, receiver_retention_days=0))
+    assert proc.returncode == 0 and started is not None
+    with pytest.raises(receiver_settings.ConfigError, match="retention_days"):
+        receiver_settings.load(receiver.data / "receiver.toml")
+
+
+def test_the_receiver_without_an_options_file_is_refused(receiver):
+    proc, started = receiver(None)
+    assert (proc.returncode, started) == (2, None)
+    assert "options.json" in proc.stderr
+
+
 # -- build context ------------------------------------------------------------
 
 
@@ -393,8 +720,23 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "rootfs/requirements.txt",
         "rootfs/biscuit_bridge/__main__.py",
         "rootfs/biscuit_bridge/webui_app/static/index.html",
+        "receiver.sh",
+        "rootfs/requirements-receiver.txt",
+        "rootfs/wardrive_receiver/__main__.py",
+        "rootfs/wardrive_receiver/service/server.py",
+        "s6-overlay/s6-rc.d/receiver/type",
+        "s6-overlay/s6-rc.d/receiver/dependencies.d/base",
+        "s6-overlay/user-bundles.d/user/contents.d/receiver",
     ):
         assert f"{slug}/{needed}" in names, needed
+    # Scripts keep their execute bit through the archive.
+    modes = {m.name: m.mode for m in members}
+    for script in (
+        "receiver.sh",
+        "s6-overlay/s6-rc.d/receiver/run",
+        "s6-overlay/s6-rc.d/receiver/finish",
+    ):
+        assert modes[f"{slug}/{script}"] & 0o111, script
     assert not any("__pycache__" in n or n.endswith((".pyc", ".pyo")) for n in names)
     assert all(m.uid == 0 and m.gid == 0 for m in members)
     assert not any(m.issym() or m.islnk() for m in members)

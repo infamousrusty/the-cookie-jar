@@ -255,11 +255,11 @@ read.
 
 ## Still to come
 
-The rest of the adapter, in order: running the service in the add-on image
-(node management in the add-on's own interface is done, ahead of it); then the
-admin API under `data/*` with MQTT-discovery entities, first-seen device
-events with an indexed lookup (S2 remainder) and split diagnostics (S3);
-lookup-list pinning (S8).
+The service runs in the add-on image as an optional second service, with node
+management in the add-on's own interface (`addon/README.md`). The rest of the
+adapter, in order: the admin API under `data/*` with MQTT-discovery entities,
+first-seen device events with an indexed lookup (S2 remainder) and split
+diagnostics (S3); lookup-list pinning (S8).
 
 ## Coverage
 

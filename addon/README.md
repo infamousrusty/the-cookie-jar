@@ -1,9 +1,10 @@
 # The Cookie Jar — Home Assistant app (add-on)
 
 Packages the `bridge/` package (BLE↔MQTT) as a Home Assistant OS app with an
-ingress web UI for seeing, selecting and managing Biscuit devices. It is the
-runtime the unified platform grows into: the wardrive receiver joins it with
-the adapter re-platform ([roadmap](../docs/ROADMAP.md)).
+ingress web UI for seeing, selecting and managing Biscuit devices, and the
+`receiver/` package as an optional second service that accepts wardrive
+uploads from nodes over HTTPS. It is the runtime the unified platform grows
+into ([roadmap](../docs/ROADMAP.md)).
 
 Home Assistant renamed add-ons to *apps* in 2026; the two words mean the same
 thing here.
@@ -27,7 +28,7 @@ read it with a stored GitHub token (see
    local apps section.
 
 To build from a checkout instead, run `scripts/stage_addon.sh` (it copies the
-bridge package into `addon/rootfs/`, which the Dockerfile expects) and copy the
+bridge and receiver packages into `addon/rootfs/`, which the Dockerfile expects) and copy the
 `addon/` folder to the host as `the_cookie_jar/`.
 
 The first build downloads the pinned base image and the Python dependencies, so
@@ -64,6 +65,47 @@ the host needs outbound access to `ghcr.io` and `pypi.org` once.
 | `ble_discover_interval` | Seconds between device re-scans |
 | `legal_region` | Terms variant for this node: `uk_eu`, `us` or `international` (default). A country code or locale is accepted |
 | `attacks_enabled` | Master switch for offensive commands. Off by default; each use still needs the recorded terms acceptance and a per-invocation confirmation |
+| `receiver_enabled` | Run the upload receiver. Off by default. See below |
+| `receiver_tls_cert` / `receiver_tls_key` | The certificate (full chain) and key the upload port serves, under `/ssl`. Defaults `/ssl/fullchain.pem` and `/ssl/privkey.pem`, where the Let's Encrypt app writes them |
+| `receiver_retention_days` | Uploads and what was indexed from them are deleted after this many days (1 to 365, default 14) |
+| `receiver_trusted_proxies` | Addresses or CIDR ranges of reverse proxies in front of the upload port. Only their `X-Forwarded-For` is believed. Empty by default |
+
+### The upload receiver
+
+Nodes that record a wardrive and upload it afterwards send it here, each with
+its own bearer token. The receiver is a separate program from the bridge, with
+its own listener: it is not part of the web UI and does not go through ingress.
+[`../receiver/README.md`](../receiver/README.md) describes what it checks and
+stores.
+
+It is off until you do three things:
+
+1. **Give it a certificate.** It serves HTTPS only; there is no option for
+   plain HTTP. Put a certificate and key under `/ssl` and point the two options
+   at them. Without them the receiver says so in the log and stays stopped,
+   and the rest of the app runs as before.
+2. **Set `receiver_enabled`** and, under **Network**, give port `8443/tcp` a
+   host port. Until you do, nothing outside the host can reach it.
+3. **Register each node** under **Upload nodes** in the app's interface. The
+   token is shown once: store it on the node. A lost token is replaced by
+   rotating it there.
+
+A node then uploads to
+`https://<host>:<port>/api/biscuit_wardrive/v1/ingest` with
+`Authorization: Bearer <token>`.
+
+The receiver runs under the app's supervisor beside the bridge. If it crashes
+it is restarted; if it crashes five times in a minute it is left stopped and
+the log says so, and the bridge keeps running either way. A change to its
+options takes effect when the app restarts. Its archive, index and node
+credentials (stored as digests) are in `/data/receiver`, so they are part of
+Home Assistant backups.
+
+Exposing the port to the internet is your decision. The receiver authenticates
+every upload, locks out an address after repeated failures and limits sizes and
+rates, but it has no limit on the number of simultaneous connections: for an
+internet-facing port, put a reverse proxy in front and list it in
+`receiver_trusted_proxies`.
 
 ### Secrets and state
 
@@ -83,13 +125,14 @@ the host needs outbound access to `ghcr.io` and `pypi.org` once.
   which is included in Home Assistant backups. So is the hash key: protect
   backups accordingly.
 - The web UI opens from the app's panel through ingress, which is what
-  authenticates you. No port is published on the host, and the UI refuses
+  authenticates you. The UI has no port on the host, and it refuses
   connections from anything but Home Assistant's ingress gateway, so another
   app on the same host cannot reach it.
 
 ## How CI covers this folder
 
 Every pull request builds the image for `amd64` and `aarch64`, runs the bridge
-test suite on the image's own interpreter, starts the app against a real
-mutual-TLS broker and scans the image for vulnerabilities. See
+and receiver test suites on the image's own interpreter, starts the app against
+a real mutual-TLS broker, switches the receiver on and uploads to it with a
+token issued through the UI, and scans the image for vulnerabilities. See
 [testing](../docs/testing.md).

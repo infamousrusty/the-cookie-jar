@@ -38,6 +38,10 @@ umask 077
 # (developers.home-assistant.io, "Presenting your app"). It binds all
 # interfaces because that gateway reaches it over the container network.
 ingress_gateway="172.30.32.2"
+# Where the upload receiver (receiver.sh, a second s6 service) listens for
+# administration. Only the admin UI uses it, and only when the receiver is
+# enabled; receiver.sh renders the same path, and a test keeps the two equal.
+receiver_socket="/run/wardrive-receiver/admin.sock"
 
 # -- non-secret configuration -------------------------------------------------
 # @json yields a double-quoted, escaped string, which is also a valid TOML basic
@@ -45,7 +49,8 @@ ingress_gateway="172.30.32.2"
 # is escaped too, so an option value can never break out of its key.
 tmp="$(mktemp "${config}.XXXXXX")"
 trap 'rm -f "${tmp}"' EXIT
-jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" '
+jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
+  --arg receiver_socket "${receiver_socket}" '
   def str: if type == "string" then @json | gsub("\u007f"; "\\u007f")
            else error("expected a string, got \(type)") end;
   def opt: if . == null or . == "" then empty else str end;
@@ -89,7 +94,10 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" '
   "",
   "[node]",
   "node_id = \(.node_id | str)",
-  "name = \(.name | str)"
+  "name = \(.name | str)",
+  (if (.receiver_enabled | bool) == "true"
+   then "", "[receiver]", "admin_socket = \($receiver_socket | str)"
+   else empty end)
 ' "${options}" >"${tmp}"
 mv "${tmp}" "${config}"
 trap - EXIT
