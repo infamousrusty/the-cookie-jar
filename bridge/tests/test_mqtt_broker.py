@@ -61,7 +61,13 @@ def _free_port() -> int:
 class Broker:
     """One Mosquitto process on a loopback port, started and stopped at will."""
 
-    def __init__(self, directory: Path, *, certificate: tuple[Path, Path] | None = None) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        certificate: tuple[Path, Path] | None = None,
+        client_ca: Path | None = None,
+    ) -> None:
         _need(MOSQUITTO, MOSQUITTO_PASSWD)
         self.port = _free_port()
         self.directory = directory
@@ -86,6 +92,9 @@ class Broker:
         ]
         if certificate is not None:
             lines += [f"certfile {certificate[0]}", f"keyfile {certificate[1]}"]
+        if client_ca is not None:
+            # Mutual TLS: no session without a certificate this CA signed.
+            lines += [f"cafile {client_ca}", "require_certificate true"]
         self._config = directory / "mosquitto.conf"
         self._config.write_text("\n".join(lines) + "\n")
 
@@ -382,6 +391,12 @@ def test_wrong_credentials_are_reported_and_the_node_never_shows_online(broker, 
         assert observer.latest(publisher.status_topic) is None
         # The reason is in the log. The password is not.
         assert "not the password" not in caplog.text and PASSWORD not in caplog.text
+        # One line per attempt: the broker hanging up after its refusal is not
+        # reported as a second, different failure.
+        assert "before the broker accepted" not in caplog.text
+        attempts = [r.getMessage() for r in caplog.records if "cannot connect" in r.getMessage()]
+        assert all("refused by the broker" in line for line in attempts)
+        assert sum("attempt 1," in line for line in attempts) == 1
     finally:
         publisher.disconnect()
         observer.close()
@@ -451,6 +466,70 @@ def test_retrying_never_relaxes_certificate_verification(tmp_path, caplog):
             _eventually(lambda: trusting.is_connected, 10, "the verified connection")
         finally:
             trusting.disconnect()
+    finally:
+        broker.stop()
+
+
+def test_a_broker_that_wants_a_client_certificate_is_reported_not_met_with_silence(
+    tmp_path, caplog
+):
+    caplog.set_level(logging.DEBUG, logger="biscuit_bridge.mqtt")
+    server = _certificate(tmp_path, "broker")
+    node = _certificate(tmp_path, "node")
+    broker = Broker(tmp_path, certificate=server, client_ca=node[0])
+    broker.start()
+    try:
+        # No client certificate. Under TLS 1.3 the handshake completes as far
+        # as the client can tell and the broker's verdict arrives afterwards,
+        # so no connection attempt fails and no CONNACK refuses: the session
+        # just ends. That used to leave the log at "connecting" for ever.
+        bare = MqttPublisher(
+            _config(broker.port, tmp_path, tls=True, ca_cert=str(server[0]), password="unseen")
+        )
+        connects = []
+        bare.set_connected_handler(lambda: connects.append(1))
+        bare.connect()
+        try:
+            _eventually(
+                lambda: caplog.text.count("before the broker accepted the session") >= 2,
+                15,
+                "two dropped sessions to be reported",
+            )
+            assert not bare.is_connected and connects == []
+            reported = [r for r in caplog.records if "before the broker accepted" in r.getMessage()]
+            # The first is a warning naming the cause the TLS library gave, and
+            # attempts are numbered as for any other failure.
+            assert reported[0].levelno == logging.WARNING
+            assert "attempt 1," in reported[0].getMessage()
+            assert "attempt 2," in reported[1].getMessage()
+            assert "certificate" in reported[0].getMessage().lower()
+            assert "failed to receive on socket" not in caplog.text
+        finally:
+            bare.disconnect()
+        # The CONNECT packet, and so the password, never reached the broker.
+        assert "unseen" not in (tmp_path / "broker.log").read_text()
+        assert "unseen" not in caplog.text
+
+        # The control: the same broker, with the certificate it asks for.
+        caplog.clear()
+        presenting = MqttPublisher(
+            _config(
+                broker.port,
+                tmp_path,
+                tls=True,
+                ca_cert=str(server[0]),
+                client_cert=str(node[0]),
+                client_key=str(node[1]),
+            )
+        )
+        presenting.connect()
+        try:
+            _eventually(lambda: presenting.is_connected, 10, "the mutual TLS connection")
+            assert "cannot connect" not in caplog.text
+        finally:
+            presenting.disconnect()
+        # Leaving on purpose is not a failure either.
+        assert "before the broker accepted" not in caplog.text
     finally:
         broker.stop()
 

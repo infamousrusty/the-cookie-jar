@@ -29,7 +29,7 @@ configuration:
     name: Broker CA certificate
     description: >-
       Path under /ssl to the CA certificate that signed the broker's
-      certificate.
+      certificate. The app does not start until this file exists.
   mqtt_client_cert:
     name: Client certificate (mutual TLS)
     description: >-
@@ -37,7 +37,9 @@ configuration:
       requires client certificates.
   mqtt_client_key:
     name: Client key (mutual TLS)
-    description: Optional. Path under /ssl to the key for the client certificate.
+    description: >-
+      Optional. Path under /ssl to the key for the client certificate, without
+      a passphrase. Set it together with the client certificate.
   mac_mode:
     name: MAC address handling
     description: >-

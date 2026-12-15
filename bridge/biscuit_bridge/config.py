@@ -21,6 +21,14 @@ from .identity import MIN_KEY_BYTES, MacMode
 from .legal import normalise_region
 
 
+class ConfigError(ValueError):
+    """The configuration cannot be used. The message is written for the operator.
+
+    The entry point prints it on one line and exits; it never reaches the
+    operator as a traceback.
+    """
+
+
 @dataclass
 class SerialConfig:
     port: str = "/dev/ttyUSB0"
@@ -157,6 +165,12 @@ class BridgeConfig:
             raise ValueError(
                 "mqtt.tls_insecure=True disables certificate verification; "
                 "this is not permitted. Supply a correct ca_cert instead"
+            )
+        if bool(self.mqtt.client_cert) != bool(self.mqtt.client_key):
+            # Half a pair used to be ignored, which left a node that was meant
+            # to present a certificate connecting without one.
+            raise ValueError(
+                "mqtt.client_cert and mqtt.client_key must be set together; only one of them is"
             )
         if (
             self.privacy.mac_mode == MacMode.HASHED

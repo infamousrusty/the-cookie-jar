@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import ssl
 import threading
@@ -34,12 +35,14 @@ from collections.abc import Callable
 
 import paho.mqtt.client as mqtt
 
-from .config import BridgeConfig
+from .config import BridgeConfig, ConfigError
 from .parser import APObservation, BTObservation, STAObservation, Telemetry
 
 log = logging.getLogger("biscuit_bridge.mqtt")
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+# How paho words a socket error in its own log; dropped, the cause stands alone.
+_PAHO_SOCKET_PREFIX = re.compile(r"^failed to (?:receive|send) on socket: ")
 
 # Seconds between connection attempts: doubled after each failure, from the
 # first value up to the second, and reset once the broker accepts the session.
@@ -53,6 +56,8 @@ CONNECT_TIMEOUT = 10.0
 MAX_QUEUED_MESSAGES = 256
 # Seconds shutdown waits for the "offline" status to reach the broker.
 OFFLINE_PUBLISH_TIMEOUT = 2.0
+# Longest socket error text carried into a log line.
+SOCKET_ERROR_MAX_LENGTH = 200
 
 
 def slugify(value: str) -> str:
@@ -96,6 +101,26 @@ class _Client(mqtt.Client):
             raise
 
 
+def _require_file(option: str, path: str | None) -> None:
+    """Refuse, naming the option and the path, a file that cannot be read."""
+    if not path or not os.path.exists(path):
+        raise ConfigError(f"{option} is {path}, which does not exist")
+    if not os.path.isfile(path):
+        raise ConfigError(f"{option} is {path}, which is not a file")
+    if not os.access(path, os.R_OK):
+        raise ConfigError(f"{option} is {path}, which this process cannot read")
+
+
+def _no_passphrase() -> str:
+    raise ValueError("the key is encrypted; a passphrase cannot be supplied")
+
+
+def _tls_reason(err: BaseException) -> str:
+    """The useful part of a TLS library error, on one line."""
+    text = " ".join(str(getattr(err, "strerror", None) or err).split())
+    return text or type(err).__name__
+
+
 class MqttPublisher:
     def __init__(self, cfg: BridgeConfig):
         self.cfg = cfg
@@ -121,12 +146,39 @@ class MqttPublisher:
         # Written only on paho's network thread.
         self._failures = 0
         self._last_failure = ""
+        # Whether the broker answered the current attempt with a refusal, and
+        # the last error paho met on the socket: together they tell a
+        # connection that ended before any answer from one already reported.
+        self._refused = False
+        self._socket_error = ""
 
     def _configure_tls(self) -> None:
-        ctx = ssl.create_default_context(cafile=self.cfg.mqtt.ca_cert)
+        m = self.cfg.mqtt
+        # The TLS library reports a missing file without naming it, and a file
+        # that is not a certificate with an OpenSSL error code. Both are the
+        # operator's to fix, so both are said in their terms.
+        _require_file("mqtt.ca_cert", m.ca_cert)
+        try:
+            ctx = ssl.create_default_context(cafile=m.ca_cert)
+        except (OSError, ValueError) as err:  # ssl.SSLError is an OSError
+            raise ConfigError(
+                f"mqtt.ca_cert is {m.ca_cert}, which could not be loaded as a "
+                f"PEM CA certificate ({_tls_reason(err)})"
+            ) from err
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        if self.cfg.mqtt.client_cert and self.cfg.mqtt.client_key:
-            ctx.load_cert_chain(self.cfg.mqtt.client_cert, self.cfg.mqtt.client_key)
+        if m.client_cert and m.client_key:
+            _require_file("mqtt.client_cert", m.client_cert)
+            _require_file("mqtt.client_key", m.client_key)
+            try:
+                # A callable that fails keeps OpenSSL from asking a terminal
+                # for the passphrase of an encrypted key.
+                ctx.load_cert_chain(m.client_cert, m.client_key, password=_no_passphrase)
+            except (OSError, ValueError) as err:
+                raise ConfigError(
+                    f"mqtt.client_cert ({m.client_cert}) and mqtt.client_key "
+                    f"({m.client_key}) could not be loaded as a PEM certificate "
+                    f"and its unencrypted key ({_tls_reason(err)})"
+                ) from err
         # Hostname + chain verification stay on; config.validate() forbids
         # disabling them.
         self._client.tls_set_context(ctx)
@@ -157,6 +209,7 @@ class MqttPublisher:
         self._client.on_connect_fail = self._handle_connect_fail
         self._client.on_disconnect = self._handle_disconnect
         self._client.on_message = self._handle_message
+        self._client.on_log = self._handle_log
         log.info("connecting to the MQTT broker at %s:%d", self.cfg.mqtt.host, self.cfg.mqtt.port)
         self._client.connect_async(self.cfg.mqtt.host, self.cfg.mqtt.port, keepalive=30)
         self._client.loop_start()
@@ -203,10 +256,24 @@ class MqttPublisher:
     def _handle_connect_fail(self, client, userdata):
         self._note_failure(client.last_connect_error or "connection failed")
 
+    def _handle_log(self, client, userdata, level, text):
+        """Keep the reason paho gives when it abandons the socket.
+
+        A connection that dies after it was opened reaches ``on_disconnect``
+        as "Unspecified error"; the cause (a TLS alert from the broker, a
+        reset) is only in paho's own error line. The text comes from the
+        operating system or the TLS library, never from a payload.
+        """
+        if level == mqtt.MQTT_LOG_ERR:
+            detail = _PAHO_SOCKET_PREFIX.sub("", " ".join(text.split()))
+            self._socket_error = detail[:SOCKET_ERROR_MAX_LENGTH]
+
     def _handle_connect(self, client, userdata, flags, reason_code, properties=None):
+        self._socket_error = ""
         if reason_code.is_failure:
             # The broker answered and said no: wrong credentials, not
             # authorised, banned. paho goes on retrying with back-off.
+            self._refused = True
             self._note_failure(f"refused by the broker: {reason_code}")
             return
         if self._failures:
@@ -225,8 +292,22 @@ class MqttPublisher:
     def _handle_disconnect(self, client, userdata, flags, reason_code, properties=None):
         was_connected = self._connected.is_set()
         self._connected.clear()
-        if was_connected and not self._closing:
+        refused, self._refused = self._refused, False
+        socket_error, self._socket_error = self._socket_error, ""
+        if self._closing:
+            return
+        if was_connected:
             log.warning("MQTT broker connection lost (%s); reconnecting", reason_code)
+        elif not refused:
+            # The socket opened, and for TLS the handshake finished as far as
+            # this side could tell, then the connection ended with no answer.
+            # A broker that requires a client certificate does exactly this
+            # under TLS 1.3: its verdict arrives as an alert after the
+            # handshake. Without this line the log would show nothing at all.
+            self._note_failure(
+                "the connection ended before the broker accepted the session: "
+                + (socket_error or str(reason_code))
+            )
 
     def _handle_message(self, client, userdata, msg):
         if self._on_command is None:
