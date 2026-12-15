@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.0.0-alpha.3](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.2...v1.0.0-alpha.3) (2026-12-15)
+
+
+### Features
+
+* **addon:** install from the published image and make the repository an app repository ([#49](https://github.com/infamousrusty/the-cookie-jar/issues/49)) ([ddff783](https://github.com/infamousrusty/the-cookie-jar/commit/ddff783907474752516730259275b18116d8d34a))
+* **addon:** run the upload receiver as an optional second service ([#48](https://github.com/infamousrusty/the-cookie-jar/issues/48)) ([fe6908f](https://github.com/infamousrusty/the-cookie-jar/commit/fe6908fa77dcb0176b337ab4a5e154bb7a8acc62))
+* **webui:** manage upload node credentials from the admin UI ([#47](https://github.com/infamousrusty/the-cookie-jar/issues/47)) ([7815eba](https://github.com/infamousrusty/the-cookie-jar/commit/7815eba36f581e688c4aabc001a3d319bb776372))
+
+
+### Bug Fixes
+
+* **ci:** one release approval, a red Promote when nothing moved, Dependabot on dev ([#60](https://github.com/infamousrusty/the-cookie-jar/issues/60)) ([f1857a0](https://github.com/infamousrusty/the-cookie-jar/commit/f1857a0a0779298a35bbd7f7f0ffa9cd82f31f1c))
+* **ci:** release-aware link check, HACS categories and code-scanning findings in tests ([#51](https://github.com/infamousrusty/the-cookie-jar/issues/51)) ([e5753db](https://github.com/infamousrusty/the-cookie-jar/commit/e5753db91c9b3fdf72c5d193aadae08d6b91e52d))
+* **receiver:** use synthetic device addresses in fixtures and repair public links ([#50](https://github.com/infamousrusty/the-cookie-jar/issues/50)) ([12c13e1](https://github.com/infamousrusty/the-cookie-jar/commit/12c13e118c0ad10ba0628929047a100a9294bea9))
+
 ## [1.0.0-alpha.2](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.1...v1.0.0-alpha.2) (2026-12-14)
 
 
