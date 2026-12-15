@@ -153,14 +153,14 @@ attack/sensitive command is written to an append-only audit log (allowed or
 refused). Unknown keys/commands are rejected — the bridge emits only documented
 commands and never automates attacks.
 
-**Attack commands and the host's own broker.** Under the `homeassistant`
+**Attack commands are not accepted over MQTT.** On every connection
 profile an attack command that arrives on `cmd` is refused with
 `{"ok":false,"error":"attack_not_accepted_over_mqtt"}` and audited, whatever
-it carries and whichever login the app uses: on the Mosquitto app anything
-that can log in can publish there (it treats every login as a superuser and
-applies no access list), so the confirmation says nothing about who sent it.
-The same command from the app's own interface is handled as before. Scanning
-commands are not affected. With the `tls` profile nothing changes.
+it carries: the bridge cannot check who may publish there, and on the
+Mosquitto app anything that can log in can (it treats every login as a
+superuser and applies no access list), so the confirmation says nothing about
+who sent it. The same command from the app's own interface is handled as
+before. Scanning commands are not affected.
 
 Example:
 

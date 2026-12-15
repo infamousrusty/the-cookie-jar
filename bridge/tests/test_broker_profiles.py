@@ -459,7 +459,7 @@ def test_an_ipv4_mapped_address_inside_the_host_is_inside(monkeypatch):
     assert preflight.resolve_within("core-mosquitto", 1883, INSIDE) == ["::ffff:172.30.33.4"]
 
 
-# -- attacks over MQTT on the broker the Supervisor announced ------------------------
+# -- attack commands over MQTT: refused on every profile ---------------------------
 
 
 class _Publisher:
@@ -557,11 +557,24 @@ def test_an_attack_over_mqtt_is_refused_on_the_announced_broker_with_the_nodes_o
 
 
 @pytest.mark.parametrize("profile", ["tls", "ask"])
-def test_on_the_operators_own_broker_mqtt_attacks_are_gated_as_before(tmp_path, profile):
-    # `ask` with a CA certificate in place connects as `tls` (the upgrade path).
+def test_an_attack_over_mqtt_is_refused_on_the_operators_own_broker_too(tmp_path, profile):
+    # The owner's decision of 2026-12-15: refused over MQTT on every profile.
+    # The bridge cannot check what a broker allows, and the Mosquitto app's
+    # TLS listener applies no access list either. `ask` with a CA
+    # certificate in place connects as `tls` (the upgrade path).
     runner, _ = _runner(tmp_path, shared_account=False, profile=profile)
     with pytest.raises(CommandError) as refusal:
         asyncio.run(runner._execute(dict(ATTACK), OVER_MQTT))
+    assert str(refusal.value) == ATTACK_NOT_OVER_MQTT
+    record = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert record["ok"] is False and record["detail"] == ATTACK_NOT_OVER_MQTT
+
+
+@pytest.mark.parametrize("profile", ["tls", "homeassistant"])
+def test_scanning_over_mqtt_is_accepted_on_every_profile(tmp_path, profile):
+    runner, _ = _runner(tmp_path, shared_account=False, profile=profile)
+    with pytest.raises(CommandError) as refusal:
+        asyncio.run(runner._execute({"command": "run", "key": "scan_ap"}, OVER_MQTT))
     assert str(refusal.value) == "not_connected"
 
 

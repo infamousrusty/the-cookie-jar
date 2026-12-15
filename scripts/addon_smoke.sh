@@ -439,6 +439,22 @@ if grep -q -F "mqtt_connection is ask" "${work}/explicit.log"; then
 fi
 pass "the tls profile, chosen explicitly, connects the same way without the reminder"
 
+# Rule 7 (ADR-0014; the owner's decision of 2026-12-15): an attack command that
+# arrives over MQTT is refused on every profile, even from Home Assistant's own
+# account on a broker with an ACL. The refusal is the answer on cmd/result.
+attack='{"command":"run","key":"atk_rickroll","confirm":"atk_rickroll"}'
+attack_refused() { # CLIENT... -> true when an attack published by that client is refused
+  "$@" mosquitto_sub -t "biscuit/${node}/cmd/result" -C 1 -W 20 >"${work}/attack.result" 2>/dev/null &
+  local result_sub=$!
+  sleep 3
+  "$@" mosquitto_pub -t "biscuit/${node}/cmd" -m "${attack}" -q 1
+  wait "${result_sub}" || true
+  jq -e '.ok == false and .error == "attack_not_accepted_over_mqtt"' "${work}/attack.result" >/dev/null
+}
+attack_refused as_ha ||
+  fail "an attack command over MQTT was not refused on the tls profile: $(cat "${work}/attack.result")"
+pass "an attack command sent over MQTT is refused on the tls profile too (rule 7)"
+
 receiver_ready() { [ "$(receiver_view | jq -r '.reachable')" = "true" ]; }
 wait_for "the receiver to answer the admin UI" receiver_ready
 [ "$(receiver_view | jq -c '[.status.sources, (.sources | length)]')" = "[0,0]" ] ||
@@ -728,8 +744,8 @@ echo "== 7. the Mosquitto app as shipped: logins and an access list (${platform}
 #
 # What is measured is what that access list does, because ADR-0014 rests on
 # it: whether a login can be held to its own topics on this broker. Then The
-# Cookie Jar joins the broker the app announced, with its own login, and must
-# still refuse an attack command sent over MQTT (ADR-0014, rule 7).
+# Cookie Jar joins the broker the app announced, with its own login, and
+# refuses an attack command sent over MQTT (ADR-0014, rule 7).
 docker stop -t 30 "${app}" >/dev/null 2>&1 || true
 docker rm -f "${app}" "${stock}" "${registry}" >/dev/null
 mkdir -p "${work}/appsup/state" "${work}/share/mosquitto" "${work}/mosquitto-ssl"
@@ -927,15 +943,9 @@ wait_for "the UI to report the local tier on the app's own login" \
   link_is '{"profile":"homeassistant","tier":"local","shared_account":false}'
 pass "the node joins the Mosquitto app with its own login, on the local tier"
 
-# Rule 7: an attack sent over MQTT is refused and the refusal is the answer,
-# whoever the app logged in as, because anyone can publish here.
-attack='{"command":"run","key":"atk_rickroll","confirm":"atk_rickroll"}'
-as_visitor mosquitto_sub -t "biscuit/${node}/cmd/result" -C 1 -W 20 >"${work}/attack.result" 2>/dev/null &
-result_sub=$!
-sleep 3
-as_visitor mosquitto_pub -t "biscuit/${node}/cmd" -m "${attack}" -q 1
-wait "${result_sub}" || true
-jq -e '.ok == false and .error == "attack_not_accepted_over_mqtt"' "${work}/attack.result" >/dev/null ||
+# Rule 7: the attack a Home Assistant login sends is refused, though this
+# broker let that login publish there.
+attack_refused as_visitor ||
   fail "an attack command over MQTT was not refused on the app's own login: $(cat "${work}/attack.result")"
 pass "an attack command sent over MQTT is refused on the app's own login too (rule 7)"
 
