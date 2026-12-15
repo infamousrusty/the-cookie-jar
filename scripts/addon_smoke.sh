@@ -672,12 +672,21 @@ pass "the tier is visible: UI, log (with its limit), a retained topic and an ent
 if grep -q -F -e "${addons_pw}" -e "${supervisor_token}" "${work}/stock.log"; then
   fail "the service password or the Supervisor token appears in the log"
 fi
-if docker exec "${app}" grep -r -q -F -e "${addons_pw}" /data /tmp /run; then
+# Regular files only: /run holds s6's FIFOs and sockets, and reading a FIFO
+# nobody writes to never returns.
+held_in() { # NEEDLE DIRECTORY... -> true when a regular file there holds NEEDLE
+  [ -n "$(docker exec "${app}" find "${@:2}" -type f -exec grep -l -F -e "$1" {} + 2>/dev/null)" ]
+}
+if held_in "${addons_pw}" /data /tmp /run; then
   fail "the service password is written to disk"
 fi
-if docker exec "${app}" grep -r -q -F -e "${supervisor_token}" /data /tmp; then
+if held_in "${supervisor_token}" /data /tmp; then
   fail "the Supervisor token is written to the app's own files"
 fi
+# The check itself must be able to find something: the token is in s6's copy
+# of the container environment.
+held_in "${supervisor_token}" /run ||
+  fail "the search for secrets on disk finds nothing even where one is known to be"
 docker logs "${registry}" >"${work}/registry.log" 2>&1
 grep -q -F '"GET /services/mqtt HTTP/1.1" 200' "${work}/registry.log" ||
   fail "the stand-in Supervisor never served the MQTT service entry"
