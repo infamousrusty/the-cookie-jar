@@ -155,9 +155,13 @@ Promote; until it finishes the gate reports the checks as pending/missing and
    (Settings → Rules → Rulesets → each ruleset → Bypass list → Add). Do **not**
    add it to the `dev` ruleset — `dev` only ever takes feature PRs.
 4. Store its credentials on the repo (Settings → Secrets and variables →
-   Actions): a **variable** `PROMOTE_APP_ID` set to the App's numeric App ID, and
-   a **secret** `PROMOTE_APP_PRIVATE_KEY` set to the App's generated private key
-   (the full PEM, including the `-----BEGIN…-----` / `-----END…-----` lines).
+   Actions): a **variable** `PROMOTE_APP_CLIENT_ID` set to the App's Client ID
+   (shown on the App's settings page, beginning `Iv`), and a **secret**
+   `PROMOTE_APP_PRIVATE_KEY` set to the App's generated private key (the full
+   PEM, including the `-----BEGIN…-----` / `-----END…-----` lines). Neither
+   identifier is a secret. The older variable `PROMOTE_APP_ID` (the numeric App
+   ID) is still read when `PROMOTE_APP_CLIENT_ID` is absent, so an existing
+   setup keeps working; delete it once the Client ID is set.
 
 Until the App is installed and these are set, the Promote workflow fails fast at
 the token step and no ref is moved.
@@ -611,6 +615,9 @@ Open:
       public (§3).
 - [ ] Add release-signing secrets to the `production` environment only, if and
       when a signing step is introduced.
+- [ ] Add the repository variable `PROMOTE_APP_CLIENT_ID` (the promotion App's
+      Client ID), run one promotion to confirm it, then delete the variable
+      `PROMOTE_APP_ID` (§1a).
 - [ ] Raise required approvals to 1 and turn on Code Owner review on `dev` and
       `staging` when a second maintainer joins.
 
