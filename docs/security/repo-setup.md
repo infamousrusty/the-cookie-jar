@@ -196,7 +196,11 @@ first, then **staging** (identical), then **dev**.
      to **GitHub Actions** (this pins it; see §3d).
    - **Block force pushes.**
    - **Restrict deletions.**
-   - **Require linear history.** (Compatible with squash-only.)
+   - **Require linear history.** (Compatible with squash-only.) **Branch
+     rulesets only: leave it off on the `v*` tag ruleset.** There it is
+     checked against the whole history behind the tag, which contains merge
+     commits from before squash-only, so the release workflow could never
+     create a tag.
    - **Require signed commits**: optional hardening — see §3e before enabling.
 6. **Create.**
 
@@ -363,7 +367,8 @@ first** (see "Read first").
 
 | Environment | Required reviewers | Wait timer | Deployment branches & tags | Secrets scoped here |
 | --- | --- | --- | --- | --- |
-| `production` | yourself — **if available** (see note) | optional (e.g. 0–10 min), same availability | **Selected**: `main` only, plus tag pattern `v*` | release-signing / production-only secrets |
+| `production` | yourself: the one approval per release | **0** | **Selected**: `main` only, plus tag pattern `v*` | release-signing / production-only secrets |
+| `release-image` | none | none | **Selected**: `main` only | none |
 | `staging` | optional, same availability | none | **Selected**: `staging` only | staging-scoped secrets |
 | `development` | none | none | **Selected**: `dev` only | dev-only / none |
 | `dockerhub` *(only if the Docker Hub mirror is enabled)* | none | none | **Selected**: `main` only | the Docker Hub credential only |
