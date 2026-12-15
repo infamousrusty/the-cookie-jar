@@ -32,7 +32,9 @@ is private a host could pull it only with a stored GitHub classic token.
 ## How it runs
 
 The jobs are in `.github/workflows/release-please.yml` and run only after the
-`artefacts` job has tagged and published the release. A failure here cannot
+`artefacts` job has tagged and published the release. That job carries the
+release's one approval (`production` environment); the image jobs run in the
+`release-image` environment, which is limited to `main` and asks nobody. A failure here cannot
 block or change a release; **Re-run failed jobs** resumes it.
 
 1. **`addon-image`** (one per architecture). Checks out the released commit and
@@ -66,6 +68,13 @@ secret that can exist, and only if the mirror is enabled with a token.
 ## Owner set-up
 
 None of this can be done from a pull request.
+
+### Create the image environment
+
+**Settings → Environments → New environment**: `release-image`, with
+**Deployment branches and tags → Selected** → `main` only. No reviewers, no
+wait timer, no secrets. Create it before the first release that uses it: a
+missing environment is created on first use with no restriction at all.
 
 ### Switch publishing on
 
@@ -114,7 +123,9 @@ token or, better, an OIDC connection that needs no stored secret.
    mutability settings** to **All tags are immutable**.
 3. Create the credential:
    - **OIDC connection** (organisation): subject claim
-     `repo:infamousrusty/the-cookie-jar:ref:refs/heads/main`. Note the
+     `repo:infamousrusty/the-cookie-jar:environment:dockerhub` (a job that
+     uses an environment presents the environment, not the branch, as its
+     subject; the environment's own rule limits it to `main`). Note the
      connection ID.
    - **Personal access token**: expiry **90 days** (the default is never),
      permission **Repo Read & Write** (not Delete), Cloud Sandboxes access off.

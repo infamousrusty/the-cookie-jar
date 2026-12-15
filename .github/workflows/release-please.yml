@@ -189,9 +189,10 @@ jobs:
     # Build is ~2 min; the remainder is headroom for the bounded wait on the
     # released commit's required checks (see the wait step below).
     timeout-minutes: 30
-    # Approval + scoped secrets gate. The `production` environment's
-    # deployment-branch rules (main + v*) gate this job; add required reviewers
-    # once the repo supports them (docs/security/governance.md §3).
+    # THE approval of a release. `production` has the maintainer as required
+    # reviewer and deployment branches main + v*: this job is the only one that
+    # creates the tag and publishes the (immutable) release, so it is the only
+    # one that asks. One click per release (docs/security/governance.md §3).
     environment: production
     permissions:
       contents: write        # upload assets to and publish the draft release
@@ -441,7 +442,11 @@ jobs:
     runs-on: ubuntu-latest
     # The arm64 build and its tests run under emulation.
     timeout-minutes: 60
-    environment: production
+    # Not `production`: the release was approved and published by `artefacts`,
+    # and asking again for each image job added three approval rounds without
+    # gating anything irreversible. `release-image` has no reviewers and no
+    # secrets; its deployment-branch rule (main only) is what it is for.
+    environment: release-image
     permissions:
       contents: read
       packages: write         # push to ghcr.io with the workflow token (no PAT)
@@ -539,7 +544,7 @@ jobs:
     needs: [release, addon-image]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: production
+    environment: release-image
     permissions:
       contents: read
       packages: write         # write the index, its tag and the signature to ghcr.io

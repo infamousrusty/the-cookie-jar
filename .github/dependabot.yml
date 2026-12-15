@@ -5,11 +5,21 @@
 # compromised or broken release has time to be yanked before it reaches a PR
 # here (supply-chain defence in depth). Applies to version updates, not to
 # Dependabot security updates, which are proposed immediately.
+#
+# target-branch: dev on every entry. `dev` is the trunk; `staging` and `main`
+# are fast-forward mirrors of it, and this repository merges by squash only, so
+# a pull request merged into `main` writes a commit that `dev` does not have
+# and every later promotion is refused. Without target-branch Dependabot opens
+# its pull requests against the default branch, `main`. Dependabot reads this
+# file from the default branch, so a change here applies once it is promoted.
+# Security updates ignore target-branch and still open against `main`: do not
+# merge those there; apply the same bump on `dev` (docs/security/governance.md).
 version: 2
 updates:
   # Root Python tooling: requirements-dev.txt, requirements-docs.txt.
   - package-ecosystem: pip
     directory: "/"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -24,6 +34,7 @@ updates:
   # Bridge runtime dependencies.
   - package-ecosystem: pip
     directory: "/bridge"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -36,6 +47,7 @@ updates:
   # requirement (see receiver/requirements.txt); updates only ever raise it.
   - package-ecosystem: pip
     directory: "/receiver"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -51,6 +63,7 @@ updates:
     directories:
       - "/"
       - "/.github/actions/addon-image"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -67,6 +80,7 @@ updates:
     directories:
       - "/bridge"
       - "/addon"
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday

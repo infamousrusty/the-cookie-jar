@@ -6,10 +6,17 @@
       "service_uuid": "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
     }
   ],
+  "categories": [
+    "computers_network.monitoring",
+    "diy_makers.boards_hardware"
+  ],
   "codeowners": [
     "@infamousrusty"
   ],
   "config_flow": true,
+  "connectivity": [
+    "bluetooth"
+  ],
   "dependencies": [
     "bluetooth_adapters"
   ],
@@ -20,5 +27,5 @@
   "requirements": [
     "bleak-retry-connector>=3.5.0"
   ],
-  "version": "1.0.0-alpha.1"
+  "version": "1.0.0-alpha.2"
 }

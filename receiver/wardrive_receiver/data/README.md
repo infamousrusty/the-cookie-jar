@@ -1,36 +1,28 @@
 # Offline registry data
 
-The integration never performs vendor or Bluetooth assigned-number lookups over the
-network. It reads the CSV files in this directory at startup and optionally overlays
-files from `/config/biscuit_wardrive_receiver/registry/`.
+The receiver never performs vendor or Bluetooth assigned-number lookups over the
+network. It reads the CSV files in this directory at start-up. The core can overlay
+files from a second directory (`WardriveDatabase(registry_dir=...)`), but the receiver
+service does not set one yet, so the packaged files are the only source today.
 
 The packaged CSVs are **seed entries**, not a complete registry snapshot. They include
 the two globally administered prefixes present in the bundled WiGLE sample export
 (`64FA2B` and `A42249`, both allocated to Sagemcom Broadband SAS), plus a small set of
 Bluetooth Company IDs and adopted service UUIDs needed for deterministic tests.
 
-To refresh full datasets in a controlled environment, run:
+The full registries are published by the IEEE Registration Authority (MA-L `oui.csv`,
+MA-M `mam.csv` and MA-S `oui36.csv`, served from the data host `standards-oui.ieee.org`)
+and by the [Bluetooth SIG Assigned Numbers](https://www.bluetooth.com/specifications/assigned-numbers/)
+public YAML files (`company_identifiers.yaml` and `service_uuids.yaml`).
 
-```bash
-python -m pip install PyYAML
-python custom_components/biscuit_wardrive_receiver/scripts/update_registries.py
-```
+This repository does not contain a tool that downloads them: the predecessor project's
+updater script was not imported, and neither was its override directory under
+`/config`. Until pinned lookup lists arrive (review finding S8 in the
+[roadmap](../../../docs/ROADMAP.md)), a fuller list has to be prepared by hand in the
+column layout of the files here and committed like any other change. Review provenance,
+download date and licence or redistribution terms before bundling a registry extract in
+a public release. Nothing fetches these lists at run time.
 
-The updater uses the official [IEEE Registration Authority](https://standards-oui.ieee.org/)
-MA-L (`oui.csv`), MA-M (`mam.csv`) and MA-S (`oui36.csv`) CSV endpoints and the
-[Bluetooth SIG Assigned Numbers](https://www.bluetooth.com/specifications/assigned-numbers/)
-public YAML files (`company_identifiers.yaml` and `service_uuids.yaml`). Review provenance,
-download timestamps and license/redistribution terms before bundling those datasets in
-public releases. The updater is a maintenance-time tool; do not run it automatically
-inside Home Assistant. It writes temporary files and atomically replaces successful
-CSV outputs.
-
-For Home Assistant runtime overrides, copy `ieee_oui.csv`, `bluetooth_company_ids.csv`,
-`bluetooth_service_uuids.csv` and optionally `classification_rules.json` into:
-
-`/config/biscuit_wardrive_receiver/registry/`
-
-Restart the integration to load the updated offline registry. Unknown vendor/company/
-UUID entries remain unknown; local or multicast MAC addresses are not assigned an OUI
-vendor because those addresses do not support reliable globally administered OUI
-attribution.
+Unknown vendor, company and UUID entries remain unknown. Local or multicast MAC
+addresses are not assigned an OUI vendor, because those addresses do not support
+reliable globally administered OUI attribution.
