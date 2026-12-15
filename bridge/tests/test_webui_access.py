@@ -75,8 +75,10 @@ def _serve(allowed, body, host: str = "127.0.0.1"):
     async def main():
         runner = StubRunner()
         client = TestClient(TestServer(webui.build_app(runner, allowed), host=host))
-        await client.start_server()
         try:
+            # Inside the try: a host this machine cannot bind (no IPv6
+            # loopback) fails here, and the client's session is still closed.
+            await client.start_server()
             return await body(client, runner)
         finally:
             await client.close()

@@ -15,6 +15,7 @@ Authoritative topic layout for the fleet. All topics are rooted at
 | `biscuit/<node_id>/devices` | node→HA | 1 | yes | JSON: Biscuit devices discovered in range |
 | `biscuit/<node_id>/connected` | node→HA | 1 | yes | BLE address of the connected Biscuit (or empty) |
 | `biscuit/<node_id>/scan` | node→HA | 1 | yes | scan state: `idle` / `wifi` / `bt` |
+| `biscuit/<node_id>/connection` | node→HA | 1 | yes | how this node's broker connection is protected: `tls-mutual` (verified TLS with a client certificate), `tls` (verified TLS) or `local` (plain MQTT that stays inside the Home Assistant host, or on the bridge's own machine) |
 | `biscuit/<node_id>/cmd` | HA→node | 1 | no | JSON command (see below) |
 | `biscuit/<node_id>/cmd/result` | node→HA | 1 | no | JSON command acknowledgement |
 
@@ -79,6 +80,26 @@ ceiling of 60 seconds, both at start and after a connection is lost. BLE
 control and the web UI run meanwhile; the Overview page shows whether the
 broker is connected.
 
+- **A broker setting that cannot be used is not retried.** No connection
+  profile chosen, a CA certificate that is missing or is not a certificate,
+  half a client-certificate pair or a key with a passphrase cannot come right
+  by waiting. The bridge logs a set-up finding (`set-up needed [MQTT-03] …`,
+  with what was checked and the one action that resolves it), shows it on the
+  Overview page, opens no connection and sends no credential until it is
+  restarted with the setting corrected. BLE control and the web UI run as
+  usual. The codes are listed in `addon/README.md`.
+- **The `homeassistant` profile asks the Supervisor before every attempt.**
+  The Mosquitto app withdraws its registration while it is stopped and writes
+  it again, possibly with a new password, when it starts. So the bridge reads
+  the registration at each attempt, on the same 1 to 60 second schedule, and
+  checks it each time: the provider, and that every address the broker's name
+  resolves to is inside the host's internal network. While no broker is
+  registered it shows `MQTT-01` and connects by itself when one appears; no
+  restart is needed. An address outside the host fails the attempt before any
+  socket is opened.
+- **The tier is published on every connect.** `connection` is restated with
+  the other retained state, and the log names the broker, the transport and
+  the account at each start when the connection is not encrypted.
 - **Nothing is queued while disconnected.** Observations are only useful live,
   and a queue would grow for as long as the outage lasted. Messages published
   with no connection are dropped.
@@ -132,6 +153,15 @@ attack/sensitive command is written to an append-only audit log (allowed or
 refused). Unknown keys/commands are rejected — the bridge emits only documented
 commands and never automates attacks.
 
+**Attack commands and the shared broker account.** When the app uses the
+Supervisor's shared service account (the `homeassistant` profile without a
+login of its own), an attack command that arrives on `cmd` is refused with
+`{"ok":false,"error":"attack_not_accepted_over_mqtt"}` and audited, whatever
+it carries: on a stock broker anything that can log in can publish there, so
+the confirmation says nothing about who sent it. The same command from the
+app's own interface is handled as before. Scanning commands are not affected.
+With the `tls` profile, or with the node's own login, nothing changes.
+
 Example:
 
 ```json
@@ -153,6 +183,9 @@ Each node publishes retained discovery configs under the HA discovery prefix
 - `homeassistant/sensor/biscuit_<node_id>/ap/config` — "Last Wi-Fi AP".
 - `homeassistant/sensor/biscuit_<node_id>/connected/config` — "Connected Biscuit".
 - `homeassistant/sensor/biscuit_<node_id>/scan/config` — "Scan state".
+- `homeassistant/sensor/biscuit_<node_id>/broker_connection/config` — "Broker
+  connection" (diagnostic): `tls-mutual`, `tls` or `local`, from the
+  `connection` topic.
 - `homeassistant/binary_sensor/biscuit_<node_id>/link/config` — "Node link"
   (connectivity, driven by the LWT `status` topic).
 
