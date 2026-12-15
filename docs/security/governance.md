@@ -51,9 +51,22 @@ fast-forwards. Dispatch it (**Actions → Promote → Run workflow**) and choose
 - **`staging → main`** — opens (or reuses) a `staging → main` promotion PR, then
   fast-forwards `main` to `staging` only once the move is a clean fast-forward,
   `staging` is green, and the Code Owner has **approved the promotion PR for the
-  current `staging` commit**. Run it once to open the PR (it stops and asks for
-  approval); approve on GitHub; re-run it (same direction) to promote. Requires
-  typing `promote` in the `confirm` input.
+  current `staging` commit**. Run it once to open the PR; approve on GitHub;
+  run it again (same direction) to promote. Requires typing `promote` in the
+  `confirm` input.
+
+A green **Promote** run means the target now equals the source. A run that did
+not promote ends **red** with the reason and the next step in its summary. That
+includes the first `staging → main` run, which opens the PR and stops for
+approval, and any run after `staging` has moved: GitHub dismisses an approval
+when the PR's head changes, so each new `staging` commit needs approving again.
+
+**Nothing is ever merged into `main` or `staging`.** They move only by the
+Promote fast-forward. That includes Dependabot: its version updates target
+`dev` (`target-branch` in `.github/dependabot.yml`), but its **security**
+updates always open against the default branch. Do not merge one there: make
+the same bump on `dev` by pull request and close the `main` one once it has
+been promoted.
 
 > **The promotion PR is approve-only. Never merge it.** The repository permits
 > squash merges only, so the PR's Merge button does not fast-forward: it writes
@@ -216,7 +229,15 @@ Four rulesets are active: one per protected branch and one for release tags.
 | `dev` | branch `dev` | required; squash only; 0 approvals; stale approvals dismissed; conversation resolution | the 16 per-commit CI contexts below, strict | signed commits; no force-push; no deletion; required deployment `development` |
 | `staging` | branch `staging` | as `dev` | the 16, plus the three visibility-gated contexts | as `dev`, with required deployment `staging` |
 | `main` | branch `main` | as `dev`, plus **Code Owner review** | as `staging` | as `dev`, with required deployment `production` |
-| `v*` | tags `refs/tags/v*` | n/a | the 16, plus `Analyze (Python)`; enforced on tag creation | signed commits; linear history; no force-push; no deletion |
+| `v*` | tags `refs/tags/v*` | n/a | the 16, plus `Analyze (Python)`; enforced on tag creation | signed commits; no force-push; no deletion. **Not** "require linear history": see below |
+
+> **No "require linear history" on the tag ruleset.** GitHub evaluates that
+> rule over the whole history behind a new tag, and this repository's history
+> contains merge commits from before squash-only merging (13 December 2026).
+> With the rule on, no release tag can ever be created by the workflow: the
+> first automated tag, `v1.0.0-alpha.2`, was refused with "This branch must not
+> contain merge commits". Linear history is a branch property and is kept by
+> squash-only merging and fast-forward promotion.
 
 **The 16 per-commit CI contexts** (the trunk's required set, and the bar the
 Promote gate applies — §1a):
@@ -297,7 +318,8 @@ binds to them today, so create them only if a future deploy step needs them.
 | --- | --- | --- |
 | `development` | Deployment branch rule: `dev` | none / dev-only |
 | `staging` | Branch rule: `staging` (+ reviewer if available) | staging-scoped |
-| `production` | Deployment branches: `main` + tags `v*` only; **Required reviewers** (the maintainer) + **wait timer** *if available — see note* | release-signing / production only |
+| `production` | Deployment branches: `main` + tags `v*` only; **Required reviewer**: the maintainer; **wait timer: 0** | release-signing / production only |
+| `release-image` | Deployment branches: `main` only; no reviewers, no wait timer | none |
 | `dockerhub` | Deployment branches: `main` only. Needed only if the Docker Hub mirror is enabled | the Docker Hub credential, and nothing else |
 
 > **Required reviewers and wait timers are only available on a public repo (any
@@ -308,6 +330,13 @@ binds to them today, so create them only if a future deploy step needs them.
 > required status checks on `main` (§2) it is the meaningful gate. Making the
 > repo public is the clean unlock for the reviewer gate (and the GHAS/HACS/CodeQL
 > checks). See the setup walkthrough's §4 for the step-by-step.
+
+**One approval per release.** Only the `artefacts` job uses `production`: it
+is the job that creates the tag and publishes the immutable release, so its
+approval is the human gate on the one step that cannot be undone. The image
+jobs run afterwards in `release-image`, which asks nobody; they publish nothing
+that the approved release does not already commit to. A wait timer adds delay
+without adding a decision, so it stays at 0.
 
 The `artefacts` job in `release-please.yml` binds to the **`production`**
 environment, so the environment must exist **before the first release** —
@@ -445,8 +474,10 @@ exactly what "re-run failed jobs" already covers.
 1. Open the release PR on `dev`, choose **Approve and run workflows**, and
    squash-merge it once it is green.
 2. Wait for the `dev` push CI on the release commit.
-3. Run **Promote** `dev → staging`, then `staging → main` (approve the
-   promotion PR, re-run).
+3. Run **Promote** `dev → staging`, then `staging → main`. That run ends red
+   asking for approval: approve the promotion PR for the release commit (do
+   not merge it) and run `staging → main` again. It promoted only if the run
+   is green.
 4. The push to `main` creates the draft; the `artefacts` job builds, waits for
    CI, tags and publishes. Nothing needs syncing back afterwards: `dev`,
    `staging` and `main` are already on the release commit.
