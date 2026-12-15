@@ -561,7 +561,7 @@ def test_a_defect_while_reading_the_registry_does_not_end_the_retries(tmp_path, 
         publisher.disconnect()
 
 
-def test_a_login_made_for_the_node_lifts_the_shared_account_restriction(
+def test_a_login_made_for_the_node_is_used_on_the_announced_broker(
     broker, tmp_path, host_is_loopback
 ):
     broker.start()

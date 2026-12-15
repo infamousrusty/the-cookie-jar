@@ -459,13 +459,14 @@ def test_an_ipv4_mapped_address_inside_the_host_is_inside(monkeypatch):
     assert preflight.resolve_within("core-mosquitto", 1883, INSIDE) == ["::ffff:172.30.33.4"]
 
 
-# -- attacks over MQTT under the shared account -------------------------------------
+# -- attacks over MQTT on the broker the Supervisor announced ------------------------
 
 
 class _Publisher:
     """What the runner asks of the publisher here, and a record of replies."""
 
-    def __init__(self, shared_account: bool) -> None:
+    def __init__(self, profile: str, shared_account: bool) -> None:
+        self.profile = profile
         self.shared_account = shared_account
         self.results: list[dict] = []
 
@@ -476,13 +477,15 @@ class _Publisher:
         return lambda *_args, **_kwargs: None
 
 
-def _runner(tmp_path, *, shared_account: bool) -> tuple[Runner, _Publisher]:
+def _runner(
+    tmp_path, *, shared_account: bool, profile: str = "homeassistant"
+) -> tuple[Runner, _Publisher]:
     cfg = BridgeConfig()
     cfg.attacks.enabled = True
     cfg.attacks.audit_log = str(tmp_path / "audit.jsonl")
     cfg.legal.require_acceptance = False
     cfg.legal.acceptance_log = str(tmp_path / "acceptance.jsonl")
-    publisher = _Publisher(shared_account)
+    publisher = _Publisher(profile, shared_account)
     return Runner(cfg, publisher), publisher  # type: ignore[arg-type]
 
 
@@ -539,8 +542,24 @@ def test_the_same_attack_from_the_interface_passes_this_gate(tmp_path):
     assert str(refusal.value) == "not_connected"
 
 
-def test_with_its_own_account_or_tls_mqtt_attacks_are_gated_as_before(tmp_path):
+def test_an_attack_over_mqtt_is_refused_on_the_announced_broker_with_the_nodes_own_login_too(
+    tmp_path,
+):
+    # A login of its own does not make the sender known: the Mosquitto app
+    # answers every login as a superuser, so no access list keeps others off
+    # the command topic (measured in scripts/addon_smoke.sh, section 7).
     runner, _ = _runner(tmp_path, shared_account=False)
+    with pytest.raises(CommandError) as refusal:
+        asyncio.run(runner._execute(dict(ATTACK), OVER_MQTT))
+    assert str(refusal.value) == ATTACK_NOT_OVER_MQTT
+    record = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert record["ok"] is False and record["detail"] == ATTACK_NOT_OVER_MQTT
+
+
+@pytest.mark.parametrize("profile", ["tls", "ask"])
+def test_on_the_operators_own_broker_mqtt_attacks_are_gated_as_before(tmp_path, profile):
+    # `ask` with a CA certificate in place connects as `tls` (the upgrade path).
+    runner, _ = _runner(tmp_path, shared_account=False, profile=profile)
     with pytest.raises(CommandError) as refusal:
         asyncio.run(runner._execute(dict(ATTACK), OVER_MQTT))
     assert str(refusal.value) == "not_connected"
