@@ -134,9 +134,8 @@ owner must configure (cannot be set from a pull request):
 - [ ] **GitHub Pages** — enable if the docs site is to be published
       (`docs.yml` builds it as an artefact until then).
 - [ ] **HACS listing prerequisites** — the repository is public and has a
-      description and a published release. Still needed: repository topics
-      (HACS validation fails without them) and brand assets, either a `brand/`
-      directory in the integration or a logo submitted to
+      description, topics and a published release. Still needed: brand assets,
+      either a `brand/` directory in the integration or a logo submitted to
       `home-assistant/brands` (the `brands` check is currently ignored in CI).
 
 The unticked items are sequenced in the [roadmap](docs/ROADMAP.md) under the
