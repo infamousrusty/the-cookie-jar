@@ -74,3 +74,25 @@ def test_dependabot_never_opens_pull_requests_against_a_mirror_branch():
     assert config["updates"], "no update entries"
     for entry in config["updates"]:
         assert entry.get("target-branch") == "dev", entry["package-ecosystem"]
+
+
+def test_promote_mints_its_token_from_the_client_id_input():
+    # `app-id` is deprecated on actions/create-github-app-token and warns on
+    # every run. Promote is the only route to staging and main, so the legacy
+    # variable stays as a fallback: a missing Client ID must not lock it out.
+    promote = yaml.safe_load(
+        (REPO / ".github" / "workflows" / "promote.yml").read_text(encoding="utf-8")
+    )
+    mint = [
+        step
+        for job in promote["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("uses", "").startswith("actions/create-github-app-token@")
+    ]
+    assert len(mint) == 2, "one token per promotion direction"
+    for step in mint:
+        inputs = step["with"]
+        assert "app-id" not in inputs, step["name"]
+        assert inputs["client-id"] == "${{ vars.PROMOTE_APP_CLIENT_ID || vars.PROMOTE_APP_ID }}", (
+            step["name"]
+        )
