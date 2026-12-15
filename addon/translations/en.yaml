@@ -13,20 +13,39 @@ configuration:
   name:
     name: Node name
     description: The device name shown in Home Assistant.
+  mqtt_connection:
+    name: Broker connection
+    description: >-
+      How the app reaches the MQTT broker. "homeassistant" uses the broker app
+      on this Home Assistant host with no certificates: plain MQTT that stays
+      inside the host, with the account Home Assistant gives every app. "tls"
+      uses the host, port, account and CA certificate below, encrypted and
+      verified, for a broker on this host or another. "ask" connects to
+      nothing until you choose; the app's web UI explains the choice.
+  mqtt_service_provider:
+    name: Accepted broker app ("homeassistant" only)
+    description: >-
+      Optional. "homeassistant" accepts the official Mosquitto broker app. To
+      accept a different broker app instead, enter its slug here.
   mqtt_host:
-    name: MQTT host
+    name: MQTT host ("tls" only)
     description: Broker host name. It must match the broker's certificate.
   mqtt_port:
-    name: MQTT port
-    description: The broker's TLS listener. Plain-text MQTT is not supported.
+    name: MQTT port ("tls" only)
+    description: The broker's TLS listener.
   mqtt_username:
     name: MQTT username
-    description: This node's own broker account.
+    description: >-
+      This node's own broker account. With "homeassistant" it is used only
+      when a password is set below; otherwise the shared app account is.
   mqtt_password:
     name: MQTT password
-    description: Password for the account above.
+    description: >-
+      Password for the account above. With "homeassistant", leave it empty to
+      use the account Home Assistant gives every app, or set it to use a
+      broker login made for this node.
   mqtt_ca_cert:
-    name: Broker CA certificate
+    name: Broker CA certificate ("tls" only)
     description: >-
       Path under /ssl to the CA certificate that signed the broker's
       certificate. Until this file exists the app runs without a broker

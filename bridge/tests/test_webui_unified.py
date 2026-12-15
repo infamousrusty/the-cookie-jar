@@ -11,6 +11,7 @@ Covers the Stage-1 invariants that matter for security review:
 """
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -40,10 +41,18 @@ class StubRunner:
                     "code": "MQTT-03",
                     "problem": "mqtt_ca_cert is /ssl/mqtt-ca.crt, which does not exist",
                     "fix": "Copy the CA certificate there",
+                    "rechecked": "yes",  # only a real true counts
                     # Not part of a finding: must not reach the page.
                     "detail": "secret-internal-detail",
                 }
             ],
+            "connection": {
+                "profile": "homeassistant",
+                "tier": "local",
+                "shared_account": True,
+                # Not part of the projection: must not reach the page.
+                "password": "secret-internal-detail",
+            },
             "min_rssi": -95,
             "last_error": "secret-internal-detail",
             "attacks_enabled": True,
@@ -134,6 +143,7 @@ def test_overview_projection_is_allowlisted():
             "scan_state",
             "mqtt_connected",
             "setup",
+            "connection",
             "attacks_enabled",
             "counts",
         }
@@ -143,8 +153,15 @@ def test_overview_projection_is_allowlisted():
                 "code": "MQTT-03",
                 "problem": "mqtt_ca_cert is /ssl/mqtt-ca.crt, which does not exist",
                 "fix": "Copy the CA certificate there",
+                "rechecked": False,
             }
         ]
+        assert data["connection"] == {
+            "profile": "homeassistant",
+            "tier": "local",
+            "shared_account": True,
+        }
+        assert "secret-internal-detail" not in json.dumps(data)
         assert set(data["counts"]) == {"bt", "ap", "sta"}
         assert data["attacks_enabled"] is True
         assert data["counts"]["sta"] == 3

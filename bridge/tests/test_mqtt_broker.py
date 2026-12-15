@@ -239,8 +239,8 @@ def test_the_bridge_starts_without_a_broker_and_joins_it_when_it_appears(broker,
         try:
             _eventually(lambda: observer.latest(publisher.status_topic) == "online")
             _eventually(
-                lambda: sum("/config" in topic for topic in observer.topics()) == 5,
-                message="the five discovery configurations",
+                lambda: sum("/config" in topic for topic in observer.topics()) == 6,
+                message="the six discovery configurations",
             )
             time.sleep(0.3)
             # What was published while the broker was away never arrives late.
@@ -578,7 +578,13 @@ def test_what_the_bridge_publishes_and_where(broker, tmp_path):
             for topic, payload, _ in observer.messages
             if topic.startswith("homeassistant/") and topic.endswith("/config")
         }
-        assert len(configs) == 5
+        assert len(configs) == 6
+        # The tier of this connection is an entity too: here plain MQTT to a
+        # broker on this machine, which is "local", and said so.
+        assert observer.latest(f"{base}/connection") == "local"
+        tier = configs["homeassistant/sensor/biscuit_node-01/broker_connection/config"]
+        assert tier["state_topic"] == f"{base}/connection"
+        assert tier["entity_category"] == "diagnostic"
         for topic, config in configs.items():
             assert config["unique_id"].startswith("biscuit_node-01_"), topic
             if "/binary_sensor/" not in topic:

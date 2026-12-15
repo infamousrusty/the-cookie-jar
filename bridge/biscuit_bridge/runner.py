@@ -47,6 +47,14 @@ from .stream import TIME_SYNC_MIN_INTERVAL, MinInterval
 
 log = logging.getLogger("biscuit_bridge.runner")
 
+# Where a command came from. Over MQTT the sender is whoever could publish to
+# the command topic; from the interface it is a user ingress authenticated
+# (or, standalone, a process on this machine).
+OVER_MQTT = "mqtt"
+FROM_INTERFACE = "interface"
+# The error an attack sent over MQTT under the shared broker account gets.
+ATTACK_NOT_OVER_MQTT = "attack_not_accepted_over_mqtt"
+
 
 def _log_time_sync_failure(future: Future) -> None:
     """Time sync is best-effort, but a failure should not vanish unseen."""
@@ -83,11 +91,11 @@ class Runner:
     def enqueue_threadsafe(self, payload: dict) -> None:
         """Called from the paho MQTT thread; hand the command to the loop."""
         if self._loop is not None:
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, payload)
+            self._loop.call_soon_threadsafe(self._queue.put_nowait, (payload, OVER_MQTT))
 
     async def submit_command(self, payload: dict) -> None:
         """Called from the web UI (same loop)."""
-        await self._queue.put(payload)
+        await self._queue.put((payload, FROM_INTERFACE))
 
     def state_snapshot(self) -> dict:
         return {
@@ -100,6 +108,13 @@ class Runner:
             "min_rssi": self.min_rssi,
             "counts": dict(self.counts),
             "mqtt_connected": self.pub.is_connected,
+            # Which profile reaches the broker and how well it is protected
+            # ("" until an announced broker has been read).
+            "connection": {
+                "profile": self.pub.profile,
+                "tier": self.pub.tier,
+                "shared_account": self.pub.shared_account,
+            },
             # What stops the broker connection, each with its fix; empty when
             # nothing does (preflight.py).
             "setup": [finding.as_dict() for finding in self.pub.findings],
@@ -127,7 +142,9 @@ class Runner:
         if self.cfg.transport == "ble":
             tasks.append(asyncio.create_task(self._discovery_loop()))
             if self.cfg.ble.auto_connect:
-                await self._queue.put({"command": "connect", "address": self.cfg.ble.auto_connect})
+                await self._queue.put(
+                    ({"command": "connect", "address": self.cfg.ble.auto_connect}, FROM_INTERFACE)
+                )
         await self._stop.wait()
         for t in tasks:
             t.cancel()
@@ -172,9 +189,9 @@ class Runner:
 
     async def _command_loop(self) -> None:
         while not self._stop.is_set():
-            payload = await self._queue.get()
+            payload, source = await self._queue.get()
             try:
-                await self._execute(payload)
+                await self._execute(payload, source)
             except CommandError as exc:
                 self._reply(payload, ok=False, error=str(exc))
             except Exception as exc:
@@ -197,7 +214,31 @@ class Runner:
             return True  # non-run commands never consult the terms gate
         return self._legal.is_accepted(self.cfg.node.node_id, self.cfg.legal.region)
 
-    async def _execute(self, payload: dict) -> None:
+    def _refused_over_mqtt(self, payload: dict, source: str) -> bool:
+        """Whether this is an attack sent over MQTT under the shared account.
+
+        On a stock Home Assistant broker every app, and anyone with a Home
+        Assistant login, can publish to this node's command topic, so the
+        confirmation carried in a command says nothing about who sent it.
+        With the Supervisor's shared account in use, attacks are taken from
+        the bridge's own interface only, which ingress authenticates
+        (ADR-0014, rule 7). Scanning commands are not affected.
+        """
+        if source != OVER_MQTT or not self.pub.shared_account:
+            return False
+        if str(payload.get("command", "")).lower() != "run":
+            return False
+        spec = INDEX.get(str(payload.get("key", "")).strip())
+        return spec is not None and spec.attack
+
+    async def _execute(self, payload: dict, source: str = FROM_INTERFACE) -> None:
+        if self._refused_over_mqtt(payload, source):
+            self._audit_if_sensitive(payload, ok=False, detail=ATTACK_NOT_OVER_MQTT)
+            log.warning(
+                "refused an attack command received over MQTT: the broker account "
+                "is the Supervisor's shared one, so its sender is unknown"
+            )
+            raise CommandError(ATTACK_NOT_OVER_MQTT)
         try:
             p = plan(
                 payload,

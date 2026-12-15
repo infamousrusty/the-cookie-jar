@@ -140,7 +140,7 @@ function setupCard(findings) {
       h("h2", { class: "setup-title", text: "Set-up needed" }),
       h("p", {
         class: "setup-lead",
-        text: "The app is running, but it is not connected to the MQTT broker and will not try until this is resolved.",
+        text: "The app is running, but it is not connected to the MQTT broker and will not connect until this is resolved.",
       }),
       h(
         "ul",
@@ -149,12 +149,30 @@ function setupCard(findings) {
           h("li", {}, [
             h("span", { class: "pill warn", text: f.code }),
             h("p", { class: "setup-problem", text: f.problem + "." }),
-            h("p", { class: "setup-fix", text: f.fix + ", then restart the app." }),
+            h("p", {
+              class: "setup-fix",
+              text: f.fix + (f.rechecked ? "." : ", then restart the app."),
+            }),
           ]),
         ),
       ),
     ]),
   ];
+}
+
+// How the broker connection is protected, in the operator's words. "local"
+// is the Home Assistant broker reached inside the host: not encrypted, and
+// said so wherever the connection is shown.
+function linkLabel(connection) {
+  const tier = connection ? connection.tier : "";
+  if (tier === "tls-mutual") return "TLS, client certificate";
+  if (tier === "tls") return "TLS, verified";
+  if (tier === "local") {
+    return connection.shared_account
+      ? "inside this host, not encrypted, shared account"
+      : "inside this host, not encrypted";
+  }
+  return "—";
 }
 
 async function overviewView(main) {
@@ -184,6 +202,7 @@ async function overviewView(main) {
           s.mqtt_connected ? "connected" : blocked ? "set-up needed" : "not connected",
           s.mqtt_connected ? "ok" : "warn",
         ),
+        stat("Broker link", linkLabel(s.connection), s.connection && s.connection.tier === "local" ? "warn" : ""),
         stat("Scan", s.scan_state || "idle", s.scan_state && s.scan_state !== "idle" ? "ok" : ""),
         stat("Bluetooth", String(s.counts ? s.counts.bt : 0)),
         stat("Access points", String(s.counts ? s.counts.ap : 0)),

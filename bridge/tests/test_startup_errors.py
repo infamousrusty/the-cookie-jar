@@ -319,8 +319,11 @@ def test_the_bridge_stays_up_says_what_is_missing_and_connects_to_nothing(tmp_pa
             "problem": f"mqtt.ca_cert is {missing}, which does not exist",
             "fix": f"Put the CA certificate that signed the broker's certificate at {missing}, "
             "or set mqtt.ca_cert to where it is",
+            # A setting: corrected by the operator, then a restart.
+            "rechecked": False,
         }
     ]
+    assert state["connection"] == {"profile": "tls", "tier": "", "shared_account": False}
     assert proc.returncode == 0, stderr
     assert "Traceback" not in stderr
     errors = [line for line in stderr.splitlines() if " ERROR " in line]

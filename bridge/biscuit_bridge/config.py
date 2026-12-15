@@ -20,6 +20,8 @@ from .access import IpNetwork, check_listener, parse_peers
 from .identity import MIN_KEY_BYTES, MacMode
 from .legal import normalise_region
 
+MQTT_CONNECTIONS = frozenset({"ask", "homeassistant", "tls"})
+
 
 @dataclass
 class SerialConfig:
@@ -92,10 +94,21 @@ class LegalConfig:
 
 @dataclass
 class MqttConfig:
+    # How the broker is found and reached (preflight.py):
+    #   "tls"            the settings below, over verified TLS. The default.
+    #   "homeassistant"  the broker the Home Assistant Supervisor announces, on
+    #                    the host's internal network. Add-on only.
+    #   "ask"            nothing has been chosen yet (the add-on's default).
+    connection: str = "tls"
+    # "homeassistant" accepts the official Mosquitto app as provider. Naming
+    # another app's slug here accepts that one instead.
+    service_provider: str | None = None
     host: str = "homeassistant.local"
     port: int = 8883
     username: str = "biscuit-node"
     password: str = ""  # from env MQTT_PASSWORD
+    # False is honoured for a broker on this machine only (a loopback
+    # address); for any other host it is a set-up finding and nothing connects.
     tls: bool = True
     # Path to the CA bundle that signed the broker cert. Required when tls=True.
     ca_cert: str | None = None
@@ -153,6 +166,10 @@ class BridgeConfig:
     def validate(self) -> None:
         if self.transport not in ("ble", "uart"):
             raise ValueError("transport must be 'ble' or 'uart'")
+        if self.mqtt.connection not in MQTT_CONNECTIONS:
+            raise ValueError(
+                "mqtt.connection must be one of: " + ", ".join(sorted(MQTT_CONNECTIONS))
+            )
         # The broker's settings are not checked here. One that cannot be used
         # stops the broker connection, not the bridge, and is reported as a
         # set-up finding (preflight.py): the interface has to be running to
@@ -253,6 +270,8 @@ def load(path: str | None = None) -> BridgeConfig:
 
     m = data.get("mqtt", {})
     cfg.mqtt = MqttConfig(
+        connection=str(m.get("connection", cfg.mqtt.connection)),
+        service_provider=m.get("service_provider") or None,
         host=os.environ.get("MQTT_HOST", m.get("host", cfg.mqtt.host)),
         port=int(os.environ.get("MQTT_PORT", m.get("port", cfg.mqtt.port))),
         username=os.environ.get("MQTT_USERNAME", m.get("username", cfg.mqtt.username)),

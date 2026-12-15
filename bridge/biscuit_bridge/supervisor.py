@@ -1,0 +1,143 @@
+"""Read the MQTT service the Home Assistant Supervisor announces.
+
+A broker app that provides MQTT on a Home Assistant host registers its
+address and a shared account with the Supervisor; apps that declare the
+``mqtt`` service in their manifest may read that entry. This module reads it,
+once, and checks its shape. What the bridge then does with it, and what it
+refuses, is decided in ``preflight.py``
+(docs/architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md).
+
+The Supervisor is reached at a fixed name over plain HTTP on the host's
+internal network, which is how every app reaches it; the token it issued to
+this container goes nowhere else. No proxy is used and no redirect followed:
+this is a direct ``http.client`` connection, not a URL opener.
+
+The entry carries a password. It is returned to the caller and is never
+logged here, and no error text is built from the response body.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import re
+from dataclasses import dataclass, field
+
+SUPERVISOR_HOST = "supervisor"
+SUPERVISOR_PORT = 80
+SERVICE_PATH = "/services/mqtt"
+# Seconds for the whole exchange. The Supervisor is on the same host.
+TIMEOUT = 10.0
+# The entry is a few hundred bytes. Anything larger is not an entry.
+MAX_RESPONSE_BYTES = 16 * 1024
+
+# What a provider (an app's slug) and a broker host may look like. Both end
+# up in log lines and in the interface, so neither is taken as it comes.
+_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+_HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,251}[A-Za-z0-9])?")
+
+
+class ServiceUnavailable(Exception):
+    """The entry could not be read. ``reason`` is one of the constants below."""
+
+    def __init__(self, reason: str, detail: str = ""):
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
+        self.detail = detail
+
+
+# Not running under the Supervisor at all: no token was issued.
+NO_SUPERVISOR = "no_supervisor"
+# The Supervisor answered: no app provides MQTT on this host.
+NOT_ANNOUNCED = "not_announced"
+# The Supervisor refused: the app's manifest does not declare the service.
+FORBIDDEN = "forbidden"
+# No answer, or an answer that is not a service entry.
+UNREACHABLE = "unreachable"
+MALFORMED = "malformed"
+
+
+@dataclass(frozen=True)
+class MqttService:
+    """The announced broker, as far as it could be validated."""
+
+    provider: str
+    host: str
+    port: int
+    ssl: bool
+    username: str
+    password: str = field(repr=False)
+
+
+def _entry(body: bytes) -> dict:
+    try:
+        document = json.loads(body)
+    except ValueError as err:
+        raise ServiceUnavailable(MALFORMED, "the answer is not JSON") from err
+    data = document.get("data") if isinstance(document, dict) else None
+    if not isinstance(data, dict):
+        raise ServiceUnavailable(MALFORMED, "the answer holds no service entry")
+    return data
+
+
+def _parse(data: dict) -> MqttService:
+    # The provider is "addon" on the Supervisor's default API and "app" on
+    # its newer one (renamed in 2026.05); either names the app's slug.
+    provider = data.get("app", data.get("addon"))
+    host, port = data.get("host"), data.get("port")
+    username, password = data.get("username", ""), data.get("password", "")
+    ssl = data.get("ssl", False)
+    if not isinstance(provider, str) or not _SLUG.fullmatch(provider):
+        raise ServiceUnavailable(MALFORMED, "the entry does not name the app that provides it")
+    if not isinstance(host, str) or not _HOST.fullmatch(host):
+        raise ServiceUnavailable(MALFORMED, "the entry's host is not a host name or address")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ServiceUnavailable(MALFORMED, "the entry's port is not a port number")
+    if not isinstance(ssl, bool):
+        raise ServiceUnavailable(MALFORMED, "the entry's ssl flag is not true or false")
+    if not isinstance(username, str) or not isinstance(password, str):
+        raise ServiceUnavailable(MALFORMED, "the entry's account is not text")
+    return MqttService(provider, host, port, ssl, username, password)
+
+
+def mqtt_service(
+    token: str | None,
+    *,
+    host: str = SUPERVISOR_HOST,
+    port: int = SUPERVISOR_PORT,
+    timeout: float = TIMEOUT,
+) -> MqttService:
+    """Return the announced MQTT service, or raise :class:`ServiceUnavailable`.
+
+    ``token`` is the container's ``SUPERVISOR_TOKEN``. ``host`` and ``port``
+    exist for the tests; the bridge always uses the defaults.
+    """
+    if not token:
+        raise ServiceUnavailable(NO_SUPERVISOR)
+    connection = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        connection.request(
+            "GET",
+            SERVICE_PATH,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+        response = connection.getresponse()
+        status = response.status
+        body = response.read(MAX_RESPONSE_BYTES + 1)
+    except (OSError, http.client.HTTPException) as err:
+        # The error's class only: nothing from the exchange, which carried
+        # the token.
+        raise ServiceUnavailable(UNREACHABLE, type(err).__name__) from err
+    finally:
+        connection.close()
+
+    if status in (401, 403):
+        raise ServiceUnavailable(FORBIDDEN, f"HTTP {status}")
+    if status == 400:
+        # How the Supervisor says "Service not enabled": nobody provides it.
+        raise ServiceUnavailable(NOT_ANNOUNCED)
+    if status != 200:
+        raise ServiceUnavailable(UNREACHABLE, f"HTTP {status}")
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise ServiceUnavailable(MALFORMED, "the answer is too large to be a service entry")
+    return _parse(_entry(body))

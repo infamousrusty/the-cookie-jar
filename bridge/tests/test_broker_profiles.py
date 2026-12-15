@@ -1,0 +1,530 @@
+"""Which broker the bridge will connect to, and what it refuses.
+
+Three ways to a broker exist (ADR-0014): the operator's over verified TLS, the
+one the Home Assistant Supervisor announces inside the host, and, for the
+standalone bridge only, plain MQTT to this machine. These tests pin the rules
+that keep the weaker two from being reached by accident: plain text is derived
+from the Supervisor's entry and never configured, the provider is
+allow-listed, every address must be inside the host, an upgrade never moves an
+install to a weaker tier, and attacks are not taken over MQTT under an account
+every app can get.
+
+The Supervisor is a real HTTP server on loopback here, so what is under test
+includes what the bridge sends it and what it does with a bad answer. The
+connection itself is exercised against a real broker in test_mqtt_broker.py.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import shutil
+import socket
+import ssl
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from biscuit_bridge import preflight, supervisor
+from biscuit_bridge.commands import CommandError
+from biscuit_bridge.config import BridgeConfig, load
+from biscuit_bridge.runner import ATTACK_NOT_OVER_MQTT, FROM_INTERFACE, OVER_MQTT, Runner
+
+OPENSSL = shutil.which("openssl")
+TOKEN = "supervisor-token-0123456789abcdef"
+SERVICE_PASSWORD = "the-64-character-service-password-the-broker-app-generated-000000"
+ENTRY = {
+    "addon": "core_mosquitto",
+    "host": "core-mosquitto",
+    "port": 1883,
+    "ssl": False,
+    "protocol": "3.1.1",
+    "username": "addons",
+    "password": SERVICE_PASSWORD,
+}
+
+
+# -- a stand-in Supervisor ------------------------------------------------------
+
+
+class _Supervisor:
+    """A loopback HTTP server that answers like the Supervisor's service API."""
+
+    def __init__(self) -> None:
+        self.status = 200
+        self.body: bytes = json.dumps({"result": "ok", "data": ENTRY}).encode()
+        self.requests: list[tuple[str, str, str | None]] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                outer.requests.append((self.command, self.path, self.headers.get("Authorization")))
+                self.send_response(outer.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(outer.body)))
+                self.end_headers()
+                self.wfile.write(outer.body)
+
+            def log_message(self, *_args) -> None:  # keep the test output quiet
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def answer(self, data: object, status: int = 200) -> None:
+        self.status = status
+        self.body = json.dumps(
+            {"result": "ok" if status == 200 else "error", "data": data}
+        ).encode()
+
+    def read(self, token: str | None = TOKEN) -> supervisor.MqttService:
+        return supervisor.mqtt_service(token, host="127.0.0.1", port=self.port, timeout=5)
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+@pytest.fixture
+def hassio():
+    instance = _Supervisor()
+    yield instance
+    instance.close()
+
+
+def test_the_announced_broker_is_read_with_the_containers_token(hassio):
+    service = hassio.read()
+    assert hassio.requests == [("GET", "/services/mqtt", f"Bearer {TOKEN}")]
+    assert service == supervisor.MqttService(
+        "core_mosquitto", "core-mosquitto", 1883, False, "addons", SERVICE_PASSWORD
+    )
+    # The password is carried, and is not what the object prints as.
+    assert SERVICE_PASSWORD not in repr(service)
+
+
+def test_the_provider_is_read_under_either_name_the_supervisor_uses(hassio):
+    # "addon" on the default API, "app" on the newer one (renamed in 2026.05).
+    renamed = {key: value for key, value in ENTRY.items() if key != "addon"}
+    hassio.answer({**renamed, "app": "a0d7b954_emqx"})
+    assert hassio.read().provider == "a0d7b954_emqx"
+
+
+def test_without_a_token_the_supervisor_is_not_even_contacted(hassio):
+    for token in (None, ""):
+        with pytest.raises(supervisor.ServiceUnavailable) as refusal:
+            hassio.read(token)
+        assert refusal.value.reason == supervisor.NO_SUPERVISOR
+    assert hassio.requests == []
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        (400, supervisor.NOT_ANNOUNCED),  # "Service not enabled": nobody provides MQTT
+        (401, supervisor.FORBIDDEN),
+        (403, supervisor.FORBIDDEN),  # the manifest does not declare the service
+        (404, supervisor.UNREACHABLE),
+        (500, supervisor.UNREACHABLE),
+    ],
+)
+def test_an_answer_that_is_not_an_entry_is_told_apart(hassio, status, reason):
+    hassio.answer({}, status)
+    with pytest.raises(supervisor.ServiceUnavailable) as refusal:
+        hassio.read()
+    assert refusal.value.reason == reason
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"addon": None},
+        {"addon": "Core Mosquitto; rm -rf /"},
+        {"host": ""},
+        {"host": "core-mosquitto\nMQTT-03 forged line"},
+        {"host": 7},
+        {"port": "1883"},
+        {"port": 0},
+        {"port": 70000},
+        {"port": True},
+        {"ssl": "false"},
+        {"password": 12345},
+        {"username": None},
+    ],
+)
+def test_an_entry_of_the_wrong_shape_is_refused_whole(hassio, change):
+    # The host and the provider end up in log lines and in the interface.
+    hassio.answer({**ENTRY, **change})
+    with pytest.raises(supervisor.ServiceUnavailable) as refusal:
+        hassio.read()
+    assert refusal.value.reason == supervisor.MALFORMED
+    assert SERVICE_PASSWORD not in str(refusal.value) and TOKEN not in str(refusal.value)
+
+
+def test_an_answer_that_is_not_json_or_is_too_large_is_refused(hassio):
+    hassio.body = b"<html>not the Supervisor</html>"
+    with pytest.raises(supervisor.ServiceUnavailable) as refusal:
+        hassio.read()
+    assert refusal.value.reason == supervisor.MALFORMED
+
+    hassio.answer({**ENTRY, "padding": "x" * (2 * supervisor.MAX_RESPONSE_BYTES)})
+    with pytest.raises(supervisor.ServiceUnavailable) as refusal:
+        hassio.read()
+    assert refusal.value.reason == supervisor.MALFORMED
+
+
+def test_a_supervisor_that_does_not_answer_is_unreachable_not_a_crash():
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+    with pytest.raises(supervisor.ServiceUnavailable) as refusal:
+        supervisor.mqtt_service(TOKEN, host="127.0.0.1", port=port, timeout=2)
+    assert refusal.value.reason == supervisor.UNREACHABLE
+    assert TOKEN not in str(refusal.value)
+
+
+# -- which profile the settings select -------------------------------------------
+
+
+def _cfg(*, addon: bool = True, **mqtt) -> BridgeConfig:
+    cfg = BridgeConfig()
+    cfg.addon = addon
+    cfg.privacy.mac_hash_key = b"k" * 32
+    for key, value in mqtt.items():
+        setattr(cfg.mqtt, key, value)
+    cfg.validate()
+    return cfg
+
+
+def _finding(call) -> preflight.Finding:
+    with pytest.raises(preflight.BrokerNotUsable) as refusal:
+        call()
+    return refusal.value.finding
+
+
+def test_an_install_that_has_not_chosen_connects_to_nothing(tmp_path):
+    # The app's default. No install is put on a profile it did not choose.
+    finding = _finding(
+        lambda: preflight.static_target(
+            _cfg(connection="ask", ca_cert=str(tmp_path / "mqtt-ca.crt"))
+        )
+    )
+    assert finding.code == preflight.NO_PROFILE_CHOSEN == "MQTT-02"
+    assert finding.problem.startswith("mqtt_connection is ask")
+    assert "Set mqtt_connection to homeassistant" in finding.fix and "or to tls" in finding.fix
+    # Choosing means changing an option, so a restart follows.
+    assert finding.rechecked is False
+
+
+def _ca(tmp_path):
+    """A CA certificate as a PEM file."""
+    if OPENSSL is None:
+        pytest.skip("needs the openssl command")
+    key, cert = tmp_path / "ca.key", tmp_path / "ca.crt"
+    subprocess.run(
+        [OPENSSL, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key),
+         "-days", "2", "-subj", "/CN=test-ca", "-out", str(cert)],
+        check=True, capture_output=True, timeout=60,
+    )  # fmt: skip
+    return cert
+
+
+def test_an_upgrade_does_not_cut_off_an_install_that_already_uses_tls(tmp_path):
+    # The option is new, so an install made before it reads "ask". One that
+    # has its CA certificate in place keeps verified TLS: the strongest tier,
+    # so nothing is weakened and nothing stops working.
+    target = preflight.static_target(_cfg(connection="ask", ca_cert=str(_ca(tmp_path))))
+    assert target is not None
+    assert (target.profile, target.tier) == ("tls", "tls")
+    assert target.tls is not None and target.tls.verify_mode is ssl.CERT_REQUIRED
+    assert target.tls.check_hostname is True
+    assert target.networks == () and target.shared_account is False
+    assert "Set mqtt_connection to tls" in target.notes[0]
+
+
+def test_the_tls_profile_verifies_and_says_when_it_is_mutual(tmp_path):
+    target = preflight.static_target(_cfg(connection="tls", ca_cert=str(_ca(tmp_path))))
+    assert target is not None and target.tier == "tls" and target.notes == ()
+    assert target.tls is not None and target.tls.minimum_version is ssl.TLSVersion.TLSv1_2
+
+
+def test_the_homeassistant_profile_is_never_decided_from_the_settings():
+    # Its broker is whatever the Supervisor announces at each attempt.
+    assert preflight.static_target(_cfg(connection="homeassistant")) is None
+
+
+def test_an_unknown_profile_is_a_setting_the_bridge_cannot_run_with(tmp_path):
+    config = tmp_path / "bridge.toml"
+    config.write_text('[mqtt]\nconnection = "plain"\n', encoding="utf-8")
+    with pytest.raises(ValueError) as refusal:
+        load(str(config))
+    assert str(refusal.value) == "mqtt.connection must be one of: ask, homeassistant, tls"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1"])
+def test_the_standalone_bridge_may_use_plain_mqtt_on_this_machine(host):
+    try:
+        target = preflight.static_target(_cfg(addon=False, tls=False, host=host, port=1883))
+    except preflight.BrokerNotUsable:
+        if host == "::1":
+            pytest.skip("IPv6 loopback is not available")
+        raise
+    assert target is not None
+    assert (target.profile, target.tier, target.tls) == ("loopback", "local", None)
+    assert target.networks == preflight.LOOPBACK
+    assert "Any process on this machine can read and alter it" in target.notes[0]
+
+
+@pytest.mark.parametrize("host", ["192.0.2.10", "172.30.32.5", "no-such-host.invalid"])
+def test_plain_mqtt_to_any_other_host_is_a_finding(host):
+    # It used to be accepted for any host, without a word.
+    finding = _finding(
+        lambda: preflight.static_target(_cfg(addon=False, tls=False, host=host, port=1883))
+    )
+    assert finding.code == preflight.PLAINTEXT_NOT_LOCAL == "MQTT-09"
+    assert "plain MQTT is accepted for a loopback broker only" in finding.problem
+    assert "Set mqtt.tls to true" in finding.fix
+
+
+# -- the announced broker ----------------------------------------------------------
+
+
+def _announced(cfg: BridgeConfig, entry: dict | Exception = ENTRY) -> preflight.Target:
+    def service() -> supervisor.MqttService:
+        if isinstance(entry, Exception):
+            raise entry
+        return supervisor._parse(dict(entry))
+
+    return preflight.announced_target(cfg, service)
+
+
+def test_everything_about_the_plain_connection_comes_from_the_supervisor():
+    # mqtt_host and mqtt_port are the operator's, for the tls profile. Here
+    # they are ignored, so plain text cannot be pointed at another machine.
+    cfg = _cfg(connection="homeassistant", host="broker.example.org", port=8883)
+    target = _announced(cfg)
+    assert (target.host, target.port) == ("core-mosquitto", 1883)
+    assert (target.username, target.password) == ("addons", SERVICE_PASSWORD)
+    assert (target.profile, target.tier, target.tls) == ("homeassistant", "local", None)
+    assert target.networks == (ipaddress.ip_network("172.30.32.0/23"),)
+    assert target.shared_account is True and target.provider == "core_mosquitto"
+    # Said at every start, and never with the password.
+    assert "plain MQTT to core-mosquitto:1883" in target.notes[0]
+    assert "not protected from other apps on this host" in target.notes[0]
+    assert SERVICE_PASSWORD not in repr(target) + "".join(target.notes)
+
+
+def test_a_login_made_for_the_node_is_used_instead_of_the_shared_account():
+    cfg = _cfg(connection="homeassistant", username="biscuit-node-01", password="its-own")
+    target = _announced(cfg)
+    assert (target.username, target.password) == ("biscuit-node-01", "its-own")
+    assert target.shared_account is False
+    assert "with its own account" in target.notes[0]
+
+
+def test_a_broker_announced_by_another_app_is_refused_by_name():
+    # The first app to register wins, so the entry proves nothing by itself.
+    cfg = _cfg(connection="homeassistant")
+    finding = _finding(lambda: _announced(cfg, {**ENTRY, "addon": "a0d7b954_emqx"}))
+    assert finding.code == preflight.PROVIDER_NOT_ACCEPTED == "MQTT-11"
+    assert "announced by the app a0d7b954_emqx" in finding.problem
+    assert "mqtt_service_provider accepts core_mosquitto only" in finding.problem
+    assert "Set mqtt_service_provider to a0d7b954_emqx" in finding.fix
+
+
+def test_naming_a_provider_accepts_that_one_and_no_longer_the_default():
+    cfg = _cfg(connection="homeassistant", service_provider="a0d7b954_emqx")
+    assert _announced(cfg, {**ENTRY, "addon": "a0d7b954_emqx"}).provider == "a0d7b954_emqx"
+    assert _finding(lambda: _announced(cfg)).code == "MQTT-11"
+
+
+def test_no_announced_broker_is_a_finding_that_clears_by_itself():
+    cfg = _cfg(connection="homeassistant")
+    finding = _finding(
+        lambda: _announced(cfg, supervisor.ServiceUnavailable(supervisor.NOT_ANNOUNCED))
+    )
+    assert finding.code == preflight.NO_BROKER_ANNOUNCED == "MQTT-01"
+    assert "Install and start the Mosquitto broker app" in finding.fix
+    # The broker app removes its entry while it is stopped: looked at again
+    # on every attempt, no restart of this app needed.
+    assert finding.rechecked is True
+
+
+def test_the_profile_outside_home_assistant_says_so():
+    cfg = _cfg(addon=False, connection="homeassistant")
+    finding = _finding(
+        lambda: _announced(cfg, supervisor.ServiceUnavailable(supervisor.NO_SUPERVISOR))
+    )
+    assert finding.code == preflight.SERVICE_UNREADABLE == "MQTT-10"
+    assert "only works in the Home Assistant app" in finding.problem
+    assert finding.fix.startswith("Set mqtt.connection to tls") and finding.rechecked is False
+
+
+@pytest.mark.parametrize(
+    ("reason", "said"),
+    [
+        (supervisor.FORBIDDEN, "the Supervisor refused to show it (HTTP 403)"),
+        (supervisor.MALFORMED, "it is not a usable entry (HTTP 403)"),
+        (supervisor.UNREACHABLE, "the Supervisor did not answer (HTTP 403)"),
+    ],
+)
+def test_an_entry_that_cannot_be_read_is_reported_and_tried_again(reason, said):
+    cfg = _cfg(connection="homeassistant")
+    finding = _finding(lambda: _announced(cfg, supervisor.ServiceUnavailable(reason, "HTTP 403")))
+    assert finding.code == "MQTT-10" and said in finding.problem
+    assert finding.rechecked is True
+
+
+def test_a_broker_announced_with_tls_is_verified_like_any_other():
+    target = _announced(_cfg(connection="homeassistant"), {**ENTRY, "ssl": True, "port": 8883})
+    assert target.tier == "tls" and target.tls is not None
+    assert target.tls.verify_mode is ssl.CERT_REQUIRED and target.tls.check_hostname is True
+    # Still confined to the host, and nothing to warn about.
+    assert target.networks == preflight.HOST_INTERNAL_NETWORK and target.notes == ()
+
+
+# -- the address check -----------------------------------------------------------
+
+
+def _resolves_to(monkeypatch, *addresses: str) -> None:
+    def getaddrinfo(host, port, *_args, **_kwargs):
+        return [
+            (
+                socket.AF_INET6 if ":" in address else socket.AF_INET,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                (address, port),
+            )
+            for address in addresses
+        ]
+
+    monkeypatch.setattr(preflight.socket, "getaddrinfo", getaddrinfo)
+
+
+INSIDE = preflight.HOST_INTERNAL_NETWORK
+
+
+def test_a_name_that_resolves_inside_the_host_gives_the_addresses_to_use(monkeypatch):
+    _resolves_to(monkeypatch, "172.30.33.4", "172.30.33.4", "172.30.32.1")
+    # A host-network broker app is at the gateway address, which is inside.
+    assert preflight.resolve_within("core-mosquitto", 1883, INSIDE) == [
+        "172.30.33.4",
+        "172.30.32.1",
+    ]
+
+
+@pytest.mark.parametrize(
+    "addresses",
+    [
+        ("192.168.1.20",),  # a machine on the local network
+        ("172.30.34.1",),  # one past the end of the /23
+        ("172.30.33.4", "203.0.113.9"),  # one inside, one outside: not inside
+        ("::ffff:192.168.1.20",),  # an IPv4 address dressed as IPv6
+        ("fd00::1",),
+        (),
+    ],
+)
+def test_a_name_with_any_address_outside_the_host_is_refused(monkeypatch, addresses):
+    _resolves_to(monkeypatch, *addresses)
+    with pytest.raises(preflight.AddressNotAllowed) as refusal:
+        preflight.resolve_within("core-mosquitto", 1883, INSIDE)
+    assert "outside 172.30.32.0/23" in str(refusal.value)
+    assert "sending no credential" in str(refusal.value)
+
+
+def test_an_ipv4_mapped_address_inside_the_host_is_inside(monkeypatch):
+    _resolves_to(monkeypatch, "::ffff:172.30.33.4")
+    assert preflight.resolve_within("core-mosquitto", 1883, INSIDE) == ["::ffff:172.30.33.4"]
+
+
+# -- attacks over MQTT under the shared account -------------------------------------
+
+
+class _Publisher:
+    """What the runner asks of the publisher here, and a record of replies."""
+
+    def __init__(self, shared_account: bool) -> None:
+        self.shared_account = shared_account
+        self.results: list[dict] = []
+
+    def publish_command_result(self, result: dict) -> None:
+        self.results.append(result)
+
+    def __getattr__(self, name):
+        return lambda *_args, **_kwargs: None
+
+
+def _runner(tmp_path, *, shared_account: bool) -> tuple[Runner, _Publisher]:
+    cfg = BridgeConfig()
+    cfg.attacks.enabled = True
+    cfg.attacks.audit_log = str(tmp_path / "audit.jsonl")
+    cfg.legal.require_acceptance = False
+    cfg.legal.acceptance_log = str(tmp_path / "acceptance.jsonl")
+    publisher = _Publisher(shared_account)
+    return Runner(cfg, publisher), publisher  # type: ignore[arg-type]
+
+
+ATTACK = {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"}
+
+
+def test_an_attack_sent_over_mqtt_under_the_shared_account_is_refused_and_audited(tmp_path):
+    # Every app on the host, and anyone with a Home Assistant login, can
+    # publish to the command topic of a stock broker. The confirmation in the
+    # payload proves nothing about who sent it.
+    runner, _ = _runner(tmp_path, shared_account=True)
+    with pytest.raises(CommandError) as refusal:
+        asyncio.run(runner._execute(dict(ATTACK), OVER_MQTT))
+    assert str(refusal.value) == ATTACK_NOT_OVER_MQTT == "attack_not_accepted_over_mqtt"
+    record = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert record["command"] == "atk_rickroll" and record["attack"] is True
+    assert record["ok"] is False and record["detail"] == ATTACK_NOT_OVER_MQTT
+
+
+def test_the_same_attack_from_the_interface_passes_this_gate(tmp_path):
+    # Ingress authenticated whoever pressed the button. It goes on to the
+    # usual gates and stops, here, at there being no device connected.
+    runner, _ = _runner(tmp_path, shared_account=True)
+    with pytest.raises(CommandError) as refusal:
+        asyncio.run(runner._execute(dict(ATTACK), FROM_INTERFACE))
+    assert str(refusal.value) == "not_connected"
+
+
+def test_with_its_own_account_or_tls_mqtt_attacks_are_gated_as_before(tmp_path):
+    runner, _ = _runner(tmp_path, shared_account=False)
+    with pytest.raises(CommandError) as refusal:
+        asyncio.run(runner._execute(dict(ATTACK), OVER_MQTT))
+    assert str(refusal.value) == "not_connected"
+
+
+def test_scanning_over_mqtt_is_not_affected_by_the_shared_account(tmp_path):
+    runner, _ = _runner(tmp_path, shared_account=True)
+    with pytest.raises(CommandError) as refusal:
+        asyncio.run(runner._execute({"command": "run", "key": "scan_ap"}, OVER_MQTT))
+    assert str(refusal.value) == "not_connected"
+
+
+def test_a_command_arriving_from_the_broker_is_marked_as_such(tmp_path):
+    # The whole path: the publisher's callback, the queue, the refusal, and
+    # the answer that goes back on the result topic.
+    runner, publisher = _runner(tmp_path, shared_account=True)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(runner.run())
+        await asyncio.sleep(0.05)
+        runner.enqueue_threadsafe(dict(ATTACK))
+        for _ in range(100):
+            if publisher.results:
+                break
+            await asyncio.sleep(0.02)
+        runner.stop()
+        await task
+
+    runner.cfg.transport = "uart"  # no BLE adapter is involved
+    asyncio.run(scenario())
+    assert publisher.results and publisher.results[-1]["ok"] is False
+    assert publisher.results[-1]["error"] == ATTACK_NOT_OVER_MQTT

@@ -13,9 +13,14 @@
 #   - secrets (MQTT password, MAC hash key) are passed in the environment of the
 #     bridge process only, never written into the TOML and never logged.
 #
-# The broker's certificates are not checked here. The bridge checks them, and
-# a setting it cannot use stops the broker connection, not the app: the
-# interface stays up and says what is missing (set-up findings).
+# Which broker is used is decided by the bridge, not here: this script passes
+# on mqtt_connection and the broker options as they are. For the homeassistant
+# profile the bridge reads the announced broker from the Supervisor itself,
+# with the SUPERVISOR_TOKEN this container was started with, so the service
+# password is never written anywhere. The broker's certificates are not
+# checked here either. A setting the bridge cannot use stops the broker
+# connection, not the app: the interface stays up and says what is missing
+# (set-up findings).
 #
 # COOKIE_JAR_DATA_DIR exists so the tests can run this script outside the image.
 set -euo pipefail
@@ -61,6 +66,9 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   def int: if type == "number" and . == floor then tostring
            else error("expected an integer, got \(type)") end;
   def bool: if type == "boolean" then tostring else error("expected a boolean, got \(type)") end;
+  # An install made before this option existed has no value for it: that is
+  # "ask", never a profile chosen for the operator.
+  def profile: (. // "ask") | str;
 
   "# Rendered from options.json by run.sh on every start. Do not edit.",
   "addon = true",
@@ -70,6 +78,8 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "discover_interval = \(.ble_discover_interval | int)",
   "",
   "[mqtt]",
+  "connection = \(.mqtt_connection | profile)",
+  (.mqtt_service_provider | opt | "service_provider = \(.)"),
   "host = \(.mqtt_host | str)",
   "port = \(.mqtt_port | int)",
   "username = \(.mqtt_username | str)",

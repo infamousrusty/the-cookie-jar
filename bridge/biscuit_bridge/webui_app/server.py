@@ -214,6 +214,7 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
     """
     state = runner.state_snapshot()
     counts = state.get("counts", {}) or {}
+    connection = state.get("connection") or {}
     return {
         "name": state.get("name"),
         "transport": state.get("transport"),
@@ -223,9 +224,18 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
         # Set-up findings: code, what is wrong and the one fix. They name
         # settings and paths only, never a secret.
         "setup": [
-            {key: str(finding.get(key, "")) for key in ("code", "problem", "fix")}
+            {
+                **{key: str(finding.get(key, "")) for key in ("code", "problem", "fix")},
+                # True when the bridge looks again by itself (no restart needed).
+                "rechecked": finding.get("rechecked") is True,
+            }
             for finding in state.get("setup") or ()
         ],
+        "connection": {
+            "profile": str(connection.get("profile", "")),
+            "tier": str(connection.get("tier", "")),
+            "shared_account": connection.get("shared_account") is True,
+        },
         "attacks_enabled": bool(state.get("attacks_enabled")),
         "counts": {
             "bt": counts.get("bt", 0),

@@ -13,9 +13,11 @@ Discovery configs are published retained under the HA discovery prefix so
 entities survive a Home Assistant restart. A Last Will on ``status`` marks the
 node offline if the bridge dies.
 
-Transport is MQTT over TLS by default, always verified. Broker settings that
+Which broker is used, and over what transport, is decided in ``preflight.py``
+and nowhere else: verified TLS to the operator's broker, or the broker the
+Home Assistant Supervisor announces, inside the host. Broker settings that
 cannot be used do not stop the bridge: they stop the connection, and are kept
-as set-up findings for the log and the interface (``preflight.py``).
+as set-up findings for the log and the interface.
 
 The broker does not have to be there. The connection is made in the
 background and retried with back-off, at start as well as after a loss, so the
@@ -28,16 +30,27 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import socket
 import ssl
 import threading
 from collections.abc import Callable
 
 import paho.mqtt.client as mqtt
 
+from . import supervisor
+from .access import IpNetwork
 from .config import BridgeConfig
 from .parser import APObservation, BTObservation, STAObservation, Telemetry
-from .preflight import BrokerNotUsable, Finding, broker_tls_context
+from .preflight import (
+    BrokerNotUsable,
+    Finding,
+    Target,
+    announced_target,
+    resolve_within,
+    static_target,
+)
 
 log = logging.getLogger("biscuit_bridge.mqtt")
 
@@ -93,41 +106,97 @@ class _Client(mqtt.Client):
     """
 
     last_connect_error = ""
+    # Called on the network thread before every attempt. It may change where
+    # the attempt goes, or raise OSError to abandon it (retried like any
+    # other failed attempt).
+    before_attempt: Callable[[], None] | None = None
+    # When not empty, every address the broker's name resolves to must be
+    # inside one of these, and the connection is made to an address that was
+    # checked, not to the name a second time.
+    networks: tuple[IpNetwork, ...] = ()
 
     def reconnect(self) -> mqtt.MQTTErrorCode:
         try:
+            if self.before_attempt is not None:
+                self.before_attempt()
             return super().reconnect()
         except OSError as err:
             self.last_connect_error = describe_connect_error(err)
             raise
 
+    def _create_socket_connection(self) -> socket.socket:
+        # paho resolves the name inside socket.create_connection(), so the
+        # only way to connect to the address that was checked is to open the
+        # socket here. The host name is kept for TLS, which verifies it.
+        if not self.networks:
+            return super()._create_socket_connection()
+        *others, last = resolve_within(self._host, self._port, self.networks)
+        for address in others:
+            try:
+                return socket.create_connection(
+                    (address, self._port), timeout=self._connect_timeout
+                )
+            except OSError:
+                continue
+        return socket.create_connection((last, self._port), timeout=self._connect_timeout)
+
+
+class _SetUpNeeded(OSError):
+    """An attempt abandoned because of a set-up finding (kept by the publisher)."""
+
+
+# Where paho is pointed until the announced broker has been read. The name is
+# reserved (RFC 6761) and never resolves, so if the read were ever skipped
+# nothing would connect anywhere.
+_NOT_YET_KNOWN = "announced-broker.invalid"
+
+
+def _read_announced_service() -> supervisor.MqttService:
+    return supervisor.mqtt_service(os.environ.get("SUPERVISOR_TOKEN"))
+
 
 class MqttPublisher:
-    def __init__(self, cfg: BridgeConfig):
+    def __init__(
+        self,
+        cfg: BridgeConfig,
+        *,
+        service: Callable[[], supervisor.MqttService] = _read_announced_service,
+    ):
         self.cfg = cfg
         self.base = f"{cfg.node.base_topic}/{slugify(cfg.node.node_id)}"
         self.status_topic = f"{self.base}/status"
         self.cmd_topic = f"{self.base}/cmd"
+        self.connection_topic = f"{self.base}/connection"
         self._client = _Client(
             mqtt.CallbackAPIVersion.VERSION2,
             client_id=f"biscuit-bridge-{slugify(cfg.node.node_id)}",
             protocol=mqtt.MQTTv5,
         )
-        self._client.username_pw_set(cfg.mqtt.username, cfg.mqtt.password)
         self._client.will_set(self.status_topic, "offline", qos=1, retain=True)
         self._client.reconnect_delay_set(RECONNECT_MIN_DELAY, RECONNECT_MAX_DELAY)
         self._client.max_queued_messages_set(MAX_QUEUED_MESSAGES)
         self._client.connect_timeout = CONNECT_TIMEOUT
         # What stops the broker connection, if anything. With a finding here
-        # connect() does nothing: no socket is opened and no credential sent.
+        # no socket is opened and no credential is sent.
         self.findings: tuple[Finding, ...] = ()
-        if cfg.mqtt.tls:
-            try:
-                # Chain and host name verification are on in every context
-                # this returns; no setting produces one without them.
-                self._client.tls_set_context(broker_tls_context(cfg))
-            except BrokerNotUsable as err:
-                self.findings = (err.finding,)
+        # The broker in use: fixed by the settings, or (homeassistant profile)
+        # read from the Supervisor before every attempt.
+        self._target: Target | None = None
+        self._service = service
+        self._announced = False
+        # True when the settings themselves cannot be used: nothing is started.
+        self._blocked = False
+        try:
+            target = static_target(cfg)
+        except BrokerNotUsable as err:
+            self.findings = (err.finding,)
+            self._blocked = True
+        else:
+            if target is None:
+                self._announced = True
+                self._client.before_attempt = self._read_announcement
+            else:
+                self._use(target)
         self._started = False
         self._on_command = None  # set by run loop
         self._on_connected: Callable[[], None] | None = None
@@ -164,10 +233,10 @@ class MqttPublisher:
         Returns at once and never raises for an unreachable broker: the first
         attempt is made on paho's network thread like every later one.
 
-        With a set-up finding outstanding nothing is attempted. Each finding
+        With settings that cannot be used nothing is attempted. The finding
         is logged once, here, with the action that resolves it.
         """
-        if self.findings:
+        if self._blocked:
             for finding in self.findings:
                 log.error("set-up needed %s", finding.line())
             log.error(
@@ -181,9 +250,77 @@ class MqttPublisher:
         self._client.on_disconnect = self._handle_disconnect
         self._client.on_message = self._handle_message
         self._client.on_log = self._handle_log
-        log.info("connecting to the MQTT broker at %s:%d", self.cfg.mqtt.host, self.cfg.mqtt.port)
-        self._client.connect_async(self.cfg.mqtt.host, self.cfg.mqtt.port, keepalive=30)
+        if self._target is None:
+            log.info("connecting to the MQTT broker the Home Assistant Supervisor announces")
+            self._client.connect_async(_NOT_YET_KNOWN, 1883, keepalive=30)
+        else:
+            for note in self._target.notes:
+                log.warning("%s", note)
+            log.info("connecting to the MQTT broker at %s", self._endpoint())
+            self._client.connect_async(self._target.host, self._target.port, keepalive=30)
         self._client.loop_start()
+
+    # -- which broker --------------------------------------------------------
+
+    def _use(self, target: Target) -> None:
+        """Point the client at ``target``. Only ever with no connection open."""
+        previous = self._target
+        if previous is None:
+            if target.tls is not None:
+                self._client.tls_set_context(target.tls)
+        elif (previous.tls is None) != (target.tls is None):
+            # paho fixes TLS for the life of the client. This does not happen
+            # with the stock broker, which always announces plain MQTT.
+            raise OSError(
+                "the announced broker changed between plain MQTT and TLS; "
+                "restart the app to follow it"
+            )
+        self._client.username_pw_set(target.username, target.password)
+        self._client.networks = target.networks
+        self._target = target
+
+    def _read_announcement(self) -> None:
+        """Before each attempt (paho's thread): read the announced broker again.
+
+        The entry is removed while the broker app is stopped and written
+        again when it starts, so it is never cached. A finding abandons the
+        attempt; paho retries with back-off, which is what re-checks it.
+        """
+        try:
+            target = announced_target(self.cfg, self._service)
+        except BrokerNotUsable as err:
+            self.findings = (err.finding,)
+            raise _SetUpNeeded(err.finding.line()) from err
+        self.findings = ()
+        previous = self._target
+        self._use(target)
+        self._client.host = target.host
+        self._client.port = target.port
+        if previous is None or previous.notes != target.notes:
+            for note in target.notes:
+                log.warning("%s", note)
+
+    def _endpoint(self) -> str:
+        if self._target is None:
+            return "the address the Home Assistant Supervisor announces"
+        return f"{self._target.host}:{self._target.port}"
+
+    @property
+    def profile(self) -> str:
+        """The connection profile in force (``tls``, ``homeassistant``, ...)."""
+        if self._target is not None:
+            return self._target.profile
+        return self.cfg.mqtt.connection
+
+    @property
+    def tier(self) -> str:
+        """How the connection is protected, or "" while that is not known."""
+        return self._target.tier if self._target is not None else ""
+
+    @property
+    def shared_account(self) -> bool:
+        """True when the broker account is one every app on the host can get."""
+        return self._target is not None and self._target.shared_account
 
     def disconnect(self) -> None:
         self._closing = True
@@ -217,17 +354,34 @@ class MqttPublisher:
         milestone = self._failures & (self._failures - 1) == 0
         log.log(
             logging.WARNING if changed or milestone else logging.DEBUG,
-            "cannot connect to the MQTT broker at %s:%d (%s); attempt %d, "
+            "cannot connect to the MQTT broker at %s (%s); attempt %d, "
             "retrying with back-off up to %d s",
-            self.cfg.mqtt.host,
-            self.cfg.mqtt.port,
+            self._endpoint(),
             reason,
             self._failures,
             RECONNECT_MAX_DELAY,
         )
 
+    def _note_set_up(self, finding: Finding) -> None:
+        """Log a finding met on an attempt: once as an error, then quietly."""
+        self._failures += 1
+        line = finding.line()
+        changed = line != self._last_failure
+        self._last_failure = line
+        if changed:
+            log.error(
+                "set-up needed %s; not connecting, and checking again with back-off up to %d s",
+                line,
+                RECONNECT_MAX_DELAY,
+            )
+        else:
+            log.debug("set-up still needed [%s]; attempt %d", finding.code, self._failures)
+
     def _handle_connect_fail(self, client, userdata):
-        self._note_failure(client.last_connect_error or "connection failed")
+        if self.findings:
+            self._note_set_up(self.findings[0])
+        else:
+            self._note_failure(client.last_connect_error or "connection failed")
 
     def _handle_log(self, client, userdata, level, text):
         """Keep the reason paho gives when it abandons the socket.
@@ -257,6 +411,9 @@ class MqttPublisher:
         self._last_failure = ""
         self._connected.set()
         client.publish(self.status_topic, "online", qos=1, retain=True)
+        # How this connection is protected, for whoever looks at the node in
+        # Home Assistant: tls-mutual, tls or local.
+        client.publish(self.connection_topic, self.tier, qos=1, retain=True)
         client.subscribe(self.cmd_topic, qos=1)
         self._publish_discovery()
         if self._on_connected is not None:
@@ -416,6 +573,24 @@ class MqttPublisher:
                     "value_template": "{{ value_json.ssid | default('(hidden)') }}",
                     "json_attributes_topic": f"{self.base}/observation/ap",
                     "availability_topic": self.status_topic,
+                    "device": device,
+                }
+            ),
+            qos=1,
+            retain=True,
+        )
+
+        # How the broker connection is protected (tls-mutual / tls / local).
+        self._publish(
+            f"{dp}/sensor/biscuit_{node_slug}/broker_connection/config",
+            json.dumps(
+                {
+                    "name": "Broker connection",
+                    "unique_id": f"biscuit_{node_slug}_broker_connection",
+                    "state_topic": self.connection_topic,
+                    "availability_topic": self.status_topic,
+                    "entity_category": "diagnostic",
+                    "icon": "mdi:lan-connect",
                     "device": device,
                 }
             ),
