@@ -155,8 +155,8 @@ the receiver's command line.
   through one module, `bridge/biscuit_bridge/receiver_admin.py`. Without that
   setting the view says the receiver is not enabled and every write answers
   404.
-- **Not a proxy.** The browser cannot name a path on the socket. Five fixed
-  operations exist; a node id must be sixteen hexadecimal digits before it is
+- **Not a proxy.** The browser cannot name a path on the socket. Six fixed
+  operations exist (the five here and the diagnostics download below); a node id must be sixteen hexadecimal digits before it is
   put into a URL; names and quotas are checked before anything is sent; the
   retention and any later administration call are not reachable from here
   until a view is written for them.
@@ -171,3 +171,13 @@ the receiver's command line.
   read back: a lost token is replaced by rotating it.
 - **Destructive actions ask twice.** Rotating (the old token stops working at
   once) and revoking need a second click within five seconds.
+- **Support diagnostics.** A button downloads the receiver's support
+  diagnostics (`receiver/README.md`) as `cookie-jar-receiver-diagnostics.json`:
+  settings, versions, counts and sizes, with the app's version added, and
+  nothing from an upload, a node or the host. The route is
+  `POST api/receiver/diagnostics`, a POST on purpose: each document writes a
+  row in the receiver's audit trail, so the write guard applies and another
+  site cannot cause one. The bridge reduces the receiver's answer with its own
+  list of sections, fields and kinds (`receiver_diagnostics.py`); a value of
+  the wrong kind becomes `null`, never text. The answer is `no-store` and is
+  offered as a file, never rendered in the page.

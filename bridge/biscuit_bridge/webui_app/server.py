@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from .. import __version__
 from ..access import WRITE_HEADER, write_refusal
 from ..receiver_admin import ReceiverAdmin, ReceiverError, ReceiverUnavailable, read_limited
 
@@ -97,6 +98,10 @@ async def _security_headers(
         response.headers.setdefault(key, value)
     return response
 
+
+# The support diagnostics download: what the file says it is, and its name.
+DIAGNOSTICS_KIND = "cookie-jar-receiver-support-diagnostics"
+DIAGNOSTICS_FILENAME = "cookie-jar-receiver-diagnostics.json"
 
 # The largest request body any route here accepts (a node name and a quota).
 _MAX_BODY_BYTES = 4096
@@ -197,12 +202,27 @@ def _receiver_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
     async def remove(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.remove(request.match_info["source_id"]))
 
+    async def diagnostics(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        # A POST, although it changes nothing the operator can see: each one
+        # is written to the receiver's audit trail, and a write is something
+        # a page on another site must not be able to cause (the write guard).
+        document = {
+            "kind": DIAGNOSTICS_KIND,
+            "app_version": __version__,
+            "receiver": await admin_.diagnostics(),
+        }
+        response = answer(document)
+        # Offered as a file to keep, never rendered in the page.
+        response.headers["Content-Disposition"] = f'attachment; filename="{DIAGNOSTICS_FILENAME}"'
+        return response
+
     return [
         web.get("/api/receiver", overview),
         web.post("/api/receiver/nodes", guarded(add)),
         web.post("/api/receiver/nodes/{source_id}/rotate", guarded(rotate)),
         web.patch("/api/receiver/nodes/{source_id}", guarded(update)),
         web.delete("/api/receiver/nodes/{source_id}", guarded(remove)),
+        web.post("/api/receiver/diagnostics", guarded(diagnostics)),
     ]
 
 

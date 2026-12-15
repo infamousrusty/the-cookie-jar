@@ -246,6 +246,44 @@ function formatBytes(n) {
   return (n / (1024 * 1024)).toFixed(1) + " MiB";
 }
 
+/** Hand `text` to the browser as a file to save. Nothing is rendered from it. */
+function saveAsFile(filename, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.setAttribute("href", url);
+  link.setAttribute("download", filename);
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // The download has its own reference by now; do not keep the document alive.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Support diagnostics for the receiver: a file safe to attach to a bug report. */
+function diagnosticsCard() {
+  const note = h("span", { class: "muted", attrs: { role: "status", "aria-live": "polite" } });
+  const download = button("Download support diagnostics", async () => {
+    download.disabled = true;
+    note.textContent = "";
+    const r = await api("POST", "api/receiver/diagnostics");
+    download.disabled = false;
+    if (!r.ok) {
+      note.textContent = r.error;
+      return;
+    }
+    saveAsFile("cookie-jar-receiver-diagnostics.json", JSON.stringify(r.data, null, 2) + "\n");
+    note.textContent = r.data.receiver && r.data.receiver.audited
+      ? "Saved. The receiver recorded this in its audit trail."
+      : "Saved. The receiver could not record this in its audit trail: check the app log.";
+  }, "secondary");
+  return h("div", { class: "card" }, [
+    h("h2", { class: "card-title", text: "Support diagnostics" }),
+    h("p", { class: "muted", text: "Settings, versions, counts and sizes, for a bug report. It holds nothing from an upload (no device address, network name or position), no node name or token, and no path or address of this machine. It is made when you ask and is not kept by the app." }),
+    h("div", { class: "row" }, [download, note]),
+  ]);
+}
+
 /** The one-time token panel. The token is held in the DOM only, until dismissed. */
 function tokenPanel(issued, nodeName, onDismiss) {
   const field = h("input", {
@@ -288,12 +326,15 @@ async function nodesView(main) {
   const message = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
   const listCard = h("div", { class: "card" });
   const formCard = h("div", { class: "card" });
+  const supportCard = diagnosticsCard();
+  supportCard.hidden = true;
   render(main, [
     ...viewHeader("Upload nodes", "Devices and scripts allowed to upload captures to the receiver."),
     statusCard,
     tokenSlot,
     formCard,
     listCard,
+    supportCard,
   ]);
 
   const say = (text) => {
@@ -370,6 +411,7 @@ async function nodesView(main) {
       render(statusCard, h("p", { class: "placeholder", text: "The receiver is not enabled. Turn it on in this app's configuration to accept uploads from nodes." }));
       formCard.hidden = true;
       listCard.hidden = true;
+      supportCard.hidden = true;
       return;
     }
     if (!s.reachable) {
@@ -379,10 +421,12 @@ async function nodesView(main) {
       ]);
       formCard.hidden = true;
       listCard.hidden = true;
+      supportCard.hidden = true;
       return;
     }
     formCard.hidden = false;
     listCard.hidden = false;
+    supportCard.hidden = false;
     const st = s.status || {};
     render(statusCard, h("div", { class: "stat-grid" }, [
       stat("Receiver", "running", "ok"),

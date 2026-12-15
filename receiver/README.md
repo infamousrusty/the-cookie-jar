@@ -57,10 +57,11 @@ PYTHONPATH=receiver python -m wardrive_receiver add "Node North"   # prints the 
 PYTHONPATH=receiver python -m wardrive_receiver list
 PYTHONPATH=receiver python -m wardrive_receiver status              # includes the last retention run
 PYTHONPATH=receiver python -m wardrive_receiver purge               # run retention now
+PYTHONPATH=receiver python -m wardrive_receiver diagnostics         # support diagnostics, for a bug report
 ```
 
-It is **not yet part of the add-on image**: running it as a second service
-beside the bridge is the next step.
+In the add-on image it runs as an optional second service beside the bridge
+(`../addon/README.md`).
 
 | Module | Responsibility |
 | --- | --- |
@@ -71,6 +72,7 @@ beside the bridge is the next step.
 | `archive.py` | The raw archive: staged, flushed, renamed into place; removal; quarantine |
 | `state.py` | Atomic, owner-only JSON state |
 | `admin.py` | Node administration over a Unix socket |
+| `diagnostics.py` | The support diagnostics document: every value in it is named there |
 | `server.py` | TLS, the two listeners, certificate reload, the retention timer, shutdown |
 | `cli.py` | `serve`, and the client commands for the admin socket |
 
@@ -192,6 +194,48 @@ many entries are quarantined and their size. Quarantined bytes do not count
 against `max_archive_mib`. A symbolic link is moved as a link and never
 followed.
 
+### Support diagnostics
+
+`diagnostics` on the command line, `GET /v1/diagnostics` on the admin socket
+and **Download support diagnostics** in the add-on's interface all give the
+same JSON document. It is meant to be attached to a bug report, so it is built
+on the assumption that it will be published.
+
+| Section | What it holds |
+| --- | --- |
+| `versions` | Python, aiohttp, SQLite, the index schema, the processor type |
+| `listener` | Port, whether TLS is configured, request limits, how many proxies are trusted, and the *kind* of bind address (`loopback`, `all_interfaces`, `one_address`, `named_host`) |
+| `storage` | The archive limit and the two retention periods |
+| `process` | Uptime, uploads accepted and replayed since start, archive size |
+| `nodes` | How many are registered and how many may upload |
+| `retention` | The last run: when, its cut-off, whether it finished, what it removed |
+| `index`, `quarantine`, `files` | Totals, and the size of the index file and its write-ahead log |
+
+What it never holds: anything read from an upload (no device address, network
+name, position, radio type or note), anything that names a node (no name, id
+or token), and no path, host name or address of the machine.
+
+- **Allow-listed, twice.** Every value is named in `diagnostics.py`; nothing
+  is copied across from a larger structure. The add-on's interface applies its
+  own list of names and kinds to what it receives before it hands the file
+  over, so a field added here later does not reach a download unnoticed.
+  Tests upload a capture with marked values, register a marked node, and
+  check that none of the marks is in the document.
+- **Never stored.** The document is built in memory for the request that
+  asked for it. There is no bundle on disk for retention to forget or for a
+  backup to pick up.
+- **Recorded.** Each document made writes an audit row (`diagnostics_created`).
+  The document says whether that row was written (`audited`).
+- **Works when the service is unwell.** The index, the quarantine and the
+  file sizes are read separately. One that cannot be read is `null` and named
+  in `unavailable`; the rest of the document is still produced. The error
+  itself is not put in the document or the log, only its class.
+
+A copy of the captured data itself (an evidence export) is a different
+operation with a different purpose. It is not offered yet, and when it is it
+will be asked for separately, confirmed and audited, never folded into this
+one (review finding S3).
+
 ### Configuration
 
 ```toml
@@ -258,8 +302,9 @@ read.
 The service runs in the add-on image as an optional second service, with node
 management in the add-on's own interface (`addon/README.md`). The rest of the
 adapter, in order: the admin API under `data/*` with MQTT-discovery entities,
-first-seen device events with an indexed lookup (S2 remainder) and split
-diagnostics (S3); lookup-list pinning (S8).
+first-seen device events with an indexed lookup (S2 remainder); lookup-list
+pinning (S8). Support diagnostics are done (above); the evidence export they
+were split from (S3) arrives with the `data/*` views.
 
 ## Coverage
 

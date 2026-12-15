@@ -129,6 +129,12 @@ options takes effect when the app restarts. Its archive, index and node
 credentials (stored as digests) are in `/data/receiver`, so they are part of
 Home Assistant backups.
 
+For a bug report, **Download support diagnostics** on the same page gives a
+small JSON file with the receiver's settings, versions, counts and sizes. It
+holds nothing from an upload and names no node, token, address or path, so it
+can be attached to a public issue; read it first all the same. Each download
+is recorded in the receiver's audit trail.
+
 Exposing the port to the internet is your decision. The receiver authenticates
 every upload, locks out an address after repeated failures and limits sizes and
 rates, but it has no limit on the number of simultaneous connections: for an
