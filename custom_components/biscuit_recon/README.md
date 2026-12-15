@@ -33,10 +33,11 @@ Bluetooth source — a local adapter **or** an ESPHome Bluetooth Proxy with
 - **Discovery:** a Biscuit in range of an adapter or an **active** proxy appears
   under Settings → Devices & Services → Discovered. Add it; it becomes a device with
   Link / Scan state / Last BT / Last Wi-Fi AP sensors, a **Last seen** and
-  **Connection path** diagnostic, and a **Connectivity** binary sensor.
-- **Commands:** call the `biscuit_recon.run_command` service with the target
+  **Connection path** diagnostic, a **Connectivity** binary sensor, and
+  buttons to start a Bluetooth or Wi-Fi scan and to stop one.
+- **Commands:** call the `biscuit_recon.run_command` action with the target
   device and a catalogue `key` (e.g. `scan_all`, `sniffbt_all`). `stop_scan`
-  stops a scan.
+  stops a scan. See [After adding a Biscuit](#after-adding-a-biscuit).
 - **Options:** per device — `attacks_enabled` (default off), **region** (terms
   of use), MAC handling (data minimisation), RSSI floor.
 
@@ -45,6 +46,40 @@ keyed hash. The key is a random 32-byte secret created for each Biscuit when it
 is first set up and kept in the config entry; it is never shown, logged or put
 in diagnostics. Removing a Biscuit and adding it again creates a new key, so
 pseudonyms from before no longer match (that is how to rotate it).
+
+## After adding a Biscuit
+
+A claimed Biscuit is connected and **idle**, and it reports nothing until it
+is told to scan. So right after set-up *Scan state* is `idle`, *Last BT
+observation* and *Last Wi-Fi AP* are `unknown`, and the diagnostics download
+has empty `counts`. That is the expected state, not a fault.
+
+The device page has three buttons:
+
+| Button | Sends | Effect |
+| --- | --- | --- |
+| **Start Bluetooth scan** | `sniffbt_all` | *Scan state* becomes `sniffbt_all`; *Last BT observation* follows the stream |
+| **Start Wi-Fi scan** | `scan_all` | *Scan state* becomes `scan_all`; *Last Wi-Fi AP* follows the stream |
+| **Stop scan** | stop | *Scan state* returns to `idle` |
+
+The counts are attributes of *Scan state*. A press on a Biscuit whose link has
+dropped reconnects first; one that cannot be reached fails and says why.
+
+The buttons offer passive scans only and cannot run an attack
+([ADR-0015](../../docs/architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md)).
+Every other catalogue command is an action call, from **Developer tools →
+Actions**, an automation or your own dashboard button:
+
+```yaml
+action: biscuit_recon.run_command
+data:
+  device_id: <pick the Biscuit in the UI>
+  key: scan_ap   # any key from docs/command-catalogue.md
+```
+
+`biscuit_recon.stop_scan` with the same `device_id` stops it. Enabling attacks
+in the options changes none of this: it only arms the interlocks for the
+attack keys, which still need a `confirm` on every call.
 
 ## Device health & diagnostics
 
@@ -56,8 +91,10 @@ matters for proxy-only deployments that need to see when a Biscuit drops:
 - **Last seen** (timestamp) and **Connection path** (proxy vs local adapter, and
   which scanner) diagnostic sensors; observation sensors go `unavailable` on a
   drop;
-- a redacted **diagnostics** download from the device page (device identifiers
-  are personal data and are redacted).
+- a redacted **diagnostics** download from the device page. Device identifiers
+  and the names observed devices and networks give themselves are personal
+  data and are redacted, in every MAC mode, and any hardware address left
+  inside another value (the proxy's own, in the scanner name) is removed.
 
 A dropped link is noticed when it happens and shown at once; the next command
 reconnects. The integration does not yet reconnect by itself.

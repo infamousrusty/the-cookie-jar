@@ -102,7 +102,7 @@ Independent of each other; slotted between the items above.
 | Web UI reachable through ingress only: the add-on's UI accepted any peer on the container network, where Home Assistant requires an ingress server to accept the Supervisor's gateway alone | **done**: allow-list enforced before any route, loopback by default outside the add-on, and the image job tests it on a network laid out like the Supervisor's |
 | Cross-site request defence for the web UI: the command route accepted any POST a browser could be made to send, relying on ingress's session cookie alone | **done**: every state-changing request needs a custom header and must not be marked cross-site, on the legacy page and the unified UI alike |
 | Tests for the adapter layers: a Home Assistant harness for `biscuit_recon` (coordinator, config flow, diagnostics), handler tests for `webui_app`, receiver coverage floor 72% → 85% | *in progress*: the harness, the connection, set-up, entities, services and diagnostics are done (`tests/ha_integration/`); the claim steps of the config flow and the onboarding probe followed with the connection-failure fix; the options flow (terms step), a coverage gate for the integration, `webui_app` handlers and the receiver floor remain |
-| `biscuit_recon`: reconnect by itself after the link drops (today the drop is shown and the next command reconnects), and re-evaluate the stale window on a timer and decide whether an idle Biscuit should count as stale | *next* (needs a hardware answer: does an idle Biscuit send anything?) |
+| `biscuit_recon`: reconnect by itself after the link drops (today the drop is shown and the next command reconnects), and re-evaluate the stale window on a timer and decide whether an idle Biscuit should count as stale | *next* (first hardware answer, 2026-12-15: an idle Biscuit on firmware `v1.7.52` stayed shown as connected through a proxy for more than five minutes, so it is heard from inside the stale window; how often it speaks when idle is not measured yet) |
 | Shared DPIA, privacy notice and Wireless Telegraphy Act 2006 s48 statement covering both halves of the platform | *next* (owner sign-off required) |
 
 ## Later — deferred behind a trigger
@@ -186,4 +186,6 @@ Decided on 2026-12-14 and recorded:
   Cookie Jar" / `the_cookie_jar`.
 - **Role of the `biscuit_recon` integration**
   ([ADR-0011](architecture/decisions/0011-integration-as-proxy-transport.md)).
-  Bluetooth-proxy transport only, with no operator interface of its own.
+  Bluetooth-proxy transport only, with no operator interface of its own
+  beyond three buttons for passive scans and stop
+  ([ADR-0015](architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md)).

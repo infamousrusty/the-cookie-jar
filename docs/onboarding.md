@@ -88,11 +88,15 @@ serials_match` / `versions_match`).
 > out of the JSON, such as a configuration `version`, must not win over the
 > standard slot.
 >
-> This is still to be **confirmed by a completed claim on real hardware**.
-> Until then, a wrong source means a valid value won't verify (onboarding is
-> blocked, not bypassed — safe but inconvenient). This is the only step not
-> fully grounded in the confirmed protocol; everything else follows HA's
-> config-flow and Bluetooth model.
+> **Confirmed on hardware, in part (2026-12-15).** A DIY XIAO ESP32-C5 on
+> firmware `v1.7.52` was claimed by MAC through an ESPHome Bluetooth proxy on
+> release `1.0.0-alpha.2`: the firmware factor was read from the device and
+> verified, and the connection held. That release still read the JSON first,
+> so the claim shows that a firmware version is readable and equal to the
+> app's, not which of the two sources supplied it. A claim on a release with
+> the order above, and a claim of a device with a provisioned serial, are
+> still to be confirmed. A wrong source means a valid value won't verify
+> (onboarding is blocked, not bypassed — safe but inconvenient).
 
 ## DIY Biscuits without a factory serial
 
