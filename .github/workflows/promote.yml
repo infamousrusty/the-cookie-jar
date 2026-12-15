@@ -17,6 +17,10 @@
 #     fast-forward skips the ruleset's PR review, so the review is re-enforced
 #     in-job to keep it a real gate.
 #
+# Outcome: a green run means the target now equals the source (it was moved, or
+# it already matched). A run that was asked to promote and did not, for any
+# reason including a missing approval, ends red and says why in its summary.
+#
 # Branch model: dev is the integration trunk; staging and main are fast-forward
 # mirrors of a reviewed dev tip, so per-feature conventional history reaches main
 # intact for release-please and all three branches stay on identical SHAs. A
@@ -171,6 +175,7 @@ jobs:
             identical)
               echo "${TGT} already matches ${SRC}; nothing to promote."
               echo "promote=false" >> "$GITHUB_OUTPUT"
+              echo "**Nothing to promote.** \`${TGT}\` already matches \`${SRC}\` at \`${SRC_SHA}\`." >> "$GITHUB_STEP_SUMMARY"
               ;;
             ahead)
               echo "promote=true" >> "$GITHUB_OUTPUT"
@@ -277,7 +282,9 @@ jobs:
             'The Merge button squashes: it would put a new commit on main, make main and dev diverge so that every later promotion is refused, and delete the staging branch.' \
             'Recovery if that happens: docs/security/governance.md, section 1b.')"
           number="$(gh api "repos/${REPO}/pulls?base=main&head=${OWNER}:staging&state=open" --jq '.[0].number // empty')"
+          created=false
           if [ -z "${number}" ]; then
+            created=true
             if number="$(gh api -X POST "repos/${REPO}/pulls" \
               -f title="${title}" -f head="staging" -f base="main" \
               -f body="${body}" -F draft=true --jq '.number' 2>/dev/null)" && [ -n "${number}" ]; then
@@ -293,6 +300,7 @@ jobs:
             echo "Reusing open promotion PR #${number}"
           fi
           echo "number=${number}" >> "$GITHUB_OUTPUT"
+          echo "created=${created}" >> "$GITHUB_OUTPUT"
 
       - name: Require Code Owner approval for the current staging commit
         id: review
@@ -302,18 +310,56 @@ jobs:
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
           PR: ${{ steps.pr.outputs.number }}
+          CREATED: ${{ steps.pr.outputs.created }}
           STAGING: ${{ steps.tips.outputs.src_sha }}
         run: |
+          set -euo pipefail
           # Sole CODEOWNER is the repo owner; generalise by parsing CODEOWNERS later.
-          approved="$(gh api "repos/${REPO}/pulls/${PR}/reviews" --paginate \
-            --jq "[.[] | select(.state == \"APPROVED\" and .user.login == \"${OWNER}\" and .commit_id == \"${STAGING}\")] | length")"
-          if [ "${approved}" -lt 1 ]; then
-            echo "::notice::PR #${PR} is not yet approved by the Code Owner for staging commit ${STAGING}."
-            echo "Approve PR #${PR} on GitHub - do NOT merge it - then re-run Promote (staging -> main) to promote. Stopping without promoting."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
+          # The promotion PR is reused across promotions, so its review list
+          # grows: read every page, and keep only the Code Owner's reviews.
+          mine='[]'
+          page=1
+          while :; do
+            chunk="$(gh api "repos/${REPO}/pulls/${PR}/reviews?per_page=100&page=${page}" \
+              --jq "{n: length, mine: [.[] | select(.user.login == \"${OWNER}\") | {state, commit_id}]}")"
+            mine="$(jq -cn --argjson a "${mine}" --argjson b "$(jq -c '.mine' <<<"${chunk}")" '$a + $b')"
+            [ "$(jq '.n' <<<"${chunk}")" -eq 100 ] || break
+            page=$((page + 1))
+          done
+          approved="$(jq --arg sha "${STAGING}" \
+            '[.[] | select(.state == "APPROVED" and .commit_id == $sha)] | length' <<<"${mine}")"
+          if [ "${approved}" -ge 1 ]; then
+            echo "PR #${PR} is approved by the Code Owner for staging commit ${STAGING}."
             echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+
+          # Not approved: nothing is promoted, and the run must not look as if
+          # it had been. GitHub dismisses an approval when the PR's head moves
+          # (it keeps the review, in state DISMISSED, against the old commit),
+          # so say so when that is what happened.
+          stale="$(jq -r --arg sha "${STAGING}" \
+            '[.[] | select((.state == "APPROVED" or .state == "DISMISSED") and .commit_id != $sha)] | last | .commit_id // empty' <<<"${mine}")"
+          if [ "${CREATED}" = "true" ]; then
+            reason="Promotion PR #${PR} was opened by this run and has no approval yet."
+          elif [ -n "${stale}" ]; then
+            reason="The Code Owner's approval on PR #${PR} was given for commit ${stale:0:7}. staging is now at ${STAGING:0:7}, so that approval no longer counts."
+          else
+            reason="PR #${PR} has no Code Owner approval for staging commit ${STAGING:0:7}."
+          fi
+          next="Approve PR #${PR} (Files changed > Review changes > Approve; do NOT merge it), then run Promote again with direction 'staging -> main'."
+          {
+            echo "## main was NOT promoted"
+            echo
+            echo "${reason}"
+            echo
+            echo "**Next:** ${next}"
+            echo
+            echo "<${GITHUB_SERVER_URL}/${REPO}/pull/${PR}>"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=main was NOT promoted::${reason} ${next}"
+          exit 1
 
       - name: Fast-forward target to source
         if: ${{ steps.ff.outputs.promote == 'true' && (inputs.direction == 'dev -> staging' || steps.review.outputs.ready == 'true') }}
@@ -326,6 +372,7 @@ jobs:
           gh api -X PATCH "repos/${REPO}/git/refs/heads/${TGT}" \
             -f sha="${SRC_SHA}" -F force=false
           echo "${TGT} fast-forwarded to ${SRC_SHA}"
+          echo "**Promoted.** \`${TGT}\` fast-forwarded to \`${SRC_SHA}\`." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Comment on the promotion PR (staging -> main)
         if: ${{ inputs.direction == 'staging -> main' && steps.ff.outputs.promote == 'true' && steps.review.outputs.ready == 'true' }}

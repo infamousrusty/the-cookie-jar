@@ -51,9 +51,15 @@ fast-forwards. Dispatch it (**Actions → Promote → Run workflow**) and choose
 - **`staging → main`** — opens (or reuses) a `staging → main` promotion PR, then
   fast-forwards `main` to `staging` only once the move is a clean fast-forward,
   `staging` is green, and the Code Owner has **approved the promotion PR for the
-  current `staging` commit**. Run it once to open the PR (it stops and asks for
-  approval); approve on GitHub; re-run it (same direction) to promote. Requires
-  typing `promote` in the `confirm` input.
+  current `staging` commit**. Run it once to open the PR; approve on GitHub;
+  run it again (same direction) to promote. Requires typing `promote` in the
+  `confirm` input.
+
+A green **Promote** run means the target now equals the source. A run that did
+not promote ends **red** with the reason and the next step in its summary. That
+includes the first `staging → main` run, which opens the PR and stops for
+approval, and any run after `staging` has moved: GitHub dismisses an approval
+when the PR's head changes, so each new `staging` commit needs approving again.
 
 > **The promotion PR is approve-only. Never merge it.** The repository permits
 > squash merges only, so the PR's Merge button does not fast-forward: it writes
@@ -445,8 +451,10 @@ exactly what "re-run failed jobs" already covers.
 1. Open the release PR on `dev`, choose **Approve and run workflows**, and
    squash-merge it once it is green.
 2. Wait for the `dev` push CI on the release commit.
-3. Run **Promote** `dev → staging`, then `staging → main` (approve the
-   promotion PR, re-run).
+3. Run **Promote** `dev → staging`, then `staging → main`. That run ends red
+   asking for approval: approve the promotion PR for the release commit (do
+   not merge it) and run `staging → main` again. It promoted only if the run
+   is green.
 4. The push to `main` creates the draft; the `artefacts` job builds, waits for
    CI, tags and publishes. Nothing needs syncing back afterwards: `dev`,
    `staging` and `main` are already on the release commit.
