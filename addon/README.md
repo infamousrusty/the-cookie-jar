@@ -62,7 +62,9 @@ line from its `config.yaml`.
 - An **MQTT broker over TLS** (the Mosquitto app, or another broker) with a
   per-node account and the fleet CA certificate in `/ssl`. See
   [`../homeassistant/mosquitto/`](../homeassistant/mosquitto/README.md); its
-  reference configuration and ACL are what CI tests this app against.
+  reference configuration and ACL are what CI tests this app against. For the
+  EMQX app, whose name on the host is `a0d7b954-emqx` rather than
+  `core-mosquitto`, see [`../homeassistant/emqx/`](../homeassistant/emqx/README.md).
 
 ## Options
 
