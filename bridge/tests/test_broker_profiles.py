@@ -29,7 +29,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from biscuit_bridge import preflight, supervisor
-from biscuit_bridge.commands import CommandError
+from biscuit_bridge.catalogue import INDEX
+from biscuit_bridge.commands import CommandError, plan
 from biscuit_bridge.config import BridgeConfig, load
 from biscuit_bridge.runner import ATTACK_NOT_OVER_MQTT, FROM_INTERFACE, OVER_MQTT, Runner
 
@@ -499,6 +500,34 @@ def test_an_attack_sent_over_mqtt_under_the_shared_account_is_refused_and_audite
     record = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
     assert record["command"] == "atk_rickroll" and record["attack"] is True
     assert record["ok"] is False and record["detail"] == ATTACK_NOT_OVER_MQTT
+
+
+@pytest.mark.parametrize("command", [" run", "RUN ", "\trun\n", "Run"])
+@pytest.mark.parametrize("key", ["atk_rickroll", " atk_rickroll "])
+def test_the_gate_reads_a_command_exactly_as_the_planner_does(tmp_path, command, key):
+    # The planner strips and lower-cases the command name. A gate that did
+    # not would call a padded "run" something else, let it through, and the
+    # planner would then run it as the attack it is.
+    payload = {"command": command, "key": key, "confirm": "atk_rickroll"}
+    planned = plan(dict(payload), attacks_enabled=True, terms_accepted=True)
+    assert planned.is_attack and planned.command == "atk_rickroll"
+
+    runner, _ = _runner(tmp_path, shared_account=True)
+    with pytest.raises(CommandError) as refusal:
+        asyncio.run(runner._execute(dict(payload), OVER_MQTT))
+    assert str(refusal.value) == ATTACK_NOT_OVER_MQTT
+    record = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert record["command"] == "atk_rickroll" and record["detail"] == ATTACK_NOT_OVER_MQTT
+
+
+def test_every_attack_in_the_catalogue_is_refused_over_mqtt_under_the_shared_account(tmp_path):
+    runner, _ = _runner(tmp_path, shared_account=True)
+    attacks = [spec.key for spec in INDEX.values() if spec.attack]
+    assert attacks, "the catalogue has attack entries"
+    for key in attacks:
+        with pytest.raises(CommandError) as refusal:
+            asyncio.run(runner._execute({"command": "run", "key": key, "confirm": key}, OVER_MQTT))
+        assert str(refusal.value) == ATTACK_NOT_OVER_MQTT, key
 
 
 def test_the_same_attack_from_the_interface_passes_this_gate(tmp_path):

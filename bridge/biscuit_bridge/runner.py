@@ -26,7 +26,7 @@ from pathlib import Path
 
 from .acceptance import AcceptanceLedger
 from .ble_transport import BiscuitBleClient, DiscoveredDevice, discover
-from .catalogue import INDEX, STOP_COMMANDS
+from .catalogue import INDEX, STOP_COMMANDS, CommandSpec
 from .commands import CommandError, plan
 from .config import BridgeConfig
 from .identity import is_locally_administered, pseudonymise
@@ -63,6 +63,19 @@ def _log_time_sync_failure(future: Future) -> None:
     exc = future.exception()
     if exc is not None:
         log.debug("time sync reply failed: %s", exc)
+
+
+def _catalogue_entry(payload: dict) -> CommandSpec | None:
+    """The catalogue entry a ``run`` command names, or ``None``.
+
+    Read exactly as ``commands.plan()`` reads it (command stripped and
+    lower-cased, key stripped). A gate that normalised differently could be
+    walked around with a padded command name: refused here as "not an
+    attack", then planned as one.
+    """
+    if str(payload.get("command", "")).strip().lower() != "run":
+        return None
+    return INDEX.get(str(payload.get("key", "")).strip())
 
 
 class Runner:
@@ -226,9 +239,7 @@ class Runner:
         """
         if source != OVER_MQTT or not self.pub.shared_account:
             return False
-        if str(payload.get("command", "")).lower() != "run":
-            return False
-        spec = INDEX.get(str(payload.get("key", "")).strip())
+        spec = _catalogue_entry(payload)
         return spec is not None and spec.attack
 
     async def _execute(self, payload: dict, source: str = FROM_INTERFACE) -> None:
@@ -408,9 +419,7 @@ class Runner:
         log.warning("AUDIT %s", line)
 
     def _audit_if_sensitive(self, payload: dict, ok: bool, detail: str) -> None:
-        if str(payload.get("command", "")).lower() != "run":
-            return
-        spec = INDEX.get(str(payload.get("key", "")).strip())
+        spec = _catalogue_entry(payload)
         if spec is not None and spec.audited:
             self._audit(
                 command=spec.key, ble="(refused)", is_attack=spec.attack, ok=ok, detail=detail
