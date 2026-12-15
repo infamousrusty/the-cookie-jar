@@ -99,7 +99,7 @@ switch and it contradicts `docs/security.md`.
 
 Chosen option: **E**, because it is the only one that works on a standard
 install without adding privilege or hiding the trade-off. It is proposed, not
-accepted: two points need the owner (see "Open points").
+accepted: one point still needs the owner (see "Owner decisions").
 
 Why the others fall:
 
@@ -231,14 +231,14 @@ limits on where plain text can occur, compensating controls above the
 transport, and a recorded exception. The `tls` profiles remain the ones that
 meet all three original requirements without qualification.
 
-### Open points (owner)
+### Owner decisions
 
-1. **What a fresh install does.** Proposed: `ask` (one explicit choice, never
-   a silent tier). Alternatives: default to `homeassistant` (works with no
-   step at all, shown but not chosen), or default to `tls` (today's
-   behaviour, the local tier by opt-in only).
-2. **Rule 7.** Proposed: refuse attack-class commands over MQTT under the
-   shared account. Alternative: allow them, and record the risk.
+1. **What a fresh install does: decided on 2026-12-15, `ask`.** One explicit
+   choice, never a silent tier (rule 5). The alternatives put to the owner
+   were to default to `homeassistant` (works with no step at all, shown but
+   not chosen) or to `tls` (today's behaviour, the local tier by opt-in only).
+2. **Rule 7: open.** Proposed: refuse attack-class commands over MQTT under
+   the shared account. Alternative: allow them, and record the risk.
 
 ### Consequences
 

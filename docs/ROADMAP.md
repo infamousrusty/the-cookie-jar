@@ -62,7 +62,7 @@ The design, the evidence for it and the options rejected are in
 | --- | --- | --- |
 | Start-up refusal names the option and the file | The first install showed a bare `FileNotFoundError` traceback with neither | *in progress* |
 | Degraded start with coded set-up findings: a broker configuration that cannot be used stops the broker connection, not the app. The same findings (what was checked, the one action that fixes it) appear in the log, on a "Set-up" card on the Overview page and in the overview API | The app exits before its own interface can explain anything | *next* |
-| Connection profiles: one option, `mqtt_connection` (`ask`, `homeassistant`, `tls`). `homeassistant` takes the broker from the Supervisor's service registry, accepts the official Mosquitto app only unless another provider is named, and sends credentials only to an address inside the host's internal network. `tls` is today's behaviour. The manifest asks for `mqtt:want`. The standalone bridge accepts `tls = false` for a loopback broker only | A standard install cannot connect; the standalone bridge accepts plain text to any host without recording it | *next* (default for a fresh install is an owner decision, below) |
+| Connection profiles: one option, `mqtt_connection` (`ask`, `homeassistant`, `tls`). `homeassistant` takes the broker from the Supervisor's service registry, accepts the official Mosquitto app only unless another provider is named, and sends credentials only to an address inside the host's internal network. `tls` is today's behaviour. The manifest asks for `mqtt:want`. The standalone bridge accepts `tls = false` for a loopback broker only | A standard install cannot connect; the standalone bridge accepts plain text to any host without recording it | *next* (a fresh install asks once: decided, below) |
 | Tier shown and recorded: a warning at every start, a line on the Overview page, a diagnostic entity and the diagnostics download name the connection's tier; the residual risks go into [security](security.md) section 4 with a review trigger; the trust-boundary table, [quickstart](quickstart.md) and the app's documentation are rewritten around the two profiles | A weaker tier must be visible and recorded, not implied | *next* (ships with the profiles) |
 | Compensating controls for the `homeassistant` profile: attack-class commands are refused when they arrive over MQTT under the Supervisor's shared account (the app's own interface keeps them); a documented and CI-tested recipe gives the app its own Mosquitto login and an ACL, and says how to take the broker's plain ports off the local network | The shared account can read and write every topic, and any broker client can send the node commands | *next* (the refusal is an owner decision, below) |
 | Stock-layout smoke test in the image job: a broker with one plain listener and the two system accounts, and a stand-in for the Supervisor's service endpoint, on both architectures | CI starts the app against the mutual-TLS layout only | *next* (ships with the profiles) |
@@ -151,12 +151,19 @@ items above cannot start.
 | --- | --- |
 | Add the two `Add-on image` jobs to the required checks on `dev`, `staging`, `main` and the `v*` tag ruleset ([repo setup §3c](security/repo-setup.md)) | Nothing; until then a broken image does not block a merge |
 | Ruleset bypass scope (see [governance §2](security/governance.md)) | Nothing; a recorded residual risk |
-| What a fresh install does about its broker connection: ask once (proposed), connect to the Home Assistant broker without asking, or stay TLS only with the local tier by opt-in ([ADR-0014](architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md)) | The connection profiles |
 | Whether attack-class commands are refused over MQTT under the Supervisor's shared broker account (proposed: refused) ([ADR-0014](architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md)) | The compensating controls |
 | Going public, and when | The go-public bundle |
 | Keep the repository variable `PUBLISH_ADDON_IMAGE` at `true` and the GHCR package public ([image publishing](security/image-publishing.md)) | Every release: the manifest names the image, so a release is held as a draft without the variable, and installs fail without a public package |
 | Legal review of the terms templates in `legal/terms/`; sign-off of the DPIA and privacy notice | Any distribution |
 | Provenance confirmation for the imported receiver modules and the bundled registry seed data | Any distribution |
+
+Decided on 2026-12-15 and recorded:
+
+- **What a fresh install does about its broker connection**
+  ([ADR-0014](architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md)).
+  It asks once: the app starts, connects to nothing and explains the two
+  profiles until the operator chooses one. No install is put on the local
+  tier by default or by an upgrade.
 
 Decided on 2026-12-14 and recorded:
 
