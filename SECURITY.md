@@ -93,10 +93,10 @@ in the current setup are recorded here rather than left implicit:
   `staging` (recovered before any release; governance §1b). Deletion is now
   closed off separately: a `restrict-deletion` ruleset with no bypass actors
   covers `dev`, `staging` and `main`.
-- **Human approval gate on release** — the `production` environment restricts
-  deployments to `main` and `v*`. Required reviewers are available now that
-  the repository is public; until the checklist item below is ticked, a
-  release is not held for a manual approval.
+- **Release approval is not independent** — the `production` environment
+  restricts deployments to `main` and `v*` and holds each release for a
+  required reviewer. That reviewer is the sole maintainer, so the approval is
+  a deliberate pause, not a second pair of eyes.
 - **Legacy web UI without a Content-Security-Policy** — the original add-on
   page (`webui.py`) is still served at the ingress root until the unified UI
   replaces it; the new surface under `/app/` enforces a strict CSP
@@ -130,7 +130,8 @@ owner must configure (cannot be set from a pull request):
 - [x] **Private vulnerability reporting** (Settings → Code security).
 - [x] **Secret scanning + push protection**.
 - [x] **CodeQL / code scanning** — runs from `codeql.yml` (advanced setup).
-- [ ] **Environment required reviewers** on `production`.
+- [x] **Environment required reviewers** on `production` (the maintainer; one
+      approval per release, first used for `v1.0.0-alpha.2`).
 - [ ] **GitHub Pages** — enable if the docs site is to be published
       (`docs.yml` builds it as an artefact until then).
 - [ ] **HACS listing prerequisites** — the repository is public and has a
