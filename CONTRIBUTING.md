@@ -75,9 +75,10 @@ lock with a SHA-256 for every file, compiled from the version ranges in
 `bridge/requirements.txt` and `receiver/requirements.txt`. Never edit it by
 hand. After changing a range, or to take newer versions, run
 `scripts/lock_addon.sh` (`--upgrade` moves every pin) on the image's Python
-version and commit the result with the change; the packaging tests fail while
-the lock and the ranges disagree. The script asks PyPI only and skips anything
-uploaded in the last 7 days.
+version, after `pip install -r requirements-lock-tool.txt`, and commit the
+result with the change; the packaging tests fail while the lock and the ranges
+disagree. The script asks PyPI only and skips anything uploaded in the last 7
+days.
 
 Container images are pinned by tag **and digest**. Dependabot proposes bumps
 for the base images in `addon/Dockerfile` and `bridge/Dockerfile`. Four pins it

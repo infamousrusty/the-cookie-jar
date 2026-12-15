@@ -20,7 +20,7 @@
 #   - It runs on the image's own Python minor version. Which packages are
 #     needed depends on the interpreter (environment markers), so a lock
 #     compiled on another version can be wrong for the image.
-#   - It uses the pip-tools version pinned in requirements-dev.txt.
+#   - It uses the pip-tools version pinned in requirements-lock-tool.txt.
 #   - PyPI only, and nothing uploaded in the last 7 days: the same cooldown
 #     Dependabot applies here, so a compromised or broken release has time to
 #     be withdrawn before it can be locked.
@@ -45,11 +45,11 @@ running="$("${python}" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
 [ "${running}" = "${image_python}" ] ||
   fail "the image runs Python ${image_python} but ${python} is ${running}; set PYTHON to a ${image_python} interpreter"
 
-wanted="$(sed -n -E 's/^pip-tools==([^[:space:]]+).*/\1/p' requirements-dev.txt)"
-[ -n "${wanted}" ] || fail "no pip-tools pin in requirements-dev.txt"
+wanted="$(sed -n -E 's/^pip-tools==([^[:space:]]+).*/\1/p' requirements-lock-tool.txt)"
+[ -n "${wanted}" ] || fail "no pip-tools pin in requirements-lock-tool.txt"
 have="$("${python}" -c 'from importlib.metadata import version; print(version("pip-tools"))' 2>/dev/null || true)"
 [ "${have}" = "${wanted}" ] ||
-  fail "pip-tools ${wanted} is required (found: ${have:-none}); install it with: ${python} -m pip install pip-tools==${wanted}"
+  fail "pip-tools ${wanted} is required (found: ${have:-none}); install it with: ${python} -m pip install -r requirements-lock-tool.txt"
 
 # --isolated-style hygiene for the resolver itself: no index but PyPI, whatever
 # the caller's environment or pip configuration says.

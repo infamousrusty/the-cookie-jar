@@ -16,7 +16,8 @@
 # merge those there; apply the same bump on `dev` (docs/security/governance.md).
 version: 2
 updates:
-  # Root Python tooling: requirements-dev.txt, requirements-docs.txt.
+  # Root Python tooling: requirements-dev.txt, requirements-docs.txt,
+  # requirements-lock-tool.txt.
   - package-ecosystem: pip
     directory: "/"
     target-branch: dev

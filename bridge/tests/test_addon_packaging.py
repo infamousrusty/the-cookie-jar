@@ -216,9 +216,14 @@ def test_the_lock_script_keeps_to_pypi_a_cooldown_and_the_pinned_tool():
     assert "-u PIP_EXTRA_INDEX_URL" in script
     assert "--allow-unsafe" not in script
     pinned = re.search(
-        r"^pip-tools==(\S+)", (REPO / "requirements-dev.txt").read_text(encoding="utf-8"), re.M
+        r"^pip-tools==(\S+)",
+        (REPO / "requirements-lock-tool.txt").read_text(encoding="utf-8"),
+        re.M,
     )
-    assert pinned is not None, "pip-tools must be pinned in requirements-dev.txt"
+    assert pinned is not None, "pip-tools must be pinned in requirements-lock-tool.txt"
+    assert "requirements-lock-tool.txt" in script
+    # CI never regenerates the lock, so its toolchain does not carry the resolver.
+    assert "pip-tools" not in (REPO / "requirements-dev.txt").read_text(encoding="utf-8")
 
 
 def test_the_lock_script_refuses_another_python_version(tmp_path):

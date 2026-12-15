@@ -1,0 +1,7 @@
+# The one tool scripts/lock_addon.sh needs to regenerate addon/requirements.txt,
+# the hashed lock the app image installs. It is kept out of requirements-dev.txt
+# on purpose: CI never regenerates the lock, so no CI job has a reason to
+# install a dependency resolver and what it brings with it.
+#
+#   pip install -r requirements-lock-tool.txt
+pip-tools==7.7.0
