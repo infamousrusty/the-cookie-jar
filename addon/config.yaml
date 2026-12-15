@@ -3,7 +3,7 @@
 # Installed from the app store (add this repository) or built from the release
 # bundle; see README.md in this directory.
 name: The Cookie Jar
-version: "1.0.0-alpha.1" # x-release-please-version
+version: "1.0.0-alpha.2" # x-release-please-version
 slug: the_cookie_jar
 description: Connect to Biscuit devices over BLE, scan, and publish to MQTT
 url: https://github.com/infamousrusty/the-cookie-jar/tree/main/addon

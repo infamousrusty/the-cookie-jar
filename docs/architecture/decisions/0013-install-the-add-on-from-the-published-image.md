@@ -53,9 +53,10 @@ build-from-source path.
   repository variable `PUBLISH_ADDON_IMAGE` must be `true`. The check runs
   while the release is still a draft.
 
-The GHCR package must be public before this reaches `main`. A new package is
-created private whatever the repository's visibility, and changing it is an
-owner action that cannot be undone.
+The GHCR package must be public before this reaches `main`, and it is: a
+package created by a workflow with the workflow token takes the visibility of
+its repository, so the first publish (`1.0.0-alpha.2`) created it public. That
+cannot be undone.
 
 ### Consequences
 

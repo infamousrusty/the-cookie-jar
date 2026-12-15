@@ -217,14 +217,19 @@ def test_registry_rejects_bad_tokens_and_overflow():
 
 
 def test_lookup_url_normalisation_and_rejection():
-    raw = normalise_lookup_url("https://raw.githubusercontent.com/o/r/main/list.json")
-    assert raw.startswith("https://raw.githubusercontent.com/")
-    # github.com/.../raw/... is rewritten to raw.githubusercontent.com
-    rewritten = normalise_lookup_url("https://github.com/o/r/raw/main/list.json")
-    assert "raw.githubusercontent.com" in rewritten
+    direct = "https://raw.githubusercontent.com/o/r/main/list.json"
+    assert normalise_lookup_url(direct) == direct
+    # github.com/.../raw/... is rewritten to raw.githubusercontent.com. The
+    # whole result is compared: a check that the host name appears somewhere
+    # in it would also pass for a URL that only mentions the host.
+    assert normalise_lookup_url("https://github.com/o/r/raw/main/list.json") == direct
+    assert normalise_lookup_url("https://github.com/o/r/raw/refs/heads/main/list.json") == direct
     for bad in [
         "http://raw.githubusercontent.com/o/r/m/x.json",  # not https
         "https://evil.example/x.json",  # untrusted host
+        "https://raw.githubusercontent.com.evil.example/o/r/m/x.json",  # trusted name as a prefix
+        "https://evil.example/raw.githubusercontent.com/o/r/m/x.json",  # trusted name in the path
+        "https://evil.example/?raw.githubusercontent.com/o/r/m/x.json",  # ... or in the query
         "https://user:pw@raw.githubusercontent.com/o/r/m/x.json",  # credentials
         "https://raw.githubusercontent.com/o/r/m/x.json#frag",  # fragment
     ]:

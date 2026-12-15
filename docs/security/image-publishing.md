@@ -59,9 +59,11 @@ image on the host from the bundled Dockerfile.
 ## How it runs
 
 The jobs are in `.github/workflows/release-please.yml` and run only after the
-`artefacts` job has tagged and published the release. A failure here cannot
-block or change a release; **Re-run failed jobs** resumes it, and until it has
-the release's image is missing.
+`artefacts` job has tagged and published the release. That job carries the
+release's one approval (`production` environment); the image jobs run in the
+`release-image` environment, which is limited to `main` and asks nobody. A
+failure here cannot block or change a release; **Re-run failed jobs** resumes
+it, and until it has the release's image is missing.
 
 1. **`addon-image`** (one per architecture). Checks out the released commit and
    runs `.github/actions/addon-image`, the same action CI runs on every pull
@@ -95,6 +97,13 @@ secret that can exist, and only if the mirror is enabled with a token.
 
 None of this can be done from a pull request.
 
+### Create the image environment
+
+**Settings → Environments → New environment**: `release-image`, with
+**Deployment branches and tags → Selected** → `main` only. No reviewers, no
+wait timer, no secrets. Create it before the first release that uses it: a
+missing environment is created on first use with no restriction at all.
+
 ### Switch publishing on
 
 **Settings → Secrets and variables → Actions → Variables → New repository
@@ -104,10 +113,13 @@ declares the image is held as a draft.
 
 Two things to know:
 
-- The GHCR package is created **private** by its first push, whatever the
-  repository's visibility. It inherits the repository's access permissions, not
-  its visibility. It has to be made public by hand (next section) before a
-  manifest that declares the image reaches `main`.
+- A package that a workflow creates with the workflow token takes the
+  **visibility and permissions of the repository the workflow runs in**. This
+  repository is public, so the package was public from its first push
+  (`1.0.0-alpha.2`, 2026-12-15), with no owner step, and a public package
+  cannot be made private again. A package first pushed with a personal token
+  is created private instead, which is one more reason never to push this one
+  by hand.
 - Keyless signing records the repository name, the workflow path, the ref, the
   commit SHA and the run URL in Sigstore's **public** transparency log. The
   entry is permanent. No source code is recorded.
@@ -122,10 +134,10 @@ On the package's settings page (profile → **Packages** → the package →
    Admin to **Write** if the selector offers it: Admin also allows deleting
    versions.
 3. **Inherit access from source repository** stays on.
-4. Verify the first image while the package is still private (signed in, see
-   [Verifying an image](#verifying-an-image)), then change visibility to
-   **Public** under **Danger Zone → Change visibility**. This **cannot be
-   reversed**. Confirm with a pull that is not signed in.
+4. Visibility reads **Public**. Nothing sets it by hand: it came from the
+   repository when the workflow created the package. Confirm with a pull that
+   is not signed in, and verify the image
+   ([Verifying an image](#verifying-an-image)).
 5. Never run a "delete untagged versions" clean-up on this package. The
    platform images, attestations and signatures are untagged or carry digest
    tags; deleting them breaks the release tag.
@@ -147,7 +159,9 @@ token or, better, an OIDC connection that needs no stored secret.
    mutability settings** to **All tags are immutable**.
 3. Create the credential:
    - **OIDC connection** (organisation): subject claim
-     `repo:infamousrusty/the-cookie-jar:ref:refs/heads/main`. Note the
+     `repo:infamousrusty/the-cookie-jar:environment:dockerhub` (a job that
+     uses an environment presents the environment, not the branch, as its
+     subject; the environment's own rule limits it to `main`). Note the
      connection ID.
    - **Personal access token**: expiry **90 days** (the default is never),
      permission **Repo Read & Write** (not Delete), Cloud Sandboxes access off.
@@ -166,10 +180,7 @@ readable only by the mirror job, which builds nothing and runs no project code.
 ## Verifying an image
 
 Needs `cosign` 3.x, `docker buildx` and `jq`. The package is public, so no
-login is needed. For a package that is still private (the first image, before
-its visibility is changed), log in first (`docker login ghcr.io`) with a
-short-lived classic token that has only `read:packages`, and delete the token
-afterwards.
+login is needed.
 
 ```sh
 IMAGE=ghcr.io/infamousrusty/the-cookie-jar-addon
