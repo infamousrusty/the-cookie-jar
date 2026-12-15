@@ -70,20 +70,29 @@ serials_match` / `versions_match`).
 > the fields that carry the serial or firmware version**. `async_probe_device`
 > (coordinator.py) therefore, in order:
 >
-> 1. reads **Status**, parses JSON, and looks for the serial and firmware under
+> 1. reads the standard **Device Information Service**: Serial Number String
+>    (`0x2A25`), Firmware Revision (`0x2A26`), then Software Revision
+>    (`0x2A28`) if there is no firmware revision;
+> 2. for a factor that service did not give, reads **Status** and then
+>    **Settings**, parses the JSON, and looks for the serial and firmware under
 >    candidate keys (`serial`/`sn`/…; `firmware`/`fw`/`version`/…,
 >    case-insensitive, one level of nesting) —
->    `core/onboarding.py: SERIAL_KEY_CANDIDATES` / `FIRMWARE_KEY_CANDIDATES`;
-> 2. falls back to **Settings** the same way;
-> 3. falls back to the standard **Device Information Service**: Serial Number
->    String (`0x2A25`), Firmware Revision (`0x2A26`), Software Revision
->    (`0x2A28`).
+>    `core/onboarding.py: SERIAL_KEY_CANDIDATES` / `FIRMWARE_KEY_CANDIDATES`.
 >
-> This must be **confirmed against real hardware** and then pinned to the exact
-> characteristic + field. Until confirmed, a wrong source means a valid value
-> won't verify (onboarding is blocked, not bypassed — safe but inconvenient).
-> This is the only step not fully grounded in the confirmed protocol; everything
-> else follows HA's config-flow and Bluetooth model.
+> The standard service comes first on the evidence of the vendor images
+> (static analysis only, nothing executed): the WROOM `v1.7.0` and the
+> single-MCU C5 `v1.7.52` images both register service `0x180A` with `0x2A29`
+> ("Biscuit Shop"), `0x2A24`, `0x2A26` (the image's own version string) and
+> `0x2A25`, and the Status JSON they build has no firmware or serial key
+> (`status`, `battery`, `sd`, `op`, partition and OTA fields). A key guessed
+> out of the JSON, such as a configuration `version`, must not win over the
+> standard slot.
+>
+> This is still to be **confirmed by a completed claim on real hardware**.
+> Until then, a wrong source means a valid value won't verify (onboarding is
+> blocked, not bypassed — safe but inconvenient). This is the only step not
+> fully grounded in the confirmed protocol; everything else follows HA's
+> config-flow and Bluetooth model.
 
 ## DIY Biscuits without a factory serial
 
@@ -96,6 +105,8 @@ device:
    that literal string, it is verified like any other serial. Note this is the
    same for every unprovisioned device, so it is not a device-unique secret; the
    firmware factor and the MAC (the real endpoint identity) carry the weight.
+   The literal does not occur in the `v1.7.0` or `v1.7.52` images, so it is
+   probably the app's own text for an empty serial; expect to need option 2.
 2. **Tick "claim by MAC"** — serial verification is skipped (explicit, never
    silent); the firmware version is still verified. Use this when the device
    exposes no serial at all.

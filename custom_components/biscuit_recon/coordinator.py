@@ -25,6 +25,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant, callback
@@ -59,6 +60,70 @@ from .core.stream import TIME_SYNC_MIN_INTERVAL, LineAssembler, MinInterval
 _LOGGER = logging.getLogger(__name__)
 
 
+class Reachability(StrEnum):
+    """How Home Assistant's Bluetooth stack currently hears one Biscuit."""
+
+    CONNECTABLE = "connectable"  # a local adapter or an active proxy hears it
+    PASSIVE_ONLY = "passive_only"  # heard, but only by scanners that cannot connect
+    NOT_SEEN = "not_seen"  # no scanner hears it at all
+
+
+class BiscuitUnreachableError(RuntimeError):
+    """No scanner that can open a connection currently hears the Biscuit.
+
+    Raised before any connection is attempted, so it is told apart from a
+    connection that was tried and failed: the two have different remedies.
+    ``reachability`` says which case it is and ``scanners`` names the passive
+    scanners that do hear the device, for the log and the diagnostics.
+    """
+
+    def __init__(self, address: str, reachability: Reachability, scanners: tuple[str, ...]) -> None:
+        self.address = address
+        self.reachability = reachability
+        self.scanners = scanners
+        if reachability is Reachability.PASSIVE_ONLY:
+            heard_by = ", ".join(scanners) or "a passive scanner"
+            detail = (
+                f"it is heard only by scanners that cannot open connections ({heard_by}); "
+                "enable active connections on a Bluetooth proxy in range "
+                "(ESPHome `bluetooth_proxy: active: true`) or add a Bluetooth adapter"
+            )
+        else:
+            detail = "no Bluetooth adapter or proxy currently hears it"
+        super().__init__(f"{address} is not reachable: {detail}")
+
+
+def _scanner_label(scanner: object) -> str:
+    """A scanner's name, else its source address, for logs and diagnostics."""
+    return str(getattr(scanner, "name", None) or getattr(scanner, "source", "") or "unknown")
+
+
+@callback
+def _async_connectable_device(hass: HomeAssistant, address: str):
+    """The device handle to connect through, or raise saying why there is none.
+
+    Home Assistant marks every advertisement with whether the scanner that
+    received it can open connections. An ESPHome proxy without active
+    connections (``bluetooth_proxy: active: false``), or any advertisement-only
+    proxy, forwards advertisements but offers no connection path: the Biscuit
+    shows up in Home Assistant and still cannot be connected to. That case is
+    reported as ``PASSIVE_ONLY`` with the scanners that hear the device, and a
+    device nothing hears as ``NOT_SEEN``.
+    """
+    ble_device = bluetooth.async_ble_device_from_address(hass, address, connectable=True)
+    if ble_device is not None:
+        return ble_device
+    if bluetooth.async_ble_device_from_address(hass, address, connectable=False) is None:
+        raise BiscuitUnreachableError(address, Reachability.NOT_SEEN, ())
+    try:
+        devices = bluetooth.async_scanner_devices_by_address(hass, address, connectable=False)
+    except Exception:  # naming the scanners is best-effort
+        devices = []
+    raise BiscuitUnreachableError(
+        address, Reachability.PASSIVE_ONLY, tuple(_scanner_label(d.scanner) for d in devices)
+    )
+
+
 @dataclass
 class DeviceProbe:
     """What a connect-time probe could read from a Biscuit over GATT.
@@ -83,50 +148,50 @@ async def _read_text(client, char: str) -> str | None:
 async def async_probe_device(hass: HomeAssistant, address: str) -> DeviceProbe:
     """Connect to a Biscuit once and read the serial and firmware it exposes.
 
-    Used by claim-based onboarding to verify what the user entered. Reads the
-    documented Status ("JSON health") then Settings ("JSON config")
-    characteristics, extracting serial/firmware from their JSON, and falls back
-    to the standard DIS Serial/Firmware/Software characteristics. Raises
-    ConnectionError if the device can't be reached; otherwise returns a
-    DeviceProbe whose fields are None when the device exposes nothing — the
-    caller fails closed on a missing required factor.
+    Used by claim-based onboarding to verify what the user entered. Raises
+    BiscuitUnreachableError, before connecting, when no scanner that can open a
+    connection hears the device; any other exception is a connection that was
+    attempted and failed. Otherwise returns a DeviceProbe whose fields are None
+    when the device exposes nothing — the caller fails closed on a missing
+    required factor.
 
-    NOTE: the exact GATT location of the serial/firmware on a Biscuit is not
-    fixed in the public protocol; this tries the documented read characteristics
-    and the standard DIS slots. Confirm against hardware and pin the source
-    (see docs/onboarding.md). This is the only step not grounded in the
-    confirmed protocol.
+    Source order: the standard Device Information Service first (Firmware
+    Revision 0x2A26, Serial Number 0x2A25), then the documented Status ("JSON
+    health") and Settings ("JSON config") characteristics. Static analysis of
+    the vendor images (WROOM v1.7.0 and the single-MCU C5 v1.7.52) shows the
+    firmware registering service 0x180A with those characteristics and its own
+    version string, and shows no firmware or serial key in the Status JSON, so
+    a key guessed out of that JSON (a config "version", say) must not win over
+    the standard slot. Not yet confirmed by a completed claim on hardware
+    (see docs/onboarding.md).
     """
     from bleak_retry_connector import (
         BleakClientWithServiceCache,
         establish_connection,
     )
 
-    ble_device = bluetooth.async_ble_device_from_address(hass, address, connectable=True)
-    if ble_device is None:
-        raise ConnectionError(f"{address} not reachable via any adapter or Bluetooth proxy")
+    ble_device = _async_connectable_device(hass, address)
     client = await establish_connection(BleakClientWithServiceCache, ble_device, address)
     serial: str | None = None
     firmware: str | None = None
     try:
-        # Documented JSON characteristics first.
-        for char in (STATUS_CHAR, SETTINGS_CHAR):
-            text = await _read_text(client, char)
-            if not text:
-                continue
-            try:
-                obj = json.loads(text)
-            except (ValueError, TypeError):
-                continue
-            serial = serial or extract_serial(obj)
-            firmware = firmware or extract_firmware(obj)
-        # Standard Device Information Service as a fallback for each field.
-        if serial is None:
-            serial = await _read_text(client, DIS_SERIAL_CHAR)
-        if firmware is None:
-            firmware = await _read_text(client, DIS_FIRMWARE_CHAR) or await _read_text(
-                client, DIS_SOFTWARE_CHAR
-            )
+        # Standard Device Information Service first.
+        serial = await _read_text(client, DIS_SERIAL_CHAR)
+        firmware = await _read_text(client, DIS_FIRMWARE_CHAR) or await _read_text(
+            client, DIS_SOFTWARE_CHAR
+        )
+        # The documented JSON characteristics as a fallback for each field.
+        if serial is None or firmware is None:
+            for char in (STATUS_CHAR, SETTINGS_CHAR):
+                text = await _read_text(client, char)
+                if not text:
+                    continue
+                try:
+                    obj = json.loads(text)
+                except (ValueError, TypeError):
+                    continue
+                serial = serial or extract_serial(obj)
+                firmware = firmware or extract_firmware(obj)
     finally:
         try:
             await client.disconnect()
@@ -188,6 +253,9 @@ class BiscuitConnection:
         self._last_seen_monotonic: float | None = None  # for interval arithmetic
         self.connection_path: str = "unknown"  # "proxy" | "local" | "unknown"
         self.connection_source: str = ""  # scanner/proxy name
+        # How the Bluetooth stack heard the Biscuit at the last connect attempt:
+        # a Reachability value, or "unknown" before the first attempt.
+        self.reachability: str = "unknown"
         self.connect_failures = 0
         self.line_errors = 0
 
@@ -226,12 +294,13 @@ class BiscuitConnection:
         if self.connected and self._client is not None:
             return
 
-        ble_device = bluetooth.async_ble_device_from_address(
-            self.hass, self.address, connectable=True
-        )
-        if ble_device is None:
+        try:
+            ble_device = _async_connectable_device(self.hass, self.address)
+        except BiscuitUnreachableError as exc:
             self.connect_failures += 1
-            raise RuntimeError(f"{self.address} not reachable via any adapter or Bluetooth proxy")
+            self.reachability = exc.reachability.value
+            raise
+        self.reachability = Reachability.CONNECTABLE.value
         client = None
         try:
             client = await establish_connection(
@@ -283,9 +352,7 @@ class BiscuitConnection:
         if not devices:
             return
         scanner = devices[0].scanner
-        self.connection_source = str(
-            getattr(scanner, "name", None) or getattr(scanner, "source", "") or "unknown"
-        )
+        self.connection_source = _scanner_label(scanner)
         # A local HCI adapter identifies as hciN; anything else reaching us is a
         # remote scanner (an ESPHome Bluetooth Proxy). Reported as best-effort.
         src = (getattr(scanner, "source", "") or "").lower()
@@ -464,6 +531,7 @@ class BiscuitConnection:
             "available": self.is_available(),
             "connection_path": self.connection_path,
             "connection_source": self.connection_source,
+            "reachability": self.reachability,
             "seconds_since_seen": round(since, 1) if since is not None else None,
             "connect_failures": self.connect_failures,
             "scan_state": self.scan_state,

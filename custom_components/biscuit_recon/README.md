@@ -30,8 +30,8 @@ Bluetooth source — a local adapter **or** an ESPHome Bluetooth Proxy with
 
 ## Use
 
-- **Discovery:** a Biscuit in range of any adapter/proxy appears under
-  Settings → Devices & Services → Discovered. Add it; it becomes a device with
+- **Discovery:** a Biscuit in range of an adapter or an **active** proxy appears
+  under Settings → Devices & Services → Discovered. Add it; it becomes a device with
   Link / Scan state / Last BT / Last Wi-Fi AP sensors, a **Last seen** and
   **Connection path** diagnostic, and a **Connectivity** binary sensor.
 - **Commands:** call the `biscuit_recon.run_command` service with the target
@@ -67,6 +67,29 @@ bytes is dropped whole, entity state is written at most once a second while a
 scan streams results (the first result immediately), and a repeated
 `TIME:REQUEST:` is answered at most once every 10 seconds. The health
 attributes count `dropped_lines` and `line_errors`.
+
+## When a Biscuit will not connect
+
+Home Assistant marks each advertisement with whether the scanner that received
+it can open connections. A proxy without active connections forwards the
+advertisement and nothing more, so the Biscuit is visible in Home Assistant
+(`connectable: false` in the Bluetooth advertisement monitor), is not
+auto-discovered, and cannot be claimed. The claim step and the log tell the
+three cases apart:
+
+- **not seen**: no adapter or proxy hears that address. Check the address, power
+  and range, and that the phone app is disconnected.
+- **not connectable**: only a passive scanner hears it; the log names the
+  scanner. Enable `bluetooth_proxy: active: true` on an ESPHome proxy in range
+  (`esphome/bluetooth-proxy-node.yaml` does), or add a Bluetooth adapter.
+  `esphome/biscuit-recon-node.yaml` is passive by design.
+- **cannot connect**: a connectable scanner hears it and the connection failed.
+  Disconnect the phone app (a Biscuit accepts one central at a time) and check
+  the proxy has a free connection slot; the log has the reason.
+
+After set-up the same classification is the `reachability` attribute of the
+**Connectivity** binary sensor (`connectable`, `passive_only`, `not_seen`), as
+of the last connection attempt.
 
 ## Attacks (three-interlock gated)
 

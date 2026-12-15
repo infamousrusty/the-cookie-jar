@@ -13,7 +13,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
-from fakes import ADDRESS
+from fakes import ADDRESS, Scanner, ScannerDevice
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
@@ -22,7 +22,11 @@ from custom_components.biscuit_recon.const import (
     STALE_AFTER_SECONDS,
     UPDATE_COOLDOWN_SECONDS,
 )
-from custom_components.biscuit_recon.coordinator import BiscuitConnection
+from custom_components.biscuit_recon.coordinator import (
+    BiscuitConnection,
+    BiscuitUnreachableError,
+    Reachability,
+)
 from custom_components.biscuit_recon.core.identity import MacMode
 from custom_components.biscuit_recon.core.stream import MAX_LINE_BYTES, TIME_SYNC_MIN_INTERVAL
 
@@ -303,11 +307,53 @@ async def test_concurrent_connects_open_one_client(hass, link):
 
 async def test_an_unreachable_device_is_counted_and_reported(hass, link):
     conn = make(hass)
+    assert conn.health_snapshot()["reachability"] == "unknown"
     link.reachable = False
-    with pytest.raises(RuntimeError, match="not reachable"):
+    with pytest.raises(RuntimeError, match="not reachable") as raised:
         await conn.async_connect()
+    assert isinstance(raised.value, BiscuitUnreachableError)
+    assert raised.value.reachability is Reachability.NOT_SEEN
+    assert "no Bluetooth adapter or proxy currently hears it" in str(raised.value)
     assert conn.connect_failures == 1
+    assert conn.health_snapshot()["reachability"] == "not_seen"
     assert link.clients == []
+
+
+async def test_a_device_only_a_passive_proxy_hears_is_reported_as_such(hass, link):
+    """A proxy without active connections forwards advertisements and offers
+    no connection: the failure must name that cause and the scanner."""
+    conn = make(hass)
+    link.reachable = False
+    link.passive_scanners = [Scanner("AA:BB:CC:00:00:09", "passive-proxy")]
+    with pytest.raises(BiscuitUnreachableError, match="not reachable") as raised:
+        await conn.async_connect()
+    assert raised.value.reachability is Reachability.PASSIVE_ONLY
+    assert raised.value.scanners == ("passive-proxy",)
+    assert "passive-proxy" in str(raised.value)
+    assert "active: true" in str(raised.value)
+    assert conn.connect_failures == 1
+    assert conn.health_snapshot()["reachability"] == "passive_only"
+    assert link.establishing == 0  # no connection was attempted
+
+    link.reachable = True  # the proxy now offers active connections
+    await conn.async_connect()
+    assert conn.health_snapshot()["reachability"] == "connectable"
+
+
+async def test_a_passive_scanner_that_cannot_be_named_is_still_reported(hass, link):
+    conn = make(hass)
+    link.reachable = False
+    link.passive_scanners = [Scanner("AA:BB:CC:00:00:09")]
+    with (
+        patch.object(
+            coordinator.bluetooth, "async_scanner_devices_by_address", side_effect=RuntimeError
+        ),
+        pytest.raises(BiscuitUnreachableError) as raised,
+    ):
+        await conn.async_connect()
+    assert raised.value.reachability is Reachability.PASSIVE_ONLY
+    assert raised.value.scanners == ()
+    assert "a passive scanner" in str(raised.value)
 
 
 async def test_a_failed_connection_attempt_is_counted_and_can_be_retried(hass, link):
@@ -459,17 +505,6 @@ async def test_staleness_follows_the_monotonic_clock_not_the_wall_clock(hass, li
     assert conn.is_available() is False
     link.client.send(BT_LINE)
     assert conn.is_available() is True
-
-
-class Scanner:
-    def __init__(self, source: str, name: str | None = None) -> None:
-        self.source = source
-        self.name = name
-
-
-class ScannerDevice:
-    def __init__(self, scanner: Scanner) -> None:
-        self.scanner = scanner
 
 
 @pytest.mark.parametrize(
