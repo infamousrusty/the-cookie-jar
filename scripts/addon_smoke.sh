@@ -267,9 +267,10 @@ pass "unified UI answers the ingress gateway (${ingress_ip}) on 8099 with its Co
 # The UI has no login of its own, so every other peer must be refused: another
 # container on the same network (any other app on a real host), whatever it
 # claims in its headers, and a process inside the container itself.
-command_as() { # CONTAINER-OR-EMPTY URL -> HTTP status of an unauthenticated command
+command_as() { # CONTAINER-OR-EMPTY URL [WRITE-HEADER-VALUE] -> HTTP status of an unauthenticated command
   local curl_args=(-s -o /dev/null -w '%{http_code}' -X POST
     -H 'Content-Type: application/json' -H "X-Forwarded-For: ${ingress_ip}"
+    -H "X-Cookie-Jar-Request: ${3-1}"
     -d '{"command":"disconnect"}' "$2")
   if [ -n "$1" ]; then
     docker exec "$1" curl "${curl_args[@]}"
@@ -289,6 +290,13 @@ docker logs "${app}" >"${work}/refusals.log" 2>&1
 grep -q "refused a web UI request from 172\.30\.33\." "${work}/refusals.log" ||
   fail "a refused peer is not reported in the log"
 pass "every peer but the ingress gateway is refused (403), and the refusal is logged"
+
+# Second, independent control on writes: even from the gateway address, a
+# command without the header the UI's own script sends is refused, because a
+# page on another site could make a signed-in browser send exactly that.
+[ "$(command_as "${ingress}" "http://${app}:8099/api/command" 0)" = "403" ] ||
+  fail "a command without the same-origin request header is accepted"
+pass "a command a cross-site page could send is refused (403)"
 
 key_state() { docker exec "${app}" sh -c 'stat -c %a /data/mac_hash.key /data/bridge.toml | tr "\n" " "; cat /data/mac_hash.key'; }
 read -r key_mode toml_mode key <<<"$(key_state)"

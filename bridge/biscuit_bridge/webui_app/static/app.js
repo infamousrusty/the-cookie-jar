@@ -8,8 +8,12 @@
 //     served same-origin.
 //   * External navigation is scheme-checked before any href is set.
 //
-// Stage 1 scope: the shell (nav, router, settings skeleton) and a live,
-// read-only Overview. Control/* and data/* views arrive in later stages.
+//   * Every write carries a custom header (see `api`), which the server
+//     requires: a cross-site page cannot send it.
+//
+// Scope so far: the shell (nav, router, settings skeleton), a live read-only
+// Overview, and management of the receiver's upload nodes. Other control/*
+// and data/* views arrive in later stages.
 
 "use strict";
 
@@ -73,6 +77,7 @@ const NAV = [
       { id: "data/dashboard", label: "Dashboard", view: stageView("Data · Dashboard", "data/dashboard") },
       { id: "data/observations", label: "Observations", view: stageView("Data · Observations", "data/observations") },
       { id: "data/uploads", label: "Uploads", view: stageView("Data · Uploads", "data/uploads") },
+      { id: "data/nodes", label: "Upload nodes", view: nodesView },
       { id: "data/map", label: "Map", view: stageView("Data · Map", "data/map") },
       { id: "data/export", label: "Export", view: stageView("Data · Export", "data/export") },
     ],
@@ -156,6 +161,255 @@ async function overviewView(main) {
       h("p", { class: "placeholder", text: "Could not load node status (" + err.message + ")." }),
     ]);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Upload nodes (wardrive receiver credentials)
+// ---------------------------------------------------------------------------
+
+// What the receiver's ingest listener serves; shown so an operator can
+// configure a node without reading the documentation.
+const INGEST_PATH = "/api/biscuit_wardrive/v1/ingest";
+
+const NODE_ERRORS = {
+  invalid_name: "Give the node a name of 1 to 64 printable characters.",
+  invalid_quota: "The quota must be a whole number from 1 to 10000 uploads per hour.",
+  invalid_enabled: "That change was not understood.",
+  no_changes: "Nothing to change.",
+  source_not_found: "That node no longer exists.",
+  maximum_sources: "The receiver already has its maximum number of nodes.",
+  state_not_written: "The receiver could not save the change. Nothing was changed.",
+  receiver_not_enabled: "The receiver is not enabled in this app's configuration.",
+  receiver_unavailable: "The receiver is not answering. Check the app log.",
+  receiver_bad_response: "The receiver gave an answer this page does not understand.",
+  receiver_error: "The receiver reported an error. Check the app log.",
+};
+
+/** Call the admin API. Writes carry the header the server requires of them. */
+async function api(method, path, body) {
+  const headers = { Accept: "application/json" };
+  const init = { method, headers, cache: "no-store" };
+  if (method !== "GET") headers["X-Cookie-Jar-Request"] = "1";
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  let resp;
+  try {
+    resp = await fetch(path, init);
+  } catch {
+    return { ok: false, error: "The request did not reach the app." };
+  }
+  let data = {};
+  try {
+    data = await resp.json();
+  } catch {
+    /* an empty or non-JSON answer is reported by status below */
+  }
+  if (resp.ok) return { ok: true, data };
+  const code = typeof data.error === "string" ? data.error : "";
+  return { ok: false, error: NODE_ERRORS[code] || "The request was refused (" + resp.status + ")." };
+}
+
+function button(label, onClick, cls) {
+  const el = h("button", { class: "btn" + (cls ? " " + cls : ""), text: label, attrs: { type: "button" } });
+  el.addEventListener("click", onClick);
+  return el;
+}
+
+/** A button that asks once more before it acts: first click arms, second runs. */
+function confirmButton(label, confirmLabel, onConfirm, cls) {
+  let armed = false;
+  let timer = null;
+  const el = button(label, () => {
+    if (!armed) {
+      armed = true;
+      el.textContent = confirmLabel;
+      el.classList.add("armed");
+      timer = setTimeout(() => {
+        armed = false;
+        el.textContent = label;
+        el.classList.remove("armed");
+      }, 5000);
+      return;
+    }
+    clearTimeout(timer);
+    el.disabled = true;
+    onConfirm();
+  }, cls);
+  return el;
+}
+
+function formatBytes(n) {
+  if (typeof n !== "number") return "—";
+  if (n < 1024 * 1024) return Math.round(n / 1024) + " KiB";
+  return (n / (1024 * 1024)).toFixed(1) + " MiB";
+}
+
+/** The one-time token panel. The token is held in the DOM only, until dismissed. */
+function tokenPanel(issued, nodeName, onDismiss) {
+  const field = h("input", {
+    class: "token-field",
+    attrs: { type: "text", readonly: "", "aria-label": "Node token", spellcheck: "false", autocomplete: "off" },
+  });
+  field.value = issued.token;
+  const copied = h("span", { class: "muted", attrs: { role: "status" } });
+  const copy = button("Copy", async () => {
+    field.select();
+    try {
+      await navigator.clipboard.writeText(field.value);
+      copied.textContent = "Copied.";
+    } catch {
+      copied.textContent = "Select the token and copy it by hand.";
+    }
+  });
+  const done = button("I have stored it", () => {
+    field.value = "";
+    onDismiss();
+  }, "secondary");
+  return h("div", { class: "card token-card", attrs: { role: "alert" } }, [
+    h("h2", { class: "card-title", text: "Token for " + nodeName }),
+    h("p", { class: "notice", text: "This token is shown once and cannot be shown again. Store it on the node now. If it is lost, rotate the node's token." }),
+    h("div", { class: "row" }, [field, copy, copied]),
+    h("p", { class: "muted" }, [
+      "The node uploads with the header ",
+      h("code", { text: "Authorization: Bearer <token>" }),
+      " to ",
+      h("code", { text: INGEST_PATH }),
+      " on this app's upload port, over HTTPS.",
+    ]),
+    h("div", { class: "row" }, [done]),
+  ]);
+}
+
+async function nodesView(main) {
+  const statusCard = h("div", { class: "card" }, [h("p", { class: "placeholder", text: "Loading…" })]);
+  const tokenSlot = h("div");
+  const message = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
+  const listCard = h("div", { class: "card" });
+  const formCard = h("div", { class: "card" });
+  render(main, [
+    ...viewHeader("Upload nodes", "Devices and scripts allowed to upload captures to the receiver."),
+    statusCard,
+    tokenSlot,
+    formCard,
+    listCard,
+  ]);
+
+  const say = (text) => {
+    message.textContent = text || "";
+  };
+  const showToken = (issued, name) => {
+    render(tokenSlot, tokenPanel(issued, name, () => render(tokenSlot, [])));
+    tokenSlot.scrollIntoView({ block: "nearest" });
+  };
+
+  async function act(result, onOk) {
+    const r = await result;
+    if (!r.ok) {
+      say(r.error);
+    } else {
+      say("");
+      if (onOk) onOk(r.data);
+    }
+    await load();
+  }
+
+  function nodeRow(node) {
+    const base = "api/receiver/nodes/" + encodeURIComponent(node.source_id);
+    return h("tr", {}, [
+      h("td", {}, [h("div", { text: node.name }), h("div", { class: "muted mono", text: node.source_id })]),
+      h("td", {}, [h("span", { class: "pill " + (node.enabled ? "ok" : "warn"), text: node.enabled ? "enabled" : "disabled" })]),
+      h("td", { text: node.quota_per_hour + " / hour" }),
+      h("td", { class: "actions" }, [
+        confirmButton("Rotate token", "Confirm: old token stops working", () =>
+          act(api("POST", base + "/rotate"), (issued) => showToken(issued, node.name)), "secondary"),
+        button(node.enabled ? "Disable" : "Enable", () =>
+          act(api("PATCH", base, { enabled: !node.enabled })), "secondary"),
+        confirmButton("Revoke", "Confirm revoke", () => act(api("DELETE", base)), "danger"),
+      ]),
+    ]);
+  }
+
+  function renderForm() {
+    const name = h("input", { id: "node-name", attrs: { type: "text", maxlength: "64", required: "", autocomplete: "off" } });
+    const quota = h("input", { id: "node-quota", attrs: { type: "number", min: "1", max: "10000", step: "1", placeholder: "60" } });
+    const form = h("form", { class: "node-form" }, [
+      h("h2", { class: "card-title", text: "Register a node" }),
+      h("div", { class: "row" }, [
+        h("label", { attrs: { for: "node-name" }, text: "Name" }),
+        name,
+        h("label", { attrs: { for: "node-quota" }, text: "Uploads per hour" }),
+        quota,
+        h("button", { class: "btn", text: "Register", attrs: { type: "submit" } }),
+      ]),
+      message,
+    ]);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const body = { name: name.value };
+      if (quota.value !== "") body.quota_per_hour = Number(quota.value);
+      act(api("POST", "api/receiver/nodes", body), (issued) => {
+        showToken(issued, body.name.trim());
+        name.value = "";
+        quota.value = "";
+      });
+    });
+    render(formCard, form);
+  }
+
+  async function load() {
+    const r = await api("GET", "api/receiver");
+    if (!r.ok) {
+      render(statusCard, h("p", { class: "placeholder", text: r.error }));
+      render(listCard, []);
+      return;
+    }
+    const s = r.data;
+    if (!s.enabled) {
+      render(statusCard, h("p", { class: "placeholder", text: "The receiver is not enabled. Turn it on in this app's configuration to accept uploads from nodes." }));
+      formCard.hidden = true;
+      listCard.hidden = true;
+      return;
+    }
+    if (!s.reachable) {
+      render(statusCard, [
+        h("div", { class: "stat-grid" }, [stat("Receiver", "not answering", "warn")]),
+        h("p", { class: "placeholder", text: "The receiver is enabled but not answering. It may still be starting, or it refused its configuration: check the app log." }),
+      ]);
+      formCard.hidden = true;
+      listCard.hidden = true;
+      return;
+    }
+    formCard.hidden = false;
+    listCard.hidden = false;
+    const st = s.status || {};
+    render(statusCard, h("div", { class: "stat-grid" }, [
+      stat("Receiver", "running", "ok"),
+      stat("Nodes", String(s.sources.length)),
+      stat("Uploads held", String(st.uploads ?? "—")),
+      stat("Observations", String(st.observations ?? "—")),
+      stat("Archive", formatBytes(st.archive_bytes) + " of " + formatBytes(st.max_archive_bytes)),
+      stat("Kept for", (st.retention_days ?? "—") + " days"),
+      stat("Quarantined", String(st.quarantined ?? 0), st.quarantined ? "warn" : ""),
+    ]));
+    if (!s.sources.length) {
+      render(listCard, h("p", { class: "placeholder", text: "No nodes yet. Until one is registered, every upload is refused." }));
+      return;
+    }
+    render(listCard, h("table", { class: "table" }, [
+      h("thead", {}, [h("tr", {}, [
+        h("th", { text: "Node", attrs: { scope: "col" } }),
+        h("th", { text: "State", attrs: { scope: "col" } }),
+        h("th", { text: "Quota", attrs: { scope: "col" } }),
+        h("th", { text: "Actions", attrs: { scope: "col" } }),
+      ])]),
+      h("tbody", {}, s.sources.map(nodeRow)),
+    ]));
+  }
+
+  renderForm();
+  await load();
 }
 
 function settingsView() {

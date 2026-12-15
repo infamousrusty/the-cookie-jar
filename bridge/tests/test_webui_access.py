@@ -23,16 +23,19 @@ from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 from biscuit_bridge import webui  # noqa: E402
 from biscuit_bridge.access import (  # noqa: E402
     INGRESS_GATEWAY,
+    WRITE_HEADER,
     AccessError,
     check_listener,
     is_loopback_host,
     parse_peers,
     peer_allowed,
+    write_refusal,
 )
 from biscuit_bridge.config import load  # noqa: E402
 
 INGRESS_ONLY = parse_peers([INGRESS_GATEWAY])
 LOOPBACK_ONLY = parse_peers(["127.0.0.1"])
+WRITE = {WRITE_HEADER: "1"}
 
 # Every route the application serves, the unified UI sub-app included.
 GET_PATHS = (
@@ -292,7 +295,7 @@ def test_a_listed_peer_reaches_every_route():
         for path in GET_PATHS:
             async with client.get(path) as resp:
                 statuses[path] = resp.status
-        async with client.post("/api/command", json={"command": "discover"}) as resp:
+        async with client.post("/api/command", json={"command": "discover"}, headers=WRITE) as resp:
             statuses["POST /api/command"] = resp.status
         return statuses, runner.submitted
 
@@ -308,7 +311,9 @@ def test_an_unlisted_peer_is_refused_on_every_route_before_any_handler():
         for path in GET_PATHS:
             async with client.get(path) as resp:
                 seen[path] = (resp.status, await resp.text())
-        async with client.post("/api/command", json={"command": "disconnect"}) as resp:
+        async with client.post(
+            "/api/command", json={"command": "disconnect"}, headers=WRITE
+        ) as resp:
             seen["POST /api/command"] = (resp.status, await resp.text())
         return seen, runner.submitted
 
@@ -337,7 +342,7 @@ def test_an_unlisted_peer_is_refused_on_every_route_before_any_handler():
 def test_request_headers_cannot_claim_the_gateway_address(headers):
     async def body(client, runner):
         async with client.post(
-            "/api/command", json={"command": "disconnect"}, headers=headers
+            "/api/command", json={"command": "disconnect"}, headers={**WRITE, **headers}
         ) as resp:
             return resp.status, runner.submitted
 
@@ -436,5 +441,71 @@ def test_a_request_whose_connection_is_gone_has_no_peer():
 def test_the_guard_is_the_outermost_middleware():
     # A sub-app or a later middleware must not be able to answer first.
     app = webui.build_app(StubRunner(), INGRESS_ONLY)
-    assert len(app.middlewares) == 1
+    assert app.middlewares[0].__qualname__ == "_peer_guard.<locals>.guard"
     assert isinstance(app, web.Application)
+
+
+# -- a page on another site cannot send a command -----------------------------
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "get"])
+def test_reading_needs_no_proof_of_origin(method):
+    assert write_refusal(method, None, None) is None
+    assert write_refusal(method, None, "cross-site") is None
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "post", "X"])
+def test_anything_else_needs_the_header_and_must_not_be_cross_site(method):
+    assert write_refusal(method, "1", None) is None
+    assert write_refusal(method, "1", "same-origin") is None
+    for marker in (None, "", "0", "true", " 1", "11"):
+        assert write_refusal(method, marker, "same-origin") == "missing_request_header"
+    for site in ("cross-site", "same-site", "none", "", "SAME-ORIGIN"):
+        assert write_refusal(method, "1", site) == "cross_site_request"
+
+
+@pytest.mark.parametrize(
+    ("headers", "code"),
+    [
+        ({}, "missing_request_header"),
+        ({WRITE_HEADER: "0"}, "missing_request_header"),
+        ({"X-Requested-With": "XMLHttpRequest"}, "missing_request_header"),
+        ({**WRITE, "Sec-Fetch-Site": "cross-site"}, "cross_site_request"),
+        ({**WRITE, "Sec-Fetch-Site": "same-site"}, "cross_site_request"),
+    ],
+)
+def test_a_command_a_cross_site_page_could_send_is_refused(headers, code):
+    async def body(client, runner):
+        async with client.post(
+            "/api/command", json={"command": "disconnect"}, headers=headers
+        ) as resp:
+            return resp.status, await resp.json(), runner.submitted
+
+    assert _serve(LOOPBACK_ONLY, body) == (403, {"error": code}, [])
+
+
+def test_a_form_post_from_another_site_is_refused():
+    # The classic shape: a hidden form with a text/plain body that happens to be
+    # JSON, which a browser sends cross-site without asking anyone.
+    async def body(client, runner):
+        async with client.post(
+            "/api/command",
+            data='{"command": "disconnect", "x": "="}',
+            headers={"Content-Type": "text/plain", "Sec-Fetch-Site": "cross-site"},
+        ) as resp:
+            return resp.status, runner.submitted
+
+    assert _serve(LOOPBACK_ONLY, body) == (403, [])
+
+
+def test_the_page_sends_the_header_with_its_commands():
+    assert "'" + WRITE_HEADER + "':'1'" in webui._PAGE
+    assert WRITE_HEADER == "X-Cookie-Jar-Request"
+
+
+def test_a_refused_peer_is_not_told_why_a_write_would_fail():
+    async def body(client, runner):
+        async with client.post("/api/command", json={"command": "disconnect"}) as resp:
+            return resp.status, await resp.text()
+
+    assert _serve(INGRESS_ONLY, body) == (403, "Forbidden\n")

@@ -132,8 +132,10 @@ digests in `sources.json` (S6, S7). There is no way to choose a token and no
 way to read one back.
 
 Node administration goes through the admin socket, a Unix socket (mode 0600 in
-a directory the service requires to be 0700 and its own). There is no network
-path to it. The service is the only writer of the credential state: a change is
+a directory the service requires to be 0700 and its own). The service offers
+no network path to it. The bridge's admin UI is a client of it
+(`docs/unified-ui.md`, "Upload nodes"): it exposes node management, and only
+that, to a user Home Assistant has authenticated. The service is the only writer of the credential state: a change is
 made on a copy, written to disk, and only then put into effect, so memory and
 disk never disagree about which tokens work.
 
@@ -253,11 +255,11 @@ read.
 
 ## Still to come
 
-The rest of the adapter, in order: running the service in the add-on image,
-with retention and the node tokens reachable from the add-on's own interface;
-then the admin API under `data/*` with MQTT-discovery entities, first-seen
-device events with an indexed lookup (S2 remainder) and split diagnostics
-(S3); lookup-list pinning (S8).
+The rest of the adapter, in order: running the service in the add-on image
+(node management in the add-on's own interface is done, ahead of it); then the
+admin API under `data/*` with MQTT-discovery entities, first-seen device
+events with an indexed lookup (S2 remainder) and split diagnostics (S3);
+lookup-list pinning (S8).
 
 ## Coverage
 

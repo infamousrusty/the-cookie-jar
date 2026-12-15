@@ -108,6 +108,15 @@ in the current setup are recorded here rather than left implicit:
   it. Standalone, it listens on loopback and will not start on a network
   interface without an allow-list (`bridge/biscuit_bridge/access.py`). A
   standalone operator who exposes it must put an authenticating proxy in front.
+  Requests that change state must also carry a custom header and must not be
+  cross-site, so a page on another site cannot act through a signed-in browser.
+- **The admin UI can issue upload credentials** — anyone who can use the admin
+  UI can register, rotate and revoke the nodes allowed to upload to the
+  receiver. That is the same trust as the rest of the UI (it can already send
+  device commands), and a node token grants uploading only. The receiver's
+  administration socket has no authentication of its own: it is a Unix socket
+  readable by the add-on's user alone, and the UI reaches a fixed set of
+  operations on it (`docs/unified-ui.md`).
 - **Vendor firmware is untrusted** — `firmware/c5-eval/` holds vendor artefacts,
   not our source, and is excluded from scanning.
 
