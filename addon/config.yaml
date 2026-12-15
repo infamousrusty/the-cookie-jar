@@ -46,11 +46,12 @@ ports:
 ports_description:
   8443/tcp: Wardrive upload receiver (HTTPS). Only used when the receiver is enabled.
 
-# An MQTT broker must be present (the Mosquitto app provides the service). The
-# node connects with its own per-node account over TLS, set in the options
-# below, rather than with the shared service credentials.
+# The app may read the MQTT service a broker app announces to the Supervisor;
+# without this declaration the Supervisor refuses that read. It is used by the
+# `homeassistant` connection profile only. `want`, not `need`: a node whose
+# broker is on another machine does not need this host to provide one.
 services:
-  - mqtt:need
+  - mqtt:want
 # State (rendered configuration, audit log, acceptance ledger, MAC hash key,
 # and the receiver's archive, index and node credentials) lives in /data. The
 # shared SSL store is mapped read-only for the broker CA certificate, with
@@ -62,6 +63,9 @@ options:
   transport: "ble"
   node_id: "node-01"
   name: "Biscuit Recon Node 01"
+  # How the broker is reached. `ask` connects to nothing until one of the
+  # other two is chosen; no install is put on a profile it did not choose.
+  mqtt_connection: "ask"
   mqtt_host: "core-mosquitto"
   mqtt_port: 8883
   mqtt_username: "biscuit-node-01"
@@ -81,6 +85,10 @@ schema:
   transport: list(ble|uart)
   node_id: match(^[A-Za-z0-9_-]{1,64}$)
   name: str
+  mqtt_connection: list(ask|homeassistant|tls)
+  # `homeassistant` accepts the official Mosquitto app (core_mosquitto) as the
+  # broker. To accept another broker app instead, name its slug here.
+  mqtt_service_provider: match(^[a-z0-9][a-z0-9_-]{0,63}$)?
   mqtt_host: str
   mqtt_port: port
   mqtt_username: str

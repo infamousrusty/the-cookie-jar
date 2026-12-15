@@ -59,12 +59,63 @@ line from its `config.yaml`.
 
 - A working **Bluetooth adapter** (BLE). The app reaches BlueZ over the host
   D-Bus (`host_dbus: true`).
-- An **MQTT broker over TLS** (the Mosquitto app, or another broker) with a
-  per-node account and the fleet CA certificate in `/ssl`. See
-  [`../homeassistant/mosquitto/`](../homeassistant/mosquitto/README.md); its
-  reference configuration and ACL are what CI tests this app against. For the
-  EMQX app, whose name on the host is `a0d7b954-emqx` rather than
-  `core-mosquitto`, see [`../homeassistant/emqx/`](../homeassistant/emqx/README.md).
+- An **MQTT broker**: the Mosquitto broker app on the same host, with no
+  certificates to make, or any broker reached over verified TLS. Which one is
+  the first thing the app asks; see the next section.
+
+## Connecting to the MQTT broker
+
+The app does not connect to a broker until `mqtt_connection` says how. A new
+install has `ask`: it starts, opens its interface and shows a **Set-up
+needed** card with the two choices. Set the option on the **Configuration**
+tab and restart the app.
+
+| | `homeassistant` | `tls` |
+| --- | --- | --- |
+| For | The Mosquitto broker app on this host, as installed | A broker with a certificate, on this host or another |
+| What you set up | Nothing | The CA certificate in `/ssl`, a broker account for the node; optionally a client certificate |
+| Where the broker's address comes from | The Supervisor, which the broker app registers with. `mqtt_host` and `mqtt_port` are ignored | `mqtt_host` and `mqtt_port` |
+| Transport | Plain MQTT that stays inside the host (TLS with verification if the broker announces it) | TLS 1.2 or later; the broker's certificate and name are always verified |
+| Account | The Supervisor's service account, shared by every app on the host. Set `mqtt_password` to use the node's own (`mqtt_username`) | The node's own |
+| Shown as | `local` | `tls`, or `tls-mutual` with a client certificate |
+
+**What `homeassistant` does not give you.** It is the mechanism Home Assistant
+documents for apps and the one most of them use, and it needs no certificates.
+It is not encrypted: another app on the same host that can interfere with the
+host's internal network could read or alter the traffic, and with the service
+account this app can read and write every topic on the broker, as every other
+client of a stock broker can. The `tls` profile has neither weakness. The
+[security notes](../docs/security.md) list the risks that remain and what
+limits them. The app does what it can on its own side:
+
+- The broker's address, port and transport are taken from the Supervisor on
+  every connection attempt and cannot be typed in, so plain MQTT cannot be
+  pointed at another machine.
+- Only a broker registered by the official Mosquitto app (`core_mosquitto`) is
+  accepted. For another broker app that registers with the Supervisor, name it
+  in `mqtt_service_provider`.
+- The app connects only to an address it has checked to be inside the host's
+  internal network (`172.30.32.0/23`). Otherwise it sends nothing.
+- The service password is held in memory only: it is not written to `/data`
+  and not logged.
+- While the shared service account is in use, attack commands that arrive
+  over MQTT are refused, because anything that can log in to the broker could
+  have sent them. They remain available from the app's own interface, with
+  the same acceptance and confirmation as before.
+- The connection's tier is in the log at every start, on the Overview page
+  and in the **Broker connection** diagnostic entity in Home Assistant.
+
+For `tls`, [`../homeassistant/mosquitto/`](../homeassistant/mosquitto/README.md)
+has the broker's reference configuration, ACL and certificate steps, which are
+what CI tests this app against. The EMQX app does not register with the
+Supervisor, so `tls` is its only profile: see
+[`../homeassistant/emqx/`](../homeassistant/emqx/README.md) (its name on the
+host is `a0d7b954-emqx`, not `core-mosquitto`).
+
+An install from before this option existed reads `ask` after the update. If
+its CA certificate is in place it keeps its verified TLS connection, and the
+log asks for `mqtt_connection` to be set to `tls` to make that explicit. No
+update moves an install to plain MQTT.
 
 ## Options
 
@@ -72,9 +123,11 @@ line from its `config.yaml`.
 | --- | --- |
 | `transport` | `ble` (default) or `uart` (optional passive tap) |
 | `node_id` / `name` | Node identity: topic root and Home Assistant device name |
-| `mqtt_host` / `mqtt_port` / `mqtt_username` | Broker connection. TLS is always on |
-| `mqtt_password` | The node's broker password. Masked in the UI |
-| `mqtt_ca_cert` | CA certificate that signed the broker's certificate. Default `/ssl/mqtt-ca.crt`. The file must exist: the app does not start without it |
+| `mqtt_connection` | How to reach the broker: `ask` (default; nothing is connected until you choose), `homeassistant` or `tls`. See above |
+| `mqtt_service_provider` | Optional, `homeassistant` only. The slug of the broker app to accept in place of the official Mosquitto app, as the `MQTT-11` finding names it |
+| `mqtt_host` / `mqtt_port` | The broker's address, for `tls`. Ignored by `homeassistant` |
+| `mqtt_username` / `mqtt_password` | The node's broker account. Required for `tls`. With `homeassistant`, leave the password empty to use the Supervisor's service account. The password is masked in the UI |
+| `mqtt_ca_cert` | For `tls`: the CA certificate that signed the broker's certificate. Default `/ssl/mqtt-ca.crt`. Until the file is there the app runs without a broker connection and says so (see below) |
 | `mqtt_client_cert` / `mqtt_client_key` | Optional. This node's certificate and key under `/ssl`, for a broker that requires mutual TLS. Set both or neither; the key must not be passphrase-protected |
 | `mac_mode` | `raw` / `hashed` (default) / `truncated` data-minimisation mode |
 | `mac_hash_key` | Optional. See below. Masked in the UI |
@@ -88,15 +141,47 @@ line from its `config.yaml`.
 | `receiver_retention_days` | Uploads and what was indexed from them are deleted after this many days (1 to 365, default 14) |
 | `receiver_trusted_proxies` | Addresses or CIDR ranges of reverse proxies in front of the upload port. Only their `X-Forwarded-For` is believed. Empty by default |
 
+### If the node does not appear in Home Assistant
+
+A broker setting the app cannot use stops the broker connection, not the app.
+The app starts, opens no connection and sends no password, and says what is
+missing in three places: a **Set-up needed** card at the top of its own page
+(**Open Web UI**) and of the Overview page, the Log tab (a line beginning
+`set-up needed`), and the `setup` list of the overview API. Each finding has a
+code, what was checked, and the one action that resolves it. Do that, then
+restart the app. Where a finding says it is checked again by itself (`MQTT-01`
+and most of `MQTT-10`), no restart is needed: the app keeps looking and
+connects when the cause is gone.
+
+| Code | What was found | What to do |
+| --- | --- | --- |
+| `MQTT-01` | `mqtt_connection` is `homeassistant` and no app on the host has registered an MQTT broker with the Supervisor. The Mosquitto app withdraws its registration while it is stopped | Install and start the Mosquitto broker app. Checked again by itself |
+| `MQTT-02` | `mqtt_connection` is `ask`. A new install is here | Set it to `homeassistant` or to `tls` (see "Connecting to the MQTT broker") |
+| `MQTT-03` | `mqtt_ca_cert` is not set, or names a path that does not exist, is not a file or cannot be read. An install that has chosen `tls` is here until its certificate is in place | Put the CA certificate that signed the broker's certificate at that path, or set the option to where it is. The app reads certificates from Home Assistant's `/ssl` folder. [`../homeassistant/mosquitto/README.md`](../homeassistant/mosquitto/README.md) shows how to make one |
+| `MQTT-04` | The file `mqtt_ca_cert` names is not a PEM CA certificate | Point the option at the PEM file of the CA certificate |
+| `MQTT-05` | Only one of `mqtt_client_cert` and `mqtt_client_key` is set | Set both for a broker that asks for client certificates, or clear both |
+| `MQTT-06` | `mqtt_client_cert` or `mqtt_client_key` names a path that does not exist, is not a file or cannot be read | Put the node's certificate and key in `/ssl`, or clear both options |
+| `MQTT-07` | The certificate and key do not belong together, or the key has a passphrase | Supply the certificate with the key it was issued for, with no passphrase on the key |
+| `MQTT-08` | `mqtt.tls_insecure` is set (standalone bridge only; the app has no such option) | Remove it. Verification of the broker's certificate cannot be turned off |
+| `MQTT-09` | `mqtt.tls` is `false` and `mqtt.host` is not this machine (standalone bridge only; the app has no such option) | Plain MQTT is accepted for a loopback broker only. Turn TLS on, or point the bridge at a broker on the same machine |
+| `MQTT-10` | The broker's registration could not be read from the Supervisor: it refused, did not answer, or returned something unusable | Checked again by itself. If it stays, restart the app, or use `tls`. On the standalone bridge, which has no Supervisor, `homeassistant` cannot work: use `tls` |
+| `MQTT-11` | The broker on this host was registered by an app other than the one accepted, and the finding names it | If that app is this host's broker, set `mqtt_service_provider` to the name shown. Otherwise use `tls` |
+
+`MQTT-03` to `MQTT-07` concern the certificate settings, so they arise once
+`tls` is chosen. The standalone bridge reports the same findings with its own
+setting names (`mqtt.ca_cert` for `mqtt_ca_cert`).
+
+With no finding, a broker that cannot be reached or that refuses the node is a
+different matter: the app keeps trying and logs the cause
+([connection behaviour](../docs/mqtt-topics.md#connection-behaviour)).
+
 ### If the app stops straight after starting
 
-The Log tab says why on one line. A line that begins `run.sh: error:` names the
-option and the path that is wrong, most often `mqtt_ca_cert` pointing at a file
-that is not in `/ssl` yet. A line with `configuration error:` comes from the
-bridge and names its own setting (`mqtt.ca_cert` is the option `mqtt_ca_cert`):
-the file is there but is not a PEM certificate, or the client certificate and
-key do not belong together. Correct the option or the file and start the app
-again.
+Only a setting the app cannot run with at all stops it, and the Log tab says
+which on one line. A line that begins `run.sh: error:` names an option of the
+wrong type or a missing options file. A line with `configuration error:` comes
+from the bridge and names its own setting, for example a `transport` that is
+neither `ble` nor `uart`. Correct the option and start the app again.
 
 ### The upload receiver
 
@@ -121,6 +206,15 @@ It is off until you do three things:
 A node then uploads to
 `https://<host>:<port>/api/biscuit_wardrive/v1/ingest` with
 `Authorization: Bearer <token>`.
+
+Once it is on, Home Assistant gains a second device, "<node name> upload
+receiver", with the receiver's counters: uploads and observations held, nodes
+registered, archive size and share of its limit, and whether it is running.
+They are counts only: no node name, token, address or position is published.
+One of them, **Retention problem**, turns on if a retention run could not
+delete something that was due; build an alert on it. Switching the receiver
+off again removes the device's entities.
+[`../docs/mqtt-topics.md`](../docs/mqtt-topics.md) lists them.
 
 The receiver runs under the app's supervisor beside the bridge. If it crashes
 it is restarted; if it crashes five times in a minute it is left stopped and
@@ -147,6 +241,11 @@ internet-facing port, put a reverse proxy in front and list it in
   `/data/options.json`, which only this app can read. `run.sh` passes the
   password and the hash key to the bridge process in its environment. They are
   never written into the rendered `/data/bridge.toml` and never logged.
+- With `homeassistant`, the bridge reads the broker's registration, including
+  the service account's password, from the Supervisor before each connection
+  attempt, using the token every app is started with. It asks the Supervisor
+  for nothing else, keeps the password in memory only, and the app holds no
+  Supervisor API role.
 - **MAC hash key.** In `hashed` mode the bridge replaces each MAC address with a
   keyed hash. Leave `mac_hash_key` empty and the app generates a random 256-bit
   key on first start and keeps it in `/data/mac_hash.key` (mode 600). Pseudonyms
@@ -168,5 +267,7 @@ internet-facing port, put a reverse proxy in front and list it in
 Every pull request builds the image for `amd64` and `aarch64`, runs the bridge
 and receiver test suites on the image's own interpreter, starts the app against
 a real mutual-TLS broker, switches the receiver on and uploads to it with a
-token issued through the UI, and scans the image for vulnerabilities. See
+token issued through the UI, starts it as a first install and as a stock
+install (the `homeassistant` profile against a plain broker announced by a
+stand-in Supervisor), and scans the image for vulnerabilities. See
 [testing](../docs/testing.md).

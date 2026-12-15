@@ -294,17 +294,19 @@ read.
   medium itself may keep old blocks. Disk encryption is the control for that,
   and is outside this service.
 - A purge that keeps failing on the same upload holds up the uploads behind
-  it. It is visible in `status` and the log, and nothing yet raises an alert
-  (the diagnostics entity is still to come).
+  it. It is visible in `status` and the log, and in Home Assistant as the
+  "Retention problem" entity (`../docs/mqtt-topics.md`), which is what an
+  alert should be built on. The service raises no alert of its own.
 
 ## Still to come
 
 The service runs in the add-on image as an optional second service, with node
-management in the add-on's own interface (`addon/README.md`). The rest of the
-adapter, in order: the admin API under `data/*` with MQTT-discovery entities,
-first-seen device events with an indexed lookup (S2 remainder); lookup-list
-pinning (S8). Support diagnostics are done (above); the evidence export they
-were split from (S3) arrives with the `data/*` views.
+management in the add-on's own interface (`addon/README.md`), and its counters
+are Home Assistant entities, published by the bridge over MQTT discovery
+(`../docs/mqtt-topics.md`). The rest of the adapter, in order: first-seen
+device events with an indexed lookup (S2 remainder); lookup-list pinning
+(S8). Support diagnostics are done (above); the evidence export they were
+split from (S3) arrives with the `data/*` views.
 
 ## Coverage
 

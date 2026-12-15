@@ -64,11 +64,20 @@ _PAGE = """<!doctype html>
 <body>
 <header><h1>Biscuit Recon &mdash; <span id="node"></span></h1></header>
 <main>
+  <div class="card" id="setupcard" role="alert" style="display:none;border-color:#b7791f">
+    <div class="row"><strong>Set-up needed</strong>
+      <span class="pill" style="background:#b7791f;color:#fff">broker</span></div>
+    <div class="row muted">The app is running, but it is not connected to the MQTT
+      broker and will not connect until this is resolved.</div>
+    <div id="setup"></div>
+  </div>
+
   <div class="card">
     <div class="row"><strong>Connection</strong>
       <span><span class="pill" id="connpill">&mdash;</span>
       <span class="pill" id="scanpill">idle</span></span></div>
     <div class="row muted" id="counts"></div>
+    <div class="row muted" id="broker"></div>
     <div class="row">
       <div>
         <button onclick="cmd({command:'start_wifi_scan',mode:'ap'})" id="wap">Wi-Fi APs</button>
@@ -137,6 +146,29 @@ function entryRow(e){
     '</span> '+tags+'</span><span>'+argInput+' '+confirm+
     ' <button onclick=\\'runEntry("'+e.key+'",'+(e.attack?'true':'false')+')\\'>Run</button></span></div>';
 }
+// What stops the broker connection, each with its one fix (preflight.py).
+// Set as text, never as markup.
+function showSetup(findings){
+  document.getElementById('setupcard').style.display = findings.length ? '' : 'none';
+  const box = document.getElementById('setup');
+  box.textContent = '';
+  for(const f of findings){
+    const row = document.createElement('div'); row.className = 'row';
+    const text = document.createElement('span');
+    const code = document.createElement('span'); code.className = 'pill'; code.textContent = f.code;
+    text.append(code, ' ' + f.problem + '. ' + f.fix + (f.rechecked ? '.' : ', then restart the app.'));
+    row.append(text); box.append(row);
+  }
+}
+// Whether the broker is connected and how that connection is protected.
+function showBroker(s){
+  const c = s.connection || {};
+  const tiers = {'tls-mutual':'TLS, client certificate', 'tls':'TLS, verified',
+    'local':'inside this host, not encrypted' + (c.shared_account ? ', shared account' : '')};
+  const state = s.mqtt_connected ? 'connected' : ((s.setup||[]).length ? 'set-up needed' : 'not connected');
+  document.getElementById('broker').textContent =
+    'MQTT broker: ' + state + (tiers[c.tier] ? ' (' + tiers[c.tier] + ')' : '');
+}
 let CATALOGUE = [];
 async function loadCatalogue(){
   try{
@@ -165,6 +197,8 @@ async function refresh(){
       'BT <code>'+s.counts.bt+'</code> &middot; AP <code>'+s.counts.ap+
       '</code> &middot; STA <code>'+s.counts.sta+'</code> &middot; RSSI floor <code>'+s.min_rssi+'</code> dBm';
     document.getElementById('err').textContent = s.last_error ? ('Last error: '+s.last_error) : '';
+    showSetup(s.setup || []);
+    showBroker(s);
     document.getElementById('attackcard').style.display = s.attacks_enabled ? '' : 'none';
     for(const id of ['wap','wall','bt','stop','disc']) document.getElementById(id).disabled = !connected;
     const d = document.getElementById('devices');

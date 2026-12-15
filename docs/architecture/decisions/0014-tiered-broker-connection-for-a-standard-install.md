@@ -263,6 +263,32 @@ meet all three original requirements without qualification.
   that choose the local profile, offset as set out above; no change for
   installs on the `tls` profiles.
 
+### As implemented
+
+Where the implementation is more specific than the text above:
+
+- **Rule 4.** The bridge reads the service entry itself, with the token the
+  Supervisor gives every app, before each connection attempt. The service
+  password is therefore held in the bridge's memory only: it is not placed in
+  the environment either. The launcher takes no part.
+- **Rule 5.** `ask` with a usable CA certificate at `mqtt_ca_cert` is an
+  install that had already chosen TLS before the option existed. It connects
+  with verified TLS and logs that `mqtt_connection` should be set to `tls`.
+  `ask` without one connects to nothing (`MQTT-02`). Neither case can reach
+  plain MQTT.
+- **Rule 6.** The log, the Overview page, a retained topic and a diagnostic
+  entity carry the tier. The diagnostics download does not exist in the app
+  yet; it gains the tier when it does.
+- **Rule 8.** Declaring an MQTT service role is also what makes the entry
+  readable: the Supervisor refuses `GET /services/mqtt` to an app whose
+  manifest names no `mqtt` role. `mqtt:want` is the weakest that works.
+- **Findings.** Beside `MQTT-01` and `MQTT-02`: `MQTT-09` (plain MQTT to a
+  host that is not this machine, standalone bridge), `MQTT-10` (the entry
+  could not be read) and `MQTT-11` (the provider is not the accepted one).
+- **A broker announced with TLS** is verified against the operator's CA
+  certificate when one is in place and against the system trust store
+  otherwise, and is still confined to the host's internal network.
+
 ## More information
 
 - [ADR-0005](0005-attack-command-gating.md) (attack gating, which rule 7
