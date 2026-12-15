@@ -52,6 +52,24 @@ bash scripts/sync_core.sh
 
 CI (`ci.yml`) and `tests/test_core_sync.py` fail if the copies drift.
 
+## Brand images
+
+The app's `addon/icon.png` and `addon/logo.png`, and the integration's
+`custom_components/biscuit_recon/brand/*.png`, are drawn by
+`scripts/render_brand.py`, which also writes the SVG masters in
+`assets/brand/`. Change the artwork in the script, never in the generated
+files:
+
+```bash
+pip install cairosvg pillow   # image tooling, not part of requirements-dev.txt
+python scripts/render_brand.py
+```
+
+The wordmarks need the Inter font installed; the script stops if it is not.
+`bridge/tests/test_brand_assets.py` checks the committed sizes and that the SVG
+masters match the script. The artwork is original to this project: do not use
+the Biscuit vendor's logo or Home Assistant branding in it.
+
 ## Pull requests
 
 - Keep PRs focused; write a clear description of the change and its rationale.
