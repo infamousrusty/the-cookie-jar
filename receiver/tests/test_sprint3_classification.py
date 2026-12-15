@@ -188,6 +188,7 @@ def test_profiles_sessions_and_enrichment_backfill_preserve_annotations(tmp_path
     )
     with db._connect() as connection:
         connection.execute("DROP INDEX IF EXISTS idx_obs_device")
+        connection.execute("DROP INDEX IF EXISTS idx_obs_device_key")
         connection.execute("DROP INDEX IF EXISTS idx_obs_vendor")
         connection.execute("DROP INDEX IF EXISTS idx_obs_cell")
         for column in sprint3_columns:

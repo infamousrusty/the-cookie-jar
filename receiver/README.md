@@ -38,10 +38,28 @@ Review findings fixed in this layer:
   nesting-depth limits (`ParserLimits`); `parse_upload` returns the format, the
   records and the envelope metadata from a single load, and
   `database.ingest_upload_sync` accepts those records instead of parsing again.
+- **S2** (the device half) — telling whether a device has been seen before
+  used to read every device in the index on each upload. It is now one probe
+  of an index per device in the upload (`idx_obs_device_key`), and the
+  statement is bound to that index, so it fails instead of reading the table
+  if the index is ever missing. A device is the technology plus the address
+  with surrounding white space removed and letters lowered. Nothing about a
+  device is kept apart from its observations: once retention has deleted
+  them all, the device is new again.
 - **S4** — device-event keys are HMAC-SHA256 under a per-install secret
   (`events.derive_device_key`), not a reversible plain digest.
 - **S6** — the registry refuses trivially weak tokens (`token_is_strong`) and
   generates its own (`generate_token`, 256 bits).
+- **S8** — every observation records which lookup data labelled it
+  (`lookup_set_id`, into `lookup_sets`: a SHA-256 over the vendor, company,
+  service and rule data in effect, and how many entries of each). A changed
+  list is a new set, so a label can be traced to the data that produced it,
+  and rows labelled before this was recorded say so with an empty value. A
+  list fetched from somebody else's repository is loaded from the cache only
+  if it is pinned to its content and the cached content matches the pin
+  (`lookup_lists.require_pin`); loading one without a pin needs an explicit
+  per-list `allow_unpinned`. The receiver service still loads the packaged
+  lists only and fetches nothing.
 - **S9** — `security.share_safe_export_privacy` adds SSID suppression and
   note-dropping to the existing MAC-redaction / coordinate-rounding profile.
 
@@ -257,9 +275,11 @@ read.
 
 The service runs in the add-on image as an optional second service, with node
 management in the add-on's own interface (`addon/README.md`). The rest of the
-adapter, in order: the admin API under `data/*` with MQTT-discovery entities,
-first-seen device events with an indexed lookup (S2 remainder) and split
-diagnostics (S3); lookup-list pinning (S8).
+adapter, in order: the admin API under `data/*` with MQTT-discovery entities
+and split diagnostics (S3). The indexed first-seen lookup (S2) and lookup
+provenance and pinning (S8) are done in the core (above); whether first-seen
+events are published to Home Assistant at all is an open decision, because
+such events would sit in the recorder outside this service's retention.
 
 ## Coverage
 
