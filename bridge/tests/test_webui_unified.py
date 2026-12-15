@@ -35,6 +35,15 @@ class StubRunner:
             "connected": "AA:BB:CC:DD:EE:FF",
             "scan_state": "wifi",
             "mqtt_connected": True,
+            "setup": [
+                {
+                    "code": "MQTT-03",
+                    "problem": "mqtt_ca_cert is /ssl/mqtt-ca.crt, which does not exist",
+                    "fix": "Copy the CA certificate there",
+                    # Not part of a finding: must not reach the page.
+                    "detail": "secret-internal-detail",
+                }
+            ],
             "min_rssi": -95,
             "last_error": "secret-internal-detail",
             "attacks_enabled": True,
@@ -124,10 +133,18 @@ def test_overview_projection_is_allowlisted():
             "connected",
             "scan_state",
             "mqtt_connected",
+            "setup",
             "attacks_enabled",
             "counts",
         }
         assert data["mqtt_connected"] is True
+        assert data["setup"] == [
+            {
+                "code": "MQTT-03",
+                "problem": "mqtt_ca_cert is /ssl/mqtt-ca.crt, which does not exist",
+                "fix": "Copy the CA certificate there",
+            }
+        ]
         assert set(data["counts"]) == {"bt", "ap", "sta"}
         assert data["attacks_enabled"] is True
         assert data["counts"]["sta"] == 3

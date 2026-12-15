@@ -134,12 +134,20 @@ is proven before any data touches the DOM:
   surface.
 - A single read-only `api/overview` endpoint exposing an allow-listed projection
   of the node state (no internal fields leak through the UI).
+- **Set-up findings.** `api/overview` carries `setup`: a list, empty when
+  nothing is wrong, of `{"code", "problem", "fix"}` for each broker setting
+  the bridge cannot use (`preflight.py`). The Overview page shows them in a
+  "Set-up needed" card above the status tiles, announced to assistive
+  technology (`role="alert"`), and the Broker tile reads "set-up needed". The
+  text names settings and paths only, never a secret, and is set as text. The
+  page at `/`, which ingress opens first, shows the same card from
+  `api/state`.
 - The shell: header, unified navigation (`control/*`, `data/*`, settings), hash
   router, live Overview, and clearly-labelled placeholders for views that arrive
   in later stages.
 
-The legacy `webui.py` index keeps serving unchanged at `/` until Stage 5, so no
-existing functionality regresses.
+The legacy `webui.py` index keeps serving at `/` until Stage 5, so no existing
+functionality regresses.
 
 ### Upload nodes
 

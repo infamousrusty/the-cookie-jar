@@ -220,6 +220,12 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
         "connected": state.get("connected"),
         "scan_state": state.get("scan_state"),
         "mqtt_connected": bool(state.get("mqtt_connected")),
+        # Set-up findings: code, what is wrong and the one fix. They name
+        # settings and paths only, never a secret.
+        "setup": [
+            {key: str(finding.get(key, "")) for key in ("code", "problem", "fix")}
+            for finding in state.get("setup") or ()
+        ],
         "attacks_enabled": bool(state.get("attacks_enabled")),
         "counts": {
             "bt": counts.get("bt", 0),

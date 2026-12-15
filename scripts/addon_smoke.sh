@@ -22,7 +22,9 @@
 #      log, survives a restart with the same hash key, and goes offline cleanly
 #      on stop. The upload receiver must stay off by default; switched on, it
 #      must issue a node token through the UI, accept an upload over TLS with
-#      it, come back after being killed, and shut down cleanly.
+#      it, come back after being killed, and shut down cleanly. Last, the
+#      first install: the manifest's defaults with nothing in /ssl must leave
+#      the app running and saying what is missing, not stopped.
 #
 # Needs: docker, openssl, jq, python3 with PyYAML.
 set -euo pipefail
@@ -455,5 +457,58 @@ if grep -q -F -e "${token}" -e "${node_pw}" "${work}/receiver.log"; then
 fi
 wait_for "the node to report offline" status_is offline
 pass "clean shutdown of both programs; no token in the log"
+
+# ---------------------------------------------------------------------------
+echo "== 5. first install: the manifest's defaults and nothing in /ssl"
+# ---------------------------------------------------------------------------
+# What an install from the app store has before the operator has done
+# anything: no CA certificate at the default path. The app must stay up under
+# s6, connect to nothing, and say what is missing in its log and to its own
+# interface (set-up findings, ADR-0014). It used to exit before the interface
+# could explain anything.
+docker rm "${app}" >/dev/null
+mkdir "${work}/first-data" "${work}/first-ssl"
+python3 - "${repo}/addon/config.yaml" >"${work}/first-data/options.json" <<'PY'
+import json
+import sys
+
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    json.dump(yaml.safe_load(fh)["options"], sys.stdout)
+PY
+chmod a+rx "${work}/first-ssl"
+docker run -d --name "${app}" --platform "${platform}" --network "${net}" \
+  -v "${work}/first-data:/data" -v "${work}/first-ssl:/ssl:ro" "${image}" >/dev/null
+
+setup_view() { as_ingress curl -fsS "http://${app}:8099/app/api/overview" 2>/dev/null; }
+setup_shown() { [ "$(setup_view | jq -c '[.mqtt_connected, [.setup[].code]]')" = '[false,["MQTT-03"]]' ]; }
+wait_for "the app to report its set-up finding" setup_shown
+[ "$(setup_view | jq -r '.setup[0].problem')" = "mqtt_ca_cert is /ssl/mqtt-ca.crt, which does not exist" ] ||
+  fail "the finding does not name the option and the path: $(setup_view | jq -c '.setup')"
+setup_view | jq -e '.setup[0].fix | contains("/ssl/mqtt-ca.crt") and contains("mqtt_ca_cert")' >/dev/null ||
+  fail "the finding's fix does not name the path and the option"
+pass "with no CA certificate the UI answers and names the option, the path and the fix (MQTT-03)"
+
+finding_logged() { # to a file first, as above: `grep -q` and pipefail
+  docker logs "${app}" >"${work}/first.log" 2>&1
+  grep -q -F "not connecting to the MQTT broker until that is resolved" "${work}/first.log"
+}
+wait_for "the set-up finding in the log" finding_logged
+[ "$(grep -c -F "set-up needed [MQTT-03] mqtt_ca_cert is /ssl/mqtt-ca.crt, which does not exist." "${work}/first.log")" = "1" ] ||
+  fail "the set-up finding is not in the log exactly once"
+if grep -q -e "Traceback" -e "connecting to the MQTT broker at" "${work}/first.log"; then
+  fail "the bridge raised, or tried the broker, with a set-up finding outstanding"
+fi
+[ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "${app}")" = "true 0" ] ||
+  fail "the app did not stay up with a set-up finding outstanding"
+status_is offline || fail "the node's status changed although nothing may connect"
+pass "the app stays up under s6, logs the finding once and opens no broker connection"
+
+docker stop -t 30 "${app}" >/dev/null
+docker logs "${app}" >"${work}/first.log" 2>&1
+grep -q "shutting down" "${work}/first.log" ||
+  fail "the bridge was killed instead of shutting down on SIGTERM"
+pass "clean shutdown without a broker connection"
 
 echo "== all add-on smoke checks passed for ${platform}"

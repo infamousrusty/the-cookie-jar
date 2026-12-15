@@ -79,6 +79,14 @@ ceiling of 60 seconds, both at start and after a connection is lost. BLE
 control and the web UI run meanwhile; the Overview page shows whether the
 broker is connected.
 
+- **A broker setting that cannot be used is not retried.** A CA certificate
+  that is missing or is not a certificate, half a client-certificate pair or a
+  key with a passphrase cannot come right by waiting. The bridge logs a
+  set-up finding (`set-up needed [MQTT-03] …`, with what was checked and the
+  one action that resolves it), shows it on the Overview page, opens no
+  connection and sends no credential until it is restarted with the setting
+  corrected. BLE control and the web UI run as usual. The codes are listed in
+  `addon/README.md`.
 - **Nothing is queued while disconnected.** Observations are only useful live,
   and a queue would grow for as long as the outage lasted. Messages published
   with no connection are dropped.

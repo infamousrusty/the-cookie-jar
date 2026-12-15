@@ -100,6 +100,9 @@ class Runner:
             "min_rssi": self.min_rssi,
             "counts": dict(self.counts),
             "mqtt_connected": self.pub.is_connected,
+            # What stops the broker connection, each with its fix; empty when
+            # nothing does (preflight.py).
+            "setup": [finding.as_dict() for finding in self.pub.findings],
             "last_error": self.last_error,
             "attacks_enabled": self.cfg.attacks.enabled,
             "legal_region": self.cfg.legal.region,

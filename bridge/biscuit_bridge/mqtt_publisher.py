@@ -13,8 +13,9 @@ Discovery configs are published retained under the HA discovery prefix so
 entities survive a Home Assistant restart. A Last Will on ``status`` marks the
 node offline if the bridge dies.
 
-Transport is MQTT over TLS by default; see ``config.py`` for the refusal to run
-without certificate verification.
+Transport is MQTT over TLS by default, always verified. Broker settings that
+cannot be used do not stop the bridge: they stop the connection, and are kept
+as set-up findings for the log and the interface (``preflight.py``).
 
 The broker does not have to be there. The connection is made in the
 background and retried with back-off, at start as well as after a loss, so the
@@ -27,7 +28,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import ssl
 import threading
@@ -35,8 +35,9 @@ from collections.abc import Callable
 
 import paho.mqtt.client as mqtt
 
-from .config import BridgeConfig, ConfigError
+from .config import BridgeConfig
 from .parser import APObservation, BTObservation, STAObservation, Telemetry
+from .preflight import BrokerNotUsable, Finding, broker_tls_context
 
 log = logging.getLogger("biscuit_bridge.mqtt")
 
@@ -101,26 +102,6 @@ class _Client(mqtt.Client):
             raise
 
 
-def _require_file(option: str, path: str | None) -> None:
-    """Refuse, naming the option and the path, a file that cannot be read."""
-    if not path or not os.path.exists(path):
-        raise ConfigError(f"{option} is {path}, which does not exist")
-    if not os.path.isfile(path):
-        raise ConfigError(f"{option} is {path}, which is not a file")
-    if not os.access(path, os.R_OK):
-        raise ConfigError(f"{option} is {path}, which this process cannot read")
-
-
-def _no_passphrase() -> str:
-    raise ValueError("the key is encrypted; a passphrase cannot be supplied")
-
-
-def _tls_reason(err: BaseException) -> str:
-    """The useful part of a TLS library error, on one line."""
-    text = " ".join(str(getattr(err, "strerror", None) or err).split())
-    return text or type(err).__name__
-
-
 class MqttPublisher:
     def __init__(self, cfg: BridgeConfig):
         self.cfg = cfg
@@ -137,8 +118,17 @@ class MqttPublisher:
         self._client.reconnect_delay_set(RECONNECT_MIN_DELAY, RECONNECT_MAX_DELAY)
         self._client.max_queued_messages_set(MAX_QUEUED_MESSAGES)
         self._client.connect_timeout = CONNECT_TIMEOUT
+        # What stops the broker connection, if anything. With a finding here
+        # connect() does nothing: no socket is opened and no credential sent.
+        self.findings: tuple[Finding, ...] = ()
         if cfg.mqtt.tls:
-            self._configure_tls()
+            try:
+                # Chain and host name verification are on in every context
+                # this returns; no setting produces one without them.
+                self._client.tls_set_context(broker_tls_context(cfg))
+            except BrokerNotUsable as err:
+                self.findings = (err.finding,)
+        self._started = False
         self._on_command = None  # set by run loop
         self._on_connected: Callable[[], None] | None = None
         self._connected = threading.Event()
@@ -151,37 +141,6 @@ class MqttPublisher:
         # connection that ended before any answer from one already reported.
         self._refused = False
         self._socket_error = ""
-
-    def _configure_tls(self) -> None:
-        m = self.cfg.mqtt
-        # The TLS library reports a missing file without naming it, and a file
-        # that is not a certificate with an OpenSSL error code. Both are the
-        # operator's to fix, so both are said in their terms.
-        _require_file("mqtt.ca_cert", m.ca_cert)
-        try:
-            ctx = ssl.create_default_context(cafile=m.ca_cert)
-        except (OSError, ValueError) as err:  # ssl.SSLError is an OSError
-            raise ConfigError(
-                f"mqtt.ca_cert is {m.ca_cert}, which could not be loaded as a "
-                f"PEM CA certificate ({_tls_reason(err)})"
-            ) from err
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        if m.client_cert and m.client_key:
-            _require_file("mqtt.client_cert", m.client_cert)
-            _require_file("mqtt.client_key", m.client_key)
-            try:
-                # A callable that fails keeps OpenSSL from asking a terminal
-                # for the passphrase of an encrypted key.
-                ctx.load_cert_chain(m.client_cert, m.client_key, password=_no_passphrase)
-            except (OSError, ValueError) as err:
-                raise ConfigError(
-                    f"mqtt.client_cert ({m.client_cert}) and mqtt.client_key "
-                    f"({m.client_key}) could not be loaded as a PEM certificate "
-                    f"and its unencrypted key ({_tls_reason(err)})"
-                ) from err
-        # Hostname + chain verification stay on; config.validate() forbids
-        # disabling them.
-        self._client.tls_set_context(ctx)
 
     def set_command_handler(self, handler) -> None:
         self._on_command = handler
@@ -204,7 +163,19 @@ class MqttPublisher:
 
         Returns at once and never raises for an unreachable broker: the first
         attempt is made on paho's network thread like every later one.
+
+        With a set-up finding outstanding nothing is attempted. Each finding
+        is logged once, here, with the action that resolves it.
         """
+        if self.findings:
+            for finding in self.findings:
+                log.error("set-up needed %s", finding.line())
+            log.error(
+                "not connecting to the MQTT broker until that is resolved; the "
+                "rest of the bridge is running"
+            )
+            return
+        self._started = True
         self._client.on_connect = self._handle_connect
         self._client.on_connect_fail = self._handle_connect_fail
         self._client.on_disconnect = self._handle_disconnect
@@ -216,6 +187,8 @@ class MqttPublisher:
 
     def disconnect(self) -> None:
         self._closing = True
+        if not self._started:
+            return
         try:
             if self.is_connected:
                 # A clean DISCONNECT suppresses the Last Will, so "offline" has

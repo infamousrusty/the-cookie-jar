@@ -35,8 +35,13 @@ encrypted API, with per-node credentials.
   delivery, so confining readers needs its deny-by-default rule set. Its plain
   listener on 1883 stays open to the network unless the operator rebinds it;
   the nodes never use it.
-- **Config refuses to run insecurely** — the bridge aborts if TLS is on without
-  a CA cert, and forbids disabling certificate verification (`bridge/biscuit_bridge/config.py`).
+- **No connection without verification** — with TLS on, the bridge builds one
+  verifying TLS context (chain and host name, TLS 1.2 or later) and has no
+  setting that produces any other. A CA certificate that is missing or
+  unusable, half a client-certificate pair, or `tls_insecure` leaves the
+  bridge running with no broker connection at all: no socket is opened and no
+  credential is sent, and the reason is reported as a coded set-up finding in
+  the log and the interface (`bridge/biscuit_bridge/preflight.py`).
 - **Command allow-list, documented grammar only** — the bridge emits only the
   Biscuit's documented `CMD:` commands; unknown or undocumented/offensive
   commands (deauth, spoof, wardrive, …) are rejected, never translated to a

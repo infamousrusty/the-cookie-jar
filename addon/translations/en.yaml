@@ -29,7 +29,8 @@ configuration:
     name: Broker CA certificate
     description: >-
       Path under /ssl to the CA certificate that signed the broker's
-      certificate. The app does not start until this file exists.
+      certificate. Until this file exists the app runs without a broker
+      connection, and its web UI says what is missing.
   mqtt_client_cert:
     name: Client certificate (mutual TLS)
     description: >-

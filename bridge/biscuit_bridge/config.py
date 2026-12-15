@@ -21,14 +21,6 @@ from .identity import MIN_KEY_BYTES, MacMode
 from .legal import normalise_region
 
 
-class ConfigError(ValueError):
-    """The configuration cannot be used. The message is written for the operator.
-
-    The entry point prints it on one line and exits; it never reaches the
-    operator as a traceback.
-    """
-
-
 @dataclass
 class SerialConfig:
     port: str = "/dev/ttyUSB0"
@@ -143,6 +135,11 @@ class BridgeConfig:
     # surface (observe + control); "uart" is the optional passive inter-MCU tap
     # (observe only). Default BLE.
     transport: str = "ble"
+    # True when the Home Assistant add-on's launcher rendered this file. It
+    # only changes how settings are named to the operator (the add-on's option
+    # is mqtt_ca_cert, this file's is mqtt.ca_cert) and where they are told to
+    # put certificates.
+    addon: bool = False
     serial: SerialConfig = field(default_factory=SerialConfig)
     ble: BleConfig = field(default_factory=BleConfig)
     mqtt: MqttConfig = field(default_factory=MqttConfig)
@@ -156,22 +153,10 @@ class BridgeConfig:
     def validate(self) -> None:
         if self.transport not in ("ble", "uart"):
             raise ValueError("transport must be 'ble' or 'uart'")
-        if self.mqtt.tls and not self.mqtt.ca_cert:
-            raise ValueError(
-                "mqtt.tls is enabled but no ca_cert was supplied; refusing to "
-                "connect without verifying the broker certificate"
-            )
-        if self.mqtt.tls and self.mqtt.tls_insecure:
-            raise ValueError(
-                "mqtt.tls_insecure=True disables certificate verification; "
-                "this is not permitted. Supply a correct ca_cert instead"
-            )
-        if bool(self.mqtt.client_cert) != bool(self.mqtt.client_key):
-            # Half a pair used to be ignored, which left a node that was meant
-            # to present a certificate connecting without one.
-            raise ValueError(
-                "mqtt.client_cert and mqtt.client_key must be set together; only one of them is"
-            )
+        # The broker's settings are not checked here. One that cannot be used
+        # stops the broker connection, not the bridge, and is reported as a
+        # set-up finding (preflight.py): the interface has to be running to
+        # say what is missing.
         if (
             self.privacy.mac_mode == MacMode.HASHED
             and len(self.privacy.mac_hash_key) < MIN_KEY_BYTES
@@ -206,6 +191,10 @@ def load(path: str | None = None) -> BridgeConfig:
             data = tomllib.load(fh)
 
     cfg = BridgeConfig()
+    addon = data.get("addon", False)
+    if not isinstance(addon, bool):
+        raise ValueError("addon must be true or false")
+    cfg.addon = addon
     cfg.transport = (
         os.environ.get("TRANSPORT", data.get("transport", cfg.transport)).strip().lower()
     )

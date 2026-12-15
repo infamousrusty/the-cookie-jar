@@ -130,25 +130,60 @@ function stat(label, value, pillClass) {
   ]);
 }
 
+// What stops the broker connection, each with the one action that resolves
+// it. The text comes from the bridge (preflight.py) and is set as text, never
+// as markup. Nothing is shown when there is nothing to do.
+function setupCard(findings) {
+  if (!Array.isArray(findings) || findings.length === 0) return [];
+  return [
+    h("div", { class: "card setup-card", attrs: { role: "alert" } }, [
+      h("h2", { class: "setup-title", text: "Set-up needed" }),
+      h("p", {
+        class: "setup-lead",
+        text: "The app is running, but it is not connected to the MQTT broker and will not try until this is resolved.",
+      }),
+      h(
+        "ul",
+        { class: "setup-list" },
+        findings.map((f) =>
+          h("li", {}, [
+            h("span", { class: "pill warn", text: f.code }),
+            h("p", { class: "setup-problem", text: f.problem + "." }),
+            h("p", { class: "setup-fix", text: f.fix + ", then restart the app." }),
+          ]),
+        ),
+      ),
+    ]),
+  ];
+}
+
 async function overviewView(main) {
   render(main, [
     ...viewHeader("Overview", "Live status of this node."),
+    h("div", { id: "overview-setup" }),
     h("div", { class: "card", id: "overview-card" }, [
       h("p", { class: "placeholder", text: "Loading…" }),
     ]),
   ]);
   const card = main.querySelector("#overview-card");
+  const setup = main.querySelector("#overview-setup");
   try {
     const resp = await fetch("api/overview", { headers: { Accept: "application/json" } });
     if (!resp.ok) throw new Error("status " + resp.status);
     const s = await resp.json();
     const connected = Boolean(s.connected);
+    const blocked = Array.isArray(s.setup) && s.setup.length > 0;
+    render(setup, setupCard(s.setup));
     render(card, [
       h("div", { class: "stat-grid" }, [
         stat("Node", s.name || "—"),
         stat("Transport", s.transport || "—"),
         stat("Connection", connected ? "connected" : "not connected", connected ? "ok" : ""),
-        stat("Broker", s.mqtt_connected ? "connected" : "not connected", s.mqtt_connected ? "ok" : "warn"),
+        stat(
+          "Broker",
+          s.mqtt_connected ? "connected" : blocked ? "set-up needed" : "not connected",
+          s.mqtt_connected ? "ok" : "warn",
+        ),
         stat("Scan", s.scan_state || "idle", s.scan_state && s.scan_state !== "idle" ? "ok" : ""),
         stat("Bluetooth", String(s.counts ? s.counts.bt : 0)),
         stat("Access points", String(s.counts ? s.counts.ap : 0)),

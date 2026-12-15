@@ -74,7 +74,7 @@ line from its `config.yaml`.
 | `node_id` / `name` | Node identity: topic root and Home Assistant device name |
 | `mqtt_host` / `mqtt_port` / `mqtt_username` | Broker connection. TLS is always on |
 | `mqtt_password` | The node's broker password. Masked in the UI |
-| `mqtt_ca_cert` | CA certificate that signed the broker's certificate. Default `/ssl/mqtt-ca.crt`. The file must exist: the app does not start without it |
+| `mqtt_ca_cert` | CA certificate that signed the broker's certificate. Default `/ssl/mqtt-ca.crt`. Until the file is there the app runs without a broker connection and says so (see below) |
 | `mqtt_client_cert` / `mqtt_client_key` | Optional. This node's certificate and key under `/ssl`, for a broker that requires mutual TLS. Set both or neither; the key must not be passphrase-protected |
 | `mac_mode` | `raw` / `hashed` (default) / `truncated` data-minimisation mode |
 | `mac_hash_key` | Optional. See below. Masked in the UI |
@@ -88,15 +88,40 @@ line from its `config.yaml`.
 | `receiver_retention_days` | Uploads and what was indexed from them are deleted after this many days (1 to 365, default 14) |
 | `receiver_trusted_proxies` | Addresses or CIDR ranges of reverse proxies in front of the upload port. Only their `X-Forwarded-For` is believed. Empty by default |
 
+### If the node does not appear in Home Assistant
+
+A broker setting the app cannot use stops the broker connection, not the app.
+The app starts, opens no connection and sends no password, and says what is
+missing in three places: a **Set-up needed** card at the top of its own page
+(**Open Web UI**) and of the Overview page, the Log tab (a line beginning
+`set-up needed`), and the `setup` list of the overview API. Each finding has a
+code, what was checked, and the one action that resolves it. Do that, then
+restart the app.
+
+| Code | What was found | What to do |
+| --- | --- | --- |
+| `MQTT-03` | `mqtt_ca_cert` is not set, or names a path that does not exist, is not a file or cannot be read. A new install is here: nothing is at `/ssl/mqtt-ca.crt` yet | Put the CA certificate that signed the broker's certificate at that path, or set the option to where it is. The app reads certificates from Home Assistant's `/ssl` folder. [`../homeassistant/mosquitto/README.md`](../homeassistant/mosquitto/README.md) shows how to make one |
+| `MQTT-04` | The file `mqtt_ca_cert` names is not a PEM CA certificate | Point the option at the PEM file of the CA certificate |
+| `MQTT-05` | Only one of `mqtt_client_cert` and `mqtt_client_key` is set | Set both for a broker that asks for client certificates, or clear both |
+| `MQTT-06` | `mqtt_client_cert` or `mqtt_client_key` names a path that does not exist, is not a file or cannot be read | Put the node's certificate and key in `/ssl`, or clear both options |
+| `MQTT-07` | The certificate and key do not belong together, or the key has a passphrase | Supply the certificate with the key it was issued for, with no passphrase on the key |
+| `MQTT-08` | `mqtt.tls_insecure` is set (standalone bridge only; the app has no such option) | Remove it. Verification of the broker's certificate cannot be turned off |
+
+`MQTT-01` and `MQTT-02` are reserved for the connection profiles on the
+[roadmap](../docs/ROADMAP.md). The standalone bridge reports the same findings
+with its own setting names (`mqtt.ca_cert` for `mqtt_ca_cert`).
+
+With no finding, a broker that cannot be reached or that refuses the node is a
+different matter: the app keeps trying and logs the cause
+([connection behaviour](../docs/mqtt-topics.md#connection-behaviour)).
+
 ### If the app stops straight after starting
 
-The Log tab says why on one line. A line that begins `run.sh: error:` names the
-option and the path that is wrong, most often `mqtt_ca_cert` pointing at a file
-that is not in `/ssl` yet. A line with `configuration error:` comes from the
-bridge and names its own setting (`mqtt.ca_cert` is the option `mqtt_ca_cert`):
-the file is there but is not a PEM certificate, or the client certificate and
-key do not belong together. Correct the option or the file and start the app
-again.
+Only a setting the app cannot run with at all stops it, and the Log tab says
+which on one line. A line that begins `run.sh: error:` names an option of the
+wrong type or a missing options file. A line with `configuration error:` comes
+from the bridge and names its own setting, for example a `transport` that is
+neither `ble` nor `uart`. Correct the option and start the app again.
 
 ### The upload receiver
 
