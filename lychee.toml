@@ -13,7 +13,11 @@ accept = ["200", "206", "429"]
 # decommissioned host that silently drops connections looks exactly like a slow
 # one). Instead each request gets longer to answer and more attempts, spaced
 # out, before the link is declared failed. standards-oui.ieee.org timed out
-# once (14 Dec 2026, 1 run in 8) under the previous 20 s / 2-retry settings.
+# once under the previous 20 s / 2-retry settings and once more under these
+# (14 Dec 2026, 2 runs in 17). That link was the bare root of a registry
+# download host, not a page for readers, and the text around it described a
+# tool this repository does not have; the README now names the host in plain
+# text, so nothing is excluded for it.
 # If a host still fails intermittently under these, exclude that one URL below
 # with its rationale; do not relax the settings for every link.
 timeout = 30          # seconds, connect to response finished (default 20)
