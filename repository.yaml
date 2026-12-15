@@ -1,0 +1,6 @@
+# Home Assistant app (add-on) repository manifest. Its presence at the root is
+# what lets this repository's URL be added to the Home Assistant app store; the
+# app itself lives in addon/. See addon/README.md.
+name: The Cookie Jar
+url: https://github.com/infamousrusty/the-cookie-jar
+maintainer: infamousrusty

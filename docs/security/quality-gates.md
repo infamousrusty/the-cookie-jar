@@ -124,7 +124,7 @@ Dependency Review Action adds a third, PR-diff gate on top of this.
 | Deeper fuzzing (Atheris harness) | ✅ scaffolded (run locally / isolated runner) |
 | SBOM (CycloneDX + SPDX) + SHA256 checksums | ✅ in release pipeline |
 | SLSA build provenance attestation | ⏳ gated — activates when public (see note) |
-| Add-on image: push by digest, keyless signature verified in the pipeline, BuildKit provenance + SBOM in the signed index | ✅ in release pipeline, off until `PUBLISH_ADDON_IMAGE` is `true` ([image publishing](image-publishing.md)) |
+| Add-on image: push by digest, keyless signature verified in the pipeline, BuildKit provenance + SBOM in the signed index | ✅ in release pipeline; a release whose manifest names the image is held as a draft unless `PUBLISH_ADDON_IMAGE` is `true` ([image publishing](image-publishing.md)) |
 | CodeQL / code-scanning SARIF | ⏳ gated — activates when public / GHAS on |
 | Dependency Review Action | ⏳ gated — activates when public / GHAS on |
 

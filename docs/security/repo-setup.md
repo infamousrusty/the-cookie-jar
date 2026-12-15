@@ -396,10 +396,11 @@ Never place a production secret at repo level (it would be readable by every
 workflow, including PR runs).
 
 **Add-on image publishing** needs no secret for GHCR. It is switched on by the
-repository variable `PUBLISH_ADDON_IMAGE` = `true`, and the optional Docker Hub
-mirror by `DOCKERHUB_IMAGE` plus the `dockerhub` environment above. The full
-owner steps, including the package settings to check after the first publish,
-are in [image publishing](image-publishing.md).
+repository variable `PUBLISH_ADDON_IMAGE` = `true`, which every release now
+needs, and the optional Docker Hub mirror by `DOCKERHUB_IMAGE` plus the
+`dockerhub` environment above. The GHCR package must be public for hosts to
+pull it. The full owner steps, including the package settings to check after
+the first publish, are in [image publishing](image-publishing.md).
 
 ---
 

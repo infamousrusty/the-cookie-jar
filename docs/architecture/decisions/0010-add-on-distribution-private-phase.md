@@ -1,10 +1,13 @@
 ---
-status: accepted
+status: superseded
 date: 2026-12-14
 deciders: infamousrusty
 ---
 
 # 0010. Distribute the add-on as a locally built bundle during the private phase
+
+> Superseded by [ADR-0013](0013-install-the-add-on-from-the-published-image.md)
+> on 2026-12-14, when the repository became public.
 
 ## Context and problem statement
 
