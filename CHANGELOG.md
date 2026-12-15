@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.0-alpha.4](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.3...v1.0.0-alpha.4) (2026-12-15)
+
+
+### Bug Fixes
+
+* **addon:** name the option and the file when the broker certificates cannot be used ([#66](https://github.com/infamousrusty/the-cookie-jar/issues/66)) ([f7bb00f](https://github.com/infamousrusty/the-cookie-jar/commit/f7bb00f80aa524fb1b12c3c257f2cd784cc419b9))
+* **bridge:** report a session the broker ends before answering, and add an EMQX broker guide ([#68](https://github.com/infamousrusty/the-cookie-jar/issues/68)) ([93dec41](https://github.com/infamousrusty/the-cookie-jar/commit/93dec41ca414b1fd95d424ee662ed3110750b145))
+* **recon:** report why a Biscuit cannot be connected to ([#62](https://github.com/infamousrusty/the-cookie-jar/issues/62)) ([03fbcde](https://github.com/infamousrusty/the-cookie-jar/commit/03fbcde9d675211c2bf6e3f29584e287c77949ea))
+
 ## [1.0.0-alpha.3](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.2...v1.0.0-alpha.3) (2026-12-15)
 
 
