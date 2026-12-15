@@ -1,0 +1,15 @@
+# Issue chooser. Security reports must not be filed as public issues: the
+# contact link below sends them to private vulnerability reporting instead
+# (SECURITY.md).
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/infamousrusty/the-cookie-jar/security/advisories/new
+    about: >-
+      Do not open a public issue for a vulnerability. Report it privately here;
+      see SECURITY.md for what to include.
+  - name: Lawful use and data protection
+    url: https://github.com/infamousrusty/the-cookie-jar/blob/main/docs/legal-compliance.md
+    about: >-
+      Read this before deploying. Never post captured data (MAC addresses,
+      network names, coordinates, logs with identifiers) in an issue.
