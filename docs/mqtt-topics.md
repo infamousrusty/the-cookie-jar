@@ -153,14 +153,14 @@ attack/sensitive command is written to an append-only audit log (allowed or
 refused). Unknown keys/commands are rejected — the bridge emits only documented
 commands and never automates attacks.
 
-**Attack commands and the shared broker account.** When the app uses the
-Supervisor's shared service account (the `homeassistant` profile without a
-login of its own), an attack command that arrives on `cmd` is refused with
+**Attack commands and the host's own broker.** Under the `homeassistant`
+profile an attack command that arrives on `cmd` is refused with
 `{"ok":false,"error":"attack_not_accepted_over_mqtt"}` and audited, whatever
-it carries: on a stock broker anything that can log in can publish there, so
-the confirmation says nothing about who sent it. The same command from the
-app's own interface is handled as before. Scanning commands are not affected.
-With the `tls` profile, or with the node's own login, nothing changes.
+it carries and whichever login the app uses: on the Mosquitto app anything
+that can log in can publish there (it treats every login as a superuser and
+applies no access list), so the confirmation says nothing about who sent it.
+The same command from the app's own interface is handled as before. Scanning
+commands are not affected. With the `tls` profile nothing changes.
 
 Example:
 

@@ -53,11 +53,15 @@ meets every requirement here without qualification.
   bridge accepts `tls = false` for a loopback broker only.
 - **The service password stays in memory** — never written to `/data`, never
   put in the environment, never logged.
-- **Attack commands are not accepted over MQTT under the shared account** —
-  on a stock broker anything that can log in can publish to the node's command
-  topic, so a confirmation token in a command proves nothing about its sender.
-  They are refused and audited (`attack_not_accepted_over_mqtt`) and stay
-  available from the app's own interface, which ingress authenticates
+- **Attack commands are not accepted over MQTT on the host's own broker** —
+  on the Mosquitto app anything that can log in can publish to the node's
+  command topic, whichever login the app itself uses: the app answers every
+  login as a superuser, so an access list added through its `customize`
+  option is never consulted (measured on the app's own image, smoke test
+  section 7). A confirmation token in a command therefore proves nothing
+  about its sender. Under the `homeassistant` profile such commands are
+  refused and audited (`attack_not_accepted_over_mqtt`) and stay available
+  from the app's own interface, which ingress authenticates
   (`bridge/biscuit_bridge/runner.py`).
 - **The tier is visible** — a warning in the log at every start, the Overview
   page, the retained topic `biscuit/<node>/connection` and a diagnostic
@@ -116,14 +120,15 @@ host's internal network, and at each minor release of this project.
 | Risk | Why it exists | What limits it |
 |---|---|---|
 | Traffic between the app and the broker can be read and altered by another app on the host that can spoof ARP | Plain MQTT on the network every app shares | Installations created on a current Supervisor drop `NET_RAW` for apps; Home Assistant Core's own broker connection has the same exposure; this app's connection cannot leave the host |
-| The app holds an account that can read and write every topic on the broker | The Supervisor's service account is shared by all apps and unrestricted | Give the app its own login (`mqtt_password`) and the broker an ACL; the bridge parses radio input defensively; an AppArmor profile is on the roadmap |
-| Any broker client can read observations and send this node commands, including a device on the local network holding any Home Assistant user's credentials | A stock broker has no ACL, and publishes its plain listener on the host | Addresses are hashed by default; attack-class commands are refused over MQTT; the command allow-list. Scanning commands are still accepted from any client |
+| The app holds an account that can read and write every topic on the broker | The Supervisor's service account is shared by all apps and unrestricted. A login of the app's own (`mqtt_password`) is no narrower: the Mosquitto app treats every login as a superuser and does not apply an access list | A login of its own still separates the app's credential from the one every app receives, so it can be changed or withdrawn on its own; the bridge parses radio input defensively; an AppArmor profile is on the roadmap |
+| Any broker client can read observations and send this node commands, including a device on the local network holding any Home Assistant user's credentials | The Mosquitto app applies no access list (every login is a superuser), and publishes its plain listener on the host | Addresses are hashed by default; attack-class commands are refused over MQTT whatever login the app uses; the command allow-list; the plain ports can be taken off the local network in the Mosquitto app's Network settings (other apps on the host are unaffected). Scanning commands are still accepted from any client |
 | Another app registers itself as the MQTT service | The first registration wins | Provider allow-list and the internal-address check |
 
-Not yet in place, and tracked on the [roadmap](ROADMAP.md): a tested recipe
-for the app's own Mosquitto login with an ACL and for taking the broker's
-plain ports off the local network, the tier in the diagnostics download, and
-the AppArmor profile.
+Not yet in place, and tracked on the [roadmap](ROADMAP.md): the tier in the
+diagnostics download and the AppArmor profile. Not possible on the Mosquitto
+app as shipped: holding a login to its own topics. The app applies no access
+list (measured in the smoke test, section 7), so this record assumes every
+login on that broker can read and write every topic.
 
 ## 5. Hardening checklist (deployment)
 

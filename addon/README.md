@@ -98,10 +98,17 @@ limits them. The app does what it can on its own side:
   internal network (`172.30.32.0/23`). Otherwise it sends nothing.
 - The service password is held in memory only: it is not written to `/data`
   and not logged.
-- While the shared service account is in use, attack commands that arrive
-  over MQTT are refused, because anything that can log in to the broker could
-  have sent them. They remain available from the app's own interface, with
-  the same acceptance and confirmation as before.
+- Attack commands that arrive over MQTT are refused, because anything that
+  can log in to the broker could have sent them. That holds with a login of
+  the app's own too: the Mosquitto app treats every login as a superuser, and
+  an access list added through its `customize` option is not applied. They
+  remain available from the app's own interface, with the same acceptance
+  and confirmation as before.
+- To keep devices on your local network off the broker's plain port, clear
+  the host ports for 1883 and 1884 in the Mosquitto app's **Network**
+  settings. Apps on the host, Home Assistant included, reach the broker on
+  the host's internal network and are not affected; devices elsewhere then
+  need the TLS port.
 - The connection's tier is in the log at every start, on the Overview page
   and in the **Broker connection** diagnostic entity in Home Assistant.
 
