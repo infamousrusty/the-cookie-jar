@@ -42,7 +42,10 @@ the Supervisor builds the image on the host.
    install **The Cookie Jar** from the local apps section.
 
 The build downloads the pinned base image and the Python dependencies, so the
-host needs outbound access to `ghcr.io` and `pypi.org`. A local install and a
+host needs outbound access to `ghcr.io` and `pypi.org`. The dependencies are
+the exact versions in `requirements.txt` beside the Dockerfile, each file
+checked against its SHA-256 before it is installed, so a build on your host
+installs the same packages as the published image or stops. A local install and a
 repository install are separate apps with separate `/data`; use one.
 
 To build from a checkout, run `scripts/stage_addon.sh` (it copies the bridge

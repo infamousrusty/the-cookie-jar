@@ -2,7 +2,8 @@
 #
 # The build context is this directory. Stage the bridge and receiver packages
 # into rootfs/ first with scripts/stage_addon.sh (CI and the release bundle
-# both do).
+# both do). The Python dependencies come from requirements.txt beside this
+# file: a lock with a hash for every file, written by scripts/lock_addon.sh.
 #
 # Base image: Home Assistant's Alpine + Python base (s6-overlay v3, bashio, jq),
 # pinned by tag AND digest so a rebuild is the same build. The Supervisor
@@ -27,18 +28,29 @@ RUN apk upgrade --no-cache \
   && rm -f /usr/bin/tempio
 
 WORKDIR /app
-COPY rootfs/requirements.txt rootfs/requirements-receiver.txt ./
-# Wheels only: the image has no compiler, and refusing source distributions
-# means no package's build script runs during the image build. pip then removes
-# itself: a running app has no use for a package installer, and every current
-# pip vendors pkg_resources from setuptools 70.3.0, which image scanners report
-# against CVE-2025-47273.
+COPY requirements.txt ./
+# The same bytes on every build, or no build. requirements.txt pins one
+# version of every package, direct or not, for both programs (they share one
+# interpreter and one site-packages), with the SHA-256 of each file.
 #
-# One resolution for both programs: they share one interpreter and one
-# site-packages, and the receiver needs a newer aiohttp than the bridge's floor
-# (receiver/requirements.txt says why).
-RUN pip3 install --no-cache-dir --break-system-packages --only-binary=:all: \
-    -r requirements.txt -r requirements-receiver.txt \
+# --require-hashes  a file whose digest is not in the lock is refused, and so
+#                   is any package the lock does not name.
+# --isolated        pip ignores its environment. The base image sets
+#                   PIP_EXTRA_INDEX_URL to Home Assistant's wheel index, and
+#                   with two indexes pip is free to take a package from
+#                   either. Only PyPI is asked, and its files are the ones the
+#                   hashes were taken from. It also drops the base image's pip
+#                   configuration file, hence the two options spelled out here.
+# --only-binary     wheels only: the image has no compiler, and refusing
+#                   source distributions means no package's build script runs
+#                   during the image build.
+#
+# pip then removes itself: a running app has no use for a package installer,
+# and every current pip vendors pkg_resources from setuptools 70.3.0, which
+# image scanners report against CVE-2025-47273.
+RUN pip3 install --isolated --no-cache-dir --disable-pip-version-check --break-system-packages \
+    --index-url https://pypi.org/simple --only-binary=:all: --require-hashes \
+    -r requirements.txt \
   && python3 -m pip uninstall --yes --root-user-action=ignore pip
 COPY rootfs/biscuit_bridge/ ./biscuit_bridge/
 COPY rootfs/wardrive_receiver/ ./wardrive_receiver/

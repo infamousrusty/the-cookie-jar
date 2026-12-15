@@ -108,6 +108,32 @@ import aiohttp, wardrive_receiver.service.server
 assert tuple(int(p) for p in aiohttp.__version__.split(".")[:3]) >= (3, 14, 4), aiohttp.__version__'
 pass "the receiver imports, on an aiohttp new enough for it"
 
+# The image holds the versions in the lock (addon/requirements.txt), on this
+# architecture. pip's --require-hashes already refuses a package the lock does
+# not name, so this checks the other direction: every pin was installed, at
+# that version. Names are compared in their normalised form.
+locked="$(python3 - "${repo}/addon/requirements.txt" <<'PY'
+import re
+import sys
+
+pins = set()
+for line in open(sys.argv[1], encoding="utf-8"):
+    match = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s\\]+)", line)
+    if match:
+        pins.add(re.sub(r"[-_.]+", "-", match.group(1)).lower() + "==" + match.group(2))
+print("\n".join(sorted(pins)))
+PY
+)"
+[ -n "${locked}" ] || fail "no pins found in addon/requirements.txt"
+installed="$(in_image python3 -c '
+import re
+from importlib.metadata import distributions
+print("\n".join(sorted({re.sub(r"[-_.]+", "-", d.metadata["Name"]).lower() + "==" + d.version for d in distributions()})))')"
+not_as_locked="$(LC_ALL=C comm -23 <(printf '%s\n' "${locked}") <(printf '%s\n' "${installed}"))"
+[ -z "${not_as_locked}" ] ||
+  fail "locked but not installed at that version: $(tr '\n' ' ' <<<"${not_as_locked}")"
+pass "every package in the lock is installed at the locked version ($(wc -l <<<"${locked}") packages)"
+
 # shellcheck disable=SC2016 # expanded by the shell inside the image
 in_image sh -c 'for t in bash jq od head curl; do command -v "$t" >/dev/null || { echo "missing $t" >&2; exit 1; }; done
   test -x /run.sh && test -x /usr/bin/with-contenv && test -x /usr/bin/bashio && test -x /init'
