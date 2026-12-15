@@ -122,6 +122,15 @@ A node then uploads to
 `https://<host>:<port>/api/biscuit_wardrive/v1/ingest` with
 `Authorization: Bearer <token>`.
 
+Once it is on, Home Assistant gains a second device, "<node name> upload
+receiver", with the receiver's counters: uploads and observations held, nodes
+registered, archive size and share of its limit, and whether it is running.
+They are counts only: no node name, token, address or position is published.
+One of them, **Retention problem**, turns on if a retention run could not
+delete something that was due; build an alert on it. Switching the receiver
+off again removes the device's entities.
+[`../docs/mqtt-topics.md`](../docs/mqtt-topics.md) lists them.
+
 The receiver runs under the app's supervisor beside the bridge. If it crashes
 it is restarted; if it crashes five times in a minute it is left stopped and
 the log says so, and the bridge keeps running either way. A change to its

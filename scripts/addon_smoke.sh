@@ -409,8 +409,8 @@ receiver_counts() { [ "$(receiver_topic state | jq -c '[.nodes, .uploads]' 2>/de
 wait_for "the receiver to be reported to Home Assistant" receiver_reported online
 wait_for "the receiver's counters to reach the broker" receiver_counts "[0,0]"
 discovery="$(as_ha mosquitto_sub -t "homeassistant/+/biscuit_${node}/+/config" -v -W 5 2>/dev/null || true)"
-[ "$(grep -c "/biscuit_${node}/receiver_" <<<"${discovery}")" = "9" ] ||
-  fail "the receiver's nine entities are not announced to Home Assistant"
+[ "$(grep -c "/biscuit_${node}/receiver_" <<<"${discovery}")" = "10" ] ||
+  fail "the receiver's ten entities are not announced to Home Assistant"
 pass "the receiver is announced to Home Assistant and its counters are on the broker"
 
 upload() { # TOKEN IDEMPOTENCY-KEY -> HTTP status of one small capture

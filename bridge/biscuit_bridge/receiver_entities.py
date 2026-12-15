@@ -5,19 +5,20 @@ its only network face is the upload listener. The bridge already owns the
 broker session and already talks to the receiver's admin socket for the admin
 UI, so the bridge reads the receiver's counters there and publishes them.
 
-What is published is counts and sizes only. Node names, tokens, addresses,
-network names and positions never leave the receiver through this path: the
-status call used here returns none of them, and the state is rebuilt field by
-field from whole numbers, so nothing the receiver might add later is passed on
-unseen. Home Assistant's recorder keeps entity history, which is why the list
-is kept to numbers that say nothing about a person.
+What is published is counts, sizes and one yes/no (whether the last retention
+run finished). Node names, tokens, addresses, network names and positions
+never leave the receiver through this path: the status call used here returns
+none of them, and the state is rebuilt field by field from whole numbers, so
+nothing the receiver might add later is passed on unseen. Home Assistant's
+recorder keeps entity history, which is why the list is kept to values that
+say nothing about a person.
 
 Two retained topics under the node's own subtree (the existing per-node ACL
 already covers them):
 
   ``<base>/receiver/status``   ``online`` / ``offline``: whether the receiver
                                answered the last poll.
-  ``<base>/receiver/state``    one JSON object with the numbers below.
+  ``<base>/receiver/state``    one JSON object with the values below.
 
 The entities are unavailable unless both the bridge and the receiver are up.
 """
@@ -94,6 +95,9 @@ SENSORS: tuple[SensorSpec, ...] = (
 )
 
 RUNNING_KEY = "running"
+# On while the receiver's last retention run left an upload past its period
+# undeleted: the one condition here that is an obligation, not a statistic.
+PROBLEM_KEY = "retention_problem"
 
 
 def status_topic(base: str) -> str:
@@ -104,7 +108,7 @@ def state_topic(base: str) -> str:
     return f"{base}/receiver/state"
 
 
-def state_from_status(status: Mapping[str, int]) -> dict[str, int | float] | None:
+def state_from_status(status: Mapping[str, int]) -> dict[str, int | float | None] | None:
     """The published state, or ``None`` if the status is not complete.
 
     ``status`` is :func:`receiver_admin.project_status` output: known fields,
@@ -126,13 +130,23 @@ def state_from_status(status: Mapping[str, int]) -> dict[str, int | float] | Non
         "quarantined": status["quarantined"],
         "integrity_warnings": status["integrity_warnings"],
         "accepted_since_start": status["accepted_since_start"],
+        # 1, 0, or null until the receiver has run retention once (Home
+        # Assistant shows null as "unknown", which is what it is).
+        PROBLEM_KEY: (
+            None
+            if "retention_incomplete" not in status
+            else int(status["retention_incomplete"] != 0)
+        ),
     }
 
 
 def config_topics(discovery_prefix: str, node_slug: str) -> list[str]:
     """Every discovery topic this module owns, for publishing or clearing."""
     object_prefix = f"biscuit_{node_slug}"
-    topics = [f"{discovery_prefix}/binary_sensor/{object_prefix}/receiver_{RUNNING_KEY}/config"]
+    topics = [
+        f"{discovery_prefix}/binary_sensor/{object_prefix}/receiver_{key}/config"
+        for key in (RUNNING_KEY, PROBLEM_KEY)
+    ]
     topics.extend(
         f"{discovery_prefix}/sensor/{object_prefix}/receiver_{spec.key}/config" for spec in SENSORS
     )
@@ -156,6 +170,8 @@ def discovery(
         "via_device": f"biscuit_{node_slug}",
     }
     topics = config_topics(discovery_prefix, node_slug)
+    # Shown only while the bridge is there to ask and the receiver answers.
+    both = [{"topic": bridge_status_topic}, {"topic": status_topic(base)}]
     configs: dict[str, dict[str, Any]] = {
         topics[0]: {
             # No name: Home Assistant then names it after its device class
@@ -168,19 +184,29 @@ def discovery(
             # Known only while the bridge is there to ask.
             "availability_topic": bridge_status_topic,
             "device": device,
-        }
+        },
+        topics[1]: {
+            "name": "Retention problem",
+            "unique_id": f"biscuit_{node_slug}_receiver_{PROBLEM_KEY}",
+            "state_topic": state_topic(base),
+            "value_template": f"{{{{ value_json.{PROBLEM_KEY} }}}}",
+            "payload_on": "1",
+            "payload_off": "0",
+            "device_class": "problem",
+            "entity_category": "diagnostic",
+            "availability": both,
+            "availability_mode": "all",
+            "device": device,
+        },
     }
-    for topic, spec in zip(topics[1:], SENSORS, strict=True):
+    for topic, spec in zip(topics[2:], SENSORS, strict=True):
         config: dict[str, Any] = {
             "name": spec.name,
             "unique_id": f"biscuit_{node_slug}_receiver_{spec.key}",
             "state_topic": state_topic(base),
             "value_template": f"{{{{ value_json.{spec.key} }}}}",
             "state_class": spec.state_class,
-            "availability": [
-                {"topic": bridge_status_topic},
-                {"topic": status_topic(base)},
-            ],
+            "availability": both,
             "availability_mode": "all",
             "device": device,
         }
@@ -201,7 +227,7 @@ class StatusSource(Protocol):
 class StatePublisher(Protocol):
     def publish_receiver_available(self, available: bool) -> None: ...
 
-    def publish_receiver_state(self, state: Mapping[str, int | float]) -> None: ...
+    def publish_receiver_state(self, state: Mapping[str, int | float | None]) -> None: ...
 
 
 class ReceiverMonitor:
@@ -226,7 +252,7 @@ class ReceiverMonitor:
         self._interval = interval
         self._retry_interval = retry_interval
         self._available: bool | None = None  # None until the first poll
-        self._state: dict[str, int | float] | None = None
+        self._state: dict[str, int | float | None] | None = None
         self._reason = ""
         self._misses = 0  # failed polls in the current outage
         self._from_start = False  # the current outage began with the process

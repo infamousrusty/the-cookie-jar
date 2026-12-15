@@ -413,7 +413,7 @@ class MqttPublisher:
             retain=True,
         )
 
-    def publish_receiver_state(self, state: Mapping[str, int | float]) -> None:
+    def publish_receiver_state(self, state: Mapping[str, int | float | None]) -> None:
         """Retained: the upload receiver's counters (numbers only)."""
         self._publish(
             receiver_entities.state_topic(self.base), json.dumps(state), qos=1, retain=True

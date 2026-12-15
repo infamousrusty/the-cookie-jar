@@ -27,6 +27,7 @@ from biscuit_bridge.receiver_entities import (
     OFFLINE,
     ONLINE,
     POLL_SECONDS,
+    PROBLEM_KEY,
     RETRY_SECONDS,
     SENSORS,
     STARTUP_GRACE_POLLS,
@@ -63,6 +64,8 @@ STATE = {
     "quarantined": 3,
     "integrity_warnings": 0,
     "accepted_since_start": 7,
+    # The receiver has not run retention yet, so nothing is claimed either way.
+    "retention_problem": None,
 }
 REQUIRED = (
     "uploads",
@@ -86,7 +89,7 @@ def test_the_state_is_the_named_numbers_and_nothing_else():
 def test_the_state_has_exactly_one_value_per_sensor():
     # A sensor without a value would sit at "unknown" for ever; a value
     # without a sensor would be published for nobody to have reviewed.
-    assert set(STATE) == {spec.key for spec in SENSORS}
+    assert set(STATE) == {spec.key for spec in SENSORS} | {PROBLEM_KEY}
     assert len(SENSORS) == len({spec.key for spec in SENSORS})
 
 
@@ -130,6 +133,18 @@ def test_the_share_used_is_one_decimal_and_never_more_than_all(used, limit, perc
     assert state["archive_bytes"] == used
 
 
+@pytest.mark.parametrize(
+    ("reported", "problem"),
+    [({}, None), ({"retention_incomplete": 0}, 0), ({"retention_incomplete": 1}, 1)],
+)
+def test_a_retention_run_that_did_not_finish_is_a_problem_and_no_run_is_unknown(reported, problem):
+    state = state_from_status({**STATUS, **reported})
+    assert state is not None
+    assert state[PROBLEM_KEY] == problem
+    # 1, 0 or null on the wire: what the entity's payloads are matched against.
+    assert json.dumps(state[PROBLEM_KEY]) == {None: "null", 0: "0", 1: "1"}[problem]
+
+
 # -- topics and discovery -----------------------------------------------------
 
 
@@ -150,13 +165,16 @@ def _discovery() -> dict[str, dict]:
 
 def test_every_discovery_topic_is_under_the_nodes_own_discovery_prefix():
     topics = config_topics("homeassistant", "node-01")
-    assert topics[0] == "homeassistant/binary_sensor/biscuit_node-01/receiver_running/config"
-    assert topics[1:] == [
+    assert topics[:2] == [
+        "homeassistant/binary_sensor/biscuit_node-01/receiver_running/config",
+        "homeassistant/binary_sensor/biscuit_node-01/receiver_retention_problem/config",
+    ]
+    assert topics[2:] == [
         f"homeassistant/sensor/biscuit_node-01/receiver_{spec.key}/config" for spec in SENSORS
     ]
     # The broker's per-node rule is "homeassistant/+/biscuit_<node>/#".
     assert all(topic.split("/")[2] == "biscuit_node-01" for topic in topics)
-    assert len(set(topics)) == len(topics) == len(SENSORS) + 1
+    assert len(set(topics)) == len(topics) == len(SENSORS) + 2
 
 
 def test_discovery_covers_exactly_the_topics_that_would_be_cleared():
@@ -193,6 +211,27 @@ def test_the_running_sensor_follows_the_poll_and_needs_only_the_bridge():
     }
     # No name: Home Assistant supplies the device-class name, translated.
     assert "name" not in config
+
+
+def test_the_retention_problem_sensor_reads_the_state_and_needs_both_up():
+    topic = "homeassistant/binary_sensor/biscuit_node-01/receiver_retention_problem/config"
+    config = _discovery()[topic]
+    assert config == {
+        "name": "Retention problem",
+        "unique_id": "biscuit_node-01_receiver_retention_problem",
+        "state_topic": "biscuit/node-01/receiver/state",
+        "value_template": "{{ value_json.retention_problem }}",
+        "payload_on": "1",
+        "payload_off": "0",
+        "device_class": "problem",
+        "entity_category": "diagnostic",
+        "availability": [
+            {"topic": "biscuit/node-01/status"},
+            {"topic": "biscuit/node-01/receiver/status"},
+        ],
+        "availability_mode": "all",
+        "device": config["device"],
+    }
 
 
 def test_a_number_is_shown_only_while_bridge_and_receiver_are_both_up():

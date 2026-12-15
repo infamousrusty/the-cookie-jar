@@ -708,6 +708,18 @@ def test_projections_drop_what_they_do_not_recognise():
     assert project_status({"uploads": 3, "retention_days": True, "observations": "9", "x": 1}) == {
         "uploads": 3
     }
+    # Of the last retention run, only whether it finished, and only if it says.
+    run = {"ran_at": "2026-12-15T10:00:00+00:00", "uploads_purged": 4, "bytes_freed": 9}
+    assert project_status({"last_retention_run": {**run, "complete": True}}) == {
+        "retention_incomplete": 0
+    }
+    assert project_status({"last_retention_run": {**run, "complete": False}}) == {
+        "retention_incomplete": 1
+    }
+    for unsaid in (None, run, {"complete": "no"}, {"complete": 0}, "complete", [True]):
+        assert project_status({"last_retention_run": unsaid}) == {}
+    # A top-level field of that name from the receiver is not taken as given.
+    assert project_status({"retention_incomplete": 0}) == {}
     assert project_sources(
         [
             {"source_id": NODE, "name": "a", "quota_per_hour": 1, "enabled": True},

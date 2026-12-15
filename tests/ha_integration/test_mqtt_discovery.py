@@ -14,7 +14,13 @@ import sys
 from pathlib import Path
 
 import pytest
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, EntityCategory
+from homeassistant.const import (
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    EntityCategory,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -100,7 +106,7 @@ async def test_home_assistant_accepts_every_discovery_message(hass):
     messages = _published(receiver=True)
     await _feed(hass, messages)
 
-    assert len(messages) == 5 + 1 + len(receiver_entities.SENSORS)
+    assert len(messages) == 5 + 2 + len(receiver_entities.SENSORS)
     for topic, payload in messages:
         platform = topic.split("/")[1]
         unique_id = json.loads(payload)["unique_id"]
@@ -164,6 +170,41 @@ async def test_receiver_entities_show_the_published_numbers(hass):
         "integrity_warnings",
         "accepted_since_start",
     }
+
+
+async def test_the_retention_problem_sensor_is_on_off_or_unknown(hass):
+    """A retention run that did not finish is something to alert on.
+
+    Before the receiver has run retention at all, the state is null: Home
+    Assistant must show that as unknown, not as "no problem".
+    """
+    await _feed(hass, _published(receiver=True))
+    problem = _entity_id(hass, "binary_sensor", "biscuit_node-01_receiver_retention_problem")
+    assert problem
+
+    def state_with(**reported: int) -> str:
+        return json.dumps(receiver_entities.state_from_status({**STATUS, **reported}))
+
+    await _feed(
+        hass,
+        [(BRIDGE_STATUS, "online"), (RECEIVER_STATUS, "online"), (RECEIVER_STATE, state_with())],
+    )
+    assert hass.states.get(problem).state == STATE_UNKNOWN
+    await _feed(hass, [(RECEIVER_STATE, state_with(retention_incomplete=1))])
+    assert hass.states.get(problem).state == STATE_ON
+    await _feed(hass, [(RECEIVER_STATE, state_with(retention_incomplete=0))])
+    assert hass.states.get(problem).state == STATE_OFF
+    await _feed(hass, [(RECEIVER_STATE, state_with())])
+    assert hass.states.get(problem).state == STATE_UNKNOWN
+
+    shown = hass.states.get(problem)
+    assert shown.attributes["device_class"] == "problem"
+    assert shown.attributes["friendly_name"] == "Attic node upload receiver Retention problem"
+    entry = er.async_get(hass).async_get(problem)
+    assert entry.entity_category is EntityCategory.DIAGNOSTIC
+
+    await _feed(hass, [(RECEIVER_STATUS, "offline")])
+    assert hass.states.get(problem).state == STATE_UNAVAILABLE
 
 
 async def test_receiver_entities_need_both_the_bridge_and_the_receiver(hass):

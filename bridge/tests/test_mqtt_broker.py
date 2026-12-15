@@ -641,7 +641,7 @@ def test_the_receivers_numbers_are_retained_and_restated_when_the_broker_comes_b
         assert state["uploads"] == 41 and state["nodes"] == 2
         assert state["archive_used_percent"] == 24.4
         announced = [topic for topic in retained if "/receiver_" in topic]
-        assert len(announced) == 9
+        assert len(announced) == 10
         for topic in announced:
             assert topic.startswith("homeassistant/") and "/biscuit_node-01/" in topic
             assert json.loads(retained[topic])["device"]["via_device"] == "biscuit_node-01"
@@ -679,7 +679,7 @@ def test_switching_the_receiver_off_withdraws_everything_it_had_retained(broker,
     publisher.publish_receiver_state({"uploads": 41})
     before = _retained(broker.port)
     publisher.disconnect()
-    assert len([topic for topic in before if "/receiver" in topic]) == 9 + 2
+    assert len([topic for topic in before if "/receiver" in topic]) == 10 + 2
 
     # The same node, started again with the receiver switched off.
     publisher = MqttPublisher(_config(broker.port, tmp_path))

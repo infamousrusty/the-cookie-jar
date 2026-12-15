@@ -29,7 +29,7 @@ from service_helpers import (
 from biscuit_bridge import receiver_admin
 from biscuit_bridge.access import WRITE_HEADER
 from biscuit_bridge.receiver_admin import ReceiverAdmin
-from biscuit_bridge.receiver_entities import SENSORS, ReceiverMonitor
+from biscuit_bridge.receiver_entities import PROBLEM_KEY, SENSORS, ReceiverMonitor
 from biscuit_bridge.webui import build_app
 from wardrive_receiver import security
 from wardrive_receiver.service import admin as receiver_api
@@ -208,6 +208,8 @@ def test_the_mqtt_entities_follow_the_real_receiver(tmp_path):
                 assert response.status == 200
             await monitor.poll_once()
             await monitor.poll_once()  # no change: nothing more is published
+            await service.receiver.purge_expired()
+            await monitor.poll_once()
         finally:
             await service.stop()
         await monitor.poll_once()
@@ -223,10 +225,14 @@ def test_the_mqtt_entities_follow_the_real_receiver(tmp_path):
         "available",
         "state",
         "state",
+        "state",
         "available",
     ]
     assert [value for kind, value in messages if kind == "available"] == [False, True, False]
-    empty, after_upload = (value for kind, value in messages if kind == "state")
+    empty, after_upload, after_retention = (value for kind, value in messages if kind == "state")
+    # Retention has run and finished: the one thing that changed is that the
+    # receiver now says so.
+    assert after_retention == {**after_upload, PROBLEM_KEY: 0}
     assert empty == {
         "uploads": 0,
         "observations": 0,
@@ -236,8 +242,10 @@ def test_the_mqtt_entities_follow_the_real_receiver(tmp_path):
         "quarantined": 0,
         "integrity_warnings": 0,
         "accepted_since_start": 0,
+        # No retention run yet in this process: unknown, not "no problem".
+        PROBLEM_KEY: None,
     }
-    assert set(after_upload) == {spec.key for spec in SENSORS}
+    assert set(after_upload) == {spec.key for spec in SENSORS} | {PROBLEM_KEY}
     assert (after_upload["uploads"], after_upload["observations"], after_upload["nodes"]) == (
         1,
         2,
@@ -251,7 +259,7 @@ def test_the_mqtt_entities_follow_the_real_receiver(tmp_path):
     assert "North gate" not in text
     assert issued["source_id"] not in text and issued["token"] not in text
     assert all(
-        type(value) in (int, float)
+        value is None or type(value) in (int, float)
         for kind, state in messages
         if kind == "state"
         for value in state.values()

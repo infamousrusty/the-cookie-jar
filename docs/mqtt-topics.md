@@ -17,6 +17,8 @@ Authoritative topic layout for the fleet. All topics are rooted at
 | `biscuit/<node_id>/scan` | node→HA | 1 | yes | scan state: `idle` / `wifi` / `bt` |
 | `biscuit/<node_id>/cmd` | HA→node | 1 | no | JSON command (see below) |
 | `biscuit/<node_id>/cmd/result` | node→HA | 1 | no | JSON command acknowledgement |
+| `biscuit/<node_id>/receiver/status` | node→HA | 1 | yes | `online` / `offline`: whether the upload receiver answered the bridge's last poll (only with the receiver switched on) |
+| `biscuit/<node_id>/receiver/state` | node→HA | 1 | yes | JSON: the upload receiver's counters (see below) |
 
 ### BT observation payload
 
@@ -71,6 +73,40 @@ Passed through from the node's `{"v":1,...}` frame, e.g.:
 {"v":1,"c5Connected":true,"wroomHeap":41200,"c5Heap":98300,"temperatureC":41,"wroomCpuMhz":160,"c5CpuMhz":240,"c5State":"ready"}
 ```
 
+### Upload receiver state
+
+Published only when the upload receiver is switched on (`addon/README.md`).
+The receiver has no broker connection of its own: the bridge reads its
+counters over the local admin socket once a minute (every 10 seconds while it
+is not answering) and publishes them when they change.
+
+```json
+{
+  "uploads": 41,                 // uploads held in the archive
+  "observations": 123456,        // observations indexed from them
+  "nodes": 2,                    // registered upload nodes
+  "archive_bytes": 524288000,
+  "archive_used_percent": 24.4,  // of the configured archive limit, at most 100
+  "quarantined": 3,              // uploads set aside because they could not be indexed
+  "integrity_warnings": 0,
+  "accepted_since_start": 7,     // resets to 0 when the receiver restarts
+  "retention_problem": 0         // 1: the last retention run left something
+                                 // undeleted that was due; null: no run yet
+}
+```
+
+**Counts only, by design.** Node names, node ids, tokens, device addresses,
+network names and positions are not published on these topics, and the bridge
+builds the object field by field, so a field the receiver gains later is not
+passed on. Home Assistant's recorder keeps the history of every entity; this
+keeps that history to figures that say nothing about a person.
+
+If the receiver stops answering, or answers with something the bridge does not
+recognise, `receiver/status` goes `offline` and the entities show as
+unavailable. The last numbers stay retained on the broker but are never shown
+as current. Both topics sit inside the node's own subtree, so the per-node
+broker rules already cover them and no ACL change is needed.
+
 ## Connection behaviour
 
 The bridge does not need the broker to be there when it starts. It connects in
@@ -83,8 +119,8 @@ broker is connected.
   and a queue would grow for as long as the outage lasted. Messages published
   with no connection are dropped.
 - **Retained state is restated on every connect:** `status` (`online`), the
-  discovery configurations, `devices`, `connected` and `scan`, with their
-  current values. A broker that lost its retained messages, or a state that
+  discovery configurations, `devices`, `connected`, `scan` and the upload
+  receiver's two topics, with their current values. A broker that lost its retained messages, or a state that
   changed during the outage, is corrected as soon as the bridge is back.
 - **Refused is not connected.** If the broker rejects the credentials the node
   never shows `online`; the bridge logs the broker's reason and retries,
@@ -155,6 +191,24 @@ Each node publishes retained discovery configs under the HA discovery prefix
 - `homeassistant/sensor/biscuit_<node_id>/scan/config` — "Scan state".
 - `homeassistant/binary_sensor/biscuit_<node_id>/link/config` — "Node link"
   (connectivity, driven by the LWT `status` topic).
+
+With the upload receiver switched on, the bridge also announces a second
+device, "<node name> upload receiver", linked to the node's device:
+
+- `homeassistant/binary_sensor/biscuit_<node_id>/receiver_running/config` —
+  "Running" (the receiver answered the last poll).
+- `homeassistant/binary_sensor/biscuit_<node_id>/receiver_retention_problem/config`
+  — "Retention problem" (diagnostic). On when the receiver's last retention
+  run did not finish, so that an automation can raise an alert: data kept past
+  its period is the one condition here that is an obligation, not a statistic.
+- `homeassistant/sensor/biscuit_<node_id>/receiver_<key>/config` for `uploads`,
+  `observations`, `nodes`, `archive_bytes`, `archive_used_percent`, and as
+  diagnostics `quarantined`, `integrity_warnings` and `accepted_since_start`.
+
+The sensors are available only while both the bridge and the receiver are up.
+With the receiver switched off, the bridge publishes an empty retained message
+to each of these topics and to the two state topics on every connect, which
+removes the entities an earlier configuration left in Home Assistant.
 
 Route 1 (ESPHome) nodes create their own entities via the native API; the MQTT
 discovery entries above are produced by the Route 2 (BLE↔MQTT) bridge.

@@ -123,12 +123,21 @@ def _int(value: object) -> int | None:
 
 
 def project_status(raw: dict[str, Any]) -> dict[str, int]:
-    """The receiver's status, reduced to known whole-number fields."""
+    """The receiver's status, reduced to known whole-number fields.
+
+    One field is derived: ``retention_incomplete`` is 1 if the receiver's last
+    retention run left something undeleted that was due, 0 if it finished,
+    and absent until a run has reported. Nothing else of that run's summary
+    is passed on.
+    """
     projected: dict[str, int] = {}
     for field in _STATUS_FIELDS:
         number = _int(raw.get(field))
         if number is not None:
             projected[field] = number
+    last_run = raw.get("last_retention_run")
+    if isinstance(last_run, dict) and isinstance(last_run.get("complete"), bool):
+        projected["retention_incomplete"] = 0 if last_run["complete"] else 1
     return projected
 
 
