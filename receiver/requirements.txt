@@ -5,4 +5,4 @@
 # a request (IDLE_TIMEOUT in wardrive_receiver/service/server.py). Measured
 # against each release: 3.9.5 to 3.14.3 leave such connections open for ever;
 # 3.14.4 is the first that closes them. receiver/tests pins the behaviour.
-aiohttp>=3.14.4,<4.0
+aiohttp>=3.14.5,<4.0
