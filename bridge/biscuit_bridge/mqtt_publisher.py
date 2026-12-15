@@ -31,10 +31,11 @@ import os
 import re
 import ssl
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import paho.mqtt.client as mqtt
 
+from . import receiver_entities
 from .config import BridgeConfig, ConfigError
 from .parser import APObservation, BTObservation, STAObservation, Telemetry
 
@@ -403,6 +404,48 @@ class MqttPublisher:
     def publish_command_result(self, result: dict) -> None:
         self._publish(f"{self.cmd_topic}/result", json.dumps(result), qos=1)
 
+    def publish_receiver_available(self, available: bool) -> None:
+        """Retained: whether the upload receiver answered the last status poll."""
+        self._publish(
+            receiver_entities.status_topic(self.base),
+            receiver_entities.ONLINE if available else receiver_entities.OFFLINE,
+            qos=1,
+            retain=True,
+        )
+
+    def publish_receiver_state(self, state: Mapping[str, int | float]) -> None:
+        """Retained: the upload receiver's counters (numbers only)."""
+        self._publish(
+            receiver_entities.state_topic(self.base), json.dumps(state), qos=1, retain=True
+        )
+
+    def _publish_receiver_discovery(self) -> None:
+        """Announce the receiver's entities, or withdraw them.
+
+        With no receiver configured, an empty retained message on each topic
+        removes entities (and the two state topics) left by an earlier start
+        that had one; with nothing to remove it does nothing.
+        """
+        node_slug = slugify(self.cfg.node.node_id)
+        dp = self.cfg.node.discovery_prefix
+        if not self.cfg.receiver.admin_socket:
+            for topic in (
+                *receiver_entities.config_topics(dp, node_slug),
+                receiver_entities.state_topic(self.base),
+                receiver_entities.status_topic(self.base),
+            ):
+                self._publish(topic, "", qos=1, retain=True)
+            return
+        configs = receiver_entities.discovery(
+            discovery_prefix=dp,
+            base=self.base,
+            node_slug=node_slug,
+            node_name=self.cfg.node.name,
+            bridge_status_topic=self.status_topic,
+        )
+        for topic, config in configs.items():
+            self._publish(topic, json.dumps(config), qos=1, retain=True)
+
     def _publish_discovery(self) -> None:
         """Announce entities to Home Assistant via MQTT discovery."""
         node_slug = slugify(self.cfg.node.node_id)
@@ -499,3 +542,6 @@ class MqttPublisher:
             qos=1,
             retain=True,
         )
+
+        # The upload receiver's entities, or their removal if it is off.
+        self._publish_receiver_discovery()

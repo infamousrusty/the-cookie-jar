@@ -29,7 +29,20 @@ EXIT_CONFIG = 78
 
 async def _amain(cfg) -> int:
     pub = MqttPublisher(cfg)
-    runner = Runner(cfg, pub)
+
+    # Client for the upload receiver's admin socket, when the receiver is on.
+    # Two users: the admin UI (node management) and the MQTT entities. Neither
+    # is needed for BLE control, so a failure here is reported and survived.
+    receiver_admin = None
+    if cfg.receiver.admin_socket:
+        try:
+            from .receiver_admin import ReceiverAdmin
+
+            receiver_admin = ReceiverAdmin(cfg.receiver.admin_socket)
+        except Exception as exc:
+            log.warning("upload receiver client failed to start: %s", exc)
+
+    runner = Runner(cfg, pub, receiver_status=receiver_admin)
 
     # Optional web UI (add-on device management view).
     aiorunner = None
@@ -37,11 +50,6 @@ async def _amain(cfg) -> int:
         try:
             from . import webui
 
-            receiver_admin = None
-            if cfg.receiver.admin_socket:
-                from .receiver_admin import ReceiverAdmin
-
-                receiver_admin = ReceiverAdmin(cfg.receiver.admin_socket)
             aiorunner = await webui.start(
                 runner,
                 cfg.webui.host,

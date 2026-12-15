@@ -43,6 +43,7 @@ from .parser import (
     Unknown,
     parse_line,
 )
+from .receiver_entities import ReceiverMonitor, StatusSource
 from .stream import TIME_SYNC_MIN_INTERVAL, MinInterval
 
 log = logging.getLogger("biscuit_bridge.runner")
@@ -58,9 +59,16 @@ def _log_time_sync_failure(future: Future) -> None:
 
 
 class Runner:
-    def __init__(self, cfg: BridgeConfig, pub: MqttPublisher):
+    def __init__(
+        self, cfg: BridgeConfig, pub: MqttPublisher, receiver_status: StatusSource | None = None
+    ):
         self.cfg = cfg
         self.pub = pub
+        # The upload receiver's counters as Home Assistant entities; only when
+        # the receiver is switched on (see receiver_entities).
+        self._receiver = (
+            ReceiverMonitor(receiver_status, pub) if receiver_status is not None else None
+        )
         self._queue: asyncio.Queue = asyncio.Queue()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ble: BiscuitBleClient | None = None
@@ -121,6 +129,8 @@ class Runner:
         self.pub.connect()
 
         tasks = [asyncio.create_task(self._command_loop())]
+        if self._receiver is not None:
+            tasks.append(asyncio.create_task(self._receiver.run()))
         if self.cfg.transport == "ble":
             tasks.append(asyncio.create_task(self._discovery_loop()))
             if self.cfg.ble.auto_connect:
@@ -149,6 +159,8 @@ class Runner:
         self.pub.publish_devices([d.as_dict() for d in self.devices])
         self.pub.publish_connected(self.connected)
         self.pub.publish_scan_state(self.scan_state)
+        if self._receiver is not None:
+            self._receiver.restate()
 
     async def _teardown(self) -> None:
         if self._ble is not None:

@@ -726,6 +726,84 @@ def test_projections_drop_what_they_do_not_recognise():
         project_sources({"sources": []})
 
 
+# -- the counters alone (for the MQTT entities) --------------------------------
+
+
+def _with_admin(body, *, running: bool = True):
+    """Run ``body(admin, fake)`` with the client alone in front of a fake receiver."""
+
+    async def main():
+        root = Path(tempfile.mkdtemp(prefix="cj-"))
+        socket_path = str(root / "admin.sock")
+        fake = FakeReceiver()
+        backend = web.AppRunner(fake.app())
+        await backend.setup()
+        if running:
+            await web.UnixSite(backend, socket_path).start()
+        try:
+            return await body(ReceiverAdmin(socket_path), fake)
+        finally:
+            await backend.cleanup()
+            shutil.rmtree(root, ignore_errors=True)
+
+    return asyncio.run(main())
+
+
+def test_the_counters_are_read_without_asking_for_the_node_list():
+    async def body(admin, fake):
+        return await admin.status(), fake.calls
+
+    status, calls = _with_admin(body)
+    # One request, and not the one whose answer carries node names.
+    assert calls == [("GET", "/v1/status", None)]
+    assert status == {
+        "uptime_seconds": 12,
+        "sources": 1,
+        "uploads": 3,
+        "observations": 40,
+        "archive_bytes": 2048,
+        "max_archive_bytes": 4096,
+        "retention_days": 14,
+        "quarantined": 0,
+    }
+    assert all(type(value) is int for value in status.values())
+
+
+def test_reading_the_counters_from_a_receiver_that_is_down_is_a_quiet_outage(caplog):
+    caplog.set_level(logging.DEBUG, logger="biscuit_bridge.receiver_admin")
+
+    async def body(admin, _fake):
+        with pytest.raises(ReceiverUnavailable) as raised:
+            await admin.status()
+        polled = [(r.levelno, r.getMessage()) for r in caplog.records]
+        caplog.clear()
+        with pytest.raises(ReceiverUnavailable):
+            await admin.overview()
+        return raised.value, polled, [r.levelno for r in caplog.records]
+
+    error, polled, asked_for = _with_admin(body, running=False)
+    # The cause is carried for the one line the poller writes; this call is
+    # made every few seconds while the receiver is down, so it does not warn.
+    assert (error.status, error.code, error.cause) == (
+        503,
+        "receiver_unavailable",
+        "FileNotFoundError",
+    )
+    assert polled == [(logging.DEBUG, "receiver admin socket: GET failed (FileNotFoundError)")]
+    # A person opening the admin view is a different matter: that is logged.
+    assert asked_for == [logging.WARNING]
+
+
+def test_a_refusal_while_reading_the_counters_is_a_known_code_not_the_receivers_text():
+    async def body(admin, fake):
+        fake.override = lambda: web.json_response({"error": "<b>made up</b>"}, status=500)
+        with pytest.raises(ReceiverError) as raised:
+            await admin.status()
+        return raised.value.code
+
+    assert _with_admin(body) in receiver_admin._KNOWN_ERRORS | {"receiver_error"}
+
+
 # -- configuration ------------------------------------------------------------
 
 _BASE = '[privacy]\nmac_mode = "raw"\n\n[mqtt]\ntls = false\n'

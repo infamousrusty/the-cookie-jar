@@ -1,0 +1,627 @@
+"""The upload receiver's Home Assistant entities: what is published, and when.
+
+Three things are pinned here. What leaves the receiver through this path
+(named whole numbers, nothing else, whatever the receiver answers). When it is
+published (on change, and in full after a broker reconnect or a receiver
+outage). And what a receiver that is down, wrong or slow looks like to Home
+Assistant (unavailable, never a stale figure shown as current).
+
+That Home Assistant accepts these discovery messages and builds the entities
+described is tested against a real core in
+``tests/ha_integration/test_mqtt_discovery.py``; that the real receiver's
+status satisfies this module is in ``receiver/tests/test_admin_ui_contract.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+
+import pytest
+
+from biscuit_bridge import receiver_entities
+from biscuit_bridge.config import BridgeConfig
+from biscuit_bridge.mqtt_publisher import MqttPublisher
+from biscuit_bridge.receiver_entities import (
+    OFFLINE,
+    ONLINE,
+    POLL_SECONDS,
+    RETRY_SECONDS,
+    SENSORS,
+    STARTUP_GRACE_POLLS,
+    ReceiverMonitor,
+    config_topics,
+    discovery,
+    state_from_status,
+    state_topic,
+    status_topic,
+)
+from biscuit_bridge.receiver_errors import ReceiverError, ReceiverUnavailable
+from biscuit_bridge.runner import Runner
+
+STATUS = {
+    "uptime_seconds": 90,
+    "sources": 2,
+    "accepted_since_start": 7,
+    "replayed_since_start": 1,
+    "archive_bytes": 1000,
+    "max_archive_bytes": 4096,
+    "uploads": 41,
+    "observations": 123456,
+    "integrity_warnings": 0,
+    "retention_days": 14,
+    "quarantine_days": 30,
+    "quarantined": 3,
+}
+STATE = {
+    "uploads": 41,
+    "observations": 123456,
+    "nodes": 2,
+    "archive_bytes": 1000,
+    "archive_used_percent": 24.4,
+    "quarantined": 3,
+    "integrity_warnings": 0,
+    "accepted_since_start": 7,
+}
+REQUIRED = (
+    "uploads",
+    "observations",
+    "sources",
+    "archive_bytes",
+    "max_archive_bytes",
+    "quarantined",
+    "integrity_warnings",
+    "accepted_since_start",
+)
+
+
+# -- the published state ------------------------------------------------------
+
+
+def test_the_state_is_the_named_numbers_and_nothing_else():
+    assert state_from_status(STATUS) == STATE
+
+
+def test_the_state_has_exactly_one_value_per_sensor():
+    # A sensor without a value would sit at "unknown" for ever; a value
+    # without a sensor would be published for nobody to have reviewed.
+    assert set(STATE) == {spec.key for spec in SENSORS}
+    assert len(SENSORS) == len({spec.key for spec in SENSORS})
+
+
+def test_a_field_the_receiver_adds_later_is_not_passed_on():
+    answer = {**STATUS, "last_source_name": "North gate", "state_dir": "/data/receiver"}
+    assert state_from_status(answer) == STATE
+
+
+@pytest.mark.parametrize("field", REQUIRED)
+def test_a_status_missing_a_needed_number_gives_no_state_at_all(field):
+    answer = {key: value for key, value in STATUS.items() if key != field}
+    assert state_from_status(answer) is None
+
+
+def test_the_test_list_of_needed_numbers_is_the_modules_own():
+    assert set(REQUIRED) == set(receiver_entities._REQUIRED)
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_a_limit_that_is_not_positive_gives_no_state(limit):
+    assert state_from_status({**STATUS, "max_archive_bytes": limit}) is None
+
+
+@pytest.mark.parametrize(
+    ("used", "limit", "percent"),
+    [
+        (0, 4096, 0.0),
+        (1, 3, 33.3),
+        (2, 3, 66.7),
+        (4096, 4096, 100.0),
+        # Retention runs hourly, so the archive can sit above its limit for a
+        # while. The share is of the limit and stops at all of it.
+        (5000, 4096, 100.0),
+    ],
+)
+def test_the_share_used_is_one_decimal_and_never_more_than_all(used, limit, percent):
+    state = state_from_status({**STATUS, "archive_bytes": used, "max_archive_bytes": limit})
+    assert state is not None
+    assert state["archive_used_percent"] == percent
+    # The size itself is reported as it is, over the limit or not.
+    assert state["archive_bytes"] == used
+
+
+# -- topics and discovery -----------------------------------------------------
+
+
+def test_both_topics_are_inside_the_nodes_own_subtree():
+    assert status_topic("biscuit/node-01") == "biscuit/node-01/receiver/status"
+    assert state_topic("biscuit/node-01") == "biscuit/node-01/receiver/state"
+
+
+def _discovery() -> dict[str, dict]:
+    return discovery(
+        discovery_prefix="homeassistant",
+        base="biscuit/node-01",
+        node_slug="node-01",
+        node_name="Attic node",
+        bridge_status_topic="biscuit/node-01/status",
+    )
+
+
+def test_every_discovery_topic_is_under_the_nodes_own_discovery_prefix():
+    topics = config_topics("homeassistant", "node-01")
+    assert topics[0] == "homeassistant/binary_sensor/biscuit_node-01/receiver_running/config"
+    assert topics[1:] == [
+        f"homeassistant/sensor/biscuit_node-01/receiver_{spec.key}/config" for spec in SENSORS
+    ]
+    # The broker's per-node rule is "homeassistant/+/biscuit_<node>/#".
+    assert all(topic.split("/")[2] == "biscuit_node-01" for topic in topics)
+    assert len(set(topics)) == len(topics) == len(SENSORS) + 1
+
+
+def test_discovery_covers_exactly_the_topics_that_would_be_cleared():
+    assert list(_discovery()) == config_topics("homeassistant", "node-01")
+
+
+def test_the_receiver_is_a_device_of_its_own_behind_the_bridge():
+    for config in _discovery().values():
+        assert config["device"] == {
+            "identifiers": ["biscuit_node-01_receiver"],
+            "name": "Attic node upload receiver",
+            "manufacturer": "The Cookie Jar",
+            "model": "Wardrive upload receiver",
+            "via_device": "biscuit_node-01",
+        }
+
+
+def test_unique_ids_are_distinct_and_carry_the_node():
+    ids = [config["unique_id"] for config in _discovery().values()]
+    assert len(set(ids)) == len(ids)
+    assert all(unique_id.startswith("biscuit_node-01_receiver_") for unique_id in ids)
+
+
+def test_the_running_sensor_follows_the_poll_and_needs_only_the_bridge():
+    config = _discovery()["homeassistant/binary_sensor/biscuit_node-01/receiver_running/config"]
+    assert config == {
+        "unique_id": "biscuit_node-01_receiver_running",
+        "state_topic": "biscuit/node-01/receiver/status",
+        "payload_on": ONLINE,
+        "payload_off": OFFLINE,
+        "device_class": "running",
+        "availability_topic": "biscuit/node-01/status",
+        "device": config["device"],
+    }
+    # No name: Home Assistant supplies the device-class name, translated.
+    assert "name" not in config
+
+
+def test_a_number_is_shown_only_while_bridge_and_receiver_are_both_up():
+    configs = _discovery()
+    for spec in SENSORS:
+        config = configs[f"homeassistant/sensor/biscuit_node-01/receiver_{spec.key}/config"]
+        assert config["availability"] == [
+            {"topic": "biscuit/node-01/status"},
+            {"topic": "biscuit/node-01/receiver/status"},
+        ]
+        assert config["availability_mode"] == "all"
+        assert config["state_topic"] == "biscuit/node-01/receiver/state"
+        assert config["value_template"] == "{{ value_json." + spec.key + " }}"
+        assert config["name"] == spec.name
+        assert config["state_class"] == spec.state_class
+        assert config.get("device_class") == spec.device_class
+        assert config.get("unit_of_measurement") == spec.unit
+        assert config.get("entity_category") == ("diagnostic" if spec.diagnostic else None)
+
+
+def test_the_sensor_list_says_what_each_number_is():
+    by_key = {spec.key: spec for spec in SENSORS}
+    assert (by_key["archive_bytes"].device_class, by_key["archive_bytes"].unit) == (
+        "data_size",
+        "B",
+    )
+    assert by_key["archive_used_percent"].unit == "%"
+    # Starts from zero with the receiver: a drop is a restart, not a loss.
+    assert by_key["accepted_since_start"].state_class == "total_increasing"
+    assert {key for key, spec in by_key.items() if spec.diagnostic} == {
+        "quarantined",
+        "integrity_warnings",
+        "accepted_since_start",
+    }
+    assert {spec.state_class for key, spec in by_key.items() if key != "accepted_since_start"} == {
+        "measurement"
+    }
+
+
+# -- the monitor --------------------------------------------------------------
+
+
+class Source:
+    """A scripted receiver: each poll takes the next answer, the last one repeats."""
+
+    def __init__(self, *answers) -> None:
+        self.answers = list(answers)
+        self.polls = 0
+
+    async def status(self) -> dict[str, int]:
+        self.polls += 1
+        answer = self.answers[0] if len(self.answers) == 1 else self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return dict(answer)
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.published: list[tuple[str, object]] = []
+
+    def publish_receiver_available(self, available: bool) -> None:
+        self.published.append(("available", available))
+
+    def publish_receiver_state(self, state) -> None:
+        self.published.append(("state", dict(state)))
+
+
+def _poll(monitor: ReceiverMonitor, times: int = 1) -> None:
+    async def polls():
+        for _ in range(times):
+            await monitor.poll_once()
+
+    asyncio.run(polls())
+
+
+def test_the_first_answer_is_published_as_available_then_the_numbers(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(STATUS), recorder)
+    assert monitor.available is None
+    _poll(monitor)
+    assert recorder.published == [("available", True), ("state", STATE)]
+    assert monitor.available is True
+    assert "the upload receiver is answering" in caplog.text
+
+
+def test_nothing_is_published_while_nothing_changes(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(STATUS), recorder)
+    _poll(monitor, 4)
+    assert recorder.published == [("available", True), ("state", STATE)]
+    assert caplog.text.count("the upload receiver is answering") == 1
+
+
+def test_a_change_publishes_the_numbers_alone():
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(STATUS, {**STATUS, "uploads": 42}), recorder)
+    _poll(monitor, 2)
+    assert recorder.published[2:] == [("state", {**STATE, "uploads": 42})]
+
+
+def test_a_change_only_in_a_number_that_is_not_published_publishes_nothing():
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(STATUS, {**STATUS, "uptime_seconds": 150}), recorder)
+    _poll(monitor, 2)
+    assert len(recorder.published) == 2
+
+
+def test_a_receiver_that_stops_answering_is_published_offline_and_warned_of_once(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(STATUS, ReceiverUnavailable()), recorder)
+    _poll(monitor, 10)
+    assert recorder.published[2:] == [("available", False)]
+    assert monitor.available is False
+    # Said once, not once a poll for as long as it lasts.
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r.getMessage() for r in warnings] == [
+        "the upload receiver's status is not available (receiver_unavailable)"
+    ]
+
+
+def test_the_log_names_the_local_cause_of_an_outage(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    down = ReceiverUnavailable(cause="ConnectionRefusedError")
+    monitor = ReceiverMonitor(Source(STATUS, down), Recorder())
+    _poll(monitor, 2)
+    assert "is not available (receiver_unavailable: ConnectionRefusedError)" in caplog.text
+
+
+def test_a_new_reason_while_offline_is_logged_but_not_published_again(caplog):
+    caplog.set_level(logging.WARNING, logger="biscuit_bridge.receiver_entities")
+    recorder = Recorder()
+    source = Source(
+        STATUS,
+        ReceiverUnavailable(cause="FileNotFoundError"),
+        ReceiverUnavailable(cause="FileNotFoundError"),
+        ReceiverUnavailable(cause="TimeoutError"),
+        ReceiverError(502, "receiver_error"),
+    )
+    monitor = ReceiverMonitor(source, recorder)
+    _poll(monitor, 7)
+    assert recorder.published[2:] == [("available", False)]
+    assert [r.getMessage().split("(")[1] for r in caplog.records] == [
+        "receiver_unavailable: FileNotFoundError)",
+        "receiver_unavailable: TimeoutError)",
+        "receiver_error)",
+    ]
+
+
+def test_a_receiver_not_up_yet_at_start_is_not_a_warning(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    recorder = Recorder()
+    answers = [ReceiverUnavailable(cause="FileNotFoundError")] * (STARTUP_GRACE_POLLS - 1)
+    monitor = ReceiverMonitor(Source(*answers, STATUS), recorder)
+    _poll(monitor, STARTUP_GRACE_POLLS)
+    # Home Assistant is told straight away; the log is not alarmed.
+    assert recorder.published == [("available", False), ("available", True), ("state", STATE)]
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (
+            logging.INFO,
+            "the upload receiver is not answering yet (receiver_unavailable: FileNotFoundError)",
+        ),
+        (logging.INFO, "the upload receiver is answering; publishing its status to MQTT"),
+    ]
+
+
+def test_a_receiver_that_never_comes_up_is_warned_of_after_the_grace_and_once(caplog):
+    caplog.set_level(logging.WARNING, logger="biscuit_bridge.receiver_entities")
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(ReceiverUnavailable(cause="FileNotFoundError")), recorder)
+    _poll(monitor, STARTUP_GRACE_POLLS - 1)
+    assert caplog.records == []
+    _poll(monitor, 1)
+    assert len(caplog.records) == 1
+    assert "is not available (receiver_unavailable: FileNotFoundError)" in caplog.text
+    _poll(monitor, STARTUP_GRACE_POLLS * 3)
+    assert len(caplog.records) == 1
+    assert recorder.published == [("available", False)]
+
+
+def test_the_grace_is_for_the_start_only(caplog):
+    caplog.set_level(logging.WARNING, logger="biscuit_bridge.receiver_entities")
+    answers = [ReceiverUnavailable(), STATUS, ReceiverUnavailable()]
+    monitor = ReceiverMonitor(Source(*answers), Recorder())
+    _poll(monitor, 2)
+    assert caplog.records == []
+    # It has answered since: the next outage is a warning at once.
+    _poll(monitor, 1)
+    assert len(caplog.records) == 1
+
+
+def test_an_outage_takes_the_numbers_away_and_recovery_states_them_again():
+    recorder = Recorder()
+    # The numbers are the same before and after: they must still be published
+    # again, because a broker restart in between may have dropped them.
+    monitor = ReceiverMonitor(Source(STATUS, ReceiverUnavailable(), STATUS, STATUS), recorder)
+    _poll(monitor, 4)
+    assert recorder.published == [
+        ("available", True),
+        ("state", STATE),
+        ("available", False),
+        ("available", True),
+        ("state", STATE),
+    ]
+
+
+def test_an_incomplete_answer_is_offline_not_a_partial_state(caplog):
+    caplog.set_level(logging.WARNING, logger="biscuit_bridge.receiver_entities")
+    recorder = Recorder()
+    partial = {key: value for key, value in STATUS.items() if key != "quarantined"}
+    monitor = ReceiverMonitor(Source(STATUS, partial), recorder)
+    _poll(monitor, 2)
+    assert recorder.published[2:] == [("available", False)]
+    assert "receiver_bad_response" in caplog.text
+
+
+def test_a_defect_while_reading_is_logged_and_the_polling_goes_on(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    recorder = Recorder()
+    defect = RuntimeError("boom")
+    monitor = ReceiverMonitor(Source(STATUS, defect, defect, defect, STATUS), recorder)
+    _poll(monitor, 5)
+    assert recorder.published == [
+        ("available", True),
+        ("state", STATE),
+        ("available", False),
+        ("available", True),
+        ("state", STATE),
+    ]
+    # One traceback for the defect, not one a poll.
+    tracebacks = [r for r in caplog.records if r.exc_info]
+    assert len(tracebacks) == 1
+    assert tracebacks[0].getMessage() == "could not read the upload receiver's status"
+    assert caplog.text.count("is not available (internal_error)") == 1
+
+
+def test_a_defect_that_follows_another_outage_still_gets_its_traceback(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    monitor = ReceiverMonitor(
+        Source(STATUS, ReceiverUnavailable(), RuntimeError("boom")), Recorder()
+    )
+    _poll(monitor, 4)
+    assert len([r for r in caplog.records if r.exc_info]) == 1
+
+
+def test_cancellation_is_not_swallowed_as_a_failure():
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(asyncio.CancelledError()), recorder)
+    with pytest.raises(asyncio.CancelledError):
+        _poll(monitor)
+    assert recorder.published == []
+    assert monitor.available is None
+
+
+def test_restating_before_the_first_answer_says_offline_not_an_earlier_runs_numbers():
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(STATUS), recorder)
+    monitor.restate()
+    # What the broker retained from the last run is not known to be current.
+    assert recorder.published == [("available", False)]
+    assert monitor.available is None
+    _poll(monitor)
+    assert recorder.published[1:] == [("available", True), ("state", STATE)]
+
+
+def test_restating_repeats_availability_and_numbers_for_a_broker_that_forgot():
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(STATUS), recorder)
+    _poll(monitor)
+    monitor.restate()
+    assert recorder.published[2:] == [("available", True), ("state", STATE)]
+
+
+def test_restating_while_offline_repeats_offline_and_no_numbers():
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(STATUS, ReceiverUnavailable()), recorder)
+    _poll(monitor, 2)
+    monitor.restate()
+    assert recorder.published[3:] == [("available", False)]
+
+
+def test_the_loop_polls_at_its_interval_until_cancelled():
+    recorder = Recorder()
+    source = Source(STATUS)
+    monitor = ReceiverMonitor(source, recorder, interval=0.01)
+
+    async def scenario():
+        task = asyncio.create_task(monitor.run())
+        while source.polls < 3:
+            await asyncio.sleep(0.005)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+    assert source.polls >= 3
+    assert recorder.published == [("available", True), ("state", STATE)]
+
+
+def _polls_in_time(source: Source, **intervals: float) -> None:
+    monitor = ReceiverMonitor(source, Recorder(), **intervals)
+
+    async def scenario():
+        task = asyncio.create_task(monitor.run())
+        while source.polls < 3:
+            await asyncio.sleep(0.005)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
+def test_a_receiver_that_is_down_is_asked_again_sooner():
+    # The long interval would time this test out: the short one is in use.
+    _polls_in_time(Source(ReceiverUnavailable()), interval=30, retry_interval=0.01)
+
+
+def test_a_receiver_that_is_up_is_asked_at_the_ordinary_interval():
+    _polls_in_time(Source(STATUS), interval=0.01, retry_interval=30)
+
+
+def test_the_default_intervals():
+    monitor = ReceiverMonitor(Source(STATUS), Recorder())
+    assert (monitor._interval, monitor._retry_interval) == (POLL_SECONDS, RETRY_SECONDS)
+    assert (POLL_SECONDS, RETRY_SECONDS) == (60.0, 10.0)
+    # The grace is about a minute of retries.
+    assert STARTUP_GRACE_POLLS * RETRY_SECONDS == 60.0
+
+
+# -- the publisher ------------------------------------------------------------
+
+
+def _publisher(receiver: bool) -> tuple[MqttPublisher, list[tuple[str, str, int, bool]]]:
+    cfg = BridgeConfig()
+    cfg.mqtt.tls = False
+    cfg.receiver.admin_socket = "/run/wardrive-receiver/admin.sock" if receiver else None
+    publisher = MqttPublisher(cfg)
+    sent: list[tuple[str, str, int, bool]] = []
+
+    def record(topic: str, payload: str, qos: int = 0, retain: bool = False) -> bool:
+        sent.append((topic, payload, qos, retain))
+        return True
+
+    publisher._publish = record  # type: ignore[method-assign]
+    return publisher, sent
+
+
+def test_availability_and_numbers_are_retained_at_qos_1():
+    publisher, sent = _publisher(receiver=True)
+    publisher.publish_receiver_available(True)
+    publisher.publish_receiver_available(False)
+    publisher.publish_receiver_state(STATE)
+    assert sent[0] == ("biscuit/node-01/receiver/status", "online", 1, True)
+    assert sent[1] == ("biscuit/node-01/receiver/status", "offline", 1, True)
+    topic, payload, qos, retain = sent[2]
+    assert (topic, qos, retain) == ("biscuit/node-01/receiver/state", 1, True)
+    assert json.loads(payload) == STATE
+
+
+def test_with_a_receiver_its_entities_are_announced_with_the_bridges_own():
+    publisher, sent = _publisher(receiver=True)
+    publisher._publish_discovery()
+    expected = discovery(
+        discovery_prefix="homeassistant",
+        base="biscuit/node-01",
+        node_slug="node-01",
+        node_name=publisher.cfg.node.name,
+        bridge_status_topic=publisher.status_topic,
+    )
+    announced = {
+        topic: (json.loads(payload), qos, retain)
+        for topic, payload, qos, retain in sent
+        if "/receiver_" in topic
+    }
+    assert announced == {topic: (config, 1, True) for topic, config in expected.items()}
+    # The bridge's own five are still there, and nothing is cleared.
+    assert len(sent) == 5 + len(expected)
+    assert all(payload for _, payload, _, _ in sent)
+
+
+def test_without_a_receiver_its_entities_and_topics_are_withdrawn():
+    publisher, sent = _publisher(receiver=False)
+    publisher._publish_discovery()
+    cleared = [(topic, qos, retain) for topic, payload, qos, retain in sent if payload == ""]
+    assert cleared == [
+        (topic, 1, True)
+        for topic in (
+            *config_topics("homeassistant", "node-01"),
+            "biscuit/node-01/receiver/state",
+            "biscuit/node-01/receiver/status",
+        )
+    ]
+    # Only the receiver's topics are cleared; the bridge's five are announced.
+    assert len([payload for _, payload, _, _ in sent if payload]) == 5
+    assert all("/receiver" in topic for topic, _, _ in cleared)
+
+
+# -- the runner ---------------------------------------------------------------
+
+
+class StubPublisher:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __getattr__(self, name):
+        def call(*_args, **_kwargs):
+            self.calls.append(name)
+
+        return call
+
+
+def test_a_runner_without_a_receiver_publishes_nothing_about_one():
+    publisher = StubPublisher()
+    runner = Runner(BridgeConfig(), publisher)
+    assert runner._receiver is None
+    runner._publish_state()
+    assert not [call for call in publisher.calls if "receiver" in call]
+
+
+def test_a_broker_reconnect_restates_the_receiver_with_the_rest():
+    publisher = StubPublisher()
+    runner = Runner(BridgeConfig(), publisher, receiver_status=Source(STATUS))
+    assert runner._receiver is not None
+    _poll(runner._receiver)
+    publisher.calls.clear()
+    runner._publish_state()
+    assert publisher.calls[-2:] == ["publish_receiver_available", "publish_receiver_state"]
+    assert "publish_scan_state" in publisher.calls

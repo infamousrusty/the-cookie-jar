@@ -1,0 +1,315 @@
+"""Home Assistant entities for the upload receiver, over MQTT discovery.
+
+The receiver is a separate process and has no broker connection of its own:
+its only network face is the upload listener. The bridge already owns the
+broker session and already talks to the receiver's admin socket for the admin
+UI, so the bridge reads the receiver's counters there and publishes them.
+
+What is published is counts and sizes only. Node names, tokens, addresses,
+network names and positions never leave the receiver through this path: the
+status call used here returns none of them, and the state is rebuilt field by
+field from whole numbers, so nothing the receiver might add later is passed on
+unseen. Home Assistant's recorder keeps entity history, which is why the list
+is kept to numbers that say nothing about a person.
+
+Two retained topics under the node's own subtree (the existing per-node ACL
+already covers them):
+
+  ``<base>/receiver/status``   ``online`` / ``offline``: whether the receiver
+                               answered the last poll.
+  ``<base>/receiver/state``    one JSON object with the numbers below.
+
+The entities are unavailable unless both the bridge and the receiver are up.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from .receiver_errors import ReceiverError, ReceiverUnavailable
+
+log = logging.getLogger("biscuit_bridge.receiver_entities")
+
+# The receiver's counters change with uploads and the hourly retention run. A
+# minute is frequent enough for a dashboard or an automation and costs one
+# local socket call.
+POLL_SECONDS = 60.0
+# While the receiver is not answering, ask more often: at start the bridge can
+# be up a moment before the receiver's socket exists, and after a receiver
+# restart the entities should come back within seconds, not a minute.
+RETRY_SECONDS = 10.0
+# A receiver that has not answered since the bridge started is reported as
+# "not yet" for this many polls (about a minute), and as a warning after that.
+STARTUP_GRACE_POLLS = 6
+
+ONLINE = "online"
+OFFLINE = "offline"
+
+# Status fields the state is computed from. A status answer without all of
+# them is not published in part: it is treated as no answer.
+_REQUIRED = (
+    "uploads",
+    "observations",
+    "sources",
+    "archive_bytes",
+    "max_archive_bytes",
+    "quarantined",
+    "integrity_warnings",
+    "accepted_since_start",
+)
+
+
+@dataclass(frozen=True)
+class SensorSpec:
+    """One number shown as a Home Assistant sensor."""
+
+    key: str  # JSON key in the state object, and the entity's object id suffix
+    name: str
+    state_class: str = "measurement"
+    device_class: str | None = None
+    unit: str | None = None
+    diagnostic: bool = False
+
+
+SENSORS: tuple[SensorSpec, ...] = (
+    SensorSpec("uploads", "Stored uploads"),
+    SensorSpec("observations", "Stored observations"),
+    SensorSpec("nodes", "Upload nodes"),
+    SensorSpec("archive_bytes", "Archive size", device_class="data_size", unit="B"),
+    SensorSpec("archive_used_percent", "Archive used", unit="%"),
+    SensorSpec("quarantined", "Quarantined uploads", diagnostic=True),
+    SensorSpec("integrity_warnings", "Integrity warnings", diagnostic=True),
+    # Counts from zero at every receiver start, which is what this state class
+    # is for: Home Assistant treats a drop as a new cycle, not a negative.
+    SensorSpec(
+        "accepted_since_start",
+        "Uploads accepted since start",
+        state_class="total_increasing",
+        diagnostic=True,
+    ),
+)
+
+RUNNING_KEY = "running"
+
+
+def status_topic(base: str) -> str:
+    return f"{base}/receiver/status"
+
+
+def state_topic(base: str) -> str:
+    return f"{base}/receiver/state"
+
+
+def state_from_status(status: Mapping[str, int]) -> dict[str, int | float] | None:
+    """The published state, or ``None`` if the status is not complete.
+
+    ``status`` is :func:`receiver_admin.project_status` output: known fields,
+    non-negative whole numbers. Every published value is named here.
+    """
+    if any(field not in status for field in _REQUIRED):
+        return None
+    limit = status["max_archive_bytes"]
+    if limit <= 0:
+        return None
+    used = status["archive_bytes"]
+    return {
+        "uploads": status["uploads"],
+        "observations": status["observations"],
+        "nodes": status["sources"],
+        "archive_bytes": used,
+        # One decimal: enough to see it move, and stable between polls.
+        "archive_used_percent": round(min(used, limit) * 100 / limit, 1),
+        "quarantined": status["quarantined"],
+        "integrity_warnings": status["integrity_warnings"],
+        "accepted_since_start": status["accepted_since_start"],
+    }
+
+
+def config_topics(discovery_prefix: str, node_slug: str) -> list[str]:
+    """Every discovery topic this module owns, for publishing or clearing."""
+    object_prefix = f"biscuit_{node_slug}"
+    topics = [f"{discovery_prefix}/binary_sensor/{object_prefix}/receiver_{RUNNING_KEY}/config"]
+    topics.extend(
+        f"{discovery_prefix}/sensor/{object_prefix}/receiver_{spec.key}/config" for spec in SENSORS
+    )
+    return topics
+
+
+def discovery(
+    *,
+    discovery_prefix: str,
+    base: str,
+    node_slug: str,
+    node_name: str,
+    bridge_status_topic: str,
+) -> dict[str, dict[str, Any]]:
+    """Discovery topic -> configuration, for the receiver's entities."""
+    device = {
+        "identifiers": [f"biscuit_{node_slug}_receiver"],
+        "name": f"{node_name} upload receiver",
+        "manufacturer": "The Cookie Jar",
+        "model": "Wardrive upload receiver",
+        "via_device": f"biscuit_{node_slug}",
+    }
+    topics = config_topics(discovery_prefix, node_slug)
+    configs: dict[str, dict[str, Any]] = {
+        topics[0]: {
+            # No name: Home Assistant then names it after its device class
+            # ("Running"), translated, under the device's own name.
+            "unique_id": f"biscuit_{node_slug}_receiver_{RUNNING_KEY}",
+            "state_topic": status_topic(base),
+            "payload_on": ONLINE,
+            "payload_off": OFFLINE,
+            "device_class": "running",
+            # Known only while the bridge is there to ask.
+            "availability_topic": bridge_status_topic,
+            "device": device,
+        }
+    }
+    for topic, spec in zip(topics[1:], SENSORS, strict=True):
+        config: dict[str, Any] = {
+            "name": spec.name,
+            "unique_id": f"biscuit_{node_slug}_receiver_{spec.key}",
+            "state_topic": state_topic(base),
+            "value_template": f"{{{{ value_json.{spec.key} }}}}",
+            "state_class": spec.state_class,
+            "availability": [
+                {"topic": bridge_status_topic},
+                {"topic": status_topic(base)},
+            ],
+            "availability_mode": "all",
+            "device": device,
+        }
+        if spec.device_class is not None:
+            config["device_class"] = spec.device_class
+        if spec.unit is not None:
+            config["unit_of_measurement"] = spec.unit
+        if spec.diagnostic:
+            config["entity_category"] = "diagnostic"
+        configs[topic] = config
+    return configs
+
+
+class StatusSource(Protocol):
+    async def status(self) -> dict[str, int]: ...
+
+
+class StatePublisher(Protocol):
+    def publish_receiver_available(self, available: bool) -> None: ...
+
+    def publish_receiver_state(self, state: Mapping[str, int | float]) -> None: ...
+
+
+class ReceiverMonitor:
+    """Poll the receiver's status and publish it when it changes.
+
+    Runs on the bridge's event loop. A receiver that does not answer, or
+    answers with something this module does not recognise, is published as
+    ``offline``: the last numbers stay retained on the broker but the entities
+    show unavailable, so a stale figure is never presented as current.
+    """
+
+    def __init__(
+        self,
+        source: StatusSource,
+        publisher: StatePublisher,
+        *,
+        interval: float = POLL_SECONDS,
+        retry_interval: float = RETRY_SECONDS,
+    ) -> None:
+        self._source = source
+        self._publisher = publisher
+        self._interval = interval
+        self._retry_interval = retry_interval
+        self._available: bool | None = None  # None until the first poll
+        self._state: dict[str, int | float] | None = None
+        self._reason = ""
+        self._misses = 0  # failed polls in the current outage
+        self._from_start = False  # the current outage began with the process
+
+    @property
+    def available(self) -> bool | None:
+        return self._available
+
+    async def run(self) -> None:
+        """Poll until cancelled."""
+        while True:
+            await self.poll_once()
+            await asyncio.sleep(self._interval if self._available else self._retry_interval)
+
+    async def poll_once(self) -> None:
+        try:
+            state = state_from_status(await self._source.status())
+        except ReceiverUnavailable as exc:
+            self._went_offline(f"{exc.code}: {exc.cause}" if exc.cause else exc.code)
+            return
+        except ReceiverError as exc:
+            self._went_offline(exc.code)
+            return
+        except Exception:
+            # A defect here must not end the poll loop, or the entities would
+            # freeze on their last value with nothing in the log to say why.
+            # (Cancellation is not an ``Exception`` and passes through.) The
+            # traceback is logged when the defect first shows, not per poll.
+            if self._available is not False or self._reason != "internal_error":
+                log.exception("could not read the upload receiver's status")
+            self._went_offline("internal_error")
+            return
+        if state is None:
+            self._went_offline("receiver_bad_response")
+            return
+        if self._available is not True:
+            log.info("the upload receiver is answering; publishing its status to MQTT")
+            self._available = True
+            self._reason = ""
+            self._publisher.publish_receiver_available(True)
+            self._state = None  # state the numbers again after an outage
+        if state != self._state:
+            self._state = state
+            self._publisher.publish_receiver_state(state)
+
+    def restate(self) -> None:
+        """Publish what is known in full: called when the broker (re)connects.
+
+        Nothing is queued while the broker is away, so a change made in the
+        meantime would otherwise never be published. Before the first answer
+        the receiver is stated as offline: the broker may still hold "online"
+        and numbers retained by an earlier run, and those are not current.
+        """
+        self._publisher.publish_receiver_available(self._available is True)
+        if self._available and self._state is not None:
+            self._publisher.publish_receiver_state(self._state)
+
+    def _went_offline(self, reason: str) -> None:
+        """Record a failed poll: publish on the change, log when it is news.
+
+        ``reason`` is one of this package's own short codes, with the class
+        name of a local error at most: never text from the receiver or a
+        request.
+        """
+        new_outage = self._available is not False
+        if new_outage:
+            self._from_start = self._available is None
+            self._misses = 0
+            self._available = False
+            self._publisher.publish_receiver_available(False)
+        self._misses += 1
+        if self._from_start and self._misses < STARTUP_GRACE_POLLS:
+            # Nothing has answered since this process started. That is usually
+            # the receiver still opening its socket, so it is not a warning
+            # yet; the entity shows "off" either way.
+            if new_outage:
+                log.info("the upload receiver is not answering yet (%s)", reason)
+        elif (
+            new_outage
+            or reason != self._reason
+            or (self._from_start and self._misses == STARTUP_GRACE_POLLS)
+        ):
+            # Said when it starts and when the cause changes, not on every
+            # poll for as long as it lasts.
+            log.warning("the upload receiver's status is not available (%s)", reason)
+        self._reason = reason

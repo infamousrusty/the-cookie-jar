@@ -27,6 +27,8 @@ from typing import Any
 
 import aiohttp
 
+from .receiver_errors import ReceiverError, ReceiverUnavailable
+
 log = logging.getLogger("biscuit_bridge.receiver_admin")
 
 # Mirrors of the receiver's own limits (wardrive_receiver.security). They are
@@ -69,22 +71,6 @@ _STATUS_FIELDS = (
     "quarantine_days",
     "quarantined",
 )
-
-
-class ReceiverError(Exception):
-    """A request the receiver, or this module, refused. ``code`` is safe to show."""
-
-    def __init__(self, status: int, code: str) -> None:
-        super().__init__(code)
-        self.status = status
-        self.code = code
-
-
-class ReceiverUnavailable(ReceiverError):
-    """The receiver could not be reached or did not answer sensibly."""
-
-    def __init__(self, code: str = "receiver_unavailable") -> None:
-        super().__init__(503, code)
 
 
 async def read_limited(stream: aiohttp.StreamReader, limit: int) -> bytes:
@@ -212,7 +198,12 @@ class ReceiverAdmin:
         self._socket_path = socket_path
 
     async def _call(
-        self, method: str, path: str, body: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        quiet: bool = False,
     ) -> dict[str, Any]:
         timeout = aiohttp.ClientTimeout(total=_TIMEOUT_SECONDS)
         try:
@@ -228,9 +219,19 @@ class ReceiverAdmin:
                 raw = await read_limited(response.content, _MAX_RESPONSE_BYTES)
         except (TimeoutError, aiohttp.ClientError, OSError) as err:
             # The cause (no socket yet, receiver stopped) belongs in the log,
-            # not in the browser.
-            log.warning("receiver admin socket: %s failed (%s)", method, type(err).__name__)
-            raise ReceiverUnavailable from None
+            # not in the browser. A caller that polls passes ``quiet`` and
+            # logs the outage itself, once, from the cause carried here: a
+            # warning per poll would bury everything else in the log.
+            # aiohttp wraps a failed connect; the error underneath says which
+            # it was (no socket file, nothing listening, not permitted).
+            cause = type(getattr(err, "os_error", None) or err).__name__
+            log.log(
+                logging.DEBUG if quiet else logging.WARNING,
+                "receiver admin socket: %s failed (%s)",
+                method,
+                cause,
+            )
+            raise ReceiverUnavailable(cause=cause) from None
         if len(raw) > _MAX_RESPONSE_BYTES:
             raise ReceiverUnavailable("receiver_bad_response")
         try:
@@ -259,6 +260,16 @@ class ReceiverAdmin:
             "status": project_status(status),
             "sources": project_sources(listing.get("sources")),
         }
+
+    async def status(self) -> dict[str, int]:
+        """The receiver's counters alone, for publication outside the admin UI.
+
+        Unlike :meth:`overview` this does not fetch the node list, so no node
+        name passes through a caller that only needs numbers. It is polled, so
+        a receiver that is down is not logged here on every call: the caller
+        reports the outage (see :class:`ReceiverUnavailable`).
+        """
+        return project_status(await self._call("GET", "/v1/status", quiet=True))
 
     async def add(self, name: object, quota_per_hour: object = None) -> dict[str, str]:
         body: dict[str, Any] = {"name": clean_name(name)}

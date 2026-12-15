@@ -1,0 +1,236 @@
+"""The bridge's MQTT discovery messages, read by a real Home Assistant.
+
+The bridge's unit tests can only check that the discovery payloads have the
+shape their author expected. Whether Home Assistant accepts them, and what the
+entities then show, is decided by Home Assistant's own MQTT integration, so
+that is what reads them here: the messages the bridge would publish are fed to
+the test core's broker stand-in, byte for byte.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import async_fire_mqtt_message
+
+BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
+if str(BRIDGE) not in sys.path:
+    sys.path.insert(0, str(BRIDGE))
+
+from biscuit_bridge import receiver_entities  # noqa: E402
+from biscuit_bridge.config import BridgeConfig  # noqa: E402
+from biscuit_bridge.mqtt_publisher import MqttPublisher  # noqa: E402
+
+BASE = "biscuit/node-01"
+BRIDGE_STATUS = f"{BASE}/status"
+RECEIVER_STATUS = f"{BASE}/receiver/status"
+RECEIVER_STATE = f"{BASE}/receiver/state"
+
+STATUS = {
+    "uptime_seconds": 120,
+    "sources": 2,
+    "accepted_since_start": 7,
+    "replayed_since_start": 1,
+    "archive_bytes": 524_288_000,
+    "max_archive_bytes": 2_147_483_648,
+    "uploads": 41,
+    "observations": 123_456,
+    "integrity_warnings": 0,
+    "retention_days": 14,
+    "quarantine_days": 14,
+    "quarantined": 3,
+}
+
+
+@pytest.fixture(autouse=True)
+def _mqtt(mqtt_mock):
+    """Home Assistant's MQTT integration, set up on the harness's stand-in broker."""
+
+
+@pytest.fixture
+def expected_lingering_timers() -> bool:
+    """Allow the MQTT integration's own housekeeping timer to outlive a test.
+
+    It is ended by the broker socket closing, which a stand-in broker never
+    does. Home Assistant's own MQTT tests are exempted the same way; nothing
+    in this repository starts a timer here.
+    """
+    return True
+
+
+def _published(*, receiver: bool) -> list[tuple[str, str]]:
+    """Every (topic, payload) the bridge publishes when the broker accepts it."""
+    cfg = BridgeConfig()
+    cfg.node.node_id = "node-01"
+    cfg.node.name = "Attic node"
+    # Nothing connects here: the publisher is only asked what it would send.
+    cfg.mqtt.tls = False
+    cfg.receiver.admin_socket = "/run/wardrive-receiver/admin.sock" if receiver else None
+    publisher = MqttPublisher(cfg)
+    sent: list[tuple[str, str]] = []
+
+    def record(topic: str, payload: str, qos: int = 0, retain: bool = False) -> bool:
+        assert retain and qos == 1, f"{topic} must be retained at QoS 1"
+        sent.append((topic, payload))
+        return True
+
+    publisher._publish = record  # type: ignore[method-assign]
+    publisher._publish_discovery()
+    return sent
+
+
+async def _feed(hass: HomeAssistant, messages: list[tuple[str, str]]) -> None:
+    for topic, payload in messages:
+        async_fire_mqtt_message(hass, topic, payload)
+    await hass.async_block_till_done()
+
+
+def _entity_id(hass: HomeAssistant, platform: str, unique_id: str) -> str | None:
+    return er.async_get(hass).async_get_entity_id(platform, "mqtt", unique_id)
+
+
+async def test_home_assistant_accepts_every_discovery_message(hass):
+    messages = _published(receiver=True)
+    await _feed(hass, messages)
+
+    assert len(messages) == 5 + 1 + len(receiver_entities.SENSORS)
+    for topic, payload in messages:
+        platform = topic.split("/")[1]
+        unique_id = json.loads(payload)["unique_id"]
+        assert _entity_id(hass, platform, unique_id), f"{topic} was not turned into an entity"
+
+
+async def test_receiver_entities_show_the_published_numbers(hass):
+    await _feed(hass, _published(receiver=True))
+    state = receiver_entities.state_from_status(STATUS)
+    assert state is not None
+
+    ids = {
+        spec.key: _entity_id(hass, "sensor", f"biscuit_node-01_receiver_{spec.key}")
+        for spec in receiver_entities.SENSORS
+    }
+    running = _entity_id(hass, "binary_sensor", "biscuit_node-01_receiver_running")
+    assert running and all(ids.values())
+
+    # Nothing has said that either side is up yet.
+    assert hass.states.get(ids["uploads"]).state == STATE_UNAVAILABLE
+
+    await _feed(
+        hass,
+        [
+            (BRIDGE_STATUS, "online"),
+            (RECEIVER_STATUS, "online"),
+            (RECEIVER_STATE, json.dumps(state)),
+        ],
+    )
+    shown = {key: hass.states.get(entity_id).state for key, entity_id in ids.items()}
+    assert shown == {
+        "uploads": "41",
+        "observations": "123456",
+        "nodes": "2",
+        "archive_bytes": "524288000",
+        "archive_used_percent": "24.4",
+        "quarantined": "3",
+        "integrity_warnings": "0",
+        "accepted_since_start": "7",
+    }
+    assert hass.states.get(running).state == STATE_ON
+
+    size = hass.states.get(ids["archive_bytes"])
+    assert size.attributes["device_class"] == "data_size"
+    assert size.attributes["unit_of_measurement"] == "B"
+    assert size.attributes["state_class"] == "measurement"
+    assert hass.states.get(ids["archive_used_percent"]).attributes["unit_of_measurement"] == "%"
+    assert (
+        hass.states.get(ids["accepted_since_start"]).attributes["state_class"] == "total_increasing"
+    )
+    assert hass.states.get(running).attributes["device_class"] == "running"
+
+    registry = er.async_get(hass)
+    categories = {
+        key: registry.async_get(entity_id).entity_category for key, entity_id in ids.items()
+    }
+    assert {
+        key for key, category in categories.items() if category is EntityCategory.DIAGNOSTIC
+    } == {
+        "quarantined",
+        "integrity_warnings",
+        "accepted_since_start",
+    }
+
+
+async def test_receiver_entities_need_both_the_bridge_and_the_receiver(hass):
+    await _feed(hass, _published(receiver=True))
+    state = json.dumps(receiver_entities.state_from_status(STATUS))
+    uploads = _entity_id(hass, "sensor", "biscuit_node-01_receiver_uploads")
+    running = _entity_id(hass, "binary_sensor", "biscuit_node-01_receiver_running")
+    await _feed(
+        hass, [(BRIDGE_STATUS, "online"), (RECEIVER_STATUS, "online"), (RECEIVER_STATE, state)]
+    )
+    assert hass.states.get(uploads).state == "41"
+
+    # The receiver stops answering: its numbers are no longer shown as current.
+    await _feed(hass, [(RECEIVER_STATUS, "offline")])
+    assert hass.states.get(uploads).state == STATE_UNAVAILABLE
+    assert hass.states.get(running).state == STATE_OFF
+
+    await _feed(hass, [(RECEIVER_STATUS, "online")])
+    assert hass.states.get(uploads).state == "41"
+
+    # The bridge goes (its Last Will): nothing can vouch for the receiver.
+    await _feed(hass, [(BRIDGE_STATUS, "offline")])
+    assert hass.states.get(uploads).state == STATE_UNAVAILABLE
+    assert hass.states.get(running).state == STATE_UNAVAILABLE
+
+
+async def test_receiver_is_its_own_device_behind_the_bridge(hass):
+    await _feed(hass, _published(receiver=True))
+    devices = dr.async_get(hass)
+    (entry,) = hass.config_entries.async_entries("mqtt")
+    by_identifier = {
+        identifier: device
+        for device in dr.async_entries_for_config_entry(devices, entry.entry_id)
+        for domain, identifier in device.identifiers
+        if domain == "mqtt"
+    }
+    bridge = by_identifier.get("biscuit_node-01")
+    receiver = by_identifier.get("biscuit_node-01_receiver")
+    assert bridge is not None and receiver is not None
+    assert receiver.via_device_id == bridge.id
+    assert receiver.name == "Attic node upload receiver"
+
+    running = _entity_id(hass, "binary_sensor", "biscuit_node-01_receiver_running")
+    assert hass.states.get(running).attributes["friendly_name"] == (
+        "Attic node upload receiver Running"
+    )
+
+
+async def test_switching_the_receiver_off_removes_its_entities(hass):
+    await _feed(hass, _published(receiver=True))
+    uploads = "biscuit_node-01_receiver_uploads"
+    assert _entity_id(hass, "sensor", uploads)
+
+    cleared = _published(receiver=False)
+    assert (RECEIVER_STATE, "") in cleared and (RECEIVER_STATUS, "") in cleared
+    await _feed(hass, cleared)
+
+    assert _entity_id(hass, "sensor", uploads) is None
+    assert _entity_id(hass, "binary_sensor", "biscuit_node-01_receiver_running") is None
+    # The bridge's own entities are untouched.
+    assert _entity_id(hass, "binary_sensor", "biscuit_node-01_link")
+
+
+@pytest.mark.parametrize("receiver", [True, False])
+async def test_a_start_without_earlier_entities_is_harmless(hass, receiver):
+    # Clearing topics that were never set must not create or break anything.
+    await _feed(hass, _published(receiver=False))
+    await _feed(hass, _published(receiver=receiver))
+    present = _entity_id(hass, "sensor", "biscuit_node-01_receiver_uploads") is not None
+    assert present is receiver
