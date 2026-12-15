@@ -498,7 +498,19 @@ def announced_target(
         # Announced as TLS: verified like any other, against the operator's
         # CA certificate when one is in place, else the system trust store.
         usable = bool(m.ca_cert) and _file_fault(m.ca_cert) is None
-        tls = ssl.create_default_context(cafile=m.ca_cert if usable else None)
+        try:
+            tls = ssl.create_default_context(cafile=m.ca_cert if usable else None)
+        except (OSError, ValueError) as err:  # ssl.SSLError is an OSError
+            ca = words.setting("mqtt.ca_cert")
+            raise BrokerNotUsable(
+                Finding(
+                    CA_NOT_A_CERTIFICATE,
+                    f"{ca} is {m.ca_cert}, which could not be loaded as a PEM CA "
+                    f"certificate ({_tls_reason(err)})",
+                    f"Set {ca} to the PEM file of the CA certificate that signed the "
+                    "broker's certificate",
+                )
+            ) from err
         tls.minimum_version = ssl.TLSVersion.TLSv1_2
     account = "its own account" if own_account else "the Supervisor's shared service account"
     transport = "TLS" if entry.ssl else "plain MQTT"

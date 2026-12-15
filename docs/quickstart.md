@@ -59,7 +59,7 @@ flowchart LR
     subgraph HOST["HA host (with Bluetooth adapter)"]
         ADDON["The Cookie Jar add-on<br/>(BLE ⇄ MQTT, web UI via ingress)"]
     end
-    ADDON -- "MQTT (TLS)" --> BROKER["Mosquitto broker"]
+    ADDON -- "MQTT (TLS, or inside the host)" --> BROKER["Mosquitto broker"]
     BROKER --> HA["Home Assistant<br/>(MQTT discovery entities)"]
 ```
 
@@ -88,10 +88,25 @@ flowchart LR
 1. The HA host must have a working Bluetooth adapter.
 2. Install **The Cookie Jar** from the release's add-on bundle; the steps are
    in `addon/README.md`.
-3. Configure the add-on options (MQTT broker, password and TLS CA, `node_id`,
-   privacy mode and `legal_region`). Start the add-on; the web UI is available
-   via the ingress panel.
-4. Entities appear via MQTT discovery. See [mqtt-topics.md](mqtt-topics.md).
+3. Choose how the app reaches its MQTT broker with the `mqtt_connection`
+   option. Until you do, the app runs, connects to nothing and shows the
+   choice on a **Set-up needed** card.
+   - `homeassistant`: the Mosquitto broker app on the same host, as
+     installed. Nothing else to set up. The connection is plain MQTT that
+     stays inside the host, on an account every app on the host shares; it is
+     not encrypted.
+   - `tls`: a broker with a certificate, on this host or another. Needs the
+     CA certificate in `/ssl`, and `mqtt_host`, `mqtt_port`, `mqtt_username`
+     and `mqtt_password` for the node's own account
+     ([broker set-up](../homeassistant/mosquitto/README.md)). This is the
+     profile to use when the broker is on another machine or the host runs
+     apps you do not fully trust.
+
+   What each protects, and what `homeassistant` leaves open, is in
+   `addon/README.md` and [security.md](security.md).
+4. Set `node_id`, the privacy mode and `legal_region`, and start the app. The
+   web UI opens from the ingress panel.
+5. Entities appear via MQTT discovery. See [mqtt-topics.md](mqtt-topics.md).
 
 ## 4. Pair (claim) a Biscuit
 
@@ -173,4 +188,4 @@ After that, every offensive command still needs its per-command confirmation.
 | Attack command refused `terms_not_accepted` | First-run terms not accepted for this device | Accept the terms (see §5) |
 | Attack refused `attacks_disabled` | Master switch off | Enable it (requires terms first) |
 | Attack refused `attack_requires_confirm` | Missing/incorrect per-command confirm | Pass `confirm` equal to the command key |
-| MQTT entities missing (add-on) | A broker setting the app cannot use, or a broker it cannot reach | Open the app's web UI. A **Set-up needed** card names the option, the path and the one fix (for a new install: no CA certificate at `/ssl/mqtt-ca.crt` yet, code `MQTT-03`); correct it and restart the app. With no card, the Overview page shows whether the broker is connected and the log gives the cause; the bridge keeps retrying, so no restart is needed once that is fixed. See [connection behaviour](mqtt-topics.md#connection-behaviour) and [security.md](security.md) |
+| MQTT entities missing (add-on) | A broker setting the app cannot use, or a broker it cannot reach | Open the app's web UI. A **Set-up needed** card names the option and the one fix (for a new install: `mqtt_connection` has not been chosen, code `MQTT-02`); correct it and restart the app, unless the card says it is checked again by itself. With no card, the Overview page shows whether the broker is connected and the log gives the cause; the bridge keeps retrying, so no restart is needed once that is fixed. See [connection behaviour](mqtt-topics.md#connection-behaviour) and [security.md](security.md) |

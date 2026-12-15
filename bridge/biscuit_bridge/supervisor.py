@@ -122,8 +122,14 @@ def mqtt_service(
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
         )
         response = connection.getresponse()
-        status = response.status
-        body = response.read(MAX_RESPONSE_BYTES + 1)
+        try:
+            status = response.status
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+        finally:
+            # A capped read can stop short of the end, and an answer without
+            # a length hands the socket to the response: close it here, not
+            # whenever the object is collected.
+            response.close()
     except (OSError, http.client.HTTPException) as err:
         # The error's class only: nothing from the exchange, which carried
         # the token.

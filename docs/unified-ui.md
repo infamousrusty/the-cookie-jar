@@ -135,13 +135,21 @@ is proven before any data touches the DOM:
 - A single read-only `api/overview` endpoint exposing an allow-listed projection
   of the node state (no internal fields leak through the UI).
 - **Set-up findings.** `api/overview` carries `setup`: a list, empty when
-  nothing is wrong, of `{"code", "problem", "fix"}` for each broker setting
-  the bridge cannot use (`preflight.py`). The Overview page shows them in a
-  "Set-up needed" card above the status tiles, announced to assistive
-  technology (`role="alert"`), and the Broker tile reads "set-up needed". The
-  text names settings and paths only, never a secret, and is set as text. The
-  page at `/`, which ingress opens first, shows the same card from
-  `api/state`.
+  nothing is wrong, of `{"code", "problem", "fix", "rechecked"}` for each
+  broker setting the bridge cannot use (`preflight.py`). The Overview page
+  shows them in a "Set-up needed" card above the status tiles, announced to
+  assistive technology (`role="alert"`), and the Broker tile reads "set-up
+  needed". `rechecked` is true for a condition the bridge keeps checking by
+  itself (no broker registered yet); the card then does not ask for a
+  restart. The text names settings and paths only, never a secret, and is set
+  as text. The page at `/`, which ingress opens first, shows the same card
+  from `api/state`.
+- **Connection tier.** `api/overview` carries `connection`:
+  `{"profile", "tier", "shared_account"}`. The "Broker link" tile turns it
+  into words ("TLS, client certificate", "TLS, verified", "inside this host,
+  not encrypted, shared account") and is highlighted for the unencrypted
+  tier, so the weaker tier is never left to be inferred. The page at `/` has
+  the same line.
 - The shell: header, unified navigation (`control/*`, `data/*`, settings), hash
   router, live Overview, and clearly-labelled placeholders for views that arrive
   in later stages.

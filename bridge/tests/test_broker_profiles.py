@@ -387,6 +387,22 @@ def test_a_broker_announced_with_tls_is_verified_like_any_other():
     assert target.networks == preflight.HOST_INTERNAL_NETWORK and target.notes == ()
 
 
+def test_a_ca_file_that_is_no_certificate_is_a_finding_for_an_announced_tls_broker(tmp_path):
+    # Reached on a connection attempt, so it must be a finding the operator
+    # can act on, not an error that only the retry log shows.
+    not_a_ca = tmp_path / "ca.crt"
+    not_a_ca.write_text("not a certificate\n", encoding="utf-8")
+    cfg = _cfg(connection="homeassistant", ca_cert=str(not_a_ca))
+    finding = _finding(lambda: _announced(cfg, {**ENTRY, "ssl": True, "port": 8883}))
+    assert finding.code == "MQTT-04" and finding.rechecked is False
+    assert str(not_a_ca) in finding.problem and "mqtt_ca_cert" in finding.fix
+
+    # A path with nothing at it is not the operator's CA: the system's
+    # trusted CAs are used, as for any broker announced with TLS.
+    cfg = _cfg(connection="homeassistant", ca_cert=str(tmp_path / "absent.crt"))
+    assert _announced(cfg, {**ENTRY, "ssl": True, "port": 8883}).tls is not None
+
+
 # -- the address check -----------------------------------------------------------
 
 
