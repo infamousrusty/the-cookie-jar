@@ -17,7 +17,7 @@ import sys
 import threading
 
 from . import __version__
-from .config import ConfigError, load
+from .config import load
 from .mqtt_publisher import MqttPublisher
 from .runner import Runner
 
@@ -105,8 +105,10 @@ def main(argv=None) -> int:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
 
-    # A configuration the bridge cannot use is the operator's to fix: say what
-    # is wrong on one line and stop. A traceback buries the one useful fact.
+    # A configuration the bridge cannot run with is the operator's to fix: say
+    # what is wrong on one line and stop. A traceback buries the one useful
+    # fact. Broker settings are not among these: one that cannot be used stops
+    # the broker connection only, and is reported as a set-up finding.
     try:
         cfg = load(args.config)
     except ValueError as exc:  # every refusal in config.load() and validate()
@@ -115,9 +117,6 @@ def main(argv=None) -> int:
     log.info("starting bridge for node %s (transport=%s)", cfg.node.node_id, cfg.transport)
     try:
         return asyncio.run(_amain(cfg))
-    except ConfigError as exc:
-        log.error("configuration error: %s", exc)
-        return EXIT_CONFIG
     except KeyboardInterrupt:
         return 0
 

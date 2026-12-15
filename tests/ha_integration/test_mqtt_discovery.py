@@ -77,7 +77,11 @@ def _published(*, receiver: bool) -> list[tuple[str, str]]:
     cfg.node.node_id = "node-01"
     cfg.node.name = "Attic node"
     # Nothing connects here: the publisher is only asked what it would send.
+    # Plain MQTT is accepted for a broker on this machine only, and the
+    # publisher checks that when it is built, so name it by address: the
+    # harness refuses name lookups.
     cfg.mqtt.tls = False
+    cfg.mqtt.host = "127.0.0.1"
     cfg.receiver.admin_socket = "/run/wardrive-receiver/admin.sock" if receiver else None
     publisher = MqttPublisher(cfg)
     sent: list[tuple[str, str]] = []
@@ -106,7 +110,7 @@ async def test_home_assistant_accepts_every_discovery_message(hass):
     messages = _published(receiver=True)
     await _feed(hass, messages)
 
-    assert len(messages) == 5 + 2 + len(receiver_entities.SENSORS)
+    assert len(messages) == 6 + 2 + len(receiver_entities.SENSORS)
     for topic, payload in messages:
         platform = topic.split("/")[1]
         unique_id = json.loads(payload)["unique_id"]

@@ -30,7 +30,7 @@ from pathlib import Path
 import paho.mqtt.client as mqtt
 import pytest
 
-from biscuit_bridge import mqtt_publisher
+from biscuit_bridge import mqtt_publisher, preflight, supervisor
 from biscuit_bridge.config import BridgeConfig
 from biscuit_bridge.mqtt_publisher import MqttPublisher, describe_connect_error
 from biscuit_bridge.parser import parse_line
@@ -239,8 +239,8 @@ def test_the_bridge_starts_without_a_broker_and_joins_it_when_it_appears(broker,
         try:
             _eventually(lambda: observer.latest(publisher.status_topic) == "online")
             _eventually(
-                lambda: sum("/config" in topic for topic in observer.topics()) == 5,
-                message="the five discovery configurations",
+                lambda: sum("/config" in topic for topic in observer.topics()) == 6,
+                message="the six discovery configurations",
             )
             time.sleep(0.3)
             # What was published while the broker was away never arrives late.
@@ -400,6 +400,186 @@ def test_wrong_credentials_are_reported_and_the_node_never_shows_online(broker, 
     finally:
         publisher.disconnect()
         observer.close()
+
+
+# -- the broker Home Assistant announces ----------------------------------------------
+#
+# The homeassistant profile takes the broker from the Supervisor's service
+# registry, before every attempt, and connects only to an address it has
+# checked to be inside the host. The registry is a function here; the broker
+# and everything between the bridge and it are real.
+
+SHARED = "the Supervisor's shared service account"
+
+
+class Registry:
+    """What the Supervisor would answer, changed at will, with every read counted."""
+
+    def __init__(self, answer: supervisor.MqttService | Exception) -> None:
+        self.answer = answer
+        self.reads = 0
+
+    def __call__(self) -> supervisor.MqttService:
+        self.reads += 1
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def _entry(port: int, *, host: str = "localhost", password: str = PASSWORD):
+    return supervisor.MqttService("core_mosquitto", host, port, False, USER, password)
+
+
+def _announced(broker: Broker, tmp_path: Path, registry: Registry) -> MqttPublisher:
+    # The operator's own host and port are for the tls profile; they point
+    # nowhere here, so a connection can only come from the registry's entry.
+    cfg = _config(
+        1, tmp_path, connection="homeassistant", host="tls-profile.invalid", password="", tls=True
+    )
+    return MqttPublisher(cfg, service=registry)
+
+
+@pytest.fixture
+def host_is_loopback(monkeypatch):
+    # The test broker is on loopback, so for these tests "inside the host"
+    # is loopback. The check itself runs unchanged.
+    monkeypatch.setattr(preflight, "HOST_INTERNAL_NETWORK", preflight.LOOPBACK)
+
+
+def test_the_announced_broker_is_joined_with_the_account_it_announces(
+    broker, tmp_path, caplog, host_is_loopback
+):
+    caplog.set_level(logging.DEBUG, logger="biscuit_bridge.mqtt")
+    broker.start()
+    registry = Registry(_entry(broker.port))
+    publisher = _announced(broker, tmp_path, registry)
+    observer = Observer(broker.port)
+    try:
+        publisher.connect()
+        _eventually(lambda: publisher.is_connected, 15, "the bridge to join the announced broker")
+        assert registry.reads == 1
+        assert (publisher.profile, publisher.tier) == ("homeassistant", "local")
+        assert publisher.shared_account is True and publisher.findings == ()
+        # The tier is published where Home Assistant shows the node.
+        _eventually(lambda: observer.latest(f"{publisher.base}/connection") == "local")
+        # Said at every start, as a warning, without the password.
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any(
+            f"plain MQTT to localhost:{broker.port}" in line and SHARED in line for line in warnings
+        )
+        assert PASSWORD not in caplog.text
+    finally:
+        publisher.disconnect()
+        observer.close()
+
+
+def test_no_announced_broker_is_a_finding_until_one_appears(
+    broker, tmp_path, caplog, host_is_loopback
+):
+    # The Mosquitto app removes its entry while it is stopped and writes it
+    # again when it starts. This app must not need a restart to notice.
+    caplog.set_level(logging.DEBUG, logger="biscuit_bridge.mqtt")
+    broker.start()
+    registry = Registry(supervisor.ServiceUnavailable(supervisor.NOT_ANNOUNCED))
+    publisher = _announced(broker, tmp_path, registry)
+    try:
+        publisher.connect()
+        _eventually(lambda: registry.reads >= 3, 15, "the registry to be read again")
+        assert [finding.code for finding in publisher.findings] == ["MQTT-01"]
+        assert publisher.findings[0].rechecked is True and not publisher.is_connected
+        errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        # Once, however many attempts there were.
+        assert len(errors) == 1 and errors[0].startswith("set-up needed [MQTT-01] ")
+        assert "checking again" in errors[0]
+
+        registry.answer = _entry(broker.port)
+        _eventually(lambda: publisher.is_connected, 15, "the bridge to join the broker")
+        assert publisher.findings == ()
+    finally:
+        publisher.disconnect()
+
+
+def test_an_announced_address_outside_the_host_gets_no_connection_and_no_credential(
+    tmp_path, caplog
+):
+    # The real rule, unpatched: loopback is not the host's internal network,
+    # so this listener stands in for a broker on any address outside it.
+    caplog.set_level(logging.DEBUG, logger="biscuit_bridge.mqtt")
+    _need(MOSQUITTO, MOSQUITTO_PASSWD)
+    with socket.socket() as elsewhere:
+        elsewhere.bind(("127.0.0.1", 0))
+        elsewhere.listen()
+        elsewhere.settimeout(0.2)
+        port = elsewhere.getsockname()[1]
+        registry = Registry(_entry(port, host="127.0.0.1"))
+        cfg = _config(1, tmp_path, connection="homeassistant", password="", tls=True)
+        publisher = MqttPublisher(cfg, service=registry)
+        try:
+            publisher.connect()
+            _eventually(lambda: registry.reads >= 2, 15, "a second attempt")
+            with pytest.raises(TimeoutError):
+                elsewhere.accept()
+            assert not publisher.is_connected
+            assert "127.0.0.1 resolves to 127.0.0.1, which is outside 172.30.32.0/23" in caplog.text
+            assert "sending no credential" in caplog.text and PASSWORD not in caplog.text
+        finally:
+            publisher.disconnect()
+
+
+def test_the_announced_account_is_read_again_after_the_broker_refuses_it(
+    broker, tmp_path, caplog, host_is_loopback
+):
+    # A reinstalled broker app announces a new password. The next attempt
+    # must use it, not the one read at start.
+    caplog.set_level(logging.DEBUG, logger="biscuit_bridge.mqtt")
+    broker.start()
+    registry = Registry(_entry(broker.port, password="the password before the reinstall"))
+    publisher = _announced(broker, tmp_path, registry)
+    try:
+        publisher.connect()
+        _eventually(lambda: "refused by the broker" in caplog.text, 10, "the refusal")
+        registry.answer = _entry(broker.port)
+        _eventually(lambda: publisher.is_connected, 15, "the bridge to join with the new account")
+        assert "the password before the reinstall" not in caplog.text
+    finally:
+        publisher.disconnect()
+
+
+def test_a_defect_while_reading_the_registry_does_not_end_the_retries(tmp_path, caplog):
+    # An exception that is not a connection error would end paho's network
+    # thread without a word, and the bridge would never connect again.
+    caplog.set_level(logging.DEBUG, logger="biscuit_bridge.mqtt")
+    registry = Registry(RuntimeError("a defect, not an answer"))
+    cfg = _config(1, tmp_path, connection="homeassistant", password="", tls=True)
+    publisher = MqttPublisher(cfg, service=registry)
+    try:
+        publisher.connect()
+        _eventually(lambda: registry.reads >= 3, 15, "the attempts to go on")
+        assert "could not prepare the connection attempt (RuntimeError)" in caplog.text
+        assert not publisher.is_connected
+    finally:
+        publisher.disconnect()
+
+
+def test_a_login_made_for_the_node_lifts_the_shared_account_restriction(
+    broker, tmp_path, host_is_loopback
+):
+    broker.start()
+    registry = Registry(
+        supervisor.MqttService("core_mosquitto", "localhost", broker.port, False, "addons", "x")
+    )
+    cfg = _config(
+        1, tmp_path, connection="homeassistant", username=USER, password=PASSWORD, tls=True
+    )
+    publisher = MqttPublisher(cfg, service=registry)
+    try:
+        publisher.connect()
+        # Joined with its own account: the announced one ("addons") would
+        # have been refused by this broker.
+        _eventually(lambda: publisher.is_connected, 15, "the bridge to join with its own account")
+        assert publisher.shared_account is False and publisher.tier == "local"
+    finally:
+        publisher.disconnect()
 
 
 # -- TLS ----------------------------------------------------------------------------
@@ -580,7 +760,13 @@ def test_what_the_bridge_publishes_and_where(broker, tmp_path):
             for topic, payload, _ in observer.messages
             if topic.startswith("homeassistant/") and topic.endswith("/config") and payload
         }
-        assert len(configs) == 5
+        assert len(configs) == 6
+        # The tier of this connection is an entity too: here plain MQTT to a
+        # broker on this machine, which is "local", and said so.
+        assert observer.latest(f"{base}/connection") == "local"
+        tier = configs["homeassistant/sensor/biscuit_node-01/broker_connection/config"]
+        assert tier["state_topic"] == f"{base}/connection"
+        assert tier["entity_category"] == "diagnostic"
         for topic, config in configs.items():
             assert config["unique_id"].startswith("biscuit_node-01_"), topic
             if "/binary_sensor/" not in topic:
@@ -691,7 +877,7 @@ def test_switching_the_receiver_off_withdraws_everything_it_had_retained(broker,
         publisher.disconnect()
     assert [topic for topic in after if "/receiver" in topic] == []
     # The node's own entities and state are untouched.
-    assert len([topic for topic in after if topic.endswith("/config")]) == 5
+    assert len([topic for topic in after if topic.endswith("/config")]) == 6
     assert after[publisher.status_topic] == "online"
 
 

@@ -611,8 +611,8 @@ def test_with_a_receiver_its_entities_are_announced_with_the_bridges_own():
         if "/receiver_" in topic
     }
     assert announced == {topic: (config, 1, True) for topic, config in expected.items()}
-    # The bridge's own five are still there, and nothing is cleared.
-    assert len(sent) == 5 + len(expected)
+    # The bridge's own six are still there, and nothing is cleared.
+    assert len(sent) == 6 + len(expected)
     assert all(payload for _, payload, _, _ in sent)
 
 
@@ -628,8 +628,8 @@ def test_without_a_receiver_its_entities_and_topics_are_withdrawn():
             "biscuit/node-01/receiver/status",
         )
     ]
-    # Only the receiver's topics are cleared; the bridge's five are announced.
-    assert len([payload for _, payload, _, _ in sent if payload]) == 5
+    # Only the receiver's topics are cleared; the bridge's six are announced.
+    assert len([payload for _, payload, _, _ in sent if payload]) == 6
     assert all("/receiver" in topic for topic, _, _ in cleared)
 
 

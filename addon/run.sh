@@ -13,13 +13,19 @@
 #   - secrets (MQTT password, MAC hash key) are passed in the environment of the
 #     bridge process only, never written into the TOML and never logged.
 #
-# COOKIE_JAR_DATA_DIR and COOKIE_JAR_ROOT exist so the tests can run this script
-# outside the image: the first replaces /data, the second is put in front of
-# the certificate paths when they are checked (never in the configuration).
+# Which broker is used is decided by the bridge, not here: this script passes
+# on mqtt_connection and the broker options as they are. For the homeassistant
+# profile the bridge reads the announced broker from the Supervisor itself,
+# with the SUPERVISOR_TOKEN this container was started with, so the service
+# password is never written anywhere. The broker's certificates are not
+# checked here either. A setting the bridge cannot use stops the broker
+# connection, not the app: the interface stays up and says what is missing
+# (set-up findings).
+#
+# COOKIE_JAR_DATA_DIR exists so the tests can run this script outside the image.
 set -euo pipefail
 
 data_dir="${COOKIE_JAR_DATA_DIR:-/data}"
-root="${COOKIE_JAR_ROOT:-}"
 options="${data_dir}/options.json"
 config="${data_dir}/bridge.toml"
 key_file="${data_dir}/mac_hash.key"
@@ -60,14 +66,20 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   def int: if type == "number" and . == floor then tostring
            else error("expected an integer, got \(type)") end;
   def bool: if type == "boolean" then tostring else error("expected a boolean, got \(type)") end;
+  # An install made before this option existed has no value for it: that is
+  # "ask", never a profile chosen for the operator.
+  def profile: (. // "ask") | str;
 
   "# Rendered from options.json by run.sh on every start. Do not edit.",
+  "addon = true",
   "transport = \(.transport | str)",
   "",
   "[ble]",
   "discover_interval = \(.ble_discover_interval | int)",
   "",
   "[mqtt]",
+  "connection = \(.mqtt_connection | profile)",
+  (.mqtt_service_provider | opt | "service_provider = \(.)"),
   "host = \(.mqtt_host | str)",
   "port = \(.mqtt_port | int)",
   "username = \(.mqtt_username | str)",
@@ -104,44 +116,6 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
 ' "${options}" >"${tmp}"
 mv "${tmp}" "${config}"
 trap - EXIT
-
-# -- broker certificates ------------------------------------------------------
-# Said here, in the operator's terms, rather than left to the bridge: the usual
-# first-run mistake is a certificate that is not there yet, and the TLS library
-# reports that without naming the file.
-tls_file() { # OPTION -> the option's value, or nothing when it is unset
-  jq -r --arg name "$1" '.[$name] // ""' "${options}"
-}
-require_tls_file() { # OPTION HINT...
-  local name="$1" file
-  shift
-  file="$(tls_file "${name}")"
-  if [ ! -f "${root}${file}" ] || [ ! -r "${root}${file}" ]; then
-    log "error: ${name} is ${file}, which does not exist or cannot be read." "$@"
-    exit 1
-  fi
-}
-
-require_tls_file mqtt_ca_cert \
-  "The app talks to the broker over TLS only: copy the CA certificate that" \
-  "signed the broker's certificate into Home Assistant's /ssl folder under" \
-  "that name, or set the option to where it is"
-
-client_cert="$(tls_file mqtt_client_cert)"
-client_key="$(tls_file mqtt_client_key)"
-if [ -n "${client_cert}" ] && [ -n "${client_key}" ]; then
-  for name in mqtt_client_cert mqtt_client_key; do
-    require_tls_file "${name}" \
-      "Put this node's certificate and key under /ssl, or clear both options" \
-      "if the broker does not ask for client certificates"
-  done
-elif [ -n "${client_cert}${client_key}" ]; then
-  log "error: mqtt_client_cert and mqtt_client_key must be set together;" \
-    "only one of them is. Set both for a broker that asks for client" \
-    "certificates, or clear both"
-  exit 1
-fi
-unset client_cert client_key
 
 # -- secrets ------------------------------------------------------------------
 mqtt_password="$(jq -r '.mqtt_password // ""' "${options}")"

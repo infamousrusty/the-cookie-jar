@@ -6,6 +6,15 @@ flash encryption, unsigned OTA) and **do not use the ESP-NOW mesh's shared key
 as a trust boundary**. The controller↔node trust boundary is the TLS broker /
 encrypted API, with per-node credentials.
 
+One recorded exception: an app on the same host as the stock Mosquitto broker
+app may use that broker without TLS (the `homeassistant` connection profile,
+[ADR-0014](architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md)).
+That profile is Home Assistant's documented mechanism and needs no set-up. It
+is **not** defence in depth at the transport layer: it trusts the host's
+internal network. It is never a default, never the result of an upgrade, and
+its remaining risks are listed in section 4. The `tls` profile is the one that
+meets every requirement here without qualification.
+
 ## 1. Assets
 
 - Observation data (device MACs, RSSI, names, GPS) — personal data; confidential.
@@ -17,14 +26,42 @@ encrypted API, with per-node credentials.
 
 | Boundary | Control |
 |---|---|
-| Node ↔ broker | MQTT over **TLS 1.2+**, per-node username + **mutual TLS** (client cert), per-node **ACL** limiting each node to `biscuit/<its id>/#` |
+| Node ↔ broker, `tls` profile | MQTT over **TLS 1.2+**, per-node username + **mutual TLS** (client cert), per-node **ACL** limiting each node to `biscuit/<its id>/#` |
+| App ↔ the host's own broker, `homeassistant` profile | **No transport protection.** Plain MQTT that cannot leave the host: the broker is the one the Supervisor's service registry names, registered by an allow-listed app, at an address checked to be inside `172.30.32.0/23` on every attempt. Identity is the Supervisor's shared service account unless the operator gives the app its own. No ACL on a stock broker. Attack-class commands are not accepted across this boundary under the shared account |
+| App ↔ Supervisor | The app's own token, used for one read (`GET /services/mqtt`). No Supervisor API role |
 | ESPHome node ↔ HA | Encrypted **native API** (per-node PSK) + authenticated OTA |
 | Node internals (add-on ↔ stock host) | Add-on **holds its own keys**; does not inherit trust from host firmware |
 | ESP-NOW mesh | **Out of the trust boundary.** Shared static PSK (`BiscuitNode2026`, inferred) is assumed compromised; never used to authenticate anything that matters |
 
 ## 3. Controls (implemented in this repo)
 
-- **No anonymous MQTT, no plaintext 1883 exposed** — `homeassistant/mosquitto/mosquitto.conf`.
+- **No anonymous MQTT, no plaintext 1883 exposed** — the reference broker,
+  `homeassistant/mosquitto/mosquitto.conf`, for the `tls` profile.
+- **One switch between the tiers, and no silent one** — `mqtt_connection`
+  (`ask`, `homeassistant`, `tls`) is the only setting that selects how the
+  broker is reached. The default is `ask`, which connects to nothing; an
+  install that already has its CA certificate keeps verified TLS. Nothing
+  else can turn encryption or verification off.
+- **Plain text is derived, never configured** — in the `homeassistant` profile
+  the address, port and transport come from the Supervisor's service entry,
+  re-read before every attempt; `mqtt_host` and `mqtt_port` are ignored. The
+  entry must name an allow-listed provider (`core_mosquitto`, or the one in
+  `mqtt_service_provider`), every address the name resolves to must be inside
+  the host's internal network, and the bridge connects to the address it
+  checked. Otherwise no socket is opened and no credential is sent
+  (`bridge/biscuit_bridge/preflight.py`, `supervisor.py`). The standalone
+  bridge accepts `tls = false` for a loopback broker only.
+- **The service password stays in memory** — never written to `/data`, never
+  put in the environment, never logged.
+- **Attack commands are not accepted over MQTT under the shared account** —
+  on a stock broker anything that can log in can publish to the node's command
+  topic, so a confirmation token in a command proves nothing about its sender.
+  They are refused and audited (`attack_not_accepted_over_mqtt`) and stay
+  available from the app's own interface, which ingress authenticates
+  (`bridge/biscuit_bridge/runner.py`).
+- **The tier is visible** — a warning in the log at every start, the Overview
+  page, the retained topic `biscuit/<node>/connection` and a diagnostic
+  entity say `tls-mutual`, `tls` or `local`.
 - **Least-privilege ACLs** — `homeassistant/mosquitto/acl.conf`; a node can only
   write its own subtree and read only its own `cmd` topic.
 - **Per-node certificates** — generation steps in the Mosquitto README; one CN
@@ -35,8 +72,13 @@ encrypted API, with per-node credentials.
   delivery, so confining readers needs its deny-by-default rule set. Its plain
   listener on 1883 stays open to the network unless the operator rebinds it;
   the nodes never use it.
-- **Config refuses to run insecurely** — the bridge aborts if TLS is on without
-  a CA cert, and forbids disabling certificate verification (`bridge/biscuit_bridge/config.py`).
+- **No connection without verification** — with TLS on, the bridge builds one
+  verifying TLS context (chain and host name, TLS 1.2 or later) and has no
+  setting that produces any other. A CA certificate that is missing or
+  unusable, half a client-certificate pair, or `tls_insecure` leaves the
+  bridge running with no broker connection at all: no socket is opened and no
+  credential is sent, and the reason is reported as a coded set-up finding in
+  the log and the interface (`bridge/biscuit_bridge/preflight.py`).
 - **Command allow-list, documented grammar only** — the bridge emits only the
   Biscuit's documented `CMD:` commands; unknown or undocumented/offensive
   commands (deauth, spoof, wardrive, …) are rejected, never translated to a
@@ -65,8 +107,30 @@ encrypted API, with per-node credentials.
 | MAC hash brute-force (≈2^48 space) | Keyed hash with a secret per-deployment key; rotate to break linkability; prefer `truncated` where counting suffices |
 | Observation data at rest | Short `recorder` retention + nightly purge; consider disk encryption on the HAOS host |
 
+### The `homeassistant` connection profile
+
+These apply only to an install whose operator chose `homeassistant`. Review
+trigger for all four: re-assess when the Mosquitto app offers TLS on the
+host's internal network, and at each minor release of this project.
+
+| Risk | Why it exists | What limits it |
+|---|---|---|
+| Traffic between the app and the broker can be read and altered by another app on the host that can spoof ARP | Plain MQTT on the network every app shares | Installations created on a current Supervisor drop `NET_RAW` for apps; Home Assistant Core's own broker connection has the same exposure; this app's connection cannot leave the host |
+| The app holds an account that can read and write every topic on the broker | The Supervisor's service account is shared by all apps and unrestricted | Give the app its own login (`mqtt_password`) and the broker an ACL; the bridge parses radio input defensively; an AppArmor profile is on the roadmap |
+| Any broker client can read observations and send this node commands, including a device on the local network holding any Home Assistant user's credentials | A stock broker has no ACL, and publishes its plain listener on the host | Addresses are hashed by default; attack-class commands are refused over MQTT; the command allow-list. Scanning commands are still accepted from any client |
+| Another app registers itself as the MQTT service | The first registration wins | Provider allow-list and the internal-address check |
+
+Not yet in place, and tracked on the [roadmap](ROADMAP.md): a tested recipe
+for the app's own Mosquitto login with an ACL and for taking the broker's
+plain ports off the local network, the tier in the diagnostics download, and
+the AppArmor profile.
+
 ## 5. Hardening checklist (deployment)
 
+- [ ] `mqtt_connection` chosen deliberately: `tls` wherever the broker is on
+      another machine or the host runs apps you do not fully trust.
+- [ ] If `homeassistant`: the residual risks in section 4 accepted, and the
+      app given its own broker login where the broker has an ACL.
 - [ ] Private CA generated; `ca.key` kept offline.
 - [ ] Per-node client certs issued; mutual TLS enabled (`require_certificate true`).
 - [ ] ACL file applied and tested (node-01 cannot touch node-02's topics).

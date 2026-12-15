@@ -38,7 +38,7 @@ from .core.identity import MacMode, generate_key_hex, key_from_hex
 from .legal_store import AcceptanceLedger
 
 _LOGGER = logging.getLogger(__name__)
-PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
 
 
 def _entry_region(hass: HomeAssistant, entry: ConfigEntry) -> str:
@@ -174,66 +174,105 @@ def _entry_for_device(hass: HomeAssistant, device_id: str) -> ConfigEntry:
     raise HomeAssistantError("device is not a Biscuit Recon device")
 
 
+async def _async_send(conn: BiscuitConnection, command: str, ble_command: str) -> None:
+    """Write one command, turning a failure into an error the UI can show.
+
+    A Biscuit that cannot be reached, or a link that fails mid-write, used to
+    surface as whatever the Bluetooth stack raised, which Home Assistant shows
+    as an unknown error. The reason is kept in the message.
+    """
+    try:
+        await conn.async_send(ble_command)
+    except Exception as exc:
+        raise HomeAssistantError(f"could not send {command} to the Biscuit: {exc}") from exc
+
+
+async def async_run_command(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    key: str,
+    *,
+    args: str = "",
+    confirm: str = "",
+    allow_gated: bool = True,
+) -> None:
+    """Run one catalogue command on the Biscuit of ``entry``.
+
+    The single path for the ``run_command`` action and the device's buttons, so
+    the interlocks and the audit log apply to both. ``allow_gated=False`` is
+    for callers that must never be able to run an attack whatever the options
+    say (the buttons): the master switch and the terms acceptance are then
+    treated as off, and the shared core refuses and audits any gated key.
+    """
+    conn: BiscuitConnection = entry.runtime_data
+    address = entry.data[CONF_ADDRESS]
+    attacks_enabled = False
+    terms_accepted = False
+    if allow_gated:
+        attacks_enabled = bool(entry.options.get(OPT_ATTACKS_ENABLED, False))
+        # First interlock: re-verify the first-run terms acceptance at invocation
+        # time (defence in depth — not only at the configuration phase).
+        ledger = AcceptanceLedger(hass.config.config_dir)
+        terms_accepted = await hass.async_add_executor_job(
+            ledger.is_accepted, address, _entry_region(hass, entry)
+        )
+    payload = {"command": "run", "key": key, "args": args, "confirm": confirm}
+    try:
+        p = plan(payload, attacks_enabled=attacks_enabled, terms_accepted=terms_accepted)
+    except CommandError as exc:
+        spec = INDEX.get(key)
+        if spec is not None and spec.audited:
+            await _async_audit(
+                hass,
+                entry,
+                command=spec.key,
+                ble="(refused)",
+                is_attack=spec.attack,
+                ok=False,
+                detail=str(exc),
+            )
+        raise HomeAssistantError(f"command refused: {exc}") from exc
+
+    if p.audit:
+        await _async_audit(
+            hass,
+            entry,
+            command=p.command,
+            ble=p.ble_command,
+            is_attack=p.is_attack,
+            ok=True,
+            detail="sent",
+        )
+    if p.is_attack:
+        _LOGGER.warning("ATTACK command sent to %s: %s", address, p.ble_command)
+    await _async_send(conn, p.command, p.ble_command)
+    spec = INDEX.get(p.command)
+    if spec is not None:
+        conn.set_scan_state("idle" if spec.command in STOP_COMMANDS else spec.key)
+
+
+async def async_stop_scan(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Stop whatever scan the Biscuit of ``entry`` is running."""
+    conn: BiscuitConnection = entry.runtime_data
+    await _async_send(conn, "stop_scan", "CMD:stopscan:")
+    conn.set_scan_state("idle")
+
+
 def _async_register_services(hass: HomeAssistant) -> None:
     if hass.services.has_service(DOMAIN, SERVICE_RUN):
         return
 
     async def _run(call: ServiceCall) -> None:
-        entry = _entry_for_device(hass, call.data["device_id"])
-        conn: BiscuitConnection = entry.runtime_data
-        attacks_enabled = bool(entry.options.get(OPT_ATTACKS_ENABLED, False))
-        address = entry.data[CONF_ADDRESS]
-        region = _entry_region(hass, entry)
-        # First interlock: re-verify the first-run terms acceptance at invocation
-        # time (defence in depth — not only at the configuration phase).
-        ledger = AcceptanceLedger(hass.config.config_dir)
-        terms_accepted = await hass.async_add_executor_job(ledger.is_accepted, address, region)
-        payload = {
-            "command": "run",
-            "key": call.data["key"],
-            "args": call.data.get("args", ""),
-            "confirm": call.data.get("confirm", ""),
-        }
-        try:
-            p = plan(payload, attacks_enabled=attacks_enabled, terms_accepted=terms_accepted)
-        except CommandError as exc:
-            spec = INDEX.get(call.data["key"])
-            if spec is not None and spec.audited:
-                await _async_audit(
-                    hass,
-                    entry,
-                    command=spec.key,
-                    ble="(refused)",
-                    is_attack=spec.attack,
-                    ok=False,
-                    detail=str(exc),
-                )
-            raise HomeAssistantError(f"command refused: {exc}") from exc
-
-        if p.audit:
-            await _async_audit(
-                hass,
-                entry,
-                command=p.command,
-                ble=p.ble_command,
-                is_attack=p.is_attack,
-                ok=True,
-                detail="sent",
-            )
-        if p.is_attack:
-            _LOGGER.warning(
-                "ATTACK command sent to %s: %s", entry.data.get(CONF_ADDRESS), p.ble_command
-            )
-        await conn.async_send(p.ble_command)
-        spec = INDEX.get(p.command)
-        if spec is not None:
-            conn.set_scan_state("idle" if spec.command in STOP_COMMANDS else spec.key)
+        await async_run_command(
+            hass,
+            _entry_for_device(hass, call.data["device_id"]),
+            call.data["key"],
+            args=call.data.get("args", ""),
+            confirm=call.data.get("confirm", ""),
+        )
 
     async def _stop(call: ServiceCall) -> None:
-        entry = _entry_for_device(hass, call.data["device_id"])
-        conn: BiscuitConnection = entry.runtime_data
-        await conn.async_send("CMD:stopscan:")
-        conn.set_scan_state("idle")
+        await async_stop_scan(hass, _entry_for_device(hass, call.data["device_id"]))
 
     hass.services.async_register(DOMAIN, SERVICE_RUN, _run, schema=RUN_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_STOP, _stop, schema=STOP_SCHEMA)
