@@ -14,6 +14,9 @@ Endpoints (all relative, so they work under the ingress path prefix):
 There is no login here: Home Assistant ingress authenticates the user. So the
 listener refuses any peer that is not on ``webui.allowed_peers`` (the ingress
 gateway, in the add-on) before a request reaches any handler; see ``access.py``.
+A request that changes state must also carry ``X-Cookie-Jar-Request: 1`` and
+must not be marked cross-site by the browser, so that a page on another site
+cannot make a signed-in user's browser send a command.
 """
 
 from __future__ import annotations
@@ -32,6 +35,8 @@ from .stream import MinInterval
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from aiohttp.typedefs import Middleware
+
+    from .receiver_admin import ReceiverAdmin
 
 log = logging.getLogger("biscuit_bridge.webui")
 
@@ -102,7 +107,8 @@ _PAGE = """<!doctype html>
 </main>
 <script>
 async function cmd(body){
-  await fetch('./api/command',{method:'POST',headers:{'Content-Type':'application/json'},
+  await fetch('./api/command',{method:'POST',
+    headers:{'Content-Type':'application/json','X-Cookie-Jar-Request':'1'},
     body:JSON.stringify(body)});
   setTimeout(refresh, 300);
 }
@@ -222,8 +228,22 @@ def _peer_guard(allowed: tuple[IpNetwork, ...]) -> Middleware:
     return guard
 
 
-def build_app(runner, allowed_peers: tuple[IpNetwork, ...] = ()) -> web.Application:
-    app = web.Application(middlewares=[_peer_guard(allowed_peers)])
+def build_app(
+    runner,
+    allowed_peers: tuple[IpNetwork, ...] = (),
+    receiver_admin: ReceiverAdmin | None = None,
+) -> web.Application:
+    @web.middleware
+    async def writes(request: web.Request, handler: _Handler) -> web.StreamResponse:
+        # The unified UI sub-app applies this check itself, inside its security
+        # headers, so that its refusals carry them too.
+        if request.match_info.apps[-1] is not app:
+            return await handler(request)
+        return await webui_app.same_origin_writes(request, handler)
+
+    # Order matters: a peer that may not use the UI learns nothing from it, not
+    # even why a write was refused.
+    app = web.Application(middlewares=[_peer_guard(allowed_peers), writes])
 
     async def index(_req):
         return web.Response(text=_PAGE, content_type="text/html")
@@ -271,17 +291,21 @@ def build_app(runner, allowed_peers: tuple[IpNetwork, ...] = ()) -> web.Applicat
     # The unified admin UI is mounted as an isolated sub-app under /app/ so its
     # strict Content-Security-Policy applies only to it, leaving this legacy
     # index (which still uses inline handlers) untouched until it is retired.
-    app.add_subapp("/app/", webui_app.build_shell_app(runner))
+    app.add_subapp("/app/", webui_app.build_shell_app(runner, receiver_admin))
     return app
 
 
 async def start(
-    runner, host: str, port: int, allowed_peers: tuple[IpNetwork, ...] = ()
+    runner,
+    host: str,
+    port: int,
+    allowed_peers: tuple[IpNetwork, ...] = (),
+    receiver_admin: ReceiverAdmin | None = None,
 ) -> web.AppRunner:
     # The configuration loader has checked this already; a listener is too
     # easy to start from other code to rely on that alone.
     check_listener(host, allowed_peers)
-    app = build_app(runner, allowed_peers)
+    app = build_app(runner, allowed_peers, receiver_admin)
     # No per-request access log. Every legitimate request comes from the one
     # gateway address, so the log would identify nobody, and it would let a
     # refused peer write a line per request, which the guard's own report is

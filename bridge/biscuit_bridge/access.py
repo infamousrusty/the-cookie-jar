@@ -12,6 +12,10 @@ deciding whether a peer is on it. The listener applies it to every request
 (``webui.py``). The peer is always the address of the TCP connection; request
 headers such as ``X-Forwarded-For`` are never consulted, since any client can
 set them.
+
+It also holds a second, independent check on anything that changes state:
+``write_refusal`` refuses a request that a page on another site could have
+made the user's browser send.
 """
 
 from __future__ import annotations
@@ -100,3 +104,30 @@ def peer_allowed(peer: str | None, allowed: tuple[IpNetwork, ...]) -> bool:
         # A dual-stack socket reports an IPv4 client as ::ffff:a.b.c.d.
         address = address.ipv4_mapped
     return any(address in network for network in allowed)
+
+
+# The header a state-changing request must carry, and the only value accepted.
+# A page on another origin cannot add a custom header without a CORS preflight,
+# and nothing here answers one.
+WRITE_HEADER = "X-Cookie-Jar-Request"
+WRITE_HEADER_VALUE = "1"
+_SAFE_METHODS = frozenset({"GET", "HEAD"})
+
+
+def write_refusal(method: str, marker: str | None, fetch_site: str | None) -> str | None:
+    """Why a request must not change state, or ``None`` if it may.
+
+    ``marker`` is the value of ``WRITE_HEADER`` and ``fetch_site`` that of
+    ``Sec-Fetch-Site``. Ingress's session cookie already stops a cross-site
+    request; this holds if that ever changes, and for any deployment behind
+    another proxy.
+    """
+    if method.upper() in _SAFE_METHODS:
+        return None
+    if marker != WRITE_HEADER_VALUE:
+        return "missing_request_header"
+    # Sent by every current browser and not settable by page script. Where it
+    # is absent (an old browser, a non-browser client) the header check stands.
+    if fetch_site is not None and fetch_site != "same-origin":
+        return "cross_site_request"
+    return None

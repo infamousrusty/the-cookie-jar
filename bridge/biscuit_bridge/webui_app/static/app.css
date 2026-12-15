@@ -160,6 +160,51 @@ a { color: var(--accent); }
   color: var(--text);
 }
 
+/* --- forms, tables and actions (upload nodes) ------------------------------ */
+.card-title { margin: 0 0 10px; font-size: 15px; }
+.muted { color: var(--muted); font-size: 12px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.form-message { color: var(--warn-text); min-height: 1.2em; margin: 6px 0 0; }
+
+input[type="text"], input[type="number"] {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 9px;
+  font: inherit;
+}
+input[type="number"] { width: 110px; }
+.token-field { flex: 1; min-width: 260px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.token-card { border-color: var(--accent); }
+
+.btn {
+  background: var(--accent);
+  color: var(--accent-text);
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 7px 12px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.btn.secondary { background: var(--panel-2); color: var(--text); border-color: var(--border); }
+.btn.danger { background: transparent; color: var(--danger); border-color: var(--danger); }
+.btn.armed { background: var(--warn-bg); color: var(--warn-text); border-color: transparent; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.table { width: 100%; border-collapse: collapse; }
+.table th, .table td {
+  text-align: left;
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--border-soft);
+  vertical-align: middle;
+}
+.table th { color: var(--muted); font-size: 12px; font-weight: 600; }
+.table tr:last-child td { border-bottom: 0; }
+.table .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
 @media (max-width: 720px) {
   .app-body { flex-direction: column; }
   .app-nav {

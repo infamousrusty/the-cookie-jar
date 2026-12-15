@@ -34,8 +34,17 @@ async def _amain(cfg) -> int:
         try:
             from . import webui
 
+            receiver_admin = None
+            if cfg.receiver.admin_socket:
+                from .receiver_admin import ReceiverAdmin
+
+                receiver_admin = ReceiverAdmin(cfg.receiver.admin_socket)
             aiorunner = await webui.start(
-                runner, cfg.webui.host, cfg.webui.port, cfg.webui.allowed_peers
+                runner,
+                cfg.webui.host,
+                cfg.webui.port,
+                cfg.webui.allowed_peers,
+                receiver_admin=receiver_admin,
             )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)

@@ -11,7 +11,11 @@ import pytest
 aiohttp = pytest.importorskip("aiohttp")
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
+from biscuit_bridge.access import WRITE_HEADER  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
+
+# What the page's own script sends with every command.
+WRITE = {WRITE_HEADER: "1"}
 
 
 class StubRunner:
@@ -72,7 +76,7 @@ def test_state_endpoint():
 
 def test_command_enqueued():
     async def body(client, runner):
-        resp = await client.post("/api/command", json={"command": "discover"})
+        resp = await client.post("/api/command", json={"command": "discover"}, headers=WRITE)
         assert resp.status == 200
         assert (await resp.json())["queued"] is True
         assert runner.submitted == [{"command": "discover"}]
@@ -83,7 +87,7 @@ def test_command_enqueued():
 def test_command_bad_json_rejected():
     async def body(client, runner):
         resp = await client.post(
-            "/api/command", data="not json", headers={"Content-Type": "application/json"}
+            "/api/command", data="not json", headers={"Content-Type": "application/json", **WRITE}
         )
         assert resp.status == 400
 

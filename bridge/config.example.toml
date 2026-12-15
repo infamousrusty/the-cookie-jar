@@ -45,6 +45,14 @@ host = "127.0.0.1"
 port = 8099
 # allowed_peers = ["192.0.2.10", "198.51.100.0/28"]
 
+# [receiver]
+# Where a wardrive receiver runs beside the bridge: the path of its
+# administration socket ([admin] socket in the receiver's configuration). With
+# it set, the admin UI can register, rotate and revoke the nodes allowed to
+# upload. The bridge must run as the user that owns the socket. Unset: the UI
+# says the receiver is not enabled.
+# admin_socket = "/run/wardrive-receiver/admin.sock"
+
 [attacks]
 # Master switch for offensive commands (deauth, beacon/BLE spam, evil portal,
 # karma). OFF by default. Even when true, EVERY attack still needs an explicit
