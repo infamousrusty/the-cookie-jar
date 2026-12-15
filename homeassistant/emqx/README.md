@@ -196,7 +196,11 @@ installation upgraded from EMQX 5 may still say `allow`.
 
 ## 5. The Cookie Jar's options
 
+EMQX does not register with the Supervisor, so the `tls` profile is the one
+to choose.
+
 ```yaml
+mqtt_connection: tls
 mqtt_host: a0d7b954-emqx
 mqtt_port: 8883
 mqtt_username: biscuit-node-01
