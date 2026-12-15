@@ -4,6 +4,14 @@ The ordered list of what is being worked on, what comes next, and what is
 deliberately parked. It is the in-repository source of truth for sequencing;
 design detail lives in the linked documents, not here.
 
+Every item is held to four requirements: **best practice**, **industry
+standard**, **defence in depth** and **general public accessible**. The fourth
+means a standard Home Assistant install reaches a working state with next to
+no set-up, and that anything weaker than the full design is chosen by the
+operator, shown wherever it applies and recorded as a residual risk, never
+applied silently
+([ADR-0014](architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md)).
+
 **Status key:** *in progress* (a pull request is open), *next* (committed, not
 started), *deferred* (parked behind a named trigger), *speculative* (not
 committed).
@@ -39,6 +47,29 @@ opened on `dev` so that `main` only ever moves by fast-forward
 | --- | --- |
 | Cut `v1.0.0-alpha.2` through the new path. First real run of the `dev`-targeted release PR, the release-on-promotion step and tag creation under the `v*` tag ruleset | *next* (owner merges the release PR and promotes) |
 | Deletion-only ruleset on `dev`, `staging` and `main` with no bypass actors ([repository setup §3a](security/repo-setup.md)) | *next* (owner setting) |
+
+## Next — general public accessible
+
+The first install from the app store on a real Home Assistant stopped at
+start: the app's defaults need a TLS listener and a private CA that a standard
+install does not have. Nothing else on this roadmap is usable until an install
+can connect, so these items are ordered ahead of the remaining fold-in work.
+The design, the evidence for it and the options rejected are in
+[ADR-0014](architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md)
+(proposed). Listed in dependency order.
+
+| Item | Closes | Status |
+| --- | --- | --- |
+| Start-up refusal names the option and the file | The first install showed a bare `FileNotFoundError` traceback with neither | *in progress* |
+| Degraded start with coded set-up findings: a broker configuration that cannot be used stops the broker connection, not the app. The same findings (what was checked, the one action that fixes it) appear in the log, on a "Set-up" card on the Overview page and in the overview API | The app exits before its own interface can explain anything | *next* |
+| Connection profiles: one option, `mqtt_connection` (`ask`, `homeassistant`, `tls`). `homeassistant` takes the broker from the Supervisor's service registry, accepts the official Mosquitto app only unless another provider is named, and sends credentials only to an address inside the host's internal network. `tls` is today's behaviour. The manifest asks for `mqtt:want`. The standalone bridge accepts `tls = false` for a loopback broker only | A standard install cannot connect; the standalone bridge accepts plain text to any host without recording it | *next* (default for a fresh install is an owner decision, below) |
+| Tier shown and recorded: a warning at every start, a line on the Overview page, a diagnostic entity and the diagnostics download name the connection's tier; the residual risks go into [security](security.md) section 4 with a review trigger; the trust-boundary table, [quickstart](quickstart.md) and the app's documentation are rewritten around the two profiles | A weaker tier must be visible and recorded, not implied | *next* (ships with the profiles) |
+| Compensating controls for the `homeassistant` profile: attack-class commands are refused when they arrive over MQTT under the Supervisor's shared account (the app's own interface keeps them); a documented and CI-tested recipe gives the app its own Mosquitto login and an ACL | The shared account can read and write every topic, and any broker client can send the node commands | *next* (the refusal is an owner decision, below) |
+| Stock-layout smoke test in the image job: a broker with one plain listener and the two system accounts, and a stand-in for the Supervisor's service endpoint, on both architectures | CI starts the app against the mutual-TLS layout only | *next* (ships with the profiles) |
+| `tls` profile with a publicly signed broker certificate: an empty `mqtt_ca_cert` means the system trust store (verification stays on); a guide for the Mosquitto app with a Let's Encrypt certificate and the host's public name | The `tls` profile needs a private CA even when the broker already has a certificate clients can verify | *next* |
+| Choose the profile from the Set-up card: the bridge sets its own option through the Supervisor's `/addons/self/options` and restarts | The choice needs a visit to the Configuration tab | *next* (after the first three) |
+| Upload receiver without a certificate in `/ssl`: a per-install CA and server certificate kept in `/data`, with the CA's fingerprint and download in the admin UI for nodes to pin. Needs its own decision record first | The receiver has the same barrier: it stays off until the operator supplies a certificate | *next* (design) |
+| AppArmor profile for the app | A Supervisor best practice the app does not meet; it limits what a compromised bridge can reach | *next* |
 
 ## Next — wardrive fold-in
 
@@ -120,6 +151,8 @@ items above cannot start.
 | --- | --- |
 | Add the two `Add-on image` jobs to the required checks on `dev`, `staging`, `main` and the `v*` tag ruleset ([repo setup §3c](security/repo-setup.md)) | Nothing; until then a broken image does not block a merge |
 | Ruleset bypass scope (see [governance §2](security/governance.md)) | Nothing; a recorded residual risk |
+| What a fresh install does about its broker connection: ask once (proposed), connect to the Home Assistant broker without asking, or stay TLS only with the local tier by opt-in ([ADR-0014](architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md)) | The connection profiles |
+| Whether attack-class commands are refused over MQTT under the Supervisor's shared broker account (proposed: refused) ([ADR-0014](architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md)) | The compensating controls |
 | Going public, and when | The go-public bundle |
 | Keep the repository variable `PUBLISH_ADDON_IMAGE` at `true` and the GHCR package public ([image publishing](security/image-publishing.md)) | Every release: the manifest names the image, so a release is held as a draft without the variable, and installs fail without a public package |
 | Legal review of the terms templates in `legal/terms/`; sign-off of the DPIA and privacy notice | Any distribution |

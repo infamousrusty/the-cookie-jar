@@ -21,3 +21,4 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0011 | [Keep the biscuit_recon integration as a Bluetooth-proxy transport without a UI](0011-integration-as-proxy-transport.md) | accepted | 2026-12-14 |
 | 0012 | [Publish signed add-on images to GHCR from the release workflow](0012-publish-signed-add-on-images-to-ghcr-from-the-release-workflow.md) | accepted | 2026-12-14 |
 | 0013 | [Install the add-on from the published image](0013-install-the-add-on-from-the-published-image.md) | accepted | 2026-12-14 |
+| 0014 | [Tiered broker connection for a standard install](0014-tiered-broker-connection-for-a-standard-install.md) | proposed | 2026-12-15 |
