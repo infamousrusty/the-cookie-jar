@@ -60,7 +60,7 @@ def _log_time_sync_failure(future: Future) -> None:
 
 class Runner:
     def __init__(
-        self, cfg: BridgeConfig, pub: MqttPublisher, receiver_status: StatusSource | None = None
+        self, cfg: BridgeConfig, pub: MqttPublisher, *, receiver_status: StatusSource | None = None
     ):
         self.cfg = cfg
         self.pub = pub
