@@ -11,7 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from fakes import ADDRESS
+from fakes import ADDRESS, Scanner
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import EVENT_STATE_CHANGED
 from homeassistant.exceptions import HomeAssistantError
@@ -289,3 +289,46 @@ async def test_diagnostics_never_contain_the_key_or_an_address(hass, link, entry
     assert ADDRESS not in dump
     assert "11:22:33" not in dump
     assert '"dropped_lines": 0' in dump
+
+
+@pytest.mark.parametrize(
+    ("scanner_name", "kept"),
+    [
+        ("proxy-1 (AA:BB:CC:00:00:09)", "proxy-1 (**REDACTED**)"),
+        ("proxy-1 (aa-bb-cc-00-00-09)", "proxy-1 (**REDACTED**)"),
+        ("hci0 (00:00:00:00:00:01)", "hci0 (**REDACTED**)"),
+        ("proxy-1", "proxy-1"),
+    ],
+)
+async def test_diagnostics_keep_the_scanner_name_without_its_address(
+    hass, link, scanner_name, kept
+):
+    """Home Assistant names a scanner "<name> (<its address>)". The first
+    download from real hardware carried the proxy's address that way."""
+    link.connectable_scanners = [Scanner("AA:BB:CC:00:00:09", scanner_name)]
+    entry = new_entry(hass)
+    await set_up(hass, entry)
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    assert diagnostics["health"]["connection_source"] == kept
+    assert "00:00:09" not in json.dumps(diagnostics, default=str).replace("-", ":").upper()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_diagnostics_in_raw_mode_hold_no_observed_name_or_address(hass, link):
+    """Raw MAC mode shows addresses in the entities; the download still must not."""
+    entry = new_entry(hass, options={OPT_MAC_MODE: "raw"})
+    await set_up(hass, entry)
+    link.client.send(b"DATA:BT:Sams iPhone,11:22:33:44:55:66,-60,BLE\n")
+    link.client.send(b"DATA:AP:HomeNetwork,10:20:30:40:50:60,6,-50,WPA2\n")
+    conn = entry.runtime_data
+    assert conn.last_bt["id"] == "11:22:33:44:55:66"  # raw mode is in effect
+    assert conn.last_ap["ssid"] == "HomeNetwork"
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    dump = json.dumps(diagnostics, default=str)
+    for secret in ("Sams iPhone", "HomeNetwork", "11:22:33", "10:20:30", ADDRESS):
+        assert secret not in dump, secret
+    # What diagnosis needs is still there.
+    assert diagnostics["last_bt"]["rssi"] == -60
+    assert diagnostics["last_ap"]["channel"] == 6
+    assert diagnostics["health"]["counts"] == {"bt": 1, "ap": 1}
+    assert await hass.config_entries.async_unload(entry.entry_id)
