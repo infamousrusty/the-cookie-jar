@@ -29,7 +29,9 @@ named, visible and recorded.
    opened. Port 8883 exists only when the `certfile` and `keyfile` it is
    configured with are present in `/ssl`
    ([configuration template][mosq-conf], [init script][mosq-init]). A fresh
-   install has neither.
+   install has neither. The plain listener is also published on the host by
+   default ([manifest][mosq-manifest]), so it is reachable from the local
+   network, not only by other apps.
 2. **A certificate that is there does not match the name apps use.** The
    defaults are `fullchain.pem` and `privkey.pem`, the files a Let's Encrypt
    set-up writes for the host's public name. Another app reaches the broker as
@@ -61,6 +63,11 @@ named, visible and recorded.
 8. **Changing another app's options needs the `manager` role**, which lowers
    this app's security rating by one ([role patterns][sup-roles],
    [rating][sup-rating]).
+9. **Not every broker app registers with the Supervisor.** The community EMQX
+   app declares no service and runs on the host network
+   ([manifest][emqx-manifest]). The Supervisor gives a host-network app the
+   internal network's gateway address ([container set-up][sup-hostnet]), which
+   is the host itself.
 
 One finding in this repository belongs here too: the bridge's own
 configuration file accepts `tls = false` for any broker host, with no warning
@@ -149,7 +156,11 @@ native API, and the upload receiver stays HTTPS only.
 3. **The address must be inside the host.** The bridge resolves the announced
    host, requires every address to be in `172.30.32.0/23`, and connects to the
    address it checked. Otherwise no credential is sent. This runs on every
-   connection attempt, not once at start.
+   connection attempt, not once at start. The check confines this app's
+   connection to the host. It says nothing about who else can reach the
+   broker: a host-network provider has the gateway address, which passes
+   (fact 9), and the stock broker's plain listener is published to the local
+   network (fact 1).
 4. **The service password is handled like the node password is today:** in
    the bridge's environment only, never written to `/data`, never logged.
 5. **An upgrade never changes an install's tier.** The option's default is
@@ -168,7 +179,8 @@ native API, and the upload receiver stays HTTPS only.
    authenticates. Scanning commands are unaffected. With its own account
    and an ACL, or in the `tls` profile, behaviour is as today.
 8. **The manifest asks for `mqtt:want`, not `mqtt:need`.** A node whose broker
-   is elsewhere does not need the host to provide one.
+   is elsewhere does not need the host to provide one. The Supervisor enforces
+   neither, so this changes what the manifest says, not what happens at start.
 
 The standalone bridge follows the same rule: `tls = false` is accepted only
 for a loopback broker, and is refused otherwise.
@@ -201,9 +213,9 @@ internal network, or at each minor release".
 
 | Risk | Why it exists | What limits it |
 | --- | --- | --- |
-| Traffic between the app and the broker is readable and alterable by another app on the host that can spoof ARP | Plain MQTT on the shared network (facts 1, 7) | New installations drop `NET_RAW`; the same exposure already exists on Home Assistant Core's own broker connection; nothing leaves the host |
+| Traffic between the app and the broker is readable and alterable by another app on the host that can spoof ARP | Plain MQTT on the shared network (facts 1, 7) | New installations drop `NET_RAW`; the same exposure already exists on Home Assistant Core's own broker connection; this app's connection does not leave the host |
 | The app holds an account that can read and write every topic on the broker | The Supervisor's service account is shared and unrestricted (fact 4) | Own account and ACL (second column); the bridge parses untrusted radio input defensively; an AppArmor profile for the app |
-| Any broker client can read observations and send this node commands | No ACL on a stock broker (fact 4) | Addresses are hashed by default; attack-class commands refused over MQTT (rule 7); the command allow-list |
+| Any broker client can read observations and send this node commands, including a device on the local network that holds any Home Assistant user's credentials | No ACL on a stock broker, and its plain listener is published on the host (facts 1, 4) | Addresses are hashed by default; attack-class commands refused over MQTT (rule 7); the command allow-list; the own-account recipe also says how to take the broker's plain ports off the host, which the Mosquitto app supports |
 | A rogue app registers as the MQTT service | First registration wins (fact 6) | Provider allow-list and internal-address check (rules 2, 3) |
 
 ### What can and cannot be claimed
@@ -235,6 +247,9 @@ meet all three original requirements without qualification.
   documentation, and the standalone bridge's unrecorded switch is closed.
 - Good: no new privilege. The app still maps `/ssl` read-only and holds no
   Supervisor role.
+- Bad / trade-off: an install whose broker app does not register with the
+  Supervisor (fact 9) gets no set-up-free tier. Its only profile is `tls`. A
+  hand-entered plain connection is option D and stays rejected.
 - Bad / trade-off: two profiles to test and document. CI needs a second smoke
   test laid out like a stock install (a broker with one plain listener and the
   two system accounts, and a stand-in for the Supervisor's service endpoint).
@@ -257,6 +272,9 @@ meet all three original requirements without qualification.
 [mosq-conf]: https://github.com/home-assistant/app-mosquitto/blob/0e0f1b9b2b89ff531a709210c5a80cbed321f341/mosquitto/rootfs/usr/share/tempio/mosquitto.gtpl#L60-L78
 [mosq-init]: https://github.com/home-assistant/app-mosquitto/blob/0e0f1b9b2b89ff531a709210c5a80cbed321f341/mosquitto/rootfs/etc/cont-init.d/mosquitto.sh#L65-L79
 [mosq-discovery]: https://github.com/home-assistant/app-mosquitto/blob/0e0f1b9b2b89ff531a709210c5a80cbed321f341/mosquitto/rootfs/etc/services.d/mosquitto/discovery#L20-L45
+[mosq-manifest]: https://github.com/home-assistant/app-mosquitto/blob/0e0f1b9b2b89ff531a709210c5a80cbed321f341/mosquitto/config.yaml#L27-L31
+[emqx-manifest]: https://github.com/hassio-addons/app-emqx/blob/2fe826ecb01078e40c05983adc41ea3e7325754e/emqx/config.yaml
+[sup-hostnet]: https://github.com/home-assistant/supervisor/blob/0f9cb81295e3dd4d8aa25a1345e8a0b5176508ac/supervisor/docker/app.py#L190-L194
 [mosq-docs]: https://github.com/home-assistant/app-mosquitto/blob/0e0f1b9b2b89ff531a709210c5a80cbed321f341/mosquitto/DOCS.md
 [ha-services]: https://github.com/home-assistant/developers.home-assistant/blob/50b518898989b67bb76b69827f227aa6f0acd32a/docs/apps/communication.md#services-api
 [z2m-entry]: https://github.com/zigbee2mqtt/hassio-zigbee2mqtt/blob/60086166cc5b2c4ea1308f536c8fc5f845d0c228/common/rootfs/docker-entrypoint.sh#L92-L99
