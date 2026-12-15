@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-15
 deciders: infamousrusty
 ---
@@ -98,8 +98,8 @@ switch and it contradicts `docs/security.md`.
 ## Decision outcome
 
 Chosen option: **E**, because it is the only one that works on a standard
-install without adding privilege or hiding the trade-off. It is proposed, not
-accepted: one point still needs the owner (see "Owner decisions").
+install without adding privilege or hiding the trade-off. The two points
+that needed the owner were decided on 2026-12-15 (see "Owner decisions").
 
 Why the others fall:
 
@@ -237,8 +237,10 @@ meet all three original requirements without qualification.
    choice, never a silent tier (rule 5). The alternatives put to the owner
    were to default to `homeassistant` (works with no step at all, shown but
    not chosen) or to `tls` (today's behaviour, the local tier by opt-in only).
-2. **Rule 7: open.** Proposed: refuse attack-class commands over MQTT under
-   the shared account. Alternative: allow them, and record the risk.
+2. **Rule 7: decided on 2026-12-15, refuse.** Attack-class commands are
+   refused over MQTT under the shared account and stay available from the
+   app's own interface. The alternative put to the owner was to allow them
+   and record the risk.
 
 ### Consequences
 
