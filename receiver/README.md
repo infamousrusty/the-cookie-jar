@@ -9,12 +9,12 @@ See ADR-0006 and ADR-0007 under `docs/architecture/decisions/`.
 
 ## Provenance and licence
 
-The core modules here were imported from
-[`infamousrusty/wardrive-manager_haos`](https://github.com/infamousrusty/wardrive-manager_haos)
-at commit `9fd9604` (integration v2.6.1) and are maintained here going forward.
-The upstream repository shipped without a `LICENSE`; as part of this repository
-the code is licensed under this repo's root **Apache-2.0** licence
-(`../LICENSE`), resolving the review's licensing finding.
+The core modules here were imported from the maintainer's earlier
+`wardrive-manager_haos` project at commit `9fd9604` (integration v2.6.1) and
+are maintained here going forward. That repository is private, so it is named
+here for provenance and not linked. It shipped without a `LICENSE`; as part of
+this repository the code is licensed under this repo's root **Apache-2.0**
+licence (`../LICENSE`), resolving the review's licensing finding.
 
 ## The pure-logic core
 

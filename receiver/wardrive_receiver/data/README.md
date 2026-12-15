@@ -6,9 +6,10 @@ files from a second directory (`WardriveDatabase(registry_dir=...)`), but the re
 service does not set one yet, so the packaged files are the only source today.
 
 The packaged CSVs are **seed entries**, not a complete registry snapshot. They include
-the two globally administered prefixes present in the bundled WiGLE sample export
-(`64FA2B` and `A42249`, both allocated to Sagemcom Broadband SAS), plus a small set of
-Bluetooth Company IDs and adopted service UUIDs needed for deterministic tests.
+two globally administered prefixes (`64FA2B` and `A42249`, both allocated to Sagemcom
+Broadband SAS) plus a small set of Bluetooth Company IDs and adopted service UUIDs, which
+is what the tests need to be deterministic. No capture data is bundled: test fixtures use
+these prefixes with made-up device halves, never an address observed in the field.
 
 The full registries are published by the IEEE Registration Authority (MA-L `oui.csv`,
 MA-M `mam.csv` and MA-S `oui36.csv`, served from the data host `standards-oui.ieee.org`)
