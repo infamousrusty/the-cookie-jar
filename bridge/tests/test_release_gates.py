@@ -65,3 +65,12 @@ def test_the_docker_hub_credential_stays_in_its_own_environment():
     assert "addon-image-index" in _upstream("addon-image-dockerhub")
     others = {name: job for name, job in JOBS.items() if name != "addon-image-dockerhub"}
     assert not any("DOCKERHUB_TOKEN" in yaml.safe_dump(job) for job in others.values())
+
+
+def test_dependabot_never_opens_pull_requests_against_a_mirror_branch():
+    # main and staging move only by fast-forward promotion. A squash merge
+    # into either writes a commit dev lacks, and promotion is then refused.
+    config = yaml.safe_load((REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    assert config["updates"], "no update entries"
+    for entry in config["updates"]:
+        assert entry.get("target-branch") == "dev", entry["package-ecosystem"]

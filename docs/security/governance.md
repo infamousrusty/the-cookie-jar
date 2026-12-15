@@ -61,6 +61,13 @@ includes the first `staging → main` run, which opens the PR and stops for
 approval, and any run after `staging` has moved: GitHub dismisses an approval
 when the PR's head changes, so each new `staging` commit needs approving again.
 
+**Nothing is ever merged into `main` or `staging`.** They move only by the
+Promote fast-forward. That includes Dependabot: its version updates target
+`dev` (`target-branch` in `.github/dependabot.yml`), but its **security**
+updates always open against the default branch. Do not merge one there: make
+the same bump on `dev` by pull request and close the `main` one once it has
+been promoted.
+
 > **The promotion PR is approve-only. Never merge it.** The repository permits
 > squash merges only, so the PR's Merge button does not fast-forward: it writes
 > a *new* commit on `main` with the same files and a different SHA. `main` and
