@@ -17,11 +17,14 @@ import sys
 import threading
 
 from . import __version__
-from .config import load
+from .config import ConfigError, load
 from .mqtt_publisher import MqttPublisher
 from .runner import Runner
 
 log = logging.getLogger("biscuit_bridge")
+
+# sysexits.h EX_CONFIG: the configuration is wrong and a restart cannot help.
+EXIT_CONFIG = 78
 
 
 async def _amain(cfg) -> int:
@@ -94,10 +97,19 @@ def main(argv=None) -> int:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
 
-    cfg = load(args.config)
+    # A configuration the bridge cannot use is the operator's to fix: say what
+    # is wrong on one line and stop. A traceback buries the one useful fact.
+    try:
+        cfg = load(args.config)
+    except ValueError as exc:  # every refusal in config.load() and validate()
+        log.error("configuration error: %s", exc)
+        return EXIT_CONFIG
     log.info("starting bridge for node %s (transport=%s)", cfg.node.node_id, cfg.transport)
     try:
         return asyncio.run(_amain(cfg))
+    except ConfigError as exc:
+        log.error("configuration error: %s", exc)
+        return EXIT_CONFIG
     except KeyboardInterrupt:
         return 0
 
