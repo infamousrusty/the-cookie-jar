@@ -74,8 +74,8 @@ line from its `config.yaml`.
 | `node_id` / `name` | Node identity: topic root and Home Assistant device name |
 | `mqtt_host` / `mqtt_port` / `mqtt_username` | Broker connection. TLS is always on |
 | `mqtt_password` | The node's broker password. Masked in the UI |
-| `mqtt_ca_cert` | CA certificate that signed the broker's certificate. Default `/ssl/mqtt-ca.crt` |
-| `mqtt_client_cert` / `mqtt_client_key` | Optional. This node's certificate and key under `/ssl`, for a broker that requires mutual TLS |
+| `mqtt_ca_cert` | CA certificate that signed the broker's certificate. Default `/ssl/mqtt-ca.crt`. The file must exist: the app does not start without it |
+| `mqtt_client_cert` / `mqtt_client_key` | Optional. This node's certificate and key under `/ssl`, for a broker that requires mutual TLS. Set both or neither; the key must not be passphrase-protected |
 | `mac_mode` | `raw` / `hashed` (default) / `truncated` data-minimisation mode |
 | `mac_hash_key` | Optional. See below. Masked in the UI |
 | `min_rssi` | RSSI floor (dBm) |
@@ -87,6 +87,16 @@ line from its `config.yaml`.
 | `receiver_tls_cert` / `receiver_tls_key` | The certificate (full chain) and key the upload port serves, under `/ssl`. Defaults `/ssl/fullchain.pem` and `/ssl/privkey.pem`, where the Let's Encrypt app writes them |
 | `receiver_retention_days` | Uploads and what was indexed from them are deleted after this many days (1 to 365, default 14) |
 | `receiver_trusted_proxies` | Addresses or CIDR ranges of reverse proxies in front of the upload port. Only their `X-Forwarded-For` is believed. Empty by default |
+
+### If the app stops straight after starting
+
+The Log tab says why on one line. A line that begins `run.sh: error:` names the
+option and the path that is wrong, most often `mqtt_ca_cert` pointing at a file
+that is not in `/ssl` yet. A line with `configuration error:` comes from the
+bridge and names its own setting (`mqtt.ca_cert` is the option `mqtt_ca_cert`):
+the file is there but is not a PEM certificate, or the client certificate and
+key do not belong together. Correct the option or the file and start the app
+again.
 
 ### The upload receiver
 

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import ssl
 import threading
@@ -34,7 +35,7 @@ from collections.abc import Callable
 
 import paho.mqtt.client as mqtt
 
-from .config import BridgeConfig
+from .config import BridgeConfig, ConfigError
 from .parser import APObservation, BTObservation, STAObservation, Telemetry
 
 log = logging.getLogger("biscuit_bridge.mqtt")
@@ -100,6 +101,26 @@ class _Client(mqtt.Client):
             raise
 
 
+def _require_file(option: str, path: str | None) -> None:
+    """Refuse, naming the option and the path, a file that cannot be read."""
+    if not path or not os.path.exists(path):
+        raise ConfigError(f"{option} is {path}, which does not exist")
+    if not os.path.isfile(path):
+        raise ConfigError(f"{option} is {path}, which is not a file")
+    if not os.access(path, os.R_OK):
+        raise ConfigError(f"{option} is {path}, which this process cannot read")
+
+
+def _no_passphrase() -> str:
+    raise ValueError("the key is encrypted; a passphrase cannot be supplied")
+
+
+def _tls_reason(err: BaseException) -> str:
+    """The useful part of a TLS library error, on one line."""
+    text = " ".join(str(getattr(err, "strerror", None) or err).split())
+    return text or type(err).__name__
+
+
 class MqttPublisher:
     def __init__(self, cfg: BridgeConfig):
         self.cfg = cfg
@@ -132,10 +153,32 @@ class MqttPublisher:
         self._socket_error = ""
 
     def _configure_tls(self) -> None:
-        ctx = ssl.create_default_context(cafile=self.cfg.mqtt.ca_cert)
+        m = self.cfg.mqtt
+        # The TLS library reports a missing file without naming it, and a file
+        # that is not a certificate with an OpenSSL error code. Both are the
+        # operator's to fix, so both are said in their terms.
+        _require_file("mqtt.ca_cert", m.ca_cert)
+        try:
+            ctx = ssl.create_default_context(cafile=m.ca_cert)
+        except (OSError, ValueError) as err:  # ssl.SSLError is an OSError
+            raise ConfigError(
+                f"mqtt.ca_cert is {m.ca_cert}, which could not be loaded as a "
+                f"PEM CA certificate ({_tls_reason(err)})"
+            ) from err
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        if self.cfg.mqtt.client_cert and self.cfg.mqtt.client_key:
-            ctx.load_cert_chain(self.cfg.mqtt.client_cert, self.cfg.mqtt.client_key)
+        if m.client_cert and m.client_key:
+            _require_file("mqtt.client_cert", m.client_cert)
+            _require_file("mqtt.client_key", m.client_key)
+            try:
+                # A callable that fails keeps OpenSSL from asking a terminal
+                # for the passphrase of an encrypted key.
+                ctx.load_cert_chain(m.client_cert, m.client_key, password=_no_passphrase)
+            except (OSError, ValueError) as err:
+                raise ConfigError(
+                    f"mqtt.client_cert ({m.client_cert}) and mqtt.client_key "
+                    f"({m.client_key}) could not be loaded as a PEM certificate "
+                    f"and its unencrypted key ({_tls_reason(err)})"
+                ) from err
         # Hostname + chain verification stay on; config.validate() forbids
         # disabling them.
         self._client.tls_set_context(ctx)
