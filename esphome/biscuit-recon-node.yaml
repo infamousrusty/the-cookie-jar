@@ -39,8 +39,12 @@ esp32_ble_tracker:
     interval: 320ms
     window: 120ms
 
+# This node is PASSIVE: it forwards advertisements and offers no connections, so
+# the Biscuit Recon integration cannot reach a Biscuit through it (Home Assistant
+# reports such a device as `connectable: false`). To connect to Biscuits, put a
+# node running bluetooth-proxy-node.yaml (active connections) in range.
 bluetooth_proxy:
-  active: false           # start passive; controllable from HA
+  active: false           # passive by design; see the note above
 
 # --- Remote control from HA -------------------------------------------------
 # A switch that enables/disables ACTIVE scanning at runtime. Active scanning

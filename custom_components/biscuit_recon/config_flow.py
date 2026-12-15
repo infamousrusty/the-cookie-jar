@@ -7,6 +7,8 @@ local adapter — no host adapter required.
 
 from __future__ import annotations
 
+import logging
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -31,7 +33,7 @@ from .const import (
     OPT_MIN_RSSI,
     OPT_REGION,
 )
-from .coordinator import async_probe_device
+from .coordinator import BiscuitUnreachableError, Reachability, async_probe_device
 from .core import legal
 from .core.onboarding import serials_match, versions_match
 from .legal_store import (
@@ -40,6 +42,28 @@ from .legal_store import (
     load_terms_text,
     terms_text_matches_anchor,
 )
+
+_LOGGER = logging.getLogger(__name__)
+
+_ADDRESS_SEPARATORS = re.compile(r"[:\-.\s]")
+_TWELVE_HEX_DIGITS = re.compile(r"[0-9A-Fa-f]{12}")
+
+
+def canonical_address(value: str) -> str:
+    """A typed BLE address in the form Home Assistant's Bluetooth stack keys on.
+
+    Home Assistant stores a MAC address as upper-case, colon-separated octets,
+    and both the device lookup and the entry's unique id are exact matches. A
+    MAC typed in lower case or with other separators would therefore never be
+    found, and could be added a second time beside the discovered device. Text
+    that is not a MAC (a CoreBluetooth UUID on a macOS host) is returned
+    trimmed and otherwise unchanged.
+    """
+    text = value.strip()
+    digits = _ADDRESS_SEPARATORS.sub("", text)
+    if not _TWELVE_HEX_DIGITS.fullmatch(digits):
+        return text
+    return ":".join(digits[i : i + 2] for i in range(0, 12, 2)).upper()
 
 
 class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -70,7 +94,7 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manual entry by BLE address (for a known device)."""
         if user_input is not None:
-            address = user_input[CONF_ADDRESS].strip()
+            address = canonical_address(user_input[CONF_ADDRESS])
             await self.async_set_unique_id(address)
             self._abort_if_unique_id_configured()
             self._discovered_address = address
@@ -95,7 +119,10 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
             opt-in is explicit, never silent.
 
         Fails closed: cannot connect, or a required value the device does not
-        expose, refuses setup rather than adding an unverified device.
+        expose, refuses setup rather than adding an unverified device. The three
+        ways of not connecting are reported separately because their remedies
+        differ: nothing hears the device, only a passive scanner hears it, or a
+        connection was attempted and failed. The reason is always logged.
         """
         address = self._discovered_address or ""
         errors: dict[str, str] = {}
@@ -110,10 +137,24 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
             elif not claim_by_mac and not entered_serial:
                 errors["base"] = "serial_required"
             else:
+                probe = None
                 try:
                     probe = await async_probe_device(self.hass, address)
-                except Exception:  # connection/transport issues
-                    probe = None
+                except BiscuitUnreachableError as exc:
+                    _LOGGER.warning("Claim refused, nothing to connect through: %s", exc)
+                    errors["base"] = (
+                        "not_connectable"
+                        if exc.reachability is Reachability.PASSIVE_ONLY
+                        else "not_seen"
+                    )
+                except Exception as exc:  # the connection was attempted and failed
+                    _LOGGER.warning(
+                        "Claim refused, connecting to %s failed: %s: %s",
+                        address,
+                        type(exc).__name__,
+                        exc,
+                        exc_info=_LOGGER.isEnabledFor(logging.DEBUG),
+                    )
                     errors["base"] = "cannot_connect"
 
                 if probe is not None:

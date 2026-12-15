@@ -24,7 +24,9 @@
       "serial_required": "Enter the device serial number, or tick \"Claim by MAC\" if the device has no real serial.",
       "serial_mismatch": "The serial did not match the one the device reports. Check the serial in the Biscuit app and that you are claiming the right device.",
       "serial_unavailable": "Connected, but the device did not expose a readable serial. If the app shows \"Not provisioned\", tick \"Claim by MAC\" instead.",
-      "cannot_connect": "Could not connect to the Biscuit. Make sure it is in range of an adapter/proxy and the phone app is disconnected, then try again."
+      "not_seen": "No Bluetooth adapter or proxy in Home Assistant can hear this Biscuit right now. Check the address, that the Biscuit is powered and in range, and that the phone app is disconnected, then try again.",
+      "not_connectable": "Home Assistant can hear this Biscuit, but only through a Bluetooth scanner that cannot open connections (a passive proxy). Enable active connections on an ESPHome Bluetooth proxy in range (bluetooth_proxy: active: true) or add a Bluetooth adapter, then try again. The Home Assistant log names the scanner.",
+      "cannot_connect": "A connectable adapter/proxy can hear the Biscuit, but the connection failed. Make sure the phone app is disconnected (the Biscuit accepts one connection at a time) and the proxy has a free connection slot, then try again. The Home Assistant log has the reason."
     },
     "abort": {
       "already_configured": "This Biscuit is already configured."
