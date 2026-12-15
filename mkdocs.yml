@@ -68,3 +68,4 @@ nav:
       - 0012 Signed add-on images on GHCR: architecture/decisions/0012-publish-signed-add-on-images-to-ghcr-from-the-release-workflow.md
       - 0013 Install from the published image: architecture/decisions/0013-install-the-add-on-from-the-published-image.md
       - 0014 Tiered broker connection: architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md
+      - 0015 Passive scan buttons on the device: architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md

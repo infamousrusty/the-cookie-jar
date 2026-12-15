@@ -33,7 +33,8 @@ Bluetooth source — a local adapter **or** an ESPHome Bluetooth Proxy with
 - **Discovery:** a Biscuit in range of an adapter or an **active** proxy appears
   under Settings → Devices & Services → Discovered. Add it; it becomes a device with
   Link / Scan state / Last BT / Last Wi-Fi AP sensors, a **Last seen** and
-  **Connection path** diagnostic, and a **Connectivity** binary sensor.
+  **Connection path** diagnostic, a **Connectivity** binary sensor, and
+  buttons to start a Bluetooth or Wi-Fi scan and to stop one.
 - **Commands:** call the `biscuit_recon.run_command` action with the target
   device and a catalogue `key` (e.g. `scan_all`, `sniffbt_all`). `stop_scan`
   stops a scan. See [After adding a Biscuit](#after-adding-a-biscuit).
@@ -48,35 +49,37 @@ pseudonyms from before no longer match (that is how to rotate it).
 
 ## After adding a Biscuit
 
-A claimed Biscuit is connected and **idle**. Its device page shows the sensors
-above and nothing else: the integration has no panel and no buttons
-([ADR-0011](../../docs/architecture/decisions/0011-integration-as-proxy-transport.md)),
-and a Biscuit reports nothing until it is told to scan. So right after set-up
-*Scan state* is `idle`, *Last BT observation* and *Last Wi-Fi AP* are
-`unknown`, and the diagnostics download has empty `counts`. That is the
-expected state, not a fault.
+A claimed Biscuit is connected and **idle**, and it reports nothing until it
+is told to scan. So right after set-up *Scan state* is `idle`, *Last BT
+observation* and *Last Wi-Fi AP* are `unknown`, and the diagnostics download
+has empty `counts`. That is the expected state, not a fault.
 
-To see data, start a scan from **Developer tools → Actions** (or from an
-automation or a dashboard button that calls the same action):
+The device page has three buttons:
+
+| Button | Sends | Effect |
+| --- | --- | --- |
+| **Start Bluetooth scan** | `sniffbt_all` | *Scan state* becomes `sniffbt_all`; *Last BT observation* follows the stream |
+| **Start Wi-Fi scan** | `scan_all` | *Scan state* becomes `scan_all`; *Last Wi-Fi AP* follows the stream |
+| **Stop scan** | stop | *Scan state* returns to `idle` |
+
+The counts are attributes of *Scan state*. A press on a Biscuit whose link has
+dropped reconnects first; one that cannot be reached fails and says why.
+
+The buttons offer passive scans only and cannot run an attack
+([ADR-0015](../../docs/architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md)).
+Every other catalogue command is an action call, from **Developer tools →
+Actions**, an automation or your own dashboard button:
 
 ```yaml
 action: biscuit_recon.run_command
 data:
   device_id: <pick the Biscuit in the UI>
-  key: sniffbt_all   # Bluetooth; scan_all for Wi-Fi APs and stations
+  key: scan_ap   # any key from docs/command-catalogue.md
 ```
 
-*Scan state* changes to the key, the counts appear as attributes of *Scan
-state*, and the two observation sensors follow the stream. Stop it with:
-
-```yaml
-action: biscuit_recon.stop_scan
-data:
-  device_id: <the same device>
-```
-
-Enabling attacks in the options changes none of this: it only arms the
-interlocks for the attack keys, which still need a `confirm` on every call.
+`biscuit_recon.stop_scan` with the same `device_id` stops it. Enabling attacks
+in the options changes none of this: it only arms the interlocks for the
+attack keys, which still need a `confirm` on every call.
 
 ## Device health & diagnostics
 
