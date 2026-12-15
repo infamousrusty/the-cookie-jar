@@ -94,6 +94,12 @@ broker is connected.
 - Failures are logged with their cause (refused, name not resolved, timed
   out, certificate not verified): as a warning on the 1st, 2nd, 4th, 8th …
   attempt and whenever the cause changes, at debug level otherwise.
+- **A session the broker ends without answering is a failure too.** A broker
+  that requires a client certificate gives its verdict after the TLS
+  handshake, so no attempt fails and nothing is refused: the connection just
+  closes. That is logged as "the connection ended before the broker accepted
+  the session", with the TLS library's reason, and counted like any other
+  failed attempt.
 - On a clean stop the bridge publishes `offline` itself; if it dies, the
   broker publishes the Last Will.
 

@@ -29,6 +29,12 @@ encrypted API, with per-node credentials.
   write its own subtree and read only its own `cmd` topic.
 - **Per-node certificates** — generation steps in the Mosquitto README; one CN
   per node, rotate and revoke.
+- **The same controls on EMQX** — `homeassistant/emqx/README.md` and its
+  `acl.conf`. EMQX accepts anonymous clients and allows every topic until it is
+  configured, and checks access when a client subscribes rather than on each
+  delivery, so confining readers needs its deny-by-default rule set. Its plain
+  listener on 1883 stays open to the network unless the operator rebinds it;
+  the nodes never use it.
 - **Config refuses to run insecurely** — the bridge aborts if TLS is on without
   a CA cert, and forbids disabling certificate verification (`bridge/biscuit_bridge/config.py`).
 - **Command allow-list, documented grammar only** — the bridge emits only the

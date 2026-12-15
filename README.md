@@ -16,7 +16,7 @@ own estate, a documented security engagement, or permitted research. Read
 
 ```text
 docs/                 architecture, BLE protocol ref, command catalogue, MQTT schema, provisioning/OTA, security, compliance
-homeassistant/        Mosquitto (TLS) config + ACLs, HA config/package, dashboard
+homeassistant/        Mosquitto and EMQX (TLS) setup + ACLs, HA config/package, dashboard
 esphome/              recon node + Bluetooth Proxy node configs
 bridge/               Route 2 (add-on model): BLE<->MQTT bridge for stock units (Python, tested)
 addon/                Home Assistant add-on wrapper for the bridge (device-management UI)
@@ -48,6 +48,8 @@ command grammar and its sources.
 
 1. **Broker:** set up Mosquitto with TLS, per-node credentials and ACLs —
    [`homeassistant/mosquitto/README.md`](homeassistant/mosquitto/README.md).
+   On EMQX, the same posture is in
+   [`homeassistant/emqx/README.md`](homeassistant/emqx/README.md).
 2. **Home Assistant:** merge the snippets in
    [`homeassistant/configuration.yaml`](homeassistant/configuration.yaml),
    drop in the fleet package and the `Biscuit Recon` dashboard, and connect the
