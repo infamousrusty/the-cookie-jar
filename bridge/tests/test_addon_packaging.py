@@ -430,16 +430,9 @@ def launch(tmp_path, monkeypatch):
     )
     stub.chmod(0o755)
 
-    # The launcher refuses to start without the broker's CA certificate. The
-    # options keep naming it under /ssl; only the check looks under this root.
-    root = tmp_path / "root"
-    (root / "ssl").mkdir(parents=True)
-    (root / "ssl" / "mqtt-ca.crt").write_text("stand-in\n", encoding="utf-8")
-
     env = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "COOKIE_JAR_DATA_DIR": str(data),
-        "COOKIE_JAR_ROOT": str(root),
         "RECORD": str(record),
     }
     # The loader reads these from the environment too; keep the host's out.
@@ -457,7 +450,6 @@ def launch(tmp_path, monkeypatch):
         return proc, started
 
     run.data = data
-    run.ssl = root / "ssl"
     return run
 
 
@@ -480,6 +472,8 @@ def test_default_options_start_the_bridge_with_a_valid_configuration(launch, mon
 
     cfg = _load(launch, started, monkeypatch)
     assert cfg.node.node_id == "node-01"
+    # No profile is chosen for the operator: a new install asks.
+    assert cfg.mqtt.connection == "ask" and cfg.mqtt.service_provider is None
     assert cfg.mqtt.host == "core-mosquitto"
     assert cfg.mqtt.port == 8883
     assert cfg.mqtt.tls is True
@@ -559,8 +553,6 @@ def test_legal_region_option_selects_the_terms_variant(launch, monkeypatch, opti
 
 
 def test_mutual_tls_paths_are_passed_through(launch, monkeypatch):
-    for name in ("node-01.crt", "node-01.key"):
-        (launch.ssl / name).write_text("stand-in\n", encoding="utf-8")
     _, started = launch(
         _options(mqtt_client_cert="/ssl/node-01.crt", mqtt_client_key="/ssl/node-01.key")
     )
@@ -569,53 +561,95 @@ def test_mutual_tls_paths_are_passed_through(launch, monkeypatch):
     assert cfg.mqtt.client_key == "/ssl/node-01.key"
 
 
-def _refused_in_one_line(proc, started, *expected: str) -> str:
-    assert proc.returncode == 1
-    assert started is None, "the bridge must not be started"
-    lines = proc.stderr.splitlines()
-    assert len(lines) == 1, proc.stderr
-    assert lines[0].startswith("run.sh: error: ")
-    for text in expected:
-        assert text in lines[0], lines[0]
-    return lines[0]
+@pytest.mark.parametrize("profile", ["ask", "homeassistant", "tls"])
+def test_the_connection_profile_is_passed_on_as_chosen(launch, monkeypatch, profile):
+    _, started = launch(_options(mqtt_connection=profile))
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.mqtt.connection == profile
+    # Whatever the profile, the rendered file never says "no TLS": plain MQTT
+    # is derived by the bridge from the Supervisor's entry, never configured.
+    assert cfg.mqtt.tls is True
 
 
-def test_a_missing_ca_certificate_is_refused_naming_the_option_and_the_path(launch):
-    # What the first install on a real Home Assistant hit: the default path,
-    # with nothing there yet. The TLS library reports it without the file name.
-    (launch.ssl / "mqtt-ca.crt").unlink()
-    line = _refused_in_one_line(*launch(_options()), "mqtt_ca_cert", "/ssl/mqtt-ca.crt")
-    assert "does not exist or cannot be read" in line and "TLS only" in line
+def test_an_install_made_before_the_profile_option_existed_asks(launch, monkeypatch):
+    # An upgrade leaves options.json without the new key. That must read as
+    # "nothing chosen", never as a profile picked on the operator's behalf.
+    options = _options()
+    del options["mqtt_connection"]
+    proc, started = launch(options)
+    assert proc.returncode == 0, proc.stderr
+    assert _load(launch, started, monkeypatch).mqtt.connection == "ask"
 
 
-def test_a_directory_is_not_taken_for_the_ca_certificate(launch):
-    _refused_in_one_line(*launch(_options(mqtt_ca_cert="/ssl")), "mqtt_ca_cert is /ssl,")
+def test_another_broker_app_is_accepted_only_when_named(launch, monkeypatch):
+    _, started = launch(_options(mqtt_service_provider="a0d7b954_emqx"))
+    assert _load(launch, started, monkeypatch).mqtt.service_provider == "a0d7b954_emqx"
+    _, started = launch(_options(mqtt_service_provider=""))
+    assert _load(launch, started, monkeypatch).mqtt.service_provider is None
 
 
-@pytest.mark.parametrize("missing", ["mqtt_client_cert", "mqtt_client_key"])
-def test_a_missing_client_certificate_or_key_is_refused_in_words(launch, missing):
-    present = {"mqtt_client_cert": "/ssl/node-01.crt", "mqtt_client_key": "/ssl/node-01.key"}
-    del present[missing]
-    for path in present.values():
-        (launch.ssl / Path(path).name).write_text("stand-in\n", encoding="utf-8")
-    options = _options(**present, **{missing: "/ssl/not-there.pem"})
-    _refused_in_one_line(*launch(options), missing, "/ssl/not-there.pem", "clear both options")
+def test_a_profile_the_bridge_does_not_know_stops_at_its_loader(launch, monkeypatch):
+    # The Supervisor's schema refuses this first. If it ever did not, the
+    # bridge must not start on a profile it would have to guess at.
+    _, started = launch(_options(mqtt_connection="plain"))
+    with pytest.raises(ValueError, match=r"mqtt\.connection must be one of"):
+        _load(launch, started, monkeypatch)
 
 
-@pytest.mark.parametrize("only", ["mqtt_client_cert", "mqtt_client_key"])
-def test_half_a_client_certificate_pair_is_refused_not_ignored(launch, only):
-    (launch.ssl / "node-01.pem").write_text("stand-in\n", encoding="utf-8")
-    _refused_in_one_line(
-        *launch(_options(**{only: "/ssl/node-01.pem"})),
-        "mqtt_client_cert and mqtt_client_key must be set together",
-    )
+def test_the_manifest_offers_three_profiles_and_no_other_way_to_weaken_the_link():
+    assert MANIFEST["options"]["mqtt_connection"] == "ask"
+    assert MANIFEST["schema"]["mqtt_connection"] == "list(ask|homeassistant|tls)"
+    assert MANIFEST["schema"]["mqtt_service_provider"].endswith("?")  # optional, no default
+    assert "mqtt_service_provider" not in MANIFEST["options"]
+    # Reading the announced broker needs the service declared; "want" because
+    # a node whose broker is elsewhere does not need this host to have one.
+    assert MANIFEST["services"] == ["mqtt:want"]
+    # No switch for TLS or for verification: the profile is the only choice.
+    broker_options = {name for name in MANIFEST["schema"] if name.startswith("mqtt_")}
+    assert broker_options == {
+        "mqtt_connection",
+        "mqtt_service_provider",
+        "mqtt_host",
+        "mqtt_port",
+        "mqtt_username",
+        "mqtt_password",
+        "mqtt_ca_cert",
+        "mqtt_client_cert",
+        "mqtt_client_key",
+    }
 
 
-def test_the_certificate_check_never_changes_the_configured_path(launch, monkeypatch):
-    # COOKIE_JAR_ROOT is a test seam for the check alone.
+def test_the_bridge_is_told_it_runs_as_the_app(launch, monkeypatch):
+    # Set-up findings name the app's options (mqtt_ca_cert) and the /ssl
+    # folder only when the bridge knows it was started by this launcher.
     _, started = launch(_options())
-    assert str(launch.ssl.parent) not in (launch.data / "bridge.toml").read_text(encoding="utf-8")
-    assert _load(launch, started, monkeypatch).mqtt.ca_cert == "/ssl/mqtt-ca.crt"
+    assert _load(launch, started, monkeypatch).addon is True
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},  # the default CA path, with nothing there: the first install
+        {"mqtt_ca_cert": "/ssl"},
+        {"mqtt_client_cert": "/ssl/node-01.crt"},
+        {"mqtt_client_key": "/ssl/node-01.key"},
+        {"mqtt_client_cert": "/ssl/not-there.crt", "mqtt_client_key": "/ssl/not-there.key"},
+    ],
+)
+def test_the_launcher_leaves_the_broker_certificates_to_the_bridge(launch, monkeypatch, overrides):
+    # None of these files exists here. A certificate the bridge cannot use stops
+    # the broker connection and is reported as a set-up finding with the
+    # interface up (tests/test_startup_errors.py); a launcher that exits
+    # instead leaves the operator with a log line and no interface.
+    proc, started = launch(_options(**overrides))
+    assert proc.returncode == 0, proc.stderr
+    assert started is not None, "the bridge must be started"
+    assert "error" not in proc.stderr
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.mqtt.tls is True
+    assert cfg.mqtt.ca_cert == overrides.get("mqtt_ca_cert", "/ssl/mqtt-ca.crt")
+    assert cfg.mqtt.client_cert == overrides.get("mqtt_client_cert")
+    assert cfg.mqtt.client_key == overrides.get("mqtt_client_key")
 
 
 @pytest.mark.parametrize(
@@ -968,6 +1002,8 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "Dockerfile",
         "run.sh",
         "requirements.txt",
+        "icon.png",
+        "logo.png",
         "rootfs/biscuit_bridge/__main__.py",
         "rootfs/biscuit_bridge/webui_app/static/index.html",
         "receiver.sh",

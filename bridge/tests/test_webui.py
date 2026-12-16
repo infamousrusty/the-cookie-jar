@@ -63,6 +63,21 @@ def test_index_served():
     _run(_with_client(body))
 
 
+def test_the_landing_page_shows_set_up_findings_as_text_only():
+    # Ingress opens this page first, so what stops the broker connection has
+    # to be said here too. Hidden until there is a finding; filled with text
+    # nodes, never markup, although the text is the bridge's own.
+    async def body(client, runner):
+        page = await (await client.get("/")).text()
+        assert '<div class="card" id="setupcard" role="alert" style="display:none' in page
+        script = page[page.index("function showSetup(") : page.index("let CATALOGUE")]
+        assert "showSetup(s.setup || [])" in page
+        assert "textContent" in script
+        assert "innerHTML" not in script and "esc(" not in script
+
+    _run(_with_client(body))
+
+
 def test_state_endpoint():
     async def body(client, runner):
         resp = await client.get("/api/state")

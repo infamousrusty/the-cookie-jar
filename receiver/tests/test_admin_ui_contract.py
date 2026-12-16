@@ -14,6 +14,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
+import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
 from service_helpers import (
     CSV_UPLOAD,
@@ -28,6 +29,7 @@ from service_helpers import (
 from biscuit_bridge import receiver_admin
 from biscuit_bridge.access import WRITE_HEADER
 from biscuit_bridge.receiver_admin import ReceiverAdmin
+from biscuit_bridge.receiver_entities import PROBLEM_KEY, SENSORS, ReceiverMonitor
 from biscuit_bridge.webui import build_app
 from wardrive_receiver import security
 from wardrive_receiver.service import admin as receiver_api
@@ -164,6 +166,104 @@ def test_the_receivers_refusals_reach_the_ui_as_codes_it_knows(tmp_path, monkeyp
             assert await _json(resp) == (404, {"error": "source_not_found"})
 
     _with_ui(tmp_path, body)
+
+
+class Published:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, object]] = []
+
+    def publish_receiver_available(self, available: bool) -> None:
+        self.messages.append(("available", available))
+
+    def publish_receiver_state(self, state) -> None:
+        self.messages.append(("state", dict(state)))
+
+
+def test_the_mqtt_entities_follow_the_real_receiver(tmp_path):
+    """The bridge's poller against the real service: down, up, an upload, down.
+
+    This is the check that the receiver's status carries every number the
+    entities are built from. If the receiver renamed or dropped one, the
+    poller would report the receiver as offline, and this test would say why.
+    """
+    root = short_directory()
+    config = replace(make_config(tmp_path), admin=AdminConfig(socket=root / "run" / "admin.sock"))
+
+    async def scenario():
+        admin = ReceiverAdmin(str(config.admin.socket))
+        published = Published()
+        monitor = ReceiverMonitor(admin, published)
+        await monitor.poll_once()  # nothing is listening yet
+        service = Service(config)
+        await service.start()
+        try:
+            await monitor.poll_once()
+            issued = await admin.add("North gate")
+            url = f"http://127.0.0.1:{service.ingest_port}{INGEST_PATH}"
+            headers = {**bearer(issued["token"]), "Content-Type": "text/csv"}
+            async with (
+                aiohttp.ClientSession() as session,
+                session.post(url, data=CSV_UPLOAD, headers=headers) as response,
+            ):
+                assert response.status == 200
+            await monitor.poll_once()
+            await monitor.poll_once()  # no change: nothing more is published
+            await service.receiver.purge_expired()
+            await monitor.poll_once()
+        finally:
+            await service.stop()
+        await monitor.poll_once()
+        return published.messages, issued
+
+    try:
+        messages, issued = run(scenario())
+    finally:
+        cleanup(root)
+
+    assert [kind for kind, _ in messages] == [
+        "available",
+        "available",
+        "state",
+        "state",
+        "state",
+        "available",
+    ]
+    assert [value for kind, value in messages if kind == "available"] == [False, True, False]
+    empty, after_upload, after_retention = (value for kind, value in messages if kind == "state")
+    # Retention has run and finished: the one thing that changed is that the
+    # receiver now says so.
+    assert after_retention == {**after_upload, PROBLEM_KEY: 0}
+    assert empty == {
+        "uploads": 0,
+        "observations": 0,
+        "nodes": 0,
+        "archive_bytes": 0,
+        "archive_used_percent": 0.0,
+        "quarantined": 0,
+        "integrity_warnings": 0,
+        "accepted_since_start": 0,
+        # No retention run yet in this process: unknown, not "no problem".
+        PROBLEM_KEY: None,
+    }
+    assert set(after_upload) == {spec.key for spec in SENSORS} | {PROBLEM_KEY}
+    assert (after_upload["uploads"], after_upload["observations"], after_upload["nodes"]) == (
+        1,
+        2,
+        1,
+    )
+    assert after_upload["accepted_since_start"] == 1
+    assert after_upload["archive_bytes"] > 0
+    assert 0.0 <= after_upload["archive_used_percent"] <= 100.0
+    # Numbers only: not the node's name, its id or its credential.
+    text = str(messages)
+    assert "North gate" not in text
+    assert issued["source_id"] not in text and issued["token"] not in text
+    assert all(
+        value is None or type(value) in (int, float)
+        for kind, state in messages
+        if kind == "state"
+        for value in state.values()
+    )
 
 
 def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
