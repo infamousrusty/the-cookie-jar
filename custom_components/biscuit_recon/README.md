@@ -40,6 +40,14 @@ Bluetooth source — a local adapter **or** an ESPHome Bluetooth Proxy with
   stops a scan. See [After adding a Biscuit](#after-adding-a-biscuit).
 - **Options:** per device — `attacks_enabled` (default off), **region** (terms
   of use), MAC handling (data minimisation), RSSI floor.
+- **In The Cookie Jar app:** every Biscuit set up here also shows under
+  **Control, Devices** in the app's interface, with its link, scan state and
+  counts, and the Bluetooth scan, Wi-Fi scan and Stop controls. The app uses
+  two WebSocket commands this integration registers
+  (`biscuit_recon/devices`, `biscuit_recon/command`). Both need a Home
+  Assistant administrator, and the second accepts the three passive device
+  commands only: attacks are never reachable from the app
+  ([ADR-0016](../../docs/architecture/decisions/0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md)).
 
 In the default **hashed** MAC mode an observed Bluetooth address is shown as a
 keyed hash. The key is a random 32-byte secret created for each Biscuit when it

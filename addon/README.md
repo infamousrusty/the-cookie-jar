@@ -60,8 +60,14 @@ line from its `config.yaml`.
 
 ## Requirements on the host
 
-- A working **Bluetooth adapter** (BLE). The app reaches BlueZ over the host
-  D-Bus (`host_dbus: true`).
+- A working **Bluetooth adapter** (BLE), for Biscuits the app connects to
+  itself. The app reaches BlueZ over the host D-Bus (`host_dbus: true`).
+  Without one (a virtual machine, for example), Biscuits that Home Assistant
+  reaches through its Bluetooth proxies with the Biscuit Recon integration
+  still show under **Control, Devices** and can be scanned from there: the app
+  asks Home Assistant through its Core API (`homeassistant_api: true`, passive
+  scans only; see
+  [ADR-0016](../docs/architecture/decisions/0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md)).
 - An **MQTT broker**: the Mosquitto broker app on the same host, with no
   certificates to make, or any broker reached over verified TLS. Which one is
   the first thing the app asks; see the next section.

@@ -68,6 +68,14 @@ class ReceiverConfig:
 
 
 @dataclass
+class HomeAssistantConfig:
+    # Show and drive the Biscuits Home Assistant reaches through its Bluetooth
+    # proxies (ADR-0016). Needs a Supervisor: the add-on turns it on, and its
+    # manifest grants the Core API access it uses.
+    devices: bool = False
+
+
+@dataclass
 class AttacksConfig:
     # Master switch for offensive commands. OFF by default. Even when True, each
     # attack invocation still needs an explicit per-invocation confirmation.
@@ -160,6 +168,7 @@ class BridgeConfig:
     node: NodeConfig = field(default_factory=NodeConfig)
     webui: WebUiConfig = field(default_factory=WebUiConfig)
     receiver: ReceiverConfig = field(default_factory=ReceiverConfig)
+    homeassistant: HomeAssistantConfig = field(default_factory=HomeAssistantConfig)
     attacks: AttacksConfig = field(default_factory=AttacksConfig)
     legal: LegalConfig = field(default_factory=LegalConfig)
 
@@ -244,6 +253,12 @@ def load(path: str | None = None) -> BridgeConfig:
     if admin_socket is not None and (not isinstance(admin_socket, str) or not admin_socket):
         raise ValueError("receiver.admin_socket must be a non-empty path")
     cfg.receiver = ReceiverConfig(admin_socket=admin_socket)
+
+    ha = data.get("homeassistant", {})
+    ha_devices = ha.get("devices", False)
+    if not isinstance(ha_devices, bool):
+        raise ValueError("homeassistant.devices must be true or false")
+    cfg.homeassistant = HomeAssistantConfig(devices=ha_devices)
 
     a = data.get("attacks", {})
     # Env override is explicit and uppercase so enabling attacks is deliberate.

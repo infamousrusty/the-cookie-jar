@@ -18,10 +18,11 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
   CORS preflight this app never answers, and must not be marked cross-site by
   the browser's Fetch Metadata. Ingress's own session cookie already stops a
   cross-site request; this holds if that ever changes.
-* **Narrow feature surface.** The shell, a read-only overview, and management
+* **Narrow feature surface.** The shell, a read-only overview, management
   of the wardrive receiver's upload nodes (``api/receiver``), which reaches the
-  receiver through ``receiver_admin`` only. Other control and data views
-  arrive in later stages behind ``control/*`` and ``data/*``.
+  receiver through ``receiver_admin`` only, and the Biscuits this app and Home
+  Assistant reach (``api/control/devices``), with the passive commands only
+  (ADR-0016). Other views arrive behind ``control/*`` and ``data/*``.
 """
 
 from __future__ import annotations
@@ -35,6 +36,13 @@ from aiohttp import web
 
 from .. import __version__
 from ..access import WRITE_HEADER, write_refusal
+from ..ha_devices import (
+    BT_SCAN_TYPES,
+    DEVICE_COMMANDS,
+    WIFI_SCAN_MODES,
+    HaDevices,
+    HaDevicesError,
+)
 from ..receiver_admin import ReceiverAdmin, ReceiverError, ReceiverUnavailable, read_limited
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -226,6 +234,134 @@ def _receiver_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
     ]
 
 
+# Local connection commands the Devices view may send, besides the device ones.
+_LOCAL_CONN_COMMANDS = ("connect", "disconnect")
+_LOCAL_ERROR_TEXT = 160
+
+
+def _local_devices(runner: Runner) -> dict[str, Any]:
+    """The Biscuits this app's own Bluetooth reaches, as the Devices view shows them."""
+    state = runner.state_snapshot()
+    counts = state.get("counts", {}) or {}
+    problem = str(state.get("last_error") or "")
+    return {
+        "transport": str(state.get("transport") or ""),
+        "connected": str(state.get("connected") or ""),
+        "scan_state": str(state.get("scan_state") or "idle"),
+        "counts": {kind: int(counts.get(kind, 0)) for kind in ("bt", "ap", "sta")},
+        "devices": [
+            {
+                "address": str(d.get("address", "")),
+                "name": str(d.get("name") or ""),
+                "rssi": d.get("rssi") if isinstance(d.get("rssi"), int) else None,
+            }
+            for d in state.get("devices") or ()
+            if isinstance(d, dict)
+        ],
+        # Why nothing is found, when that is the case: on a host without a
+        # Bluetooth adapter this says so. Shown as text.
+        "problem": "".join(ch for ch in problem if ch.isprintable())[:_LOCAL_ERROR_TEXT],
+    }
+
+
+def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
+    """The Devices view: Biscuits on this app's Bluetooth and behind Home Assistant.
+
+    Passive commands only, on both paths. A Biscuit behind Home Assistant is
+    driven through the integration's WebSocket commands (``ha_devices``),
+    which cannot express an attack; one on this app's Bluetooth goes through
+    the runner's queue and planner like every other command, and this route
+    lets only the device and connection commands through. Attacks stay where
+    ADR-0005 put them.
+    """
+
+    def answer(data: dict[str, Any], status: int = 200) -> web.Response:
+        return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
+
+    async def devices(_request: web.Request) -> web.StreamResponse:
+        remote: dict[str, Any] = {"enabled": ha is not None}
+        if ha is not None:
+            try:
+                remote["devices"] = await ha.devices()
+                remote["reachable"] = True
+            except HaDevicesError as err:
+                remote.update(reachable=False, error=err.code, devices=[])
+        return answer(
+            {
+                "local": _local_devices(runner),
+                "homeassistant": remote,
+                "options": {
+                    "bt_scan_types": list(BT_SCAN_TYPES),
+                    "wifi_scan_modes": list(WIFI_SCAN_MODES),
+                },
+            }
+        )
+
+    async def remote_command(request: web.Request) -> web.StreamResponse:
+        if ha is None:
+            return answer({"error": "ha_not_enabled"}, 404)
+        try:
+            body = await _json_object(request, frozenset({"command", "scan_type", "mode"}))
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        try:
+            sent = await ha.command(
+                request.match_info["device_id"],
+                body.get("command"),
+                scan_type=body.get("scan_type"),
+                mode=body.get("mode"),
+            )
+        except HaDevicesError as err:
+            status = {
+                "bad_request": 400,
+                "device_not_found": 404,
+                "command_refused": 422,
+                "integration_missing": 503,
+                "ha_unauthorized": 503,
+                "ha_unavailable": 503,
+                "biscuit_unreachable": 504,
+            }.get(err.code, 502)
+            reply = {"error": err.code}
+            if err.reason and err.code == "command_refused":
+                reply["reason"] = err.reason
+            return answer(reply, status)
+        return answer({"sent": sent})
+
+    async def local_command(request: web.Request) -> web.StreamResponse:
+        try:
+            body = await _json_object(request, frozenset({"command", "type", "mode", "address"}))
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        command = body.get("command")
+        payload: dict[str, Any] = {"command": command}
+        if command == "start_bt_scan" and "type" in body:
+            if body["type"] not in BT_SCAN_TYPES:
+                return answer({"error": "bad_request"}, 400)
+            payload["type"] = body["type"]
+        elif command == "start_wifi_scan" and "mode" in body:
+            if body["mode"] not in WIFI_SCAN_MODES:
+                return answer({"error": "bad_request"}, 400)
+            payload["mode"] = body["mode"]
+        elif command == "connect":
+            # Only a Biscuit this app has found: the view offers no free text.
+            known = {d.address for d in runner.devices}
+            if body.get("address") not in known:
+                return answer({"error": "unknown_device"}, 404)
+            payload["address"] = body["address"]
+        if command not in (*DEVICE_COMMANDS, *_LOCAL_CONN_COMMANDS) or set(body) - set(payload):
+            return answer({"error": "bad_request"}, 400)
+        await runner.submit_command(payload)
+        # The runner works through its queue; the view reads the outcome from
+        # the next state it fetches.
+        return answer({"queued": command}, 202)
+
+    return [
+        web.get("/api/control/devices", devices),
+        web.post("/api/control/devices/ha/{device_id}/command", remote_command),
+        web.post("/api/control/devices/local/command", local_command),
+    ]
+
+
 def _overview_snapshot(runner: Runner) -> dict[str, object]:
     """Read-only, presentation-shaped projection of the runner state.
 
@@ -265,7 +401,11 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
     }
 
 
-def build_shell_app(runner: Runner, receiver_admin: ReceiverAdmin | None = None) -> web.Application:
+def build_shell_app(
+    runner: Runner,
+    receiver_admin: ReceiverAdmin | None = None,
+    ha_devices: HaDevices | None = None,
+) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
     Mount under the parent app, e.g.::
@@ -273,7 +413,9 @@ def build_shell_app(runner: Runner, receiver_admin: ReceiverAdmin | None = None)
         parent.add_subapp("/app/", build_shell_app(runner))
 
     ``receiver_admin`` is the client for the wardrive receiver's admin socket,
-    or ``None`` where no receiver runs beside the bridge.
+    or ``None`` where no receiver runs beside the bridge. ``ha_devices`` is the
+    client for the Biscuits Home Assistant reaches, or ``None`` outside a
+    Supervisor (ADR-0016).
     """
     app = web.Application(middlewares=[_security_headers, same_origin_writes])
 
@@ -291,6 +433,7 @@ def build_shell_app(runner: Runner, receiver_admin: ReceiverAdmin | None = None)
             web.get("/", index),
             web.get("/api/overview", overview),
             *_receiver_routes(receiver_admin),
+            *_control_routes(runner, ha_devices),
             # Static assets under a dedicated, non-root prefix so they never
             # shadow the explicit routes above. index.html references them as
             # ``assets/app.css`` / ``assets/app.js`` (relative to /app/).

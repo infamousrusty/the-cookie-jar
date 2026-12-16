@@ -12,8 +12,10 @@
 //     requires: a cross-site page cannot send it.
 //
 // Scope so far: the shell (nav, router, settings skeleton), a live read-only
-// Overview, and management of the receiver's upload nodes. Other control/*
-// and data/* views arrive in later stages.
+// Overview, management of the receiver's upload nodes, and the Devices view:
+// the Biscuits this app's Bluetooth reaches and those Home Assistant reaches
+// through its proxies, with the passive scans only (ADR-0016). Other
+// control/* and data/* views arrive in later stages.
 
 "use strict";
 
@@ -65,7 +67,7 @@ const NAV = [
   {
     label: "Control",
     items: [
-      { id: "control/devices", label: "Devices", view: stageView("Control · Devices", "control/devices") },
+      { id: "control/devices", label: "Devices", view: devicesView },
       { id: "control/scan", label: "Scan", view: stageView("Control · Scan", "control/scan") },
       { id: "control/catalogue", label: "Catalogue", view: stageView("Control · Catalogue", "control/catalogue") },
       { id: "control/attacks", label: "Attacks", view: stageView("Control · Attacks", "control/attacks") },
@@ -237,6 +239,17 @@ const NODE_ERRORS = {
   receiver_unavailable: "The receiver is not answering. Check the app log.",
   receiver_bad_response: "The receiver gave an answer this page does not understand.",
   receiver_error: "The receiver reported an error. Check the app log.",
+  // Devices view (api/control/devices)
+  bad_request: "That command is not offered here.",
+  unknown_device: "That Biscuit is no longer in range.",
+  ha_not_enabled: "This app is not running under Home Assistant.",
+  device_not_found: "Home Assistant no longer has that Biscuit.",
+  biscuit_unreachable: "Home Assistant could not reach that Biscuit. Check that a proxy with active connections can hear it.",
+  command_refused: "The Biscuit Recon integration refused that command.",
+  integration_missing: "The Biscuit Recon integration is not installed or not loaded in Home Assistant, or is older than this app.",
+  ha_unauthorized: "Home Assistant refused this app's access.",
+  ha_unavailable: "Home Assistant is not answering.",
+  ha_bad_response: "Home Assistant gave an answer this page does not understand.",
 };
 
 /** Call the admin API. Writes carry the header the server requires of them. */
@@ -507,6 +520,178 @@ async function nodesView(main) {
   }
 
   renderForm();
+  await load();
+}
+
+// ---------------------------------------------------------------------------
+// Devices (control/devices): this app's Bluetooth and Home Assistant's proxies
+// ---------------------------------------------------------------------------
+
+const SCAN_LABELS = { idle: "idle", bt: "Bluetooth scan", wifi: "Wi-Fi scan" };
+const PATH_LABELS = { proxy: "through a proxy", local: "Home Assistant's own adapter", unknown: "path not known yet" };
+const DEVICES_REFRESH_MS = 5000;
+
+function scanLabel(state) {
+  return SCAN_LABELS[state] || state || "idle";
+}
+
+function countsText(counts) {
+  const c = counts || {};
+  return (c.bt || 0) + " Bluetooth · " + (c.ap || 0) + " access points · " + (c.sta || 0) + " stations";
+}
+
+/** A select from a fixed list; values come from the server's own option lists. */
+function choice(label, values, id) {
+  const select = h("select", { id, attrs: { "aria-label": label } },
+    values.map((v) => h("option", { text: v, attrs: { value: v } })));
+  return select;
+}
+
+/** The three passive scan controls. `send(fields)` returns {ok, error}. */
+function scanControls(options, send, say) {
+  const bt = choice("Bluetooth scan type", options.bt_scan_types || ["all"]);
+  const wifi = choice("Wi-Fi scan mode", options.wifi_scan_modes || ["ap"]);
+  const act = (fields) => async (event) => {
+    const el = event.currentTarget;
+    el.disabled = true;
+    const r = await send(fields());
+    el.disabled = false;
+    say(r.ok ? "" : r.error);
+  };
+  return h("div", { class: "actions" }, [
+    bt,
+    button("Bluetooth scan", act(() => ({ command: "start_bt_scan", type: bt.value })), "secondary"),
+    wifi,
+    button("Wi-Fi scan", act(() => ({ command: "start_wifi_scan", mode: wifi.value })), "secondary"),
+    button("Stop", act(() => ({ command: "stop_scan" })), "secondary"),
+  ]);
+}
+
+function remoteCard(remote, options, refresh) {
+  const message = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
+  const say = (text) => { message.textContent = text || ""; };
+  const title = h("h2", { class: "card-title", text: "Through Home Assistant" });
+  const lead = h("p", { class: "muted", text: "Biscuits that Home Assistant is connected to through its Bluetooth proxies (the Biscuit Recon integration). Passive scans only: attacks stay in Home Assistant, behind the integration's own safeguards." });
+  if (!remote.enabled) {
+    return h("div", { class: "card" }, [title, h("p", { class: "placeholder", text: NODE_ERRORS.ha_not_enabled })]);
+  }
+  if (!remote.reachable) {
+    return h("div", { class: "card" }, [title, lead,
+      h("p", { class: "notice", text: NODE_ERRORS[remote.error] || NODE_ERRORS.ha_unavailable })]);
+  }
+  if (!remote.devices.length) {
+    return h("div", { class: "card" }, [title, lead,
+      h("p", { class: "placeholder", text: "Home Assistant has no Biscuit set up. Add one in Settings, Devices and services, Biscuit Recon." })]);
+  }
+  const rows = remote.devices.map((d) => {
+    const base = "api/control/devices/ha/" + encodeURIComponent(d.device_id) + "/command";
+    const send = async (fields) => {
+      const body = { command: fields.command };
+      if (fields.type) body.scan_type = fields.type;
+      if (fields.mode) body.mode = fields.mode;
+      const r = await api("POST", base, body);
+      refresh();
+      return r;
+    };
+    const link = d.available ? ["online", "ok"] : d.connected ? ["connected, quiet", "warn"] : ["not connected", "warn"];
+    return h("tr", {}, [
+      h("td", {}, [
+        h("div", { text: d.name }),
+        h("div", { class: "muted mono", text: d.address }),
+        d.firmware ? h("div", { class: "muted", text: "firmware " + d.firmware }) : null,
+      ]),
+      h("td", {}, [
+        h("span", { class: "pill " + link[1], text: link[0] }),
+        h("div", { class: "muted", text: (PATH_LABELS[d.connection_path] || PATH_LABELS.unknown) + (d.proxy ? " (" + d.proxy + ")" : "") }),
+        d.seconds_since_seen === null ? null : h("div", { class: "muted", text: "heard " + Math.round(d.seconds_since_seen) + " s ago" }),
+      ]),
+      h("td", {}, [
+        h("span", { class: "pill" + (d.scan_state !== "idle" ? " ok" : ""), text: scanLabel(d.scan_state) }),
+        h("div", { class: "muted", text: countsText(d.counts) }),
+      ]),
+      h("td", {}, [scanControls(options, send, say)]),
+    ]);
+  });
+  return h("div", { class: "card" }, [
+    title, lead, message,
+    h("table", { class: "table" }, [
+      h("thead", {}, [h("tr", {}, ["Biscuit", "Link", "Scan", "Actions"].map((t) => h("th", { text: t, attrs: { scope: "col" } })))]),
+      h("tbody", {}, rows),
+    ]),
+  ]);
+}
+
+function localCard(local, options, refresh) {
+  const message = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
+  const say = (text) => { message.textContent = text || ""; };
+  const send = async (fields) => {
+    const r = await api("POST", "api/control/devices/local/command", fields);
+    setTimeout(refresh, 800);
+    return r;
+  };
+  const children = [
+    h("h2", { class: "card-title", text: "This app's Bluetooth" }),
+    h("p", { class: "muted", text: "Biscuits in range of the Bluetooth adapter of the machine this app runs on." }),
+    message,
+  ];
+  if (local.transport !== "ble") {
+    children.push(h("p", { class: "placeholder", text: "This app reads a Biscuit over a serial cable, not Bluetooth." }));
+    return h("div", { class: "card" }, children);
+  }
+  if (local.connected) {
+    children.push(h("div", { class: "stat-grid" }, [
+      stat("Connected to", local.connected, "ok"),
+      stat("Scan", scanLabel(local.scan_state), local.scan_state !== "idle" ? "ok" : ""),
+      stat("Seen", countsText(local.counts)),
+    ]));
+    children.push(h("div", { class: "row" }, [
+      scanControls(options, send, say),
+      button("Disconnect", async () => say((await send({ command: "disconnect" })).error), "secondary"),
+    ]));
+  }
+  if (local.devices.length) {
+    children.push(h("table", { class: "table" }, [
+      h("thead", {}, [h("tr", {}, ["Biscuit", "Signal", ""].map((t) => h("th", { text: t, attrs: { scope: "col" } })))]),
+      h("tbody", {}, local.devices.map((d) => h("tr", {}, [
+        h("td", {}, [h("div", { text: d.name || "Biscuit" }), h("div", { class: "muted mono", text: d.address })]),
+        h("td", { text: d.rssi === null ? "—" : d.rssi + " dBm" }),
+        h("td", {}, [d.address === local.connected ? h("span", { class: "pill ok", text: "connected" })
+          : button("Connect", async () => say((await send({ command: "connect", address: d.address })).error), "secondary")]),
+      ]))),
+    ]));
+  } else if (!local.connected) {
+    children.push(h("p", { class: "placeholder", text: local.problem
+      ? "None found. The last search reported: " + local.problem
+      : "None found yet. The app searches every few seconds." }));
+  }
+  return h("div", { class: "card" }, children);
+}
+
+async function devicesView(main) {
+  const remoteSlot = h("div");
+  const localSlot = h("div", {}, [h("div", { class: "card" }, [h("p", { class: "placeholder", text: "Loading…" })])]);
+  render(main, [
+    ...viewHeader("Devices", "Every Biscuit this app can drive: in range of its own Bluetooth, or connected to Home Assistant through a proxy."),
+    remoteSlot,
+    localSlot,
+  ]);
+  let timer = null;
+  async function load() {
+    clearTimeout(timer);
+    // Stop refreshing once the operator has moved to another view.
+    if (!main.contains(remoteSlot)) return;
+    const r = await api("GET", "api/control/devices");
+    if (!main.contains(remoteSlot)) return;
+    if (!r.ok) {
+      render(localSlot, h("div", { class: "card" }, [h("p", { class: "placeholder", text: r.error })]));
+    } else {
+      const options = r.data.options || {};
+      // Keep a control the operator is using: only redraw when nothing has focus inside.
+      if (!remoteSlot.contains(document.activeElement)) render(remoteSlot, remoteCard(r.data.homeassistant, options, load));
+      if (!localSlot.contains(document.activeElement)) render(localSlot, localCard(r.data.local, options, load));
+    }
+    timer = setTimeout(load, DEVICES_REFRESH_MS);
+  }
   await load();
 }
 

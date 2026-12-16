@@ -197,3 +197,41 @@ the receiver's command line.
   list of sections, fields and kinds (`receiver_diagnostics.py`); a value of
   the wrong kind becomes `null`, never text. The answer is `no-store` and is
   offered as a file, never rendered in the page.
+
+### Devices
+
+The first `control/*` view. It lists every Biscuit the app can drive, on two
+paths, and runs the passive commands on either: a Bluetooth scan (with its
+type), a Wi-Fi scan (access points, or access points and stations) and stop.
+
+- **This app's Bluetooth.** The Biscuits the bridge's own discovery finds, the
+  one it is connected to, its scan state and counts. Connect, disconnect and
+  the three scans go through the runner's queue and planner, like every other
+  command; the route lets only those five through, and connects only to an
+  address the bridge has found. When nothing is found, the view shows why the
+  last search failed (on a host without an adapter: "No Bluetooth adapters
+  found").
+- **Through Home Assistant.** The Biscuits the `biscuit_recon` integration is
+  connected to through Home Assistant's Bluetooth proxies
+  ([ADR-0016](architecture/decisions/0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md)).
+  The bridge reaches them through two WebSocket commands the integration
+  registers, over the Supervisor's proxy to Core, authenticated with the token
+  the Supervisor issues to the app's container (`homeassistant_api: true`).
+  Both commands require a Home Assistant administrator.
+- **Passive only, refused twice.** The integration's command accepts the three
+  device commands of the shared core and nothing else, and plans them with
+  the attack interlocks forced shut. The bridge's client cannot express any
+  other command either, and checks the scan type and mode before sending.
+  Attacks stay in Home Assistant, behind the integration's own three
+  interlocks ([ADR-0005](architecture/decisions/0005-attack-command-gating.md)).
+- **What comes back.** Each Biscuit's device id, name, address, firmware,
+  link health, proxy name (without its hardware address), scan state and
+  counts. Nothing the Biscuit observed is sent. The bridge reduces the answer
+  again to known fields of known types, maps Home Assistant's errors to a
+  fixed list and never echoes them.
+- **One connection.** The bridge holds one WebSocket connection to Core,
+  opened on first use and reopened after a failure, and sends one request at
+  a time. The view refreshes every five seconds while it is open, and stops
+  when the operator leaves it.
+- **Outside Home Assistant** (no Supervisor token), the second path says so
+  and every command to it answers 404.

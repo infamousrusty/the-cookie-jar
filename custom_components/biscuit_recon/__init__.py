@@ -36,6 +36,7 @@ from .core.catalogue import INDEX, STOP_COMMANDS
 from .core.commands import CommandError, plan
 from .core.identity import MacMode, generate_key_hex, key_from_hex
 from .legal_store import AcceptanceLedger
+from .websocket import async_register as _async_register_websocket
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
@@ -111,6 +112,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     _async_register_services(hass)
+    # The add-on's interface reaches this Biscuit through these (ADR-0016).
+    _async_register_websocket(hass)
     return True
 
 

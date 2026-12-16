@@ -715,6 +715,18 @@ def test_the_admin_ui_is_told_where_the_receiver_is_only_when_it_runs(launch, mo
     assert _load(launch, started, monkeypatch).receiver.admin_socket == RECEIVER_SOCKET
 
 
+def test_the_app_shows_the_biscuits_home_assistant_reaches(launch, monkeypatch):
+    """ADR-0016: the launcher turns it on, the manifest grants the Core API."""
+    proc, started = launch(_options())
+    assert proc.returncode == 0, proc.stderr
+    assert _load(launch, started, monkeypatch).homeassistant.devices is True
+    manifest = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
+    assert manifest["homeassistant_api"] is True
+    # Core API access only: no Supervisor API role is asked for.
+    assert "hassio_api" not in manifest
+    assert "hassio_role" not in manifest
+
+
 # -- the receiver's launcher --------------------------------------------------
 
 RECEIVER_SOCKET = "/run/wardrive-receiver/admin.sock"
