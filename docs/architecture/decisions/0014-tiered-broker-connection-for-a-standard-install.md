@@ -241,6 +241,11 @@ meet all three original requirements without qualification.
    refused over MQTT under the shared account and stay available from the
    app's own interface. The alternative put to the owner was to allow them
    and record the risk.
+3. **Rule 7 on every profile: decided on 2026-12-15, refuse everywhere.**
+   Put to the owner once the Mosquitto app was found to apply no access list
+   (see "As implemented"). The alternatives were to keep `tls` as it was and
+   record the risk, or to refuse unless an operator whose broker enforces an
+   access list opts in with a new option.
 
 ### Consequences
 
@@ -288,6 +293,25 @@ Where the implementation is more specific than the text above:
 - **A broker announced with TLS** is verified against the operator's CA
   certificate when one is in place and against the system trust store
   otherwise, and is still confined to the host's internal network.
+- **Rule 7 covers every profile, not only the shared account** (2026-12-15,
+  PR 79; owner decision 3 below). The second column of the profile table
+  assumed a login of the app's own with an operator's ACL keeps other
+  clients to their own topics. On the Mosquitto app that is false. It checks
+  logins with `mosquitto-go-auth` (backends `files,http`), and its HTTP
+  backend answers `/superuser` and `/acl` with 200 for every login
+  ([mosq-nginx]). Mosquitto 2.1 runs ACL callbacks in registration order, the
+  plugin registers before the `acl_file` callback, and go-auth never defers,
+  so an `acl_file` added through `customize` ([mosq-docs]) is never
+  consulted. Every login can read and write every topic. Measured on the
+  app's image 7.1.3 in `scripts/addon_smoke.sh` section 7, which fails if a
+  later image starts applying the list. A login of the app's own therefore
+  does not make a command's sender known. The same broker's TLS listener
+  applies the same (no) access list, and the bridge cannot tell from a
+  connection what any broker enforces, so attack-class commands over MQTT
+  are refused on every profile; the app's own interface keeps them. The second column's "Topic access"
+  is "everything" on this broker, and the own-login recipe planned for the
+  compensating controls is dropped. Taking the plain ports off the local
+  network (the app's Network settings) is still documented.
 
 ## More information
 
@@ -304,6 +328,7 @@ Where the implementation is more specific than the text above:
 [emqx-manifest]: https://github.com/hassio-addons/app-emqx/blob/2fe826ecb01078e40c05983adc41ea3e7325754e/emqx/config.yaml
 [sup-hostnet]: https://github.com/home-assistant/supervisor/blob/0f9cb81295e3dd4d8aa25a1345e8a0b5176508ac/supervisor/docker/app.py#L190-L194
 [mosq-docs]: https://github.com/home-assistant/app-mosquitto/blob/0e0f1b9b2b89ff531a709210c5a80cbed321f341/mosquitto/DOCS.md
+[mosq-nginx]: https://github.com/home-assistant/app-mosquitto/blob/0e0f1b9b2b89ff531a709210c5a80cbed321f341/mosquitto/rootfs/usr/share/tempio/nginx.gtpl
 [ha-services]: https://github.com/home-assistant/developers.home-assistant/blob/50b518898989b67bb76b69827f227aa6f0acd32a/docs/apps/communication.md#services-api
 [z2m-entry]: https://github.com/zigbee2mqtt/hassio-zigbee2mqtt/blob/60086166cc5b2c4ea1308f536c8fc5f845d0c228/common/rootfs/docker-entrypoint.sh#L92-L99
 [sup-mqtt]: https://github.com/home-assistant/supervisor/blob/0f9cb81295e3dd4d8aa25a1345e8a0b5176508ac/supervisor/services/modules/mqtt.py#L71-L85
