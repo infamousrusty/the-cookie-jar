@@ -148,10 +148,15 @@ async def _json_object(request: web.Request, allowed: frozenset[str]) -> dict[st
     return data
 
 
-def _receiver_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
+def _receiver_routes(
+    admin: ReceiverAdmin | None,
+    connection: Callable[[], dict[str, object]] = lambda: {},
+) -> list[web.RouteDef]:
     """Upload-node management, proxied to the receiver's admin socket.
 
     Every answer is ``no-store``: two of them carry a token that is shown once.
+    ``connection`` gives the broker connection's allow-listed description
+    (profile, tier, shared account) for the support diagnostics.
     """
 
     def answer(data: dict[str, Any], status: int = 200) -> web.Response:
@@ -209,6 +214,9 @@ def _receiver_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
         document = {
             "kind": DIAGNOSTICS_KIND,
             "app_version": __version__,
+            # How this app reaches its broker and how well that link is
+            # protected: the same three fields the Overview shows, no address.
+            "connection": connection(),
             "receiver": await admin_.diagnostics(),
         }
         response = answer(document)
@@ -224,6 +232,15 @@ def _receiver_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
         web.delete("/api/receiver/nodes/{source_id}", guarded(remove)),
         web.post("/api/receiver/diagnostics", guarded(diagnostics)),
     ]
+
+
+def _connection_view(connection: dict[str, Any]) -> dict[str, object]:
+    """The broker connection as the operator may see it: profile, tier, account kind."""
+    return {
+        "profile": str(connection.get("profile", "")),
+        "tier": str(connection.get("tier", "")),
+        "shared_account": connection.get("shared_account") is True,
+    }
 
 
 def _overview_snapshot(runner: Runner) -> dict[str, object]:
@@ -251,11 +268,7 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
             }
             for finding in state.get("setup") or ()
         ],
-        "connection": {
-            "profile": str(connection.get("profile", "")),
-            "tier": str(connection.get("tier", "")),
-            "shared_account": connection.get("shared_account") is True,
-        },
+        "connection": _connection_view(connection),
         "attacks_enabled": bool(state.get("attacks_enabled")),
         "counts": {
             "bt": counts.get("bt", 0),
@@ -290,7 +303,10 @@ def build_shell_app(runner: Runner, receiver_admin: ReceiverAdmin | None = None)
         [
             web.get("/", index),
             web.get("/api/overview", overview),
-            *_receiver_routes(receiver_admin),
+            *_receiver_routes(
+                receiver_admin,
+                lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
+            ),
             # Static assets under a dedicated, non-root prefix so they never
             # shadow the explicit routes above. index.html references them as
             # ``assets/app.css`` / ``assets/app.js`` (relative to /app/).

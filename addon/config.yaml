@@ -95,6 +95,9 @@ schema:
   # `password` fields are masked in the UI. Optional (`?`) ones may be left out.
   mqtt_password: password?
   mqtt_ca_cert: str
+  # Hidden ("Show unused optional configuration options"): plain MQTT, not
+  # encrypted, to the broker above, on this host or the local network only.
+  mqtt_plain_text: bool?
   # Mutual TLS: paths to this node's client certificate and key under /ssl.
   mqtt_client_cert: str?
   mqtt_client_key: str?
