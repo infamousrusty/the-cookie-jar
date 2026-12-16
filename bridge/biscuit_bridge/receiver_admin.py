@@ -27,6 +27,7 @@ from typing import Any
 
 import aiohttp
 
+from . import receiver_diagnostics
 from .receiver_errors import ReceiverError, ReceiverUnavailable
 
 log = logging.getLogger("biscuit_bridge.receiver_admin")
@@ -316,3 +317,13 @@ class ReceiverAdmin:
         await self._call("DELETE", f"/v1/sources/{checked}")
         log.info("node %s revoked from the admin UI", checked)
         return {"source_id": checked}
+
+    async def diagnostics(self) -> dict[str, Any]:
+        """The receiver's support diagnostics, reduced to known, typed values.
+
+        The receiver records each one it makes in its audit trail; this side
+        notes that it was asked for through the UI.
+        """
+        document = receiver_diagnostics.project(await self._call("GET", "/v1/diagnostics"))
+        log.info("receiver support diagnostics made for the admin UI")
+        return document
