@@ -113,6 +113,7 @@ Independent of each other; slotted between the items above.
 | Leave alpha: `"prerelease": false` → stable `1.0.0`; supported-versions and backport policy | Fold-in complete and one clean upgrade cycle | *deferred* |
 | Hardware-in-the-loop validation (below) | Owner's independent hardware validation completes | *deferred* |
 | Transport integration tests (BLE / serial / MQTT against a peer), then fold the I/O layers into the coverage gate | A test peer or isolated runner exists | *deferred* |
+| Bluetooth library to bleak 3.x, then the app base image to the next Python: move `bridge/requirements.txt` from `bleak>=0.22,<1.0` to 3.x and re-lock (`scripts/lock_addon.sh`), then move the image to the next Python minor and re-lock on it. bleak 0.22.3 declares `requires-python <3.14`, so the image cannot leave Python 3.13 until this is done. Dependabot's grouped PRs for both (#59, #53) were closed on 16 December 2026 rather than merged untested | A claim, scan and command run against a real Biscuit with bleak 3.x, through the local adapter and a Bluetooth proxy (no test talks to a real radio today) | *deferred* |
 | Second maintainer: required approvals 0 → 1, Code Owner review on every ruleset | A second maintainer exists | *deferred* |
 | Tamper-resistant (append-only) storage for the acceptance ledger and audit log | A high-assurance deployment needs it | *deferred* |
 | Offline or self-hosted basemap for the map view | After unified UI stage 2 | *deferred* |
