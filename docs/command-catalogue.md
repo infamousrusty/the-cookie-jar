@@ -6,7 +6,10 @@ safety controls this build enforces. The machine-readable source of truth is
 `bridge/biscuit_bridge/catalogue.py`.
 
 Commands are sent over the documented BLE grammar `CMD:<command>:<params>`
-(see `biscuit-ble-protocol.md`). Over MQTT, run any entry with:
+(see `biscuit-ble-protocol.md`). Over MQTT, run any entry that is not an
+attack with the payload below. Attack entries are refused over MQTT
+(`attack_not_accepted_over_mqtt`) and run from the app's own interface only
+(ADR-0014, rule 7):
 
 ```json
 {"command":"run","key":"<catalogue key>","args":"<optional params>"}

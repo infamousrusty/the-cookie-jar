@@ -70,9 +70,23 @@ mosquitto_passwd    passwd biscuit-node-02
 
 - Standalone Mosquitto: mount `mosquitto.conf`, `acl.conf`, `passwd` and the
   `certs/` directory as shown by the paths in `mosquitto.conf`.
-- Home Assistant OS Mosquitto add-on: put the certs under `/ssl`, set the
-  add-on's `certfile`/`keyfile`/`cafile` options, enable `require_certificate`,
-  and add the ACL via the add-on's `customize` option pointing at `acl.conf`.
+- Home Assistant OS Mosquitto app: put the certs under `/ssl`, set the
+  app's `certfile`/`keyfile`/`cafile` options and enable
+  `require_certificate`. **The app does not apply an access list.** It checks
+  logins with `mosquitto-go-auth`, whose HTTP backend answers every login as
+  a superuser, and Mosquitto asks that plugin before any `acl_file`. An
+  `acl.conf` added through the `customize` option, as the app's own
+  documentation describes, is read and has no effect: every login can read
+  and write every topic. This was measured on the app's own image (7.1.3) in
+  `scripts/addon_smoke.sh`, section 7. On this broker `acl.conf` below does
+  not hold, and the TLS listener (8883) sits beside the plain one (1883),
+  which stays open to every Home Assistant login and to the Supervisor's
+  shared `addons` account. Clearing the host ports for 1883 and 1884 in the
+  app's **Network** settings keeps devices on the local network off them;
+  apps on the host still reach them. For per-client topic restrictions, run
+  a broker that enforces them (this folder's `mosquitto.conf` and `acl.conf`
+  on a standalone Mosquitto, or EMQX with its authorization rules, see
+  `../emqx/`).
 - The Cookie Jar app: set `mqtt_connection` to `tls`, with the node's account
   in `mqtt_username` and `mqtt_password` and the CA certificate at
   `/ssl/mqtt-ca.crt`. (`homeassistant`, the other profile, is for a Mosquitto
@@ -88,4 +102,6 @@ mosquitto_sub -h homeassistant.local -p 8883 \
 ```
 
 A node authenticating as `node-01` must be refused if it tries to publish to
-`biscuit/node-02/#` — test this; it is the point of the ACL.
+`biscuit/node-02/#` — test this; it is the point of the ACL. On the Home
+Assistant Mosquitto app this test fails (see section 3): the app applies no
+access list.

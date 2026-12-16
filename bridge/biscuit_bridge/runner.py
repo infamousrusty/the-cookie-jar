@@ -53,7 +53,7 @@ log = logging.getLogger("biscuit_bridge.runner")
 # (or, standalone, a process on this machine).
 OVER_MQTT = "mqtt"
 FROM_INTERFACE = "interface"
-# The error an attack sent over MQTT under the shared broker account gets.
+# The error an attack command sent over MQTT gets, on every profile.
 ATTACK_NOT_OVER_MQTT = "attack_not_accepted_over_mqtt"
 
 
@@ -240,16 +240,19 @@ class Runner:
         return self._legal.is_accepted(self.cfg.node.node_id, self.cfg.legal.region)
 
     def _refused_over_mqtt(self, payload: dict, source: str) -> bool:
-        """Whether this is an attack sent over MQTT under the shared account.
+        """Whether this is an attack command that arrived over MQTT.
 
-        On a stock Home Assistant broker every app, and anyone with a Home
-        Assistant login, can publish to this node's command topic, so the
-        confirmation carried in a command says nothing about who sent it.
-        With the Supervisor's shared account in use, attacks are taken from
-        the bridge's own interface only, which ingress authenticates
-        (ADR-0014, rule 7). Scanning commands are not affected.
+        Attacks are taken from the bridge's own interface only, which ingress
+        authenticates, on every connection profile (ADR-0014, rule 7, as the
+        owner decided on 2026-12-15). Over MQTT the sender is whoever could
+        publish to this node's command topic, and the bridge cannot check
+        what a broker allows: on the Mosquitto app every login is a
+        superuser and no access list is applied (measured on the app's own
+        image, scripts/addon_smoke.sh section 7), whichever profile or login
+        the bridge itself uses. The confirmation carried in a command says
+        nothing about who sent it. Scanning commands are not affected.
         """
-        if source != OVER_MQTT or not self.pub.shared_account:
+        if source != OVER_MQTT:
             return False
         spec = _catalogue_entry(payload)
         return spec is not None and spec.attack
@@ -258,8 +261,8 @@ class Runner:
         if self._refused_over_mqtt(payload, source):
             self._audit_if_sensitive(payload, ok=False, detail=ATTACK_NOT_OVER_MQTT)
             log.warning(
-                "refused an attack command received over MQTT: the broker account "
-                "is the Supervisor's shared one, so its sender is unknown"
+                "refused an attack command received over MQTT: its sender is "
+                "unknown; attacks are taken from the app's own interface only"
             )
             raise CommandError(ATTACK_NOT_OVER_MQTT)
         try:
