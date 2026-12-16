@@ -44,6 +44,17 @@ async def _amain(cfg) -> int:
 
     runner = Runner(cfg, pub, receiver_status=receiver_admin)
 
+    # Biscuits that Home Assistant reaches through its Bluetooth proxies, for
+    # the Devices view (ADR-0016). Only under a Supervisor, which issues the
+    # token, and only when the configuration asks for it.
+    ha_devices = None
+    if cfg.homeassistant.devices:
+        from .ha_devices import HaDevices
+
+        ha_devices = HaDevices.from_environment()
+        if ha_devices is None:
+            log.warning("homeassistant.devices is on, but no Supervisor token was issued")
+
     # Optional web UI (add-on device management view).
     aiorunner = None
     if cfg.webui.enabled:
@@ -56,6 +67,7 @@ async def _amain(cfg) -> int:
                 cfg.webui.port,
                 cfg.webui.allowed_peers,
                 receiver_admin=receiver_admin,
+                ha_devices=ha_devices,
             )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)
@@ -90,6 +102,8 @@ async def _amain(cfg) -> int:
     finally:
         if aiorunner is not None:
             await aiorunner.cleanup()
+        if ha_devices is not None:
+            await ha_devices.close()
     return 0
 
 

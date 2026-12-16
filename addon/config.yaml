@@ -29,9 +29,17 @@ ingress: true
 panel_icon: mdi:radar
 panel_title: The Cookie Jar
 
-# BLE transport needs host D-Bus access to BlueZ. The host must have a working
-# Bluetooth adapter.
+# BLE transport needs host D-Bus access to BlueZ and a working Bluetooth
+# adapter on the host, for Biscuits this app connects to itself. Without one,
+# Biscuits reached through Home Assistant's proxies still show (below).
 host_dbus: true
+
+# Biscuits behind Home Assistant's Bluetooth proxies are connected to Home
+# Assistant (the biscuit_recon integration), not to this app. The app reaches
+# them through Core's WebSocket API via the Supervisor's proxy, with the token
+# the Supervisor issues to this container, and sends the passive commands only
+# (ADR-0016). This does not change the app's security rating.
+homeassistant_api: true
 
 # The optional UART passive-tap transport needs a serial device; uncomment to
 # use transport=uart instead of BLE.

@@ -83,6 +83,19 @@ export const ERRORS = {
   admin_required: "Only Home Assistant administrators can use this.",
   missing_request_header: "The request was refused by the app's cross-site guard.",
   cross_site_request: "The request was refused by the app's cross-site guard.",
+  // Devices (control/devices): this app's Bluetooth and Home Assistant's proxies.
+  bad_request: "That command is not offered here.",
+  unknown_device: "That Biscuit is no longer in range.",
+  ha_not_enabled: "This app is not running under Home Assistant.",
+  ha_device_not_found: "Home Assistant no longer has that Biscuit.",
+  biscuit_unreachable:
+    "Home Assistant could not reach that Biscuit. Check that a proxy with active connections can hear it.",
+  command_refused: "The Biscuit Recon integration refused that command.",
+  integration_missing:
+    "The Biscuit Recon integration is not installed or not loaded in Home Assistant, or is older than this app.",
+  ha_unauthorized: "Home Assistant refused this app's access.",
+  ha_unavailable: "Home Assistant is not answering.",
+  ha_bad_response: "Home Assistant gave an answer this page does not understand.",
   // Captured data.
   invalid_filter: "A filter was given twice.",
   unknown_filter: "A filter was not understood.",
@@ -147,7 +160,10 @@ export async function api(method, path, body) {
   }
   if (resp.ok) return { ok: true, data };
   const code = typeof data.error === "string" ? data.error : "";
-  return { ok: false, code, error: errorText(code, resp.status) };
+  // A refusal may name a specific reason token (e.g. the interlock that
+  // stopped an attack); the Devices view words it from that.
+  const reason = typeof data.reason === "string" ? data.reason : "";
+  return { ok: false, code, reason, error: errorText(code, resp.status) };
 }
 
 // A file name the server offered: plain characters only, or none at all.

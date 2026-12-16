@@ -19,18 +19,25 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
   the browser's Fetch Metadata. Ingress's own session cookie already stops a
   cross-site request; this holds if that ever changes.
 * **Administrators only, checked here too.** The ingress panel is
-  administrator-only; routes that reach node credentials or captured data
-  (``api/receiver``, ``api/data``) also refuse a signed-in user whom the
-  Supervisor names as not an administrator (``access.admin_refusal``).
+  administrator-only; routes that reach node credentials, captured data or
+  Biscuit control (``api/receiver``, ``api/data``, ``api/control``) also refuse
+  a signed-in user whom the Supervisor names as not an administrator
+  (``access.admin_refusal``).
 * **Narrow feature surface.** The shell, a read-only overview, management of
   the wardrive receiver's upload nodes (``api/receiver``) and its indexed data
-  (``api/data``), each reaching the receiver through ``receiver_admin`` only.
+  (``api/data``), each reaching the receiver through ``receiver_admin`` only,
+  and the Biscuits this app and Home Assistant reach
+  (``api/control/devices``). The control surface runs the full catalogue
+  through the integration's gated path (ADR-0016): the real interlocks (terms
+  accepted, master switch, per-command confirm) still hold, so the app is a
+  second administrator surface, not a weaker path.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -44,6 +51,9 @@ from ..access import (
     admin_refusal,
     write_refusal,
 )
+from ..catalogue import CATALOGUE
+from ..commands import CONN_COMMANDS, CommandError, plan
+from ..ha_devices import HaDevices, HaDevicesError
 from ..receiver_admin import (
     MAX_ORIGINAL_BYTES,
     ReceiverAdmin,
@@ -274,6 +284,236 @@ def _receiver_routes(
     ]
 
 
+_LOCAL_ERROR_TEXT = 160
+_MAX_ARGS = 480
+_MAX_CONFIRM = 64
+_KEY = re.compile(r"[a-z0-9_]{1,64}")
+# A CommandError token (``unknown_key``, ``terms_not_accepted`` …) is a fixed
+# snake_case literal from our own code, safe to show.
+_SAFE_REASON = re.compile(r"[a-z_]{1,48}")
+
+
+def _catalogue() -> list[dict[str, Any]]:
+    """The command catalogue the Devices view renders, from the shared core.
+
+    One list drives both paths: the same core is vendored into the integration,
+    and the server that runs a command (the integration for a proxied Biscuit,
+    the runner for a local one) is the authority, so an unknown key is refused
+    there. The view groups by category, offers the offensive keys only for a
+    Biscuit whose attack master switch is on, and hints the operator-settable
+    parameters of each command (``params``) so a scan can be varied, e.g.
+    ``sniffbt`` with ``type=airtag``. The core validates the arguments again.
+    """
+    return [
+        {
+            "key": s.key,
+            "category": s.category,
+            "summary": s.summary,
+            "attack": bool(s.attack),
+            "requires_args": bool(s.requires_args),
+            "fixed_params": s.fixed_params,
+            "params": [
+                {
+                    "name": p.name,
+                    "kind": p.kind.value,
+                    "required": bool(p.required),
+                    "allowed": sorted(p.allowed) if p.allowed else None,
+                }
+                for p in s.params
+            ],
+            "active": bool(s.active),
+            "capture": bool(s.capture),
+        }
+        for s in CATALOGUE
+    ]
+
+
+def _run_fields(body: dict[str, Any]) -> tuple[str, str, str] | None:
+    """``(key, args, confirm)`` from a run request body, or ``None`` if malformed."""
+    key = body.get("key")
+    args = body.get("args", "")
+    confirm = body.get("confirm", "")
+    if not isinstance(key, str) or not _KEY.fullmatch(key):
+        return None
+    if not isinstance(args, str) or len(args) > _MAX_ARGS:
+        return None
+    if not isinstance(confirm, str) or len(confirm) > _MAX_CONFIRM:
+        return None
+    return key, args, confirm
+
+
+def _local_devices(runner: Runner) -> dict[str, Any]:
+    """The Biscuits this app's own Bluetooth reaches, as the Devices view shows them."""
+    state = runner.state_snapshot()
+    counts = state.get("counts", {}) or {}
+    problem = str(state.get("last_error") or "")
+    return {
+        "transport": str(state.get("transport") or ""),
+        "connected": str(state.get("connected") or ""),
+        "scan_state": str(state.get("scan_state") or "idle"),
+        "counts": {kind: int(counts.get(kind, 0)) for kind in ("bt", "ap", "sta")},
+        # This bridge's own attack master switch and whether the terms are
+        # accepted, so the view offers the offensive controls the same way it
+        # does for a proxied Biscuit. The runner's planner is the authority.
+        "attacks_enabled": bool(state.get("attacks_enabled")),
+        "terms_accepted": bool(state.get("terms_accepted")),
+        "devices": [
+            {
+                "address": str(d.get("address", "")),
+                "name": str(d.get("name") or ""),
+                "rssi": d.get("rssi") if isinstance(d.get("rssi"), int) else None,
+            }
+            for d in state.get("devices") or ()
+            if isinstance(d, dict)
+        ],
+        # Why nothing is found, when that is the case: on a host without a
+        # Bluetooth adapter this says so. Shown as text.
+        "problem": "".join(ch for ch in problem if ch.isprintable())[:_LOCAL_ERROR_TEXT],
+    }
+
+
+# The HTTP status for each ha_devices error code.
+_HA_STATUS = {
+    "bad_request": 400,
+    "ha_device_not_found": 404,
+    "command_refused": 422,
+    "integration_missing": 503,
+    "ha_unauthorized": 503,
+    "ha_unavailable": 503,
+    "biscuit_unreachable": 504,
+}
+
+
+def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
+    """The Devices view: Biscuits on this app's Bluetooth and behind Home Assistant.
+
+    Full control on both paths, the same a Biscuit gets through the integration
+    (ADR-0016). A proxied Biscuit is driven through the integration's gated
+    ``run_command`` path (``ha_devices``); a local one goes through the runner's
+    queue and the shared planner. On both, an attack is refused unless the
+    terms are accepted, the master switch is on and a ``confirm`` echoes the
+    key, and it is audited. Attacks over MQTT stay refused (the runner checks
+    the command's source); this is the interface, not MQTT.
+    """
+
+    def answer(data: dict[str, Any], status: int = 200) -> web.Response:
+        return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
+
+    async def devices(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        remote: dict[str, Any] = {"enabled": ha is not None}
+        if ha is not None:
+            try:
+                remote["devices"] = await ha.devices()
+                remote["reachable"] = True
+            except HaDevicesError as err:
+                remote.update(reachable=False, error=err.code, devices=[])
+        return answer(
+            {
+                "local": _local_devices(runner),
+                "homeassistant": remote,
+                "catalogue": _catalogue(),
+            }
+        )
+
+    async def remote_command(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        if ha is None:
+            return answer({"error": "ha_not_enabled"}, 404)
+        try:
+            body = await _json_object(request, frozenset({"key", "args", "confirm"}))
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        fields = _run_fields(body)
+        if fields is None:
+            return answer({"error": "bad_request"}, 400)
+        key, args, confirm = fields
+        try:
+            sent = await ha.command(
+                request.match_info["device_id"], key, args=args, confirm=confirm
+            )
+        except HaDevicesError as err:
+            reply = {"error": err.code}
+            if err.reason and err.code == "command_refused":
+                reply["reason"] = err.reason
+            return answer(reply, _HA_STATUS.get(err.code, 502))
+        return answer({"sent": sent})
+
+    async def local_command(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        try:
+            body = await _json_object(
+                request, frozenset({"command", "key", "args", "confirm", "address"})
+            )
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        command = body.get("command")
+        if command == "run":
+            return await _local_run(runner, body, answer)
+        if command in CONN_COMMANDS - {"discover"}:
+            return await _local_conn(runner, command, body, answer)
+        return answer({"error": "bad_request"}, 400)
+
+    return [
+        web.get("/api/control/devices", devices),
+        web.post("/api/control/devices/ha/{device_id}/command", remote_command),
+        web.post("/api/control/devices/local/command", local_command),
+    ]
+
+
+async def _local_run(
+    runner: Runner, body: dict[str, Any], answer: Callable[..., web.Response]
+) -> web.Response:
+    """Run a catalogue command on this app's own Biscuit, through the planner."""
+    if set(body) - {"command", "key", "args", "confirm"}:
+        return answer({"error": "bad_request"}, 400)
+    fields = _run_fields(body)
+    if fields is None:
+        return answer({"error": "bad_request"}, 400)
+    key, args, confirm = fields
+    payload = {"command": "run", "key": key, "args": args, "confirm": confirm}
+    # Pre-check with the runner's own gating state, so a refusal (an unknown
+    # key, or an attack without the interlocks) is reported at once instead of
+    # vanishing into the queue. The runner re-plans and is the authority.
+    state = runner.state_snapshot()
+    try:
+        plan(
+            payload,
+            attacks_enabled=bool(state.get("attacks_enabled")),
+            terms_accepted=bool(state.get("terms_accepted")),
+        )
+    except CommandError as exc:
+        token = str(exc)
+        reason = token if _SAFE_REASON.fullmatch(token) else "refused"
+        return answer({"error": "command_refused", "reason": reason}, 422)
+    await runner.submit_command(payload)
+    return answer({"queued": key}, 202)
+
+
+async def _local_conn(
+    runner: Runner, command: str, body: dict[str, Any], answer: Callable[..., web.Response]
+) -> web.Response:
+    """Connect to a discovered Biscuit, or disconnect the current one."""
+    if command == "disconnect":
+        if set(body) - {"command"}:
+            return answer({"error": "bad_request"}, 400)
+        await runner.submit_command({"command": "disconnect"})
+        return answer({"queued": "disconnect"}, 202)
+    # connect: only to a Biscuit this app has found; the view offers no free text.
+    if set(body) - {"command", "address"}:
+        return answer({"error": "bad_request"}, 400)
+    address = body.get("address")
+    if not isinstance(address, str) or not address:
+        return answer({"error": "bad_request"}, 400)
+    if address not in {d.address for d in runner.devices}:
+        return answer({"error": "unknown_device"}, 404)
+    await runner.submit_command({"command": "connect", "address": address})
+    return answer({"queued": "connect"}, 202)
+
+
 # Headers on a streamed original. Set before the stream starts, since the
 # sub-app's header middleware runs only after the handler has returned, by
 # when a streamed response's headers have long gone. ``sandbox`` makes doubly
@@ -447,7 +687,11 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
     }
 
 
-def build_shell_app(runner: Runner, receiver_admin: ReceiverAdmin | None = None) -> web.Application:
+def build_shell_app(
+    runner: Runner,
+    receiver_admin: ReceiverAdmin | None = None,
+    ha_devices: HaDevices | None = None,
+) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
     Mount under the parent app, e.g.::
@@ -455,7 +699,9 @@ def build_shell_app(runner: Runner, receiver_admin: ReceiverAdmin | None = None)
         parent.add_subapp("/app/", build_shell_app(runner))
 
     ``receiver_admin`` is the client for the wardrive receiver's admin socket,
-    or ``None`` where no receiver runs beside the bridge.
+    or ``None`` where no receiver runs beside the bridge. ``ha_devices`` is the
+    client for the Biscuits Home Assistant reaches, or ``None`` outside a
+    Supervisor (ADR-0016).
     """
     app = web.Application(middlewares=[_security_headers, same_origin_writes])
 
@@ -476,6 +722,7 @@ def build_shell_app(runner: Runner, receiver_admin: ReceiverAdmin | None = None)
                 receiver_admin,
                 lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
             ),
+            *_control_routes(runner, ha_devices),
             *_data_routes(receiver_admin),
             # Static assets under a dedicated, non-root prefix so they never
             # shadow the explicit routes above. index.html references them as

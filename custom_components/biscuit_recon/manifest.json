@@ -18,7 +18,8 @@
     "bluetooth"
   ],
   "dependencies": [
-    "bluetooth_adapters"
+    "bluetooth_adapters",
+    "websocket_api"
   ],
   "documentation": "https://github.com/infamousrusty/the-cookie-jar/tree/main/custom_components/biscuit_recon",
   "integration_type": "device",
