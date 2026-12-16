@@ -38,6 +38,7 @@ from .core import legal
 from .core.onboarding import serials_match, versions_match
 from .legal_store import (
     AcceptanceLedger,
+    LedgerError,
     append_audit_line,
     load_terms_text,
     terms_text_matches_anchor,
@@ -279,8 +280,15 @@ class BiscuitOptionsFlow(OptionsFlow):
                     append_audit_line(self.hass.config.config_dir, entry)
                     return entry
 
-                await self.hass.async_add_executor_job(_record)
-                return self.async_create_entry(title="", data=self._pending)
+                try:
+                    await self.hass.async_add_executor_job(_record)
+                except LedgerError as exc:
+                    # Nothing was recorded, so nothing is armed: the options
+                    # are not saved and the form says why.
+                    _LOGGER.error("Terms acceptance not recorded: %s", exc)
+                    errors["base"] = "ledger_unusable"
+                else:
+                    return self.async_create_entry(title="", data=self._pending)
 
         terms_text = await self.hass.async_add_executor_job(load_terms_text, region)
         schema = vol.Schema(

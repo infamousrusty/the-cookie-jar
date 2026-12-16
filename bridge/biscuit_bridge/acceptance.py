@@ -42,30 +42,58 @@ class AcceptanceLedger:
         if not self.path.is_file():
             return []
         out: list[dict] = []
-        with open(self.path, encoding="utf-8") as fh:
-            for lineno, line in enumerate(fh, 1):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    out.append(json.loads(line))
-                except json.JSONDecodeError as exc:
-                    raise AcceptanceError(
-                        f"ledger {self.path} line {lineno} is not valid JSON"
-                    ) from exc
+        lineno = 0
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                for lineno, line in enumerate(fh, 1):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise AcceptanceError(
+                            f"ledger {self.path} line {lineno} is not valid JSON"
+                        ) from exc
+                    if not isinstance(entry, dict):
+                        raise AcceptanceError(
+                            f"ledger {self.path} line {lineno} is not a JSON object"
+                        )
+                    out.append(entry)
+        except UnicodeDecodeError as exc:
+            raise AcceptanceError(
+                f"ledger {self.path} is not UTF-8 text after line {lineno}"
+            ) from exc
         return out
 
     def verify(self) -> bool:
-        """True if the on-disk ledger is an intact hash chain."""
-        return legal.verify_chain(self.entries())
+        """True if the on-disk ledger is an intact hash chain.
+
+        A ledger that cannot be read at all is not intact.
+        """
+        try:
+            return legal.verify_chain(self.entries())
+        except (AcceptanceError, OSError) as exc:
+            log.error("acceptance ledger %s cannot be read: %s", self.path, exc)
+            return False
 
     def is_accepted(self, device_id: str, region: str, *, version: int | None = None) -> bool:
         """Whether a valid, current acceptance exists for device+region.
 
         The chain is verified first: a broken ledger is treated as *not*
-        accepted (fail closed), and the breach is logged.
+        accepted (fail closed), and the breach is logged. So is one that cannot
+        be read: this is asked on every attack command and for every status
+        report, and neither may fail because a file on disk is damaged.
         """
-        entries = self.entries()
+        try:
+            entries = self.entries()
+        except (AcceptanceError, OSError) as exc:
+            log.error(
+                "acceptance ledger %s cannot be read (%s); treating as not accepted",
+                self.path,
+                exc,
+            )
+            return False
         if not legal.verify_chain(entries):
             log.error(
                 "acceptance ledger %s failed integrity check; treating as not accepted", self.path

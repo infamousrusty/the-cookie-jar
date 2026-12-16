@@ -753,10 +753,12 @@ def test_what_the_bridge_publishes_and_where(broker, tmp_path):
 
         # Every discovery configuration names the availability topic the Last
         # Will is on, so Home Assistant greys the entities out with the node.
+        # (An empty payload on a config topic is a removal, not a
+        # configuration: see the upload receiver's entities below.)
         configs = {
             topic: json.loads(payload)
             for topic, payload, _ in observer.messages
-            if topic.startswith("homeassistant/") and topic.endswith("/config")
+            if topic.startswith("homeassistant/") and topic.endswith("/config") and payload
         }
         assert len(configs) == 6
         # The tier of this connection is an entity too: here plain MQTT to a
@@ -772,6 +774,111 @@ def test_what_the_bridge_publishes_and_where(broker, tmp_path):
     finally:
         publisher.disconnect()
         observer.close()
+
+
+# -- the upload receiver's entities ------------------------------------------------
+
+RECEIVER_SOCKET = "/run/wardrive-receiver/admin.sock"
+RECEIVER_STATUS = {
+    "sources": 2,
+    "accepted_since_start": 7,
+    "archive_bytes": 1000,
+    "max_archive_bytes": 4096,
+    "uploads": 41,
+    "observations": 123456,
+    "integrity_warnings": 0,
+    "quarantined": 3,
+}
+
+
+class Counters:
+    """Stands in for the receiver's admin client: answers with these numbers."""
+
+    def __init__(self) -> None:
+        self.answer = dict(RECEIVER_STATUS)
+
+    async def status(self) -> dict[str, int]:
+        return dict(self.answer)
+
+
+def _retained(port: int, settle: float = 1.0) -> dict[str, str]:
+    """What a client that connects now is handed: the broker's retained messages."""
+    observer = Observer(port)
+    try:
+        time.sleep(settle)
+        return {topic: payload for topic, payload, retained in observer.messages if retained}
+    finally:
+        observer.close()
+
+
+def test_the_receivers_numbers_are_retained_and_restated_when_the_broker_comes_back(
+    broker, tmp_path
+):
+    broker.start()
+    cfg = _config(broker.port, tmp_path)
+    cfg.receiver.admin_socket = RECEIVER_SOCKET
+    publisher = MqttPublisher(cfg)
+    runner = Runner(cfg, publisher, receiver_status=Counters())
+    base = publisher.base
+
+    def stated(retained: dict[str, str]) -> None:
+        assert retained[f"{base}/receiver/status"] == "online"
+        state = json.loads(retained[f"{base}/receiver/state"])
+        assert state["uploads"] == 41 and state["nodes"] == 2
+        assert state["archive_used_percent"] == 24.4
+        announced = [topic for topic in retained if "/receiver_" in topic]
+        assert len(announced) == 10
+        for topic in announced:
+            assert topic.startswith("homeassistant/") and "/biscuit_node-01/" in topic
+            assert json.loads(retained[topic])["device"]["via_device"] == "biscuit_node-01"
+
+    async def scenario():
+        task = asyncio.create_task(runner.run())
+        try:
+            await asyncio.to_thread(_eventually, lambda: publisher.is_connected)
+            await asyncio.to_thread(_eventually, lambda: runner._receiver.available is True)
+            stated(await asyncio.to_thread(_retained, broker.port))
+
+            # The broker keeps nothing across a restart, and the next poll is
+            # a minute away: what is retained afterwards was stated again on
+            # the reconnect.
+            await asyncio.to_thread(broker.stop)
+            await asyncio.to_thread(_eventually, lambda: not publisher.is_connected)
+            await asyncio.to_thread(broker.start)
+            await asyncio.to_thread(_eventually, lambda: publisher.is_connected)
+            stated(await asyncio.to_thread(_retained, broker.port))
+        finally:
+            runner.stop()
+            await task
+
+    asyncio.run(scenario())
+
+
+def test_switching_the_receiver_off_withdraws_everything_it_had_retained(broker, tmp_path):
+    broker.start()
+    with_receiver = _config(broker.port, tmp_path)
+    with_receiver.receiver.admin_socket = RECEIVER_SOCKET
+    publisher = MqttPublisher(with_receiver)
+    publisher.connect()
+    _eventually(lambda: publisher.is_connected)
+    publisher.publish_receiver_available(True)
+    publisher.publish_receiver_state({"uploads": 41})
+    before = _retained(broker.port)
+    publisher.disconnect()
+    assert len([topic for topic in before if "/receiver" in topic]) == 10 + 2
+
+    # The same node, started again with the receiver switched off.
+    publisher = MqttPublisher(_config(broker.port, tmp_path))
+    publisher.connect()
+    _eventually(lambda: publisher.is_connected)
+    try:
+        after = _retained(broker.port)
+    finally:
+        publisher.disconnect()
+    assert [topic for topic in after if "/receiver" in topic] == []
+    # The node's own entities and state are untouched.
+    assert len([topic for topic in after if topic.endswith("/config")]) == 6
+    assert after[publisher.status_topic] == "online"
 
 
 def test_a_command_that_is_not_json_is_handed_over_as_bounded_text(broker, tmp_path):

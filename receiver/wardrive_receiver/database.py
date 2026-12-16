@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sqlite3
+import string
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -26,7 +27,61 @@ from .enrichment import OfflineRegistry, get_default_registry
 from .models import CanonicalObservation
 from .parser import _stream_record, extract_records
 
-DB_SCHEMA_VERSION = 8
+DB_SCHEMA_VERSION = 9
+
+# The form in which an address identifies a device: surrounding ASCII white
+# space removed, letters lowered. It is written once because SQLite uses an
+# index on an expression only for a query that repeats the expression. The
+# stored address and the candidate are both put through it by SQLite, so the
+# two sides of the comparison cannot disagree about what "lowered" means.
+_KEY_SQL = "lower(trim({}, ' ' || char(9,10,11,12,13)))"
+_DEVICE_KEY_SQL = _KEY_SQL.format("mac")
+_CANDIDATE_KEY_SQL = _KEY_SQL.format("?")
+_ASCII_WHITE_SPACE = " \t\n\x0b\x0c\r"
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def device_key(mac: str) -> str:
+    """The address as it identifies a device, for use outside a query.
+
+    Mirrors ``_DEVICE_KEY_SQL`` as SQLite is normally built: only ASCII is
+    folded. An address is hexadecimal; anything else in the field is matched
+    as it was received. It is used to tell two rows of one upload apart, never
+    compared with a stored value: that comparison is made by SQLite alone.
+    """
+    return mac.strip(_ASCII_WHITE_SPACE).translate(_ASCII_LOWER)
+
+
+def lookup_fingerprint(
+    registry: OfflineRegistry, rules: list[dict[str, Any]]
+) -> tuple[str, dict[str, int]]:
+    """A digest of the lookup data in effect, and how much of each kind there is.
+
+    Taken over what was loaded, not over the files it came from: two
+    installs that would label the same observation the same way have the same
+    digest whatever mix of packaged, local and cached lists got them there, and
+    any change that could alter a label changes the digest (review finding
+    S8). Rules are kept in order because they are evaluated in order.
+    """
+    effective = {
+        "schema": 1,
+        "oui": registry.oui,
+        "company_ids": {str(key): value for key, value in registry.company_ids.items()},
+        "service_uuids": registry.service_uuids,
+        "rules": rules,
+    }
+    # No ``default=``: a value that is not plain JSON has no fixed form, and a
+    # digest that changes from run to run is worse than a refusal to start.
+    canonical = json.dumps(effective, sort_keys=True, separators=(",", ":"))
+    counts = {
+        "oui": len(registry.oui),
+        "company_ids": len(registry.company_ids),
+        "service_uuids": len(registry.service_uuids),
+        "rules": len(rules),
+    }
+    return hashlib.sha256(canonical.encode()).hexdigest(), counts
+
+
 # SQLite serialises writers itself, but Home Assistant can leave an executor-thread
 # operation running briefly after an async setup task is cancelled. Use a process-wide
 # lock per canonical DB path so multiple receiver instances cannot initialise, migrate,
@@ -755,6 +810,20 @@ class WardriveDatabase:
             if custom_rules and custom_rules.is_file()
             else [*remote_rules, *load_rules(default_rules)]
         )
+        self.lookup_sha256, self.lookup_counts = lookup_fingerprint(self.registry, self.rules)
+
+    @staticmethod
+    def _lookup_set_id(db: sqlite3.Connection, sha256: str, counts: dict[str, int]) -> int:
+        """The row for the lookup data in effect, made on first use.
+
+        Called inside the transaction that writes the observations, so a set
+        is recorded only if something was classified with it.
+        """
+        db.execute(
+            "INSERT OR IGNORE INTO lookup_sets(sha256,first_used_at,summary_json) VALUES(?,?,?)",
+            (sha256, _now(), json.dumps(counts, sort_keys=True, separators=(",", ":"))),
+        )
+        return int(db.execute("SELECT id FROM lookup_sets WHERE sha256=?", (sha256,)).fetchone()[0])
 
     @_serialized_sync_operation
     def reload_lookup_lists_sync(self, lookup_lists: list[dict[str, Any]]) -> None:
@@ -851,6 +920,10 @@ class WardriveDatabase:
                 migration_key TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'pending',
                 cursor INTEGER NOT NULL DEFAULT 0, rows_processed INTEGER NOT NULL DEFAULT 0,
                 started_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS lookup_sets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, sha256 TEXT NOT NULL UNIQUE,
+                first_used_at TEXT NOT NULL, summary_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE INDEX IF NOT EXISTS idx_obs_upload ON observations(upload_id, source_row);
             CREATE INDEX IF NOT EXISTS idx_obs_mac ON observations(mac);
@@ -975,6 +1048,20 @@ class WardriveDatabase:
                 "CREATE INDEX IF NOT EXISTS idx_obs_category ON observations(detection_category)"
             )
             db.execute("CREATE INDEX IF NOT EXISTS idx_obs_device ON observations(technology,mac)")
+            # First-seen lookups: one probe per candidate device instead of a
+            # read of every device ever indexed (review finding S2). The
+            # expression is a constant of this module, never input. Not a
+            # partial index: SQLite then needs "mac IS NOT NULL" in the query
+            # to use it, and with that term it prefers a range scan of
+            # idx_obs_device over every address of the technology.
+            db.execute(  # nosemgrep
+                "CREATE INDEX IF NOT EXISTS idx_obs_device_key ON observations"
+                f"(technology, {_DEVICE_KEY_SQL})"
+            )
+            if "lookup_set_id" not in observation_columns:
+                # Which lookup data labelled the row. NULL means it was
+                # labelled before this was recorded; it is never guessed.
+                db.execute("ALTER TABLE observations ADD COLUMN lookup_set_id INTEGER")
             db.execute("CREATE INDEX IF NOT EXISTS idx_obs_vendor ON observations(vendor_name)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_obs_cell ON observations(mcc,mnc,cell_id)")
             schema_row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
@@ -1081,7 +1168,9 @@ class WardriveDatabase:
                     canonical = normalise_record(original, old["upload_id"], old["source_row"])
                     values = [canonical.get(column) for column in derived_columns]
                     db.execute(  # nosemgrep
-                        f"UPDATE observations SET {set_clause} WHERE id=?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                        # Relabelled here with the packaged data alone, which
+                        # is not necessarily what is in effect: not recorded.
+                        f"UPDATE observations SET {set_clause},lookup_set_id=NULL WHERE id=?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                         (*values, old["id"]),
                     )
                     updated += 1
@@ -1175,6 +1264,9 @@ class WardriveDatabase:
             )
             set_clause = ",".join(f"{column}=?" for column in derived_columns)
             updated = errors = 0
+            lookup_set_id = (
+                self._lookup_set_id(db, self.lookup_sha256, self.lookup_counts) if rows else None
+            )
             for old in rows:
                 try:
                     original = json.loads(old["raw_json"] or "{}")
@@ -1185,8 +1277,8 @@ class WardriveDatabase:
                     )
                     values = [canonical.get(column) for column in derived_columns]
                     db.execute(  # nosemgrep
-                        f"UPDATE observations SET {set_clause} WHERE id=?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
-                        (*values, old["id"]),
+                        f"UPDATE observations SET {set_clause},lookup_set_id=? WHERE id=?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                        (*values, lookup_set_id, old["id"]),
                     )
                     updated += 1
                 except (ValueError, TypeError, RecursionError, OverflowError):
@@ -1438,26 +1530,43 @@ class WardriveDatabase:
                     metadata.get("source_name"),
                 ),
             )
+            lookup_set_id = self._lookup_set_id(db, self.lookup_sha256, self.lookup_counts)
+            for item in prepared:
+                item["lookup_set_id"] = lookup_set_id
             new_devices: list[dict[str, Any]] = []
             if include_new_devices:
-                existing_keys = {
-                    (str(row["technology"] or "UNKNOWN").upper(), str(row["mac"]).strip().lower())
-                    for row in db.execute(
-                        "SELECT DISTINCT technology,mac FROM observations WHERE mac IS NOT NULL AND TRIM(mac)!=''"
-                    )
-                }
+                # Asked before this upload's own rows are written. Each
+                # candidate is one probe of ``idx_obs_device_key``, so the cost
+                # follows the size of the upload and not of the index (review
+                # finding S2). ``INDEXED BY`` makes that a condition of the
+                # statement: if the index could not answer it, it would fail
+                # instead of quietly reading the table. A row with no address
+                # has a NULL key and matches nothing. A device whose
+                # observations have all been purged is new again: nothing
+                # here outlives retention.
+                # Both interpolated expressions are constants of this module;
+                # every value is a bound parameter.
+                known = (
+                    "SELECT 1 FROM observations INDEXED BY idx_obs_device_key "  # nosec B608
+                    f"WHERE technology=? AND {_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} LIMIT 1"
+                )
                 seen_in_upload: set[tuple[str, str]] = set()
                 for item in prepared:
-                    address = str(item.get("mac") or "").strip()
-                    if not address:
+                    # The address exactly as it is about to be stored, so a
+                    # later upload of the same text finds this one.
+                    stored = str(item.get("mac") or "")
+                    key = device_key(stored)
+                    if not key:
                         continue
-                    identity = (str(item.get("technology") or "UNKNOWN").upper(), address.lower())
-                    if identity in existing_keys or identity in seen_in_upload:
+                    identity = (str(item.get("technology") or "UNKNOWN").upper(), key)
+                    if identity in seen_in_upload:
                         continue
                     seen_in_upload.add(identity)
+                    if db.execute(known, (identity[0], stored)).fetchone():  # nosemgrep
+                        continue
                     new_devices.append(
                         {
-                            "mac": address,
+                            "mac": stored.strip(),
                             "technology": identity[0],
                             "radio_type": item.get("radio_type"),
                             "detection_category": item.get("detection_category"),
@@ -1473,13 +1582,15 @@ class WardriveDatabase:
                 altitude,accuracy,rcois,manufacturer_id,service_uuids,manufacturer_data,service_data,advertising_data,address_type,source_collection,node_mac,serial,method,signature_code,signature_profile,sf_flags,spam_hint,record_type,raw_json,
                 technology,classification_confidence,classification_rule_id,classification_evidence,
                 vendor_name,vendor_prefix,vendor_registry,address_flags,bluetooth_company_id,bluetooth_company_name,service_uuid_names,
-                mcc,mnc,lac,tac,cell_id,enodeb_id,nci,pci,band,network_generation,rsrp,rsrq,sinr
+                mcc,mnc,lac,tac,cell_id,enodeb_id,nci,pci,band,network_generation,rsrp,rsrq,sinr,
+                lookup_set_id
             ) VALUES (
                 :upload_id,:source_row,:timestamp,:radio_type,:detection_category,:mac,:ssid,:auth_mode,:channel,:frequency,:rssi,:latitude,:longitude,
                 :altitude,:accuracy,:rcois,:manufacturer_id,:service_uuids,:manufacturer_data,:service_data,:advertising_data,:address_type,:source_collection,:node_mac,:serial,:method,:signature_code,:signature_profile,:sf_flags,:spam_hint,:record_type,:raw_json,
                 :technology,:classification_confidence,:classification_rule_id,:classification_evidence,
                 :vendor_name,:vendor_prefix,:vendor_registry,:address_flags,:bluetooth_company_id,:bluetooth_company_name,:service_uuid_names,
-                :mcc,:mnc,:lac,:tac,:cell_id,:enodeb_id,:nci,:pci,:band,:network_generation,:rsrp,:rsrq,:sinr
+                :mcc,:mnc,:lac,:tac,:cell_id,:enodeb_id,:nci,:pci,:band,:network_generation,:rsrp,:rsrq,:sinr,
+                :lookup_set_id
             )""",
                 prepared,
             )
@@ -1814,6 +1925,29 @@ class WardriveDatabase:
             "radio_types": types,
             "detection_categories": categories,
         }
+
+    @_serialized_sync_operation
+    def lookup_sets_sync(self) -> list[dict[str, Any]]:
+        """Every set of lookup data that has labelled an observation, oldest first.
+
+        ``current`` marks the one in effect now. A set stays listed after its
+        last observation is purged: it holds a digest and four counts, nothing
+        from a capture.
+        """
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT id,sha256,first_used_at,summary_json FROM lookup_sets ORDER BY id"
+            ).fetchall()
+        return [
+            {
+                "id": int(row["id"]),
+                "sha256": str(row["sha256"]),
+                "first_used_at": str(row["first_used_at"]),
+                "entries": json.loads(row["summary_json"]),
+                "current": row["sha256"] == self.lookup_sha256,
+            }
+            for row in rows
+        ]
 
     @_serialized_sync_operation
     def list_uploads_sync(

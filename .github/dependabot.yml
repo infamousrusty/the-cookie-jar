@@ -16,7 +16,8 @@
 # merge those there; apply the same bump on `dev` (docs/security/governance.md).
 version: 2
 updates:
-  # Root Python tooling: requirements-dev.txt, requirements-docs.txt.
+  # Root Python tooling: requirements-dev.txt, requirements-docs.txt,
+  # requirements-lock-tool.txt.
   - package-ecosystem: pip
     directory: "/"
     target-branch: dev
@@ -54,6 +55,26 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
+    labels: ["dependencies", "python"]
+
+  # The app image's hashed lock (addon/requirements.in -> requirements.txt,
+  # a pip-compile pair), so the pins do not go stale: one grouped pull request
+  # moves them, with their hashes. The lock is compiled from the two range
+  # files above; a pull request that moves a range past its pin fails
+  # bridge/tests/test_addon_packaging.py until the lock is recompiled. By
+  # hand: scripts/lock_addon.sh --upgrade.
+  - package-ecosystem: pip
+    directory: "/addon"
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      app-image-lock:
+        patterns: ["*"]
     labels: ["dependencies", "python"]
 
   # GitHub Actions — keep pinned SHAs current (§7.2). "/" covers

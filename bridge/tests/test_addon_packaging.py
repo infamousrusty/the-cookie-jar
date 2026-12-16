@@ -30,6 +30,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import Version
 
 from biscuit_bridge.access import INGRESS_GATEWAY, peer_allowed
 from biscuit_bridge.config import load
@@ -88,13 +91,157 @@ def test_dependencies_install_from_wheels_only_and_pip_is_removed():
     assert "pip uninstall --yes --root-user-action=ignore pip" in DOCKERFILE
 
 
-def test_both_programs_dependencies_are_resolved_together():
-    # Two pip runs could leave the second program's floor unmet or downgrade
-    # the first's packages; one run resolves both or fails the build.
+# -- the dependency lock ---------------------------------------------------------
+
+LOCK = ADDON / "requirements.txt"
+RANGE_FILES = (REPO / "bridge" / "requirements.txt", REPO / "receiver" / "requirements.txt")
+
+
+def _logical_lines(text: str) -> list[str]:
+    """Requirement lines with continuations joined and comments removed."""
+    lines = []
+    for line in text.replace("\\\n", " ").splitlines():
+        line = re.sub(r"(^|\s)#.*$", "", line).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _locked() -> dict[str, tuple[Version, list[str]]]:
+    """Every pin in the lock: canonical name -> (version, its hashes)."""
+    pins: dict[str, tuple[Version, list[str]]] = {}
+    for line in _logical_lines(LOCK.read_text(encoding="utf-8")):
+        requirement, *options = line.split()
+        name, separator, version = requirement.partition("==")
+        assert separator, f"not an exact pin: {line}"
+        assert all(option.startswith("--hash=") for option in options), line
+        key = canonicalize_name(name)
+        assert key not in pins, f"{name} is pinned twice"
+        pins[key] = (Version(version), [option.removeprefix("--hash=") for option in options])
+    return pins
+
+
+def _ranges() -> list[Requirement]:
+    return [
+        Requirement(line)
+        for path in RANGE_FILES
+        for line in _logical_lines(path.read_text(encoding="utf-8"))
+    ]
+
+
+def test_the_image_installs_the_lock_and_nothing_else():
+    # One pip run, from one file: both programs share one interpreter, and a
+    # second run could leave one program's floor unmet.
     installs = re.findall(r"pip3 install[^&]*", DOCKERFILE)
     assert len(installs) == 1
-    assert "-r requirements.txt" in installs[0]
-    assert "-r requirements-receiver.txt" in installs[0]
+    install = " ".join(installs[0].replace("\\", " ").split())
+    assert re.findall(r"-r (\S+)", install) == ["requirements.txt"]
+    assert "COPY requirements.txt ./" in DOCKERFILE
+    assert "rootfs/requirements" not in DOCKERFILE
+    # A file whose digest is not in the lock, or a package the lock does not
+    # name, stops the build.
+    assert "--require-hashes" in install
+    # PyPI and no other index: the base image points pip at a second one
+    # through its environment, which --isolated makes pip ignore.
+    assert "--isolated" in install
+    assert "--index-url https://pypi.org/simple" in install
+    # Nothing in the instructions (comments aside) widens where pip may look.
+    instructions = "\n".join(
+        line for line in DOCKERFILE.splitlines() if not line.lstrip().startswith("#")
+    )
+    for widening in ("--extra-index-url", "--find-links", "--trusted-host", "--pre", "PIP_"):
+        assert widening not in instructions, widening
+
+
+def test_every_locked_package_is_an_exact_version_with_a_sha256_for_each_file():
+    pins = _locked()
+    assert pins, "the lock is empty"
+    for name, (version, hashes) in pins.items():
+        assert not version.is_prerelease, f"{name} {version} is a pre-release"
+        assert hashes, f"{name} has no hash"
+        for digest in hashes:
+            assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest), f"{name}: {digest}"
+        assert len(set(hashes)) == len(hashes), f"{name} repeats a hash"
+
+
+def test_the_lock_names_no_index_no_path_and_no_url():
+    """Where packages come from is the Dockerfile's decision, in one place."""
+    for line in _logical_lines(LOCK.read_text(encoding="utf-8")):
+        assert not line.startswith("-"), line
+        assert "://" not in line and " @ " not in line, line
+
+
+def test_the_lock_satisfies_both_programs_version_ranges():
+    """A range raised in either requirements file must be followed by the lock.
+
+    This is what fails when a floor moves (for instance the receiver's aiohttp
+    floor, which is a security requirement) and the lock was not regenerated.
+    """
+    pins = _locked()
+    ranges = _ranges()
+    assert {canonicalize_name(r.name) for r in ranges} >= {"aiohttp", "bleak", "paho-mqtt"}
+    for requirement in ranges:
+        key = canonicalize_name(requirement.name)
+        assert key in pins, f"{requirement.name} is required but not locked"
+        version = pins[key][0]
+        assert requirement.specifier.contains(version), (
+            f"the lock has {requirement.name} {version}, outside {requirement.specifier}: "
+            "run scripts/lock_addon.sh"
+        )
+    # Both floors for the one package the two programs share are met at once.
+    shared = [r for r in ranges if canonicalize_name(r.name) == "aiohttp"]
+    assert len(shared) == 2 and all(r.specifier.contains(pins["aiohttp"][0]) for r in shared)
+
+
+def test_the_lock_was_compiled_for_the_images_python():
+    """Which packages are needed depends on the interpreter version."""
+    base = re.search(r"^FROM ghcr\.io/home-assistant/base-python:(\d+\.\d+)-", DOCKERFILE, re.M)
+    header = re.search(
+        r"autogenerated by pip-compile with Python (\d+\.\d+)", LOCK.read_text(encoding="utf-8")
+    )
+    assert base is not None and header is not None
+    assert header.group(1) == base.group(1), "recompile the lock: scripts/lock_addon.sh"
+
+
+def test_the_lock_is_compiled_from_the_two_range_files_and_nothing_else():
+    source = _logical_lines((ADDON / "requirements.in").read_text(encoding="utf-8"))
+    assert source == ["-r ../bridge/requirements.txt", "-r ../receiver/requirements.txt"]
+
+
+def test_the_lock_script_keeps_to_pypi_a_cooldown_and_the_pinned_tool():
+    script = (REPO / "scripts" / "lock_addon.sh").read_text(encoding="utf-8")
+    assert "--generate-hashes" in script
+    assert "--index-url https://pypi.org/simple" in script
+    assert "--uploaded-prior-to P7D" in script
+    assert "-u PIP_EXTRA_INDEX_URL" in script
+    assert "--allow-unsafe" not in script
+    pinned = re.search(
+        r"^pip-tools==(\S+)",
+        (REPO / "requirements-lock-tool.txt").read_text(encoding="utf-8"),
+        re.M,
+    )
+    assert pinned is not None, "pip-tools must be pinned in requirements-lock-tool.txt"
+    assert "requirements-lock-tool.txt" in script
+    # CI never regenerates the lock, so its toolchain does not carry the resolver.
+    assert "pip-tools" not in (REPO / "requirements-dev.txt").read_text(encoding="utf-8")
+
+
+def test_the_lock_script_refuses_another_python_version(tmp_path):
+    """A lock compiled on the wrong interpreter can miss or add packages."""
+    fake = tmp_path / "python3"
+    fake.write_text('#!/bin/sh\necho "2.7"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    before = LOCK.read_bytes()
+    result = subprocess.run(
+        ["bash", str(REPO / "scripts" / "lock_addon.sh")],
+        env={**os.environ, "PYTHON": str(fake)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "the image runs Python" in result.stderr and "2.7" in result.stderr
+    assert LOCK.read_bytes() == before
 
 
 def test_the_bridge_stays_the_main_program_and_the_receiver_is_a_service():
@@ -801,7 +948,7 @@ def test_the_staged_build_context_is_never_committed():
             "check-ignore",
             "--no-index",
             "-q",
-            "addon/rootfs/requirements.txt",
+            "addon/rootfs/biscuit_bridge/__init__.py",
         ],
         timeout=30,
     )
@@ -854,11 +1001,12 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "config.yaml",
         "Dockerfile",
         "run.sh",
-        "rootfs/requirements.txt",
+        "requirements.txt",
+        "icon.png",
+        "logo.png",
         "rootfs/biscuit_bridge/__main__.py",
         "rootfs/biscuit_bridge/webui_app/static/index.html",
         "receiver.sh",
-        "rootfs/requirements-receiver.txt",
         "rootfs/wardrive_receiver/__main__.py",
         "rootfs/wardrive_receiver/service/server.py",
         "s6-overlay/s6-rc.d/receiver/type",

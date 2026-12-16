@@ -75,10 +75,14 @@ stand:
 Dependency vulnerability scanning is split by what actually reaches a deployed
 node:
 
-- **Shipped dependencies — blocking.** The bridge runtime deps
-  (`bridge/requirements.txt`, mirrored by the integration `manifest.json`)
-  gate the build on any Critical/High finding. This is what runs on a user's
-  Home Assistant instance.
+- **Shipped dependencies — blocking.** The app image's lock
+  (`addon/requirements.txt`: the exact version of every package, direct or
+  not, that the bridge and the receiver run on) gates the build on any known
+  vulnerability. This is what runs on a user's Home Assistant instance. The
+  two range files the lock is compiled from (`bridge/requirements.txt`,
+  `receiver/requirements.txt`) are not scanned: a range names no version, so
+  OSV-Scanner filters each entry as unscannable and reports nothing, which is
+  what this gate did until the lock existed.
 - **Dev / CI toolchain — advisory (non-blocking).** `requirements-dev.txt` and
   `requirements-docs.txt` are scanned and reported, but do not block, because
   their findings are speculative transitive resolutions of pinned tools

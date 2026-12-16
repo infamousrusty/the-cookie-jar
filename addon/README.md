@@ -42,7 +42,10 @@ the Supervisor builds the image on the host.
    install **The Cookie Jar** from the local apps section.
 
 The build downloads the pinned base image and the Python dependencies, so the
-host needs outbound access to `ghcr.io` and `pypi.org`. A local install and a
+host needs outbound access to `ghcr.io` and `pypi.org`. The dependencies are
+the exact versions in `requirements.txt` beside the Dockerfile, each file
+checked against its SHA-256 before it is installed, so a build on your host
+installs the same packages as the published image or stops. A local install and a
 repository install are separate apps with separate `/data`; use one.
 
 To build from a checkout, run `scripts/stage_addon.sh` (it copies the bridge
@@ -214,12 +217,27 @@ A node then uploads to
 `https://<host>:<port>/api/biscuit_wardrive/v1/ingest` with
 `Authorization: Bearer <token>`.
 
+Once it is on, Home Assistant gains a second device, "<node name> upload
+receiver", with the receiver's counters: uploads and observations held, nodes
+registered, archive size and share of its limit, and whether it is running.
+They are counts only: no node name, token, address or position is published.
+One of them, **Retention problem**, turns on if a retention run could not
+delete something that was due; build an alert on it. Switching the receiver
+off again removes the device's entities.
+[`../docs/mqtt-topics.md`](../docs/mqtt-topics.md) lists them.
+
 The receiver runs under the app's supervisor beside the bridge. If it crashes
 it is restarted; if it crashes five times in a minute it is left stopped and
 the log says so, and the bridge keeps running either way. A change to its
 options takes effect when the app restarts. Its archive, index and node
 credentials (stored as digests) are in `/data/receiver`, so they are part of
 Home Assistant backups.
+
+For a bug report, **Download support diagnostics** on the same page gives a
+small JSON file with the receiver's settings, versions, counts and sizes. It
+holds nothing from an upload and names no node, token, address or path, so it
+can be attached to a public issue; read it first all the same. Each download
+is recorded in the receiver's audit trail.
 
 Exposing the port to the internet is your decision. The receiver authenticates
 every upload, locks out an address after repeated failures and limits sizes and

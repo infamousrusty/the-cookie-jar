@@ -95,6 +95,7 @@ def _parser() -> argparse.ArgumentParser:
         return sub
 
     client("status", "show what the running receiver holds")
+    client("diagnostics", "print a support document: settings, versions and counts, no data")
     client("list", "list the registered nodes")
     client("purge", "delete everything past its retention period now")
     add = client("add", "register a node and print its token once")
@@ -118,6 +119,8 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
     command = args.command
     if command == "status":
         return "GET", "/v1/status", None
+    if command == "diagnostics":
+        return "GET", "/v1/diagnostics", None
     if command == "list":
         return "GET", "/v1/sources", None
     if command == "purge":

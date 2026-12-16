@@ -135,6 +135,32 @@ import aiohttp, wardrive_receiver.service.server
 assert tuple(int(p) for p in aiohttp.__version__.split(".")[:3]) >= (3, 14, 4), aiohttp.__version__'
 pass "the receiver imports, on an aiohttp new enough for it"
 
+# The image holds the versions in the lock (addon/requirements.txt), on this
+# architecture. pip's --require-hashes already refuses a package the lock does
+# not name, so this checks the other direction: every pin was installed, at
+# that version. Names are compared in their normalised form.
+locked="$(python3 - "${repo}/addon/requirements.txt" <<'PY'
+import re
+import sys
+
+pins = set()
+for line in open(sys.argv[1], encoding="utf-8"):
+    match = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s\\]+)", line)
+    if match:
+        pins.add(re.sub(r"[-_.]+", "-", match.group(1)).lower() + "==" + match.group(2))
+print("\n".join(sorted(pins)))
+PY
+)"
+[ -n "${locked}" ] || fail "no pins found in addon/requirements.txt"
+installed="$(in_image python3 -c '
+import re
+from importlib.metadata import distributions
+print("\n".join(sorted({re.sub(r"[-_.]+", "-", d.metadata["Name"]).lower() + "==" + d.version for d in distributions()})))')"
+not_as_locked="$(LC_ALL=C comm -23 <(printf '%s\n' "${locked}") <(printf '%s\n' "${installed}"))"
+[ -z "${not_as_locked}" ] ||
+  fail "locked but not installed at that version: $(tr '\n' ' ' <<<"${not_as_locked}")"
+pass "every package in the lock is installed at the locked version ($(wc -l <<<"${locked}") packages)"
+
 # shellcheck disable=SC2016 # expanded by the shell inside the image
 in_image sh -c 'for t in bash jq od head curl; do command -v "$t" >/dev/null || { echo "missing $t" >&2; exit 1; }; done
   test -x /run.sh && test -x /usr/bin/with-contenv && test -x /usr/bin/bashio && test -x /init'
@@ -309,7 +335,10 @@ pass "s6-overlay is PID 1"
 discovery="$(as_ha mosquitto_sub -t "homeassistant/+/biscuit_${node}/+/config" -v -W 5 2>/dev/null || true)"
 grep -q "^homeassistant/sensor/biscuit_${node}/bt/config " <<<"${discovery}" ||
   fail "no Home Assistant discovery message for the node"
-pass "MQTT discovery published ($(wc -l <<<"${discovery}") entities)"
+if grep -q "/receiver_" <<<"${discovery}"; then
+  fail "upload receiver entities are announced although the receiver is off"
+fi
+pass "MQTT discovery published ($(wc -l <<<"${discovery}") entities, none for the receiver while it is off)"
 
 # A stand-in for the Supervisor's ingress proxy: the same image (for its curl
 # and jq), idle, holding the gateway's address.
@@ -461,6 +490,19 @@ wait_for "the receiver to answer the admin UI" receiver_ready
   fail "a new receiver does not start empty"
 pass "the receiver runs as a second service and the admin UI reaches it"
 
+# The bridge reads the receiver's counters and publishes them for Home
+# Assistant: through the same per-node broker rules as everything else, so
+# this also shows that those rules cover the receiver's topics.
+receiver_topic() { as_ha mosquitto_sub -t "biscuit/${node}/receiver/$1" -C 1 -W 3 2>/dev/null; }
+receiver_reported() { [ "$(receiver_topic status)" = "$1" ]; }
+receiver_counts() { [ "$(receiver_topic state | jq -c '[.nodes, .uploads]' 2>/dev/null)" = "$1" ]; }
+wait_for "the receiver to be reported to Home Assistant" receiver_reported online
+wait_for "the receiver's counters to reach the broker" receiver_counts "[0,0]"
+discovery="$(as_ha mosquitto_sub -t "homeassistant/+/biscuit_${node}/+/config" -v -W 5 2>/dev/null || true)"
+[ "$(grep -c "/biscuit_${node}/receiver_" <<<"${discovery}")" = "10" ] ||
+  fail "the receiver's ten entities are not announced to Home Assistant"
+pass "the receiver is announced to Home Assistant and its counters are on the broker"
+
 upload() { # TOKEN IDEMPOTENCY-KEY -> HTTP status of one small capture
   printf '%s\n' 'WigleWifi-1.6,appRelease=1.0,model=Biscuit' \
     'MAC,SSID,Type,FirstSeen,CurrentLatitude,CurrentLongitude,RSSI,AccuracyMeters' \
@@ -507,6 +549,15 @@ wait_for "the receiver to come back" receiver_ready
 [ "$(upload "${token}" second)" = "200" ] || fail "the restarted receiver does not accept the node's token"
 status_is online || fail "the bridge went offline when the receiver was killed"
 pass "a killed receiver is restarted by s6 with its nodes intact; the bridge stays online"
+
+# The counters follow (the bridge asks once a minute): one node, two uploads.
+# Counts only: the node's name and token are not in what is published.
+wait_for "the new counts to reach the broker" receiver_counts "[1,2]"
+receiver_topic state >"${work}/receiver-state.json"
+if grep -q -F -e "smoke node" -e "${token}" "${work}/receiver-state.json"; then
+  fail "the receiver's published state carries a node name or token"
+fi
+pass "Home Assistant sees the receiver's counts change, and only counts"
 
 docker stop -t 30 "${app}" >/dev/null
 docker logs "${app}" >"${work}/receiver.log" 2>&1

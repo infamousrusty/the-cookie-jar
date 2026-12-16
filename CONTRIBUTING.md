@@ -52,6 +52,24 @@ bash scripts/sync_core.sh
 
 CI (`ci.yml`) and `tests/test_core_sync.py` fail if the copies drift.
 
+## Brand images
+
+The app's `addon/icon.png` and `addon/logo.png`, and the integration's
+`custom_components/biscuit_recon/brand/*.png`, are drawn by
+`scripts/render_brand.py`, which also writes the SVG masters in
+`assets/brand/`. Change the artwork in the script, never in the generated
+files:
+
+```bash
+pip install cairosvg pillow   # image tooling, not part of requirements-dev.txt
+python scripts/render_brand.py
+```
+
+The wordmarks need the Inter font installed; the script stops if it is not.
+`bridge/tests/test_brand_assets.py` checks the committed sizes and that the SVG
+masters match the script. The artwork is original to this project: do not use
+the Biscuit vendor's logo or Home Assistant branding in it.
+
 ## Pull requests
 
 - Keep PRs focused; write a clear description of the change and its rationale.
@@ -69,6 +87,16 @@ proposes SHA bumps weekly; review the upstream diff before merging.
 `home-assistant/actions/hassfest` publishes no tagged releases, so it is pinned
 to a reviewed `master` commit; re-pin it (and update the date comment) when you
 bump it.
+
+The app image's Python dependencies are pinned in `addon/requirements.txt`, a
+lock with a SHA-256 for every file, compiled from the version ranges in
+`bridge/requirements.txt` and `receiver/requirements.txt`. Never edit it by
+hand. After changing a range, or to take newer versions, run
+`scripts/lock_addon.sh` (`--upgrade` moves every pin) on the image's Python
+version, after `pip install -r requirements-lock-tool.txt`, and commit the
+result with the change; the packaging tests fail while the lock and the ranges
+disagree. The script asks PyPI only and skips anything uploaded in the last 7
+days.
 
 Container images are pinned by tag **and digest**. Dependabot proposes bumps
 for the base images in `addon/Dockerfile` and `bridge/Dockerfile`. Four pins it

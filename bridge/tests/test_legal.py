@@ -109,6 +109,15 @@ def test_chain_detects_broken_genesis_link():
     assert not legal.verify_chain([e1])
 
 
+@pytest.mark.parametrize("not_an_entry", [[], "text", 1, None, 1.5, True])
+def test_an_entry_that_is_not_an_object_breaks_the_chain(not_an_entry):
+    """A ledger is read from a file; "cannot tell" has to mean "not intact"."""
+    e1 = legal.chain_entry(_rec(), legal.GENESIS_HASH)
+    assert not legal.verify_chain([not_an_entry])
+    assert not legal.verify_chain([e1, not_an_entry])
+    assert not legal.verify_chain([not_an_entry, e1])
+
+
 # -- is_accepted ------------------------------------------------------------
 
 
@@ -117,6 +126,21 @@ def test_is_accepted_matches_current_version_and_hash():
     assert legal.is_accepted(entries, "node-01", "uk_eu")
     assert not legal.is_accepted(entries, "node-02", "uk_eu")  # wrong device
     assert not legal.is_accepted(entries, "node-01", "us")  # wrong region
+
+
+@pytest.mark.parametrize("stored", ["1", 1.0, 1.9, True, None, [1], "one"])
+def test_a_terms_version_that_is_not_stored_as_a_whole_number_never_matches(stored):
+    """Compared as stored: no coercion that could raise, or read "1" or 1.9 as 1."""
+    assert legal.current_version("uk_eu") == 1
+    entry = dict(legal.chain_entry(_rec(region="uk_eu"), legal.GENESIS_HASH), terms_version=stored)
+    assert not legal.is_accepted([entry], "node-01", "uk_eu")
+    assert not legal.is_accepted([entry], "node-01", "uk_eu", version=1)
+
+
+def test_an_entry_with_no_terms_version_never_matches():
+    entry = legal.chain_entry(_rec(region="uk_eu"), legal.GENESIS_HASH)
+    del entry["terms_version"]
+    assert not legal.is_accepted([entry], "node-01", "uk_eu")
 
 
 def test_is_accepted_rejects_wrong_version_and_hash():

@@ -1,0 +1,9 @@
+# What the app image installs: the bridge's and the receiver's runtime
+# dependencies together, because they share one interpreter and one
+# site-packages. The version ranges stay in the two files below; this file
+# only joins them. requirements.txt beside it is the lock compiled from it,
+# with a hash for every file, and is what the Dockerfile installs.
+#
+# Regenerate with scripts/lock_addon.sh, never by hand.
+-r ../bridge/requirements.txt
+-r ../receiver/requirements.txt

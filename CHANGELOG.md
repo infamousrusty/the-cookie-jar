@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.0.0-alpha.5](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.4...v1.0.0-alpha.5) (2026-12-16)
+
+
+### Features
+
+* **addon:** add an icon and logo for the app and brand images for the integration ([#71](https://github.com/infamousrusty/the-cookie-jar/issues/71)) ([b563d01](https://github.com/infamousrusty/the-cookie-jar/commit/b563d01942d6cdd9567f2ff99efb639224b11d04))
+* **addon:** connect to the host's own MQTT broker with one choice, and say what is missing instead of stopping ([#69](https://github.com/infamousrusty/the-cookie-jar/issues/69)) ([bd500c7](https://github.com/infamousrusty/the-cookie-jar/commit/bd500c7240cb3817591985615c782239c2e40658))
+* **bridge:** publish the upload receiver's counters as Home Assistant entities ([#70](https://github.com/infamousrusty/the-cookie-jar/issues/70)) ([a1879c7](https://github.com/infamousrusty/the-cookie-jar/commit/a1879c7c92ca83da1dee8ee25661abe954b08761))
+* **receiver:** find first-seen devices through an index and record which lookup data labelled each observation ([#74](https://github.com/infamousrusty/the-cookie-jar/issues/74)) ([3a54894](https://github.com/infamousrusty/the-cookie-jar/commit/3a54894fea93eb3efd36c6df20a616f4ac1baaf5))
+* **receiver:** support diagnostics that hold settings and counts, never the data ([#73](https://github.com/infamousrusty/the-cookie-jar/issues/73)) ([7baa799](https://github.com/infamousrusty/the-cookie-jar/commit/7baa799114bd6f709a02d601a597d8064162b2fd))
+* **recon:** add passive scan buttons to the Biscuit device and finish diagnostics redaction ([#72](https://github.com/infamousrusty/the-cookie-jar/issues/72)) ([9bd41d3](https://github.com/infamousrusty/the-cookie-jar/commit/9bd41d3667238bf9c203888df40a9ea4fa8a0c47))
+
+
+### Bug Fixes
+
+* **addon:** install the app image's Python packages from a hashed lock, from PyPI only ([#76](https://github.com/infamousrusty/the-cookie-jar/issues/76)) ([779f756](https://github.com/infamousrusty/the-cookie-jar/commit/779f7562abc1a818675100d31fd465206d176e67))
+* **legal:** treat an unreadable acceptance record as "not accepted", and test the terms step end to end ([#78](https://github.com/infamousrusty/the-cookie-jar/issues/78)) ([abe838d](https://github.com/infamousrusty/the-cookie-jar/commit/abe838d07f6b814f3ab1788328ba987e56b5befe))
+
 ## [1.0.0-alpha.4](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.3...v1.0.0-alpha.4) (2026-12-15)
 
 

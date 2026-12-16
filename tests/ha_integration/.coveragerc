@@ -9,3 +9,7 @@ omit =
 
 [report]
 show_missing = true
+# The floor for the integration's own modules. Everything a real core can
+# reach is covered; what is left is defensive code no test can drive without
+# reaching into the module (see docs/testing.md).
+fail_under = 95
