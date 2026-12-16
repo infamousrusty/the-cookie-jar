@@ -56,7 +56,8 @@
     "error": {
       "must_accept": "You must tick the box to accept the terms before attack commands can be enabled.",
       "accepted_by_required": "Enter who is accepting the terms (a name or role), for the audit record.",
-      "terms_hash_mismatch": "The terms text does not match its verified version and cannot be accepted. This is a packaging error — do not edit the terms files in place."
+      "terms_hash_mismatch": "The terms text does not match its verified version and cannot be accepted. This is a packaging error — do not edit the terms files in place.",
+      "ledger_unusable": "Your acceptance could not be recorded, so attack commands stay off. The acceptance record (biscuit-acceptance.jsonl in the Home Assistant configuration folder) is damaged or cannot be written. The Home Assistant log names the reason. Do not edit the file: move it aside, keeping it as the record of earlier acceptances, and accept the terms again."
     }
   },
   "services": {

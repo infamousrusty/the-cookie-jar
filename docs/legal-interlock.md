@@ -106,9 +106,14 @@ On acceptance, two records are written:
    - `source` and `interlock_version`,
    - `prev_hash` / `record_hash` — the chain links.
 
-   The ledger is read **fail-closed**: if its integrity check fails, every
-   device is treated as *not accepted* and offensive commands are refused until
-   the ledger is restored.
+   The ledger is read **fail-closed**: if its integrity check fails, or the
+   file cannot be read at all (a line that is not a JSON object, bytes that
+   are not text, no permission), every device is treated as *not accepted* and
+   offensive commands are refused, and audited as refused, until the ledger is
+   restored. Nothing is ever appended to a ledger in that state: the terms step
+   in Home Assistant says the acceptance could not be recorded, and the
+   bridge's `accept_terms` command fails with an `AcceptanceError` that names
+   the file and the reason.
 
 2. **The audit log** (`biscuit-audit.log`) — a `terms_accepted` line
    cross-referencing the ledger entry (including its `record_hash`), in the same
