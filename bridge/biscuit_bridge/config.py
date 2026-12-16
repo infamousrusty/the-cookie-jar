@@ -115,8 +115,10 @@ class MqttConfig:
     port: int = 8883
     username: str = "biscuit-node"
     password: str = ""  # from env MQTT_PASSWORD
-    # False is honoured for a broker on this machine only (a loopback
-    # address); for any other host it is a set-up finding and nothing connects.
+    # False is plain MQTT, not encrypted: honoured for a broker on this host or
+    # on a local network (private, link-local or unique-local addresses, on
+    # every attempt); for any other address it is a set-up finding and nothing
+    # connects. Logged at every start and shown as the "local" or "plain" tier.
     tls: bool = True
     # Path to the CA bundle that signed the broker cert. Required when tls=True.
     ca_cert: str | None = None

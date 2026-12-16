@@ -521,7 +521,9 @@ def test_the_admin_ui_passes_the_real_document_on_whole_and_adds_nothing(tmp_pat
         document["process"].pop("uptime_seconds")
         document["files"].pop("index_wal_bytes")
     assert received == json.loads(json.dumps(direct))
-    assert set(downloaded) == {"kind", "app_version", "receiver"}
+    assert set(downloaded) == {"kind", "app_version", "connection", "receiver"}
+    # The bridge's own part names the broker link's kind only: no address.
+    assert set(downloaded["connection"]) == {"profile", "tier", "shared_account"}
     for canary in (CANARY_MAC, CANARY_SSID, CANARY_TYPE, NODE_NAME, source_id, token):
         assert canary not in text
     assert str(tmp_path) not in text and str(root) not in text

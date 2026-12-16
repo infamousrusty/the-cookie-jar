@@ -85,7 +85,8 @@ flowchart LR
 
 ### Path C — Add-on (local adapter, bridge + MQTT)
 
-1. The HA host must have a working Bluetooth adapter.
+1. For the `ble` transport the HA host needs a working Bluetooth adapter.
+   Without one the app runs and shows the `BLE-01` set-up finding.
 2. Install **The Cookie Jar** from the release's add-on bundle; the steps are
    in `addon/README.md`.
 3. Choose how the app reaches its MQTT broker with the `mqtt_connection`
@@ -101,6 +102,10 @@ flowchart LR
      (broker set-up: `homeassistant/mosquitto/README.md`). This is the
      profile to use when the broker is on another machine or the host runs
      apps you do not fully trust.
+   - No certificate, and a broker that is not the Mosquitto app (EMQX, or
+     one elsewhere on your network): `tls` plus the hidden option
+     `mqtt_plain_text`. Not encrypted, local network only; see
+     "Plain MQTT to your own broker" in `addon/README.md`.
 
    What each protects, and what `homeassistant` leaves open, is in
    `addon/README.md` and [security.md](security.md).

@@ -153,10 +153,15 @@ async def _json_object(request: web.Request, allowed: frozenset[str]) -> dict[st
     return data
 
 
-def _receiver_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
+def _receiver_routes(
+    admin: ReceiverAdmin | None,
+    connection: Callable[[], dict[str, object]] = lambda: {},
+) -> list[web.RouteDef]:
     """Upload-node management, proxied to the receiver's admin socket.
 
     Every answer is ``no-store``: two of them carry a token that is shown once.
+    ``connection`` gives the broker connection's allow-listed description
+    (profile, tier, shared account) for the support diagnostics.
     """
 
     def answer(data: dict[str, Any], status: int = 200) -> web.Response:
@@ -214,6 +219,9 @@ def _receiver_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
         document = {
             "kind": DIAGNOSTICS_KIND,
             "app_version": __version__,
+            # How this app reaches its broker and how well that link is
+            # protected: the same three fields the Overview shows, no address.
+            "connection": connection(),
             "receiver": await admin_.diagnostics(),
         }
         response = answer(document)
@@ -246,8 +254,10 @@ def _catalogue() -> list[dict[str, Any]]:
     One list drives both paths: the same core is vendored into the integration,
     and the server that runs a command (the integration for a proxied Biscuit,
     the runner for a local one) is the authority, so an unknown key is refused
-    there. The view groups by category and offers the offensive keys only for a
-    Biscuit whose attack master switch is on.
+    there. The view groups by category, offers the offensive keys only for a
+    Biscuit whose attack master switch is on, and hints the operator-settable
+    parameters of each command (``params``) so a scan can be varied, e.g.
+    ``sniffbt`` with ``type=airtag``. The core validates the arguments again.
     """
     return [
         {
@@ -256,7 +266,16 @@ def _catalogue() -> list[dict[str, Any]]:
             "summary": s.summary,
             "attack": bool(s.attack),
             "requires_args": bool(s.requires_args),
-            "default_params": s.default_params,
+            "fixed_params": s.fixed_params,
+            "params": [
+                {
+                    "name": p.name,
+                    "kind": p.kind.value,
+                    "required": bool(p.required),
+                    "allowed": sorted(p.allowed) if p.allowed else None,
+                }
+                for p in s.params
+            ],
             "active": bool(s.active),
             "capture": bool(s.capture),
         }
@@ -444,6 +463,15 @@ async def _local_conn(
     return answer({"queued": "connect"}, 202)
 
 
+def _connection_view(connection: dict[str, Any]) -> dict[str, object]:
+    """The broker connection as the operator may see it: profile, tier, account kind."""
+    return {
+        "profile": str(connection.get("profile", "")),
+        "tier": str(connection.get("tier", "")),
+        "shared_account": connection.get("shared_account") is True,
+    }
+
+
 def _overview_snapshot(runner: Runner) -> dict[str, object]:
     """Read-only, presentation-shaped projection of the runner state.
 
@@ -469,11 +497,7 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
             }
             for finding in state.get("setup") or ()
         ],
-        "connection": {
-            "profile": str(connection.get("profile", "")),
-            "tier": str(connection.get("tier", "")),
-            "shared_account": connection.get("shared_account") is True,
-        },
+        "connection": _connection_view(connection),
         "attacks_enabled": bool(state.get("attacks_enabled")),
         "counts": {
             "bt": counts.get("bt", 0),
@@ -514,7 +538,10 @@ def build_shell_app(
         [
             web.get("/", index),
             web.get("/api/overview", overview),
-            *_receiver_routes(receiver_admin),
+            *_receiver_routes(
+                receiver_admin,
+                lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
+            ),
             *_control_routes(runner, ha_devices),
             # Static assets under a dedicated, non-root prefix so they never
             # shadow the explicit routes above. index.html references them as

@@ -17,9 +17,10 @@ def test_build_cmd_shapes():
     assert build_cmd(INDEX["scan_ap"]) == "CMD:scanap:"
     assert build_cmd(INDEX["sniffbt_all"]) == "CMD:sniffbt:type=all"
     assert build_cmd(INDEX["atk_rickroll"]) == "CMD:attack:type=rickroll"
-    # args override the template
+    # Operator params are composed onto the immutable identity params; the
+    # identity params (type/mode) are not operator-settable.
     assert (
-        build_cmd(INDEX["atk_deauth_basic"], "type=deauth,mode=basic,targets=AA:BB:CC:00:11:22,6")
+        build_cmd(INDEX["atk_deauth_basic"], {"targets": "AA:BB:CC:00:11:22,6"})
         == "CMD:attack:type=deauth,mode=basic,targets=AA:BB:CC:00:11:22,6"
     )
 
@@ -52,12 +53,27 @@ def test_run_unknown_key():
 
 
 def test_run_requires_args_when_templated():
+    # All three interlocks satisfied, but the required operator parameter
+    # (targets) is missing.
     with pytest.raises(CommandError) as ei:
         plan(
             {"command": "run", "key": "atk_deauth_basic", "confirm": "atk_deauth_basic"},
             attacks_enabled=True,
+            terms_accepted=True,
         )
     assert str(ei.value) == "args_required"
+
+
+def test_run_arg_validation_happens_after_the_interlocks():
+    # A gated command is refused on the interlocks before its args are parsed,
+    # so an unauthorised caller gets no argument feedback.
+    with pytest.raises(CommandError) as ei:
+        plan(
+            {"command": "run", "key": "atk_deauth_basic", "confirm": "atk_deauth_basic"},
+            attacks_enabled=True,
+            terms_accepted=False,
+        )
+    assert str(ei.value) == "terms_not_accepted"
 
 
 # -- attack gating: the core safety control --------------------------------

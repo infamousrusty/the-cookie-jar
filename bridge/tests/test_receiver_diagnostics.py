@@ -95,7 +95,19 @@ SECRETS = (
 
 class StubRunner:
     def state_snapshot(self) -> dict:
-        return {"name": "Node", "transport": "ble", "counts": {}}
+        return {
+            "name": "Node",
+            "transport": "ble",
+            "counts": {},
+            # More than the document may carry: only the three named fields go.
+            "connection": {
+                "profile": "plain",
+                "tier": "plain",
+                "shared_account": False,
+                "host": "broker.lan",
+                "password": "hunter2",
+            },
+        }
 
 
 class Receiver:
@@ -298,9 +310,11 @@ def test_the_download_is_a_file_holding_the_projected_document(caplog):
     assert document == {
         "kind": "cookie-jar-receiver-support-diagnostics",
         "app_version": biscuit_bridge.__version__,
+        "connection": {"profile": "plain", "tier": "plain", "shared_account": False},
         "receiver": expected,
     }
     assert "North gate" not in text and "/data/receiver" not in text
+    assert "broker.lan" not in text and "hunter2" not in text
     # One request to the receiver, and the one that is meant.
     assert receiver.calls == [("GET", "/v1/diagnostics")]
     assert "receiver support diagnostics made for the admin UI" in caplog.text

@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.0-alpha.6](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.5...v1.0.0-alpha.6) (2026-12-16)
+
+
+### Features
+
+* **recon:** validated command arguments and a sniffbt type scan surface ([#82](https://github.com/infamousrusty/the-cookie-jar/issues/82)) ([926e08a](https://github.com/infamousrusty/the-cookie-jar/commit/926e08a9832944e0d5405dab5fd980ac4fd544e7))
+
+
+### Bug Fixes
+
+* **app:** plain MQTT to your own broker by a hidden opt-in, and quiet the alpha.5 log noise ([#83](https://github.com/infamousrusty/the-cookie-jar/issues/83)) ([f10b5d1](https://github.com/infamousrusty/the-cookie-jar/commit/f10b5d12f9ebcd22796193433bf91dfe57180533))
+* **bridge:** refuse attack commands over MQTT on every profile, and measure the Mosquitto app's access list ([#79](https://github.com/infamousrusty/the-cookie-jar/issues/79)) ([f046082](https://github.com/infamousrusty/the-cookie-jar/commit/f046082cccaf8a45057eb14fa658f610789ead50))
+
 ## [1.0.0-alpha.5](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.4...v1.0.0-alpha.5) (2026-12-16)
 
 
