@@ -91,7 +91,12 @@ async def run_attack(hass, entry, *, confirm=ATTACK) -> None:
     await hass.services.async_call(
         DOMAIN,
         "run_command",
-        {"device_id": device.id, "key": ATTACK, "args": "ap=1", "confirm": confirm},
+        {
+            "device_id": device.id,
+            "key": ATTACK,
+            "args": "targets=AA:BB:CC:DD:EE:FF,6",
+            "confirm": confirm,
+        },
         blocking=True,
     )
 

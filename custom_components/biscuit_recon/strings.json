@@ -14,7 +14,9 @@
       "user": {
         "title": "Add Biscuit by address",
         "description": "Enter the Biscuit's BLE address. You will then be asked for its serial number to claim it.",
-        "data": { "address": "BLE address" }
+        "data": {
+          "address": "BLE address"
+        }
       }
     },
     "error": {
@@ -63,7 +65,21 @@
   "services": {
     "run_command": {
       "name": "Run Biscuit command",
-      "description": "Run a documented Biscuit command by catalogue key."
+      "description": "Run a documented Biscuit command by catalogue key, with optional name=value arguments validated against that command's allowed parameters."
+    },
+    "start_bt_scan": {
+      "name": "Start Bluetooth scan",
+      "description": "Start a passive Bluetooth scan, optionally narrowed to one device family.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The Biscuit device to scan with."
+        },
+        "type": {
+          "name": "Scan type",
+          "description": "Which Bluetooth devices to scan for."
+        }
+      }
     },
     "stop_scan": {
       "name": "Stop scan",
