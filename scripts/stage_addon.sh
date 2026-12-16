@@ -62,6 +62,17 @@ case "${1:-}" in
       exit 1
     fi
     mv "${tmp}/src/addon" "${tmp}/${slug}"
+    # The committed addon/CHANGELOG.md is a symlink to the repository-root
+    # CHANGELOG.md. A store (repository) install follows that symlink in the
+    # clone, but this bundle contains only the add-on folder, so the symlink
+    # would dangle. Replace it with the real changelog from the same commit so
+    # the Supervisor shows the release notes on the update screen of a
+    # build-from-source install too. `|| true`: an older commit may not carry
+    # the symlink, in which case there is nothing to dereference.
+    if [ -L "${tmp}/${slug}/CHANGELOG.md" ] || [ ! -e "${tmp}/${slug}/CHANGELOG.md" ]; then
+      rm -f "${tmp}/${slug}/CHANGELOG.md"
+      git -C "${repo}" show HEAD:CHANGELOG.md >"${tmp}/${slug}/CHANGELOG.md" 2>/dev/null || true
+    fi
     # Drop the registry image, and the comment lines directly above it, so this
     # copy builds locally. Everything else in the manifest stays as committed.
     awk '

@@ -1,0 +1,66 @@
+PR,Criterion ID,Criterion (pass/fail),Method,Evidence location,Verified by
+PR-01,AC-01a,Every parser frame type maps to a valid LiveObservation or Envelope,Unit test,bridge/tests/test_platform_contracts.py,CI
+PR-01,AC-01b,Committed JSON Schemas equal generated schemas,Drift test,test_platform_schema_drift.py,CI
+PR-01,AC-01c,platform/ coverage >= 95%,Coverage,pytest --cov,CI
+PR-01,AC-01d,ADR index regenerated; ADR validation and mkdocs --strict green,Docs jobs,docs.yml,CI
+PR-01,AC-01e,No existing module imports platform/,Static check,grep/test,CI + review
+PR-02,AC-02a,Existing bridge suite passes unmodified except imports,Regression,pytest --cov,CI
+PR-02,AC-02b,MQTT publish snapshot identical for connect-scan-data-disconnect,Compat snapshot,test_runner_compat.py,CI
+PR-02,AC-02c,Faulty session degraded->lost within budget while BLE session keeps publishing,Unit,test_sessions.py,CI
+PR-02,AC-02d,10k lines/s fake peer keeps /api/state p95 < 100 ms,Timing test,test_sessions.py,CI
+PR-02,AC-02e,runner.py < 250 lines,Static,wc,Review
+PR-02,AC-02f,Owner HIL: BLE connect/scan/stop/disconnect/time sync on real Biscuit,Manual,PR record,Owner
+PR-03,AC-03a,100% catalogue keys produce byte-identical frames vs B0,Golden,test_command_golden.py,CI
+PR-03,AC-03b,Interlock matrix expected outcomes; each attack attempt audited exactly once,Matrix,test_interlock_matrix.py,CI
+PR-03,AC-03c,Attack over MQTT refused with attack_not_accepted_over_mqtt,Broker test,test_broker_profiles.py,CI
+PR-03,AC-03d,50 cmd/s MQTT flood -> <= 2/s reach transport; rest rate_limited,Unit,test_dispatcher.py,CI
+PR-03,AC-03e,catalogue.py and commands.py unchanged in diff,Review,git diff,Review
+PR-04,AC-04a,Option off: behaviour and /data tree identical to B0,Smoke snapshot,addon_smoke.sh,CI
+PR-04,AC-04b,"10,000 observations -> 10,000 rows within 15 s (CI amd64)",Contract/perf,test_live_contract.py,CI
+PR-04,AC-04c,Receiver down 30 s at 100 obs/s: no crash; STO-01; rows = sent - dropped; no duplicates,Chaos,test_live_sink.py,CI
+PR-04,AC-04d,Retention deletes live batches older than N days,Unit,test_service_retention.py,CI
+PR-04,AC-04e,/v1/live/* unreachable on 8443,Negative,test_service_live.py,CI
+PR-04,AC-04f,"Newer-schema DB refused with STO-05, file untouched",Negative,test_database.py,CI
+PR-04,AC-04g,v9 fixture upgrades; interrupted migration resumes; re-run no-op,Migration,test_database.py,CI
+PR-05,AC-05a,All corpus lines decode or classify unknown with zero exceptions,Corpus,test_adapter_marauder.py,CI
+PR-05,AC-05b,Port held by another process -> SER-02 and nothing written,PTY negative,test_serial_transport.py,CI
+PR-05,AC-05c,Unplug -> waiting_for_device <= 3 s; replug -> ready <= 10 s,PTY,test_serial_transport.py,CI
+PR-05,AC-05d,No frame outside passive allow-list can be produced,Property,test_adapter_marauder.py,CI
+PR-05,AC-05e,HIL records for two boards attached,Manual,docs/devices/marauder.md,Owner
+PR-05,AC-05f,Security rating unchanged (manifest diff reviewed vs rating_security),Review,PR note,Review
+PR-05,AC-05g,Unbound ports never opened (filesystem spy),Negative,test_ports.py,CI
+PR-05,AC-05h,WP-B: every intrusive verb refused+audited until all three interlocks pass; no intrusive frame while any interlock open; intrusive over MQTT refused,Interlock matrix + property,test_adapter_marauder_attacks.py,CI
+PR-06,AC-06a,As AC-05a..d for GhostESP corpus,Corpus/property,test_adapter_ghostesp.py,CI
+PR-06,AC-06b,HIL records for two boards,Manual,docs/devices/ghostesp.md,Owner
+PR-06,AC-06c,WP-B intrusive verbs gated/audited/MQTT-refused as PR-05 AC-05h,Interlock matrix,test_adapter_ghostesp_attacks.py,CI
+PR-07,AC-07a,Survey resumes after restart with a gap marker and zero duplicate aggregates,Unit/integration,test_surveys.py,CI
+PR-07,AC-07b,"Two devices in one survey -> one aggregate per (device_key, channel)",Unit,test_surveys.py,CI
+PR-07,AC-07c,Deleting a survey removes aggregates/membership; rows per retention,Unit,test_service_surveys.py,CI
+PR-07,AC-07d,Exports filter by survey,Unit,export tests,CI
+PR-07,AC-07e,Aggregate update <= 1 ms/row median at 100k rows,Perf,test_surveys.py,CI
+PR-08,AC-08a,Exported WiGLE file re-imports to the same rows (modulo privacy transform),Round-trip,test_exports_wigle.py,CI
+PR-08,AC-08b,Header matches WiGLE 1.6 spec text (cited in PR),Spec check,PR note + test,Review
+PR-08,AC-08c,CSV-injection cells neutralised in WiGLE export,Unit,test_exports_wigle.py,CI
+PR-08,AC-08d,GeoJSON structure valid per RFC 7946 rules,Unit,export tests,CI
+PR-09,AC-09a,Survey form prefill only via explicit HA-location action,Handler test,tests,CI
+PR-09,AC-09b,Stale GNSS fix never attached,Unit,test_location.py,CI
+PR-09,AC-09c,Invalid NMEA never yields coordinates,Fuzz,test_nmea.py,CI
+PR-10,AC-10a,Added device -> entities in real HA core within one discovery cycle,HA test,test_mqtt_discovery_devices.py,CI
+PR-10,AC-10b,Removed device -> entities gone,HA test,test_mqtt_discovery_devices.py,CI
+PR-10,AC-10c,Legacy entity unique ids unchanged,Snapshot,test_mqtt_discovery.py,CI
+PR-10,AC-10d,Attack key on device cmd topic refused,Broker test,test_device_entities.py,CI
+PR-11,AC-11a,Add/identify/scan/stop/remove PTY Marauder through UI in rig,Browser smoke/rig,rig or Playwright,CI or recorded
+PR-11,AC-11b,No CSP violation in console,Browser,rig,CI or recorded
+PR-11,AC-11c,Route-walk passes for every new route,Unit,test_receiver_data.py extension,CI
+PR-11,AC-11d,Wizard operable by keyboard only,Manual a11y,record,Review
+PR-12,AC-12a,20 backups during 500 obs/s load restore with integrity_check ok,Smoke,addon_smoke.sh,CI
+PR-12,AC-12b,"Disk floor stops persistence, UI/MQTT continue, auto-recover",Unit/smoke,tests,CI
+PR-12,AC-12c,Chaos suite green 10 consecutive nightly runs,Nightly,test_chaos_sessions.py,CI nightly
+PR-12,AC-12d,"Perf budget: bounded memory, loop lag p99 < 250 ms",Nightly,test_perf_budget.py,CI nightly
+PR-03,AC-03f,bt.classic.scan refused on a proxy-only device; accepted on serial/host BlueZ,Unit test,bridge/tests/test_dispatcher_routing.py (proposed),CI
+PR-13,AC-13a,Each further-firmware corpus decodes or classifies unknown with zero exceptions,Unit/corpus,bridge/tests/test_adapter_<firmware>.py (proposed),CI
+PR-13,AC-13b,No frame outside the allow-list can be produced for any PR-13 adapter,Property test,bridge/tests/test_adapter_<firmware>_fuzz.py (proposed),CI
+PR-13,AC-13c,No intrusive frame while any interlock is open; intrusive over MQTT refused and audited,Interlock matrix,bridge/tests/test_adapter_<firmware>_interlocks.py (proposed),CI
+PR-13,AC-13d,attacks_enabled cannot be armed without a stored current-version own-equipment attestation,Options-flow + ledger test,tests/ha_integration/test_options_flow.py; receiver legal store tests,CI
+PR-13,AC-13e,M5PORKCHOP WP blocked until an owner licence/stability waiver is recorded,Review gate,PR checklist / waiver record,Owner
+PR-13,AC-13f,Spike S4 evidence (interface verdict + redacted corpus) attached per firmware before its WP merges,"Manual, recorded",PR evidence,Owner + CI
