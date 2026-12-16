@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -44,6 +45,8 @@ ACTOR = "a" * 32
 SHA = "ab" * 32
 PAYLOAD = b"MAC,SSID\nAA:BB:CC:DD:EE:FF,net\n"
 SEARCH = "c" * 32
+LOOKUP = "d" * 32
+EXPORT_BODY = b"id,mac\r\n7,REDACTED\r\n"
 
 
 class StubRunner:
@@ -75,6 +78,59 @@ class FakeData:
             "filters": {"radio_type": "WIFI", "has_gps": "1"},
             "updated_at": "2026-12-16T05:00:00+00:00",
             "owner": "not on the allow-list",
+        }
+        self.export_headers = {
+            "X-Export-Sha256": SHA,
+            "X-Export-Format": "csv",
+            "X-Export-Profile": "share_safe",
+            "X-Export-Rows": "1",
+            "X-Export-Matched": "3",
+            "Content-Type": "application/octet-stream",
+        }
+        self.export_body = EXPORT_BODY
+        self.lookup = {
+            "id": LOOKUP,
+            "name": "Rules",
+            "kind": "classification_rules",
+            "origin": "remote",
+            "enabled": True,
+            "url": "https://raw.githubusercontent.com/a/b/main/r.json",
+            "expected_sha256": SHA,
+            "pinned": True,
+            "sha256": SHA,
+            "refreshed_at": "2026-12-16T05:00:00+00:00",
+            "entry_count": 1,
+            "status": "ready",
+            "entries": [{"id": "not passed on"}],
+        }
+        self.signatures = {
+            "lookup_sha256": SHA,
+            "entries": {"oui": 3, "company_ids": 2, "service_uuids": 1, "rules": 2, "x": 9},
+            "rules": [
+                {
+                    "id": "wifi-ap",
+                    "technology": "WIFI",
+                    "category": "WIFI_ACCESS_POINT",
+                    "confidence": 0.7,
+                    "match": [
+                        {"field": "SSID", "operator": "present", "extra": 1},
+                        {"field": "Type", "operator": "contains", "value": "v" * 300},
+                    ],
+                    "origin": "built_in",
+                    "path": "/data",
+                }
+            ],
+            "rules_total": 2,
+            "lookup_sets": [
+                {
+                    "id": 1,
+                    "sha256": SHA,
+                    "first_used_at": "t",
+                    "entries": {"oui": 3, "company_ids": 2, "service_uuids": 1, "rules": 2},
+                    "current": True,
+                    "summary_json": "{}",
+                }
+            ],
         }
 
     def app(self) -> web.Application:
@@ -250,6 +306,26 @@ class FakeData:
             return web.json_response({**self.search, **body})
         if (method, path) == ("DELETE", f"/v1/data/searches/{SEARCH}"):
             return web.json_response({"id": SEARCH, "deleted": True})
+        if (method, path) == ("POST", "/v1/data/export"):
+            return web.Response(body=self.export_body, headers=self.export_headers)
+        if (method, path) == ("GET", "/v1/data/lookups"):
+            built_in = {
+                "id": "built-in-ieee-oui",
+                "name": "Built-in IEEE OUI assignments",
+                "kind": "ieee_oui",
+                "origin": "built_in",
+                "enabled": True,
+                "status": "offline",
+            }
+            return web.json_response({"items": [built_in, self.lookup], "dir": "/data"})
+        if (method, path) == ("POST", "/v1/data/lookups"):
+            return web.json_response(self.lookup, status=201)
+        if (method, path) == ("PUT", f"/v1/data/lookups/{LOOKUP}"):
+            return web.json_response(self.lookup)
+        if (method, path) == ("DELETE", f"/v1/data/lookups/{LOOKUP}"):
+            return web.json_response({"id": LOOKUP, "deleted": True})
+        if (method, path) == ("GET", "/v1/data/signatures"):
+            return web.json_response(self.signatures)
         return web.json_response({"error": "not_in_fake"}, status=404)  # pragma: no cover
 
 
@@ -301,6 +377,12 @@ DATA_ROUTES = [
     ("POST", "/app/api/data/searches"),
     ("PUT", f"/app/api/data/searches/{SEARCH}"),
     ("DELETE", f"/app/api/data/searches/{SEARCH}"),
+    ("POST", "/app/api/data/export"),
+    ("GET", "/app/api/data/lookups"),
+    ("POST", "/app/api/data/lookups"),
+    ("PUT", f"/app/api/data/lookups/{LOOKUP}"),
+    ("DELETE", f"/app/api/data/lookups/{LOOKUP}"),
+    ("GET", "/app/api/data/signatures"),
 ]
 # Answered by the bridge alone: the map's tile settings.
 BRIDGE_DATA_ROUTES = [("GET", "/app/api/data/map/config")]
@@ -345,6 +427,7 @@ def test_every_data_route_is_on_the_admin_check_list():
             .replace(UPLOAD, "{upload_id}")
             .replace("/observations/7", "/observations/{observation_id}")
             .replace(SEARCH, "{search_id}")
+            .replace(LOOKUP, "{list_id}")
             .replace("0123456789abcdef", "{source_id}"),
         )
         for method, path in DATA_ROUTES + BRIDGE_DATA_ROUTES + RECEIVER_ROUTES
@@ -1012,7 +1095,365 @@ def test_every_code_the_bridge_passes_on_has_a_message_in_the_page():
 
     source = (Path(webui_app.__file__).parent / "static" / "ui.js").read_text(encoding="utf-8")
     table = source.split("export const ERRORS = {", 1)[1].split("\n};", 1)[0]
-    messages = set(re.findall(r"^\s+([a-z_]+):", table, re.MULTILINE))
+    messages = set(re.findall(r"^\s+([a-z0-9_]+):", table, re.MULTILINE))
     own = {"receiver_not_enabled", "receiver_unavailable", "receiver_bad_response"}
     missing = (receiver_admin._KNOWN_ERRORS | own) - messages
     assert not missing, sorted(missing)
+
+
+# -- export ------------------------------------------------------------------------------
+
+SHARE_SAFE = {"format": "csv", "profile": "share_safe", "filters": {"radio_type": "WIFI"}}
+EVIDENCE = {"format": "csv", "profile": "evidence", "confirm": "evidence"}
+
+
+def test_an_export_is_rebuilt_streamed_and_offered_as_a_file_that_cannot_render():
+    async def body(client, fake):
+        async with client.post(
+            "/app/api/data/export",
+            json=SHARE_SAFE,
+            headers={**WRITE, REMOTE_USER_ID_HEADER: ACTOR},
+        ) as resp:
+            return resp.status, await resp.read(), dict(resp.headers), fake.calls
+
+    status, data, headers, calls = _serve(body)
+    assert status == 200 and data == EXPORT_BODY
+    assert headers["Content-Type"] == "text/csv; charset=utf-8"
+    assert re.fullmatch(
+        r'attachment; filename="cookie-jar-share-safe-\d{8}T\d{6}Z\.csv"',
+        headers["Content-Disposition"],
+    )
+    assert headers["Content-Security-Policy"].startswith("sandbox")
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["Cache-Control"] == "no-store"
+    assert (headers["X-Export-Sha256"], headers["X-Export-Rows"]) == (SHA, "1")
+    assert headers["X-Export-Matched"] == "3"
+    (method, path, _query, sent, sent_headers) = calls[0]
+    assert (method, path) == ("POST", "/v1/data/export")
+    # Rebuilt: the default precision made explicit, the filters checked.
+    assert sent == {**SHARE_SAFE, "coordinate_decimals": 2}
+    assert sent_headers[receiver_admin.ACTOR_HEADER] == ACTOR
+
+
+def test_an_evidence_export_needs_its_confirmation_and_is_named_so():
+    async def body(client, fake):
+        fake.export_headers = {
+            **fake.export_headers,
+            "X-Export-Profile": "evidence",
+            "X-Export-Format": "json",
+        }
+        request = {"format": "json", "profile": "evidence", "confirm": "evidence"}
+        async with client.post("/app/api/data/export", json=request, headers=WRITE) as resp:
+            return resp.status, dict(resp.headers), fake.calls[0][3]
+
+    status, headers, sent = _serve(body)
+    assert status == 200
+    assert "cookie-jar-evidence-" in headers["Content-Disposition"]
+    assert headers["Content-Type"] == "application/json"
+    assert sent == {"format": "json", "profile": "evidence", "confirm": "evidence", "filters": {}}
+
+
+@pytest.mark.parametrize(
+    ("request_body", "code"),
+    [
+        ({"format": "pdf", "profile": "share_safe"}, "invalid_format"),
+        ({"format": "csv", "profile": "everything"}, "invalid_profile"),
+        ({"format": "csv", "profile": "evidence"}, "confirmation_required"),
+        ({"format": "csv", "profile": "evidence", "confirm": True}, "confirmation_required"),
+        ({**EVIDENCE, "coordinate_decimals": 2}, "invalid_coordinate_decimals"),
+        ({**SHARE_SAFE, "confirm": "evidence"}, "unknown_field"),
+        ({**SHARE_SAFE, "coordinate_decimals": 5}, "invalid_coordinate_decimals"),
+        ({**SHARE_SAFE, "coordinate_decimals": False}, "invalid_coordinate_decimals"),
+        ({"format": "csv", "profile": "share_safe", "filters": {"page": "1"}}, "invalid_filters"),
+        ({"format": "csv", "profile": "share_safe", "filters": {"since": "x"}}, "invalid_since"),
+        ({"format": "csv", "profile": "share_safe", "filters": []}, "invalid_filters"),
+        ({"format": "csv", "profile": "share_safe", "rows": 1}, "unknown_field"),
+    ],
+)
+def test_an_export_is_checked_before_it_crosses(request_body, code):
+    async def body(client, fake):
+        async with client.post("/app/api/data/export", json=request_body, headers=WRITE) as resp:
+            return await _json(resp), fake.calls
+
+    answer, calls = _serve(body)
+    assert answer == (400, {"error": code}) and calls == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"X-Export-Sha256": "nope"},
+        {"X-Export-Format": "kml"},
+        {"X-Export-Profile": "evidence"},
+        {"X-Export-Rows": "10001"},
+        {"X-Export-Rows": "-1"},
+        {"X-Export-Matched": "many"},
+    ],
+)
+def test_an_export_with_headers_that_do_not_fit_the_request_is_refused(change):
+    async def body(client, fake):
+        fake.export_headers = {**fake.export_headers, **change}
+        async with client.post("/app/api/data/export", json=SHARE_SAFE, headers=WRITE) as resp:
+            return await _json(resp)
+
+    assert _serve(body) == (503, {"error": "receiver_bad_response"})
+
+
+def test_export_refusals_from_the_receiver_arrive_as_their_codes():
+    async def body(client, fake):
+        fake.override = lambda _r: web.json_response({"error": "audit_not_written"}, status=500)
+        async with client.post("/app/api/data/export", json=SHARE_SAFE, headers=WRITE) as resp:
+            return await _json(resp)
+
+    assert _serve(body) == (502, {"error": "audit_not_written"})
+
+
+def test_an_export_declared_or_streamed_past_the_ceiling_is_stopped(monkeypatch):
+    monkeypatch.setattr(receiver_admin, "MAX_EXPORT_BYTES", 10)
+
+    async def declared(client, _fake):
+        async with client.post("/app/api/data/export", json=SHARE_SAFE, headers=WRITE) as resp:
+            return await _json(resp)
+
+    assert _serve(declared) == (503, {"error": "receiver_bad_response"})
+
+    monkeypatch.setattr(receiver_admin, "MAX_EXPORT_BYTES", 64 * 1024 * 1024)
+    monkeypatch.setattr("biscuit_bridge.webui_app.server.MAX_EXPORT_BYTES", 10)
+
+    async def streamed(client, fake):
+        async def chunked(request):
+            response = web.StreamResponse(headers=fake.export_headers)
+            response.enable_chunked_encoding()
+            await response.prepare(request)
+            for _ in range(4):
+                await response.write(b"y" * 8)
+            await response.write_eof()
+            return response
+
+        fake.override = None
+        original = fake._handle
+
+        async def handle(request):
+            if request.path == "/v1/data/export":
+                await request.read()
+                return await chunked(request)
+            return await original(request)  # pragma: no cover
+
+        fake._handle = handle
+        with pytest.raises(aiohttp.ClientPayloadError):
+            async with client.post("/app/api/data/export", json=SHARE_SAFE, headers=WRITE) as resp:
+                await resp.read()
+
+    _serve_with_handler_swap(streamed)
+
+
+def _serve_with_handler_swap(body):
+    """``_serve``, but the fake's handler is looked up per request (it is swapped)."""
+
+    async def main():
+        root = Path(tempfile.mkdtemp(prefix="cj-"))
+        socket_path = str(root / "admin.sock")
+        fake = FakeData()
+        app = web.Application()
+
+        async def dispatch(request):
+            return await fake._handle(request)
+
+        app.router.add_route("*", "/{tail:.*}", dispatch)
+        backend = web.AppRunner(app)
+        await backend.setup()
+        await web.UnixSite(backend, socket_path).start()
+        client = TestClient(TestServer(build_app(StubRunner(), (), ReceiverAdmin(socket_path))))
+        await client.start_server()
+        try:
+            return await body(client, fake)
+        finally:
+            await client.close()
+            await backend.cleanup()
+            shutil.rmtree(root, ignore_errors=True)
+
+    return asyncio.run(main())
+
+
+# -- lookup lists and signatures ---------------------------------------------------------
+
+NEW_LIST = {
+    "name": "  Rules  ",
+    "kind": "classification_rules",
+    "url": "https://raw.githubusercontent.com/a/b/main/r.json",
+    "expected_sha256": SHA.upper(),
+}
+
+
+def test_lookup_lists_are_projected_without_their_entries():
+    async def body(client, _fake):
+        async with client.get("/app/api/data/lookups") as resp:
+            return await _json(resp)
+
+    status, answer = _serve(body)
+    assert status == 200 and answer["limit"] == 16
+    built_in, remote = answer["items"]
+    assert built_in["origin"] == "built_in" and built_in["sha256"] == ""
+    assert set(remote) == set(receiver_data.LOOKUP_FIELDS)
+    assert remote["id"] == LOOKUP and "entries" not in remote
+
+
+def test_a_new_list_is_rebuilt_and_carries_the_actor():
+    async def body(client, fake):
+        async with client.post(
+            "/app/api/data/lookups",
+            json=NEW_LIST,
+            headers={**WRITE, REMOTE_USER_ID_HEADER: ACTOR},
+        ) as resp:
+            return await _json(resp), fake.calls[0]
+
+    (status, answer), (_m, path, _q, sent, headers) = _serve(body)
+    assert status == 201 and "entries" not in answer
+    assert path == "/v1/data/lookups"
+    assert sent == {**NEW_LIST, "name": "Rules", "expected_sha256": SHA}
+    assert headers[receiver_admin.ACTOR_HEADER] == ACTOR
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({"name": ""}, "invalid_name"),
+        ({"name": "x" * 65}, "invalid_name"),
+        ({"name": 3}, "invalid_name"),
+        ({"kind": "everything"}, "invalid_lookup_kind"),
+        ({"url": "http://raw.githubusercontent.com/a/b/r.json"}, "invalid_lookup_url"),
+        ({"url": "https://raw.githubusercontent.com/a b/r.json"}, "invalid_lookup_url"),
+        ({"url": "https://x/" + "a" * 2048}, "invalid_lookup_url"),
+        ({"url": None}, "invalid_lookup_url"),
+        ({"expected_sha256": ""}, "lookup_pin_required"),
+        ({"expected_sha256": "ab" * 31}, "invalid_lookup_sha256"),
+        ({"expected_sha256": 5}, "invalid_lookup_sha256"),
+    ],
+)
+def test_a_new_list_is_refused_before_it_crosses(change, code):
+    async def body(client, fake):
+        async with client.post(
+            "/app/api/data/lookups", json={**NEW_LIST, **change}, headers=WRITE
+        ) as resp:
+            return await _json(resp), fake.calls
+
+    assert _serve(body) == ((400, {"error": code}), [])
+
+
+def test_updating_and_removing_a_list_check_the_id_pin_and_confirmation():
+    async def body(client, fake):
+        answers = []
+        for method, path, payload in (
+            ("PUT", f"/app/api/data/lookups/{LOOKUP}", {"expected_sha256": SHA}),
+            ("PUT", f"/app/api/data/lookups/{LOOKUP}", {"expected_sha256": "nope"}),
+            ("PUT", f"/app/api/data/lookups/{LOOKUP}", {}),
+            ("PUT", "/app/api/data/lookups/built-in-ieee-oui", {"expected_sha256": SHA}),
+            ("DELETE", f"/app/api/data/lookups/{LOOKUP}", {"confirm": "yes"}),
+            ("DELETE", f"/app/api/data/lookups/{LOOKUP}", {"confirm": LOOKUP}),
+        ):
+            async with client.request(method, path, json=payload, headers=WRITE) as resp:
+                answers.append(await _json(resp))
+        return answers, [(m, p, b) for m, p, _q, b, _h in fake.calls]
+
+    answers, calls = _serve(body)
+    assert answers[0][0] == 200 and "entries" not in answers[0][1]
+    assert answers[1:5] == [
+        (400, {"error": "invalid_lookup_sha256"}),
+        (400, {"error": "invalid_lookup_sha256"}),
+        (404, {"error": "lookup_not_found"}),
+        (400, {"error": "confirmation_required"}),
+    ]
+    assert answers[5] == (200, {"id": LOOKUP, "deleted": True})
+    assert calls == [
+        ("PUT", f"/v1/data/lookups/{LOOKUP}", {"expected_sha256": SHA}),
+        ("DELETE", f"/v1/data/lookups/{LOOKUP}", {"confirm": LOOKUP}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"kind": "anything"},
+        {"origin": "elsewhere"},
+        {"id": "../../v1/sources"},
+        {"name": None},
+    ],
+)
+def test_a_malformed_list_from_the_receiver_is_not_passed_on(change):
+    async def body(client, fake):
+        fake.lookup = {**fake.lookup, **change}
+        async with client.get("/app/api/data/lookups") as resp:
+            return await _json(resp)
+
+    assert _serve(body) == (503, {"error": "receiver_bad_response"})
+
+
+def test_lookup_refusals_from_the_receiver_arrive_as_their_codes():
+    async def body(client, fake):
+        answers = []
+        for status, code in (
+            (409, "lookup_pin_mismatch"),
+            (422, "invalid_lookup_payload"),
+            (502, "lookup_fetch_failed"),
+            (500, "lookups_unreadable"),
+        ):
+            fake.override = lambda _r, s=status, c=code: web.json_response({"error": c}, status=s)
+            async with client.post("/app/api/data/lookups", json=NEW_LIST, headers=WRITE) as resp:
+                answers.append(await _json(resp))
+        return answers
+
+    assert _serve(body) == [
+        (409, {"error": "lookup_pin_mismatch"}),
+        (400, {"error": "invalid_lookup_payload"}),
+        (502, {"error": "lookup_fetch_failed"}),
+        (502, {"error": "lookups_unreadable"}),
+    ]
+
+
+def test_signatures_are_projected():
+    async def body(client, _fake):
+        async with client.get("/app/api/data/signatures") as resp:
+            return await _json(resp)
+
+    status, answer = _serve(body)
+    assert status == 200
+    assert answer["entries"] == {"oui": 3, "company_ids": 2, "service_uuids": 1, "rules": 2}
+    (rule,) = answer["rules"]
+    assert set(rule) == {"id", "technology", "category", "confidence", "match", "origin"}
+    assert rule["match"][0] == {"field": "SSID", "operator": "present"}
+    assert rule["match"][1]["value"] == "v" * 256
+    (entry,) = answer["lookup_sets"]
+    assert "summary_json" not in entry and entry["current"] is True
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"lookup_sha256": "nope"},
+        {"rules": "all"},
+        {"rules": [{"id": "x", "match": [{"field": "f", "operator": "regex"}]}]},
+        {"rules": [{"id": "x", "match": "f"}]},
+        {"lookup_sets": [{"id": 1, "sha256": "x", "entries": {}}]},
+        {"lookup_sets": [{"id": -1, "sha256": SHA, "entries": {}}]},
+        {"entries": None},
+        {"rules_total": "2"},
+    ],
+)
+def test_malformed_signatures_are_not_passed_on(change):
+    async def body(client, fake):
+        fake.signatures = {**fake.signatures, **change}
+        async with client.get("/app/api/data/signatures") as resp:
+            return await _json(resp)
+
+    assert _serve(body) == (503, {"error": "receiver_bad_response"})
+
+
+def test_export_names_are_built_from_checked_values_only():
+    from datetime import UTC, datetime
+
+    when = datetime(2026, 12, 16, 5, 30, 1, tzinfo=UTC)
+    assert receiver_data.export_name("kml", "share_safe", when) == (
+        "cookie-jar-share-safe-20261216T053001Z.kml"
+    )
+    with pytest.raises(ReceiverUnavailable):
+        receiver_data.export_name("exe", "share_safe", when)

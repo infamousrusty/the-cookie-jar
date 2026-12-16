@@ -92,6 +92,8 @@ In the add-on image it runs as an optional second service beside the bridge
 | `admin.py` | Node administration over a Unix socket |
 | `data_api.py` | The data routes on the same socket: read, review, download, delete, re-index, the map |
 | `searches.py` | Saved searches for the data views, in an owner-only JSON file |
+| `lookups.py` | Administrator-added lookup lists: fixed hosts, SHA-256 pinned, bounded fetch, owner-only JSON file |
+| `errors.py` | The `AdminError` refusal shared by the socket's routes |
 | `diagnostics.py` | The support diagnostics document: every value in it is named there |
 | `server.py` | TLS, the two listeners, certificate reload, the retention timer, shutdown |
 | `cli.py` | `serve`, and the client commands for the admin socket |
@@ -252,9 +254,9 @@ or token), and no path, host name or address of the machine.
   itself is not put in the document or the log, only its class.
 
 A copy of the captured data itself (an evidence export) is a different
-operation with a different purpose. It is not offered yet, and when it is it
-will be asked for separately, confirmed and audited, never folded into this
-one (review finding S3).
+operation with a different purpose. It is asked for separately, through
+`POST data/export` with the `evidence` profile, confirmed and audited, never
+folded into this one (review finding S3).
 
 ### Data API
 
@@ -274,6 +276,9 @@ owner-only and has no other authentication; the bridge is its only client.
 | `GET sessions`, `GET audit` | Upload sessions; the audit trail, paged |
 | `GET map/points` | Positioned observations for the map, newest first, at most 5,000: id, time, radio, detection, address, name, signal, position, review state; the total and whether it was cut. The observation filters apply, less paging and `has_gps` |
 | `GET searches`, `POST searches`, `PUT searches/<id>`, `DELETE searches/<id>` | Saved searches (`searches.py`): a name of 1 to 64 printable characters, unique ignoring case, and the observation filters (text values, checked as a live request), at most 50. Kept in `saved_searches.json` (mode 0600, atomic writes); entries are checked again when read and skipped if they fail; a file that cannot be read is answered 500 `searches_unreadable` and never overwritten |
+| `POST export` | Body `{"format": "csv"\|"json"\|"kml", "profile": "share_safe"\|"evidence", "coordinate_decimals": 0-2 (share-safe only, default 2), "filters": {…}, "confirm": "evidence" (evidence only)}`. The matching observations, newest first, at most 10,000. Share-safe replaces addresses and network names with `REDACTED`, drops notes and rounds positions; evidence is the data as captured. Headers `X-Export-Sha256`, `X-Export-Rows`, `X-Export-Matched`. The audit row (`data_exported` / `evidence_exported`, with the SHA-256, filters and actor) is written first; if it cannot be, nothing is returned (500 `audit_not_written`) |
+| `GET lookups`, `POST lookups`, `PUT lookups/<id>`, `DELETE lookups/<id>` | Lookup lists (`lookups.py`): the built-in ones and those added. Add takes a name, a kind, an HTTPS address on `raw.githubusercontent.com`, `gist.githubusercontent.com` or `github.com`, and the file's SHA-256 (`expected_sha256`, required). The file is fetched once with no redirects, at most 4 MiB after decompression, 30 s, no environment proxy; a digest that differs is 409 `lookup_pin_mismatch` and nothing changes. Update takes a new SHA-256 for the same address; remove needs `{"confirm": "<id>"}`. At most 16, kept in `lookup_lists.json` (mode 0600, atomic) and applied under the upload lock; each change audited |
+| `GET signatures` | The classification rules in the order they are tried (at most 500 shown) with where each came from, the fingerprint of the lookup data in use and its counts, and the lookup data sets that have labelled observations |
 
 - **Checked here too.** Unknown or repeated query keys, out-of-range numbers,
   malformed dates and labels are refused with `invalid_<name>`, whatever the
@@ -355,10 +360,9 @@ The service runs in the add-on image as an optional second service, with node
 management in the add-on's own interface (`addon/README.md`), and its counters
 are Home Assistant entities, published by the bridge over MQTT discovery
 (`../docs/mqtt-topics.md`). Support diagnostics are done (above), and so is the data API the add-on's
-data views use (above). The evidence export that diagnostics were split
-from (S3) arrives with the export view, with its own confirmation and audit.
-The indexed first-seen lookup (S2) and lookup provenance and pinning (S8)
-are done in the core (above). First-seen events will be published to Home
+data views use (above), with the evidence export that diagnostics were split
+from (S3) and the pinned lookup-list fetcher (S8). The indexed first-seen
+lookup (S2) is done in the core (above). First-seen events will be published to Home
 Assistant only when the owner switches them on (off by default), because
 such events sit in the recorder outside this service's retention.
 

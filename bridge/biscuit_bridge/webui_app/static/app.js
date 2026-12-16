@@ -5,7 +5,8 @@
 //     built with createElement + textContent + setAttribute via the `h` helper,
 //     so `require-trusted-types-for 'script'` never trips.
 //   * No eval / new Function / inline handlers. The only scripts are this
-//     module and the modules it imports (ui.js, data.js), served same-origin.
+//     module and the modules it imports (ui.js, data.js, map.js, settings.js),
+//     served same-origin.
 //   * External navigation is scheme-checked before any href is set.
 //
 //   * Every write carries a custom header (see `api`), which the server
@@ -13,11 +14,10 @@
 //
 // The shared helpers (safe DOM, requests, formatting) live in ui.js and the
 // wardrive data views in data.js; this file is the shell: navigation, router,
-// the live Overview, upload nodes and settings.
-// The Devices view (control/devices) lives here too: the Biscuits this
-// app's Bluetooth reaches and those Home Assistant reaches through its
-// proxies, driven across the full catalogue through the integration's
-// gated path (ADR-0016).
+// the live Overview, upload nodes and the Devices view (control/devices):
+// the Biscuits this app's Bluetooth reaches and those Home Assistant
+// reaches through its proxies, driven across the full catalogue through
+// the integration's gated path (ADR-0016). Settings are in settings.js.
 
 import {
   api,
@@ -32,6 +32,7 @@ import {
   viewHeader,
 } from "./ui.js";
 import { DATA_VIEWS } from "./data.js";
+import { settingsView } from "./settings.js";
 
 // ---------------------------------------------------------------------------
 // Information architecture (one nav; control/* + data/* + system)
@@ -60,7 +61,7 @@ const NAV = [
       { id: "data/uploads", label: "Uploads", view: DATA_VIEWS.uploads },
       { id: "data/nodes", label: "Upload nodes", view: nodesView },
       { id: "data/map", label: "Map", view: DATA_VIEWS.map },
-      { id: "data/export", label: "Export", view: stageView("Data · Export", "data/export") },
+      { id: "data/export", label: "Export", view: DATA_VIEWS.export },
       { id: "data/audit", label: "Audit log", view: DATA_VIEWS.audit },
     ],
   },
@@ -677,19 +678,6 @@ async function devicesView(main) {
     timer = setTimeout(load, DEVICES_REFRESH_MS);
   }
   await load();
-}
-
-function settingsView() {
-  return [
-    ...viewHeader("Settings", "One place for both halves of the platform."),
-    h("div", { class: "card" }, [
-      h("p", { class: "placeholder" }, [
-        "Settings groups (node, privacy, map tiles, attack authorisation, data ",
-        "retention) are wired up as each domain lands. Add-on options remain the ",
-        "source of truth; this surface reflects and, where safe, edits them.",
-      ]),
-    ]),
-  ];
 }
 
 // ---------------------------------------------------------------------------

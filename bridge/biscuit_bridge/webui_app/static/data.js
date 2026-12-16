@@ -1,8 +1,8 @@
 // Unified admin UI — wardrive data views (data/*).
 //
 // Dashboard, observations (with inspection and analyst annotation), the map,
-// saved searches, device profiles, uploads (with the original file and
-// deletion) and the audit log.
+// saved searches, export, device profiles, uploads (with the original file
+// and deletion) and the audit log.
 // Everything comes from the receiver's index through api/data/*; the server
 // checks every filter and projects every answer, and this module only ever
 // sets what it receives as text. The security rules are those of ui.js.
@@ -371,6 +371,7 @@ async function observationsView(main, params) {
   render(main, [
     ...viewHeader("Observations", "Every indexed sighting, with its evidence and your review."),
     observationForm(filters, facets),
+    exportLink(filters),
     await savedSearches("data/observations", filters),
     inspect,
     results,
@@ -538,7 +539,7 @@ const TILE_REFUSALS = {
 
 const TECH_NAMES = { WIFI: "Wi-Fi", BLE: "Bluetooth LE", BLUETOOTH: "Bluetooth", CELLULAR: "Cellular" };
 
-function tileNotice(config) {
+export function tileNotice(config) {
   if (config.tiles) {
     return h("p", { class: "muted map-note" }, [
       "Map tiles come from ",
@@ -659,6 +660,7 @@ async function mapView(main, params) {
     // Folded away so the map comes first on a small screen; open when filters apply.
     collapsible("Filters: " + active, observationForm(filters, facets, "data/map", false), filters.toString() !== ""),
     collapsible("Saved searches", saved, false),
+    exportLink(withPosition(filters)),
     h("section", { class: "card" }, [
       h("div", { class: "filters" }, [
         field("Session", sessionChoice),
@@ -1046,10 +1048,142 @@ async function auditView(main, params) {
   ]);
 }
 
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
+
+// What a share-safe export may keep of a position, as the operator reads it.
+const DECIMALS = [
+  ["2", "2 decimal places (about 1 km)"],
+  ["1", "1 decimal place (about 11 km)"],
+  ["0", "Whole degrees (about 110 km)"],
+];
+const MAX_EXPORT_ROWS = 10000;
+
+function withPosition(filters) {
+  const next = new URLSearchParams(filters);
+  next.set("has_gps", "1");
+  return next;
+}
+
+/** A link from a list or the map to the export of what it shows. */
+function exportLink(filters) {
+  const link = h("a", { class: "btn secondary", text: "Export these…", attrs: { href: route("data/export", pick(filters, SAVED_FILTERS)) } });
+  return h("div", { class: "row" }, [link]);
+}
+
+function radio(name, value, text, hint, checked) {
+  const input = h("input", { attrs: { type: "radio", name, value } });
+  input.checked = Boolean(checked);
+  input.id = "f-" + name + "-" + value;
+  return h("div", { class: "field checkbox" }, [
+    input,
+    h("label", { attrs: { for: input.id } }, [h("strong", { text }), h("span", { class: "muted block", text: hint })]),
+  ]);
+}
+
+async function exportView(main, params) {
+  const filters = pick(params, SAVED_FILTERS);
+  const facets = await loadFacets();
+  const count = new URLSearchParams(filters);
+  count.set("page_size", "1");
+  const matched = await api("GET", "api/data/observations?" + count.toString());
+
+  const format = select([["csv", "CSV (spreadsheets)"], ["json", "JSON"], ["kml", "KML (map apps; positioned observations only)"]], "csv");
+  const decimals = select(DECIMALS, "2");
+  const shareSafe = radio(
+    "profile",
+    "share_safe",
+    "Share-safe",
+    "Device addresses and network names replaced with REDACTED, notes removed, positions rounded. " +
+      "This reduces but does not remove the risk of identifying someone: a track of rounded positions can still point to a home. Treat the file as personal data.",
+    true,
+  );
+  const evidence = radio(
+    "profile",
+    "evidence",
+    "Evidence",
+    "The data as captured: full addresses, network names, notes and exact positions. For an investigation or a lawful request only. " +
+      "Recorded in the audit log as an evidence export, with your account and the file's SHA-256.",
+    false,
+  );
+  const ack = h("input", { attrs: { type: "checkbox" } });
+  ack.id = "f-evidence-ack";
+  const ackField = h("div", { class: "field checkbox" }, [
+    ack,
+    h("label", { attrs: { for: ack.id }, text: "I need the data as captured and will keep the file as securely as the receiver does." }),
+  ]);
+  const decimalsField = field("Positions keep", decimals);
+  const msg = message();
+  const go_ = h("button", { class: "btn", text: "Export", attrs: { type: "submit" } });
+  const form = h("form", { class: "stack" }, [
+    field("Format", format),
+    h("fieldset", { class: "choices" }, [h("legend", { text: "Privacy" }), shareSafe, evidence]),
+    decimalsField,
+    ackField,
+    h("div", { class: "row" }, [go_]),
+    msg,
+  ]);
+
+  function chosen() {
+    const picked = form.querySelector('input[name="profile"]:checked');
+    return picked ? picked.value : "share_safe";
+  }
+  function sync() {
+    const isEvidence = chosen() === "evidence";
+    decimalsField.hidden = isEvidence;
+    ackField.hidden = !isEvidence;
+    go_.textContent = isEvidence ? "Export evidence" : "Export";
+    go_.disabled = isEvidence && !ack.checked;
+  }
+  form.addEventListener("change", sync);
+  sync();
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const profile = chosen();
+    const body = { format: format.value, profile, filters: Object.fromEntries(filters) };
+    if (profile === "evidence") {
+      if (!ack.checked) return;
+      body.confirm = "evidence";
+    } else {
+      body.coordinate_decimals = Number(decimals.value);
+    }
+    go_.disabled = true;
+    msg.textContent = "Exporting…";
+    const r = await downloadFile("api/data/export", "cookie-jar-export." + format.value, body);
+    sync();
+    if (!r.ok) {
+      msg.textContent = r.error;
+      return;
+    }
+    const of = r.matched !== null && r.rows !== null && r.matched > r.rows ? " of " + formatNumber(r.matched) + " that matched (newest first)" : "";
+    msg.textContent =
+      "Saved " + r.name + ": " + formatNumber(r.rows) + " rows" + of + ". SHA-256 " + r.sha256 + ", recorded in the audit log.";
+  });
+
+  const total = matched.ok ? matched.data.total : null;
+  render(main, [
+    ...viewHeader("Export", "The observations that match these filters, as a file, under a privacy profile."),
+    observationForm(filters, facets, "data/export", true),
+    h("section", { class: "card" }, [
+      h("h2", { text: "What will be exported" }),
+      h("p", {}, [
+        "Filters: " + filterSummary(Object.fromEntries(filters)) + ". ",
+        total === null
+          ? matched.error
+          : formatNumber(total) + " observations match" + (total > MAX_EXPORT_ROWS ? "; one export holds the newest " + formatNumber(MAX_EXPORT_ROWS) + ", so narrow the filters for the rest." : "."),
+      ]),
+      form,
+    ]),
+  ]);
+}
+
 export const DATA_VIEWS = {
   dashboard: dashboardView,
   observations: observationsView,
   map: mapView,
+  export: exportView,
   devices: devicesView,
   uploads: uploadsView,
   audit: auditView,

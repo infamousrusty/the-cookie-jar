@@ -26,6 +26,7 @@ import re
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import aiohttp
@@ -59,6 +60,10 @@ _MAX_MAP_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_ORIGINAL_BYTES = 256 * 1024 * 1024
 # Streaming an original may legitimately take longer than an API answer.
 _ORIGINAL_TIMEOUT_SECONDS = 300.0
+# An export holds at most 10,000 rows; the widest JSON row is a few KiB.
+MAX_EXPORT_BYTES = 64 * 1024 * 1024
+# Adding or updating a lookup list waits for the receiver's own fetch (30 s).
+_LOOKUP_TIMEOUT_SECONDS = 45.0
 
 # Header the receiver records in its audit trail as the acting operator.
 ACTOR_HEADER = "X-Cookie-Jar-Actor"
@@ -111,6 +116,25 @@ _KNOWN_ERRORS = frozenset(
         "search_limit",
         "searches_unreadable",
         "searches_not_saved",
+        # Export.
+        "invalid_format",
+        "invalid_profile",
+        "invalid_coordinate_decimals",
+        # Lookup lists.
+        "lookup_not_found",
+        "invalid_lookup_kind",
+        "invalid_lookup_url",
+        "invalid_lookup_sha256",
+        "lookup_pin_required",
+        "lookup_pin_mismatch",
+        "invalid_lookup_payload",
+        "lookup_limit",
+        "lookup_name_taken",
+        "lookup_already_added",
+        "lookup_fetch_failed",
+        "lookup_too_large",
+        "lookups_unreadable",
+        "lookups_not_saved",
     }
 )
 
@@ -277,6 +301,20 @@ class OriginalStream:
     content: aiohttp.StreamReader
 
 
+@dataclass(frozen=True, slots=True)
+class ExportStream:
+    """An export on its way from the receiver: what it is, and a body to copy."""
+
+    filename: str
+    content_type: str
+    profile: str
+    sha256: str
+    rows: int
+    matched: int
+    size: int | None
+    content: aiohttp.StreamReader
+
+
 class ReceiverAdmin:
     """Client for the receiver's admin socket. One short-lived connection per call."""
 
@@ -298,8 +336,9 @@ class ReceiverAdmin:
         params: Mapping[str, str] | None = None,
         actor: str | None = None,
         limit: int = _MAX_RESPONSE_BYTES,
+        seconds: float | None = None,
     ) -> dict[str, Any]:
-        timeout = aiohttp.ClientTimeout(total=_TIMEOUT_SECONDS)
+        timeout = aiohttp.ClientTimeout(total=_TIMEOUT_SECONDS if seconds is None else seconds)
         try:
             connector = aiohttp.UnixConnector(path=self._socket_path)
             async with (
@@ -515,15 +554,19 @@ class ReceiverAdmin:
         return data.project_page(raw, data.project_audit_entry)
 
     @asynccontextmanager
-    async def original(
-        self, upload_id: object, *, actor: str | None = None
-    ) -> AsyncIterator[OriginalStream]:
-        """Open an upload's original bytes as a stream. The receiver audits it.
+    async def _stream(
+        self,
+        path: str,
+        body: dict[str, Any] | None,
+        *,
+        actor: str | None,
+        what: str,
+    ) -> AsyncIterator[aiohttp.ClientResponse]:
+        """POST to the admin socket and hand over a 200 response unread.
 
-        The body is never held in memory here: the caller copies
-        ``content`` onwards and must stop at :data:`MAX_ORIGINAL_BYTES`.
+        A refusal is read (bounded) and raised like any other; the caller
+        checks the headers it relies on and copies the body onwards.
         """
-        checked = data.valid_upload_id(upload_id)
         timeout = aiohttp.ClientTimeout(total=_ORIGINAL_TIMEOUT_SECONDS)
         try:
             connector = aiohttp.UnixConnector(path=self._socket_path)
@@ -533,13 +576,14 @@ class ReceiverAdmin:
         try:
             try:
                 response = await session.post(
-                    f"http://receiver/v1/data/uploads/{checked}/original",
+                    f"http://receiver{path}",
+                    json=body,
                     headers=self._headers(actor),
                     allow_redirects=False,
                 )
             except (TimeoutError, aiohttp.ClientError, OSError) as err:
                 cause = type(getattr(err, "os_error", None) or err).__name__
-                log.warning("receiver admin socket: original download failed (%s)", cause)
+                log.warning("receiver admin socket: %s failed (%s)", what, cause)
                 raise ReceiverUnavailable(cause=cause) from None
             try:
                 if response.status != 200:
@@ -551,16 +595,113 @@ class ReceiverAdmin:
                     if not isinstance(answer, dict) or response.status < 400:
                         raise ReceiverUnavailable("receiver_bad_response")
                     raise _refusal(response.status, answer)
-                sha256 = response.headers.get("X-Upload-Sha256", "")
-                if not re.fullmatch(r"[0-9a-f]{64}", sha256):
-                    raise ReceiverUnavailable("receiver_bad_response")
-                filename = data.download_name(checked, response.headers.get("X-Upload-Format", ""))
-                size = response.content_length
-                if size is not None and size > MAX_ORIGINAL_BYTES:
-                    raise ReceiverUnavailable("receiver_bad_response")
-                log.info("upload %s original downloaded from the admin UI", checked)
-                yield OriginalStream(filename, sha256, size, response.content)
+                yield response
             finally:
                 response.release()
         finally:
             await session.close()
+
+    @asynccontextmanager
+    async def original(
+        self, upload_id: object, *, actor: str | None = None
+    ) -> AsyncIterator[OriginalStream]:
+        """Open an upload's original bytes as a stream. The receiver audits it.
+
+        The body is never held in memory here: the caller copies
+        ``content`` onwards and must stop at :data:`MAX_ORIGINAL_BYTES`.
+        """
+        checked = data.valid_upload_id(upload_id)
+        async with self._stream(
+            f"/v1/data/uploads/{checked}/original", None, actor=actor, what="original download"
+        ) as response:
+            sha256 = response.headers.get("X-Upload-Sha256", "")
+            if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+                raise ReceiverUnavailable("receiver_bad_response")
+            filename = data.download_name(checked, response.headers.get("X-Upload-Format", ""))
+            size = response.content_length
+            if size is not None and size > MAX_ORIGINAL_BYTES:
+                raise ReceiverUnavailable("receiver_bad_response")
+            log.info("upload %s original downloaded from the admin UI", checked)
+            yield OriginalStream(filename, sha256, size, response.content)
+
+    @asynccontextmanager
+    async def export(
+        self, body: Mapping[str, Any], *, actor: str | None = None
+    ) -> AsyncIterator[ExportStream]:
+        """Open an export of the matching observations. The receiver audits it first.
+
+        The caller copies ``content`` onwards and must stop at
+        :data:`MAX_EXPORT_BYTES`.
+        """
+        clean = data.clean_export(body)
+        async with self._stream("/v1/data/export", clean, actor=actor, what="export") as response:
+            headers = response.headers
+            sha256 = headers.get("X-Export-Sha256", "")
+            rows, matched = headers.get("X-Export-Rows", ""), headers.get("X-Export-Matched", "")
+            if (
+                not re.fullmatch(r"[0-9a-f]{64}", sha256)
+                or headers.get("X-Export-Format") != clean["format"]
+                or headers.get("X-Export-Profile") != clean["profile"]
+                or not re.fullmatch(r"\d{1,9}", rows)
+                or not re.fullmatch(r"\d{1,12}", matched)
+                or int(rows) > data.MAX_EXPORT_ROWS
+            ):
+                raise ReceiverUnavailable("receiver_bad_response")
+            size = response.content_length
+            if size is not None and size > MAX_EXPORT_BYTES:
+                raise ReceiverUnavailable("receiver_bad_response")
+            log.info(
+                "observations exported from the admin UI: profile=%s format=%s rows=%s",
+                clean["profile"],
+                clean["format"],
+                rows,
+            )
+            yield ExportStream(
+                filename=data.export_name(clean["format"], clean["profile"], datetime.now(UTC)),
+                content_type=data.EXPORT_TYPES[clean["format"]],
+                profile=clean["profile"],
+                sha256=sha256,
+                rows=int(rows),
+                matched=int(matched),
+                size=size,
+                content=response.content,
+            )
+
+    # -- lookup lists and detection signatures -------------------------------
+
+    async def lookups(self) -> dict[str, Any]:
+        return data.project_lookups(await self._read("/v1/data/lookups"))
+
+    async def add_lookup(
+        self, body: Mapping[str, Any], *, actor: str | None = None
+    ) -> dict[str, Any]:
+        clean = data.clean_lookup(body)
+        answer = await self._call(
+            "POST", "/v1/data/lookups", clean, actor=actor, seconds=_LOOKUP_TIMEOUT_SECONDS
+        )
+        return data.project_lookup(answer)
+
+    async def update_lookup(
+        self, list_id: object, pin: object, *, actor: str | None = None
+    ) -> dict[str, Any]:
+        checked = data.valid_lookup_id(list_id)
+        answer = await self._call(
+            "PUT",
+            f"/v1/data/lookups/{checked}",
+            {"expected_sha256": data.clean_pin(pin)},
+            actor=actor,
+            seconds=_LOOKUP_TIMEOUT_SECONDS,
+        )
+        return data.project_lookup(answer)
+
+    async def remove_lookup(
+        self, list_id: object, confirm: object, *, actor: str | None = None
+    ) -> dict[str, Any]:
+        checked = data.valid_lookup_id(list_id)
+        if confirm != checked:
+            raise ReceiverError(400, "confirmation_required")
+        await self._call("DELETE", f"/v1/data/lookups/{checked}", {"confirm": checked}, actor=actor)
+        return {"id": checked, "deleted": True}
+
+    async def signatures(self) -> dict[str, Any]:
+        return data.project_signatures(await self._read("/v1/data/signatures"))
