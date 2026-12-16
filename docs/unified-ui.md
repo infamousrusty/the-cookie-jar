@@ -95,9 +95,11 @@ principles. The controls below are enforced in code, not left to convention.
   small, and hold only the expected fields.
 - **Least-privilege commands.** Control actions go through the same validated
   command queue as MQTT; the UI has no privileged path.
-- **No third-party calls without consent.** The map ships with tiles off by
-  default; `img-src` is derived from configured, self-hostable tile origins, so
-  an unconsented third-party tile fetch is impossible by default.
+- **No third-party calls without consent.** The map ships with tiles off: it
+  draws its points on a latitude and longitude grid and fetches nothing. Only
+  when the operator sets `map_tile_url` is that one origin added to
+  `img-src`, so an unconsented tile fetch is impossible by default. Tiles are
+  requested with no referrer.
 - **Supply chain.** The frontend has no runtime dependencies and loads nothing
   from a CDN. It is near-zero-dependency vanilla web components served from the
   add-on, which keeps the CSP tight and the supply chain minimal.
@@ -241,5 +243,41 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
 - **Bigger answers.** Data calls may return up to 2 MiB (the other admin
   calls stay at 256 KiB).
 
-The map, saved searches, export with its privacy profile, lookup lists and
-the Settings area follow in the next parts of stage 2.
+### Map and saved searches
+
+Stage 2, second part.
+
+- **Map (`#/data/map`).** Every positioned observation that matches the
+  filters, at most 5,000 (the newest; the view says when there are more), on
+  one `<canvas>` drawn by `static/map.js`: no library, no inline styles, no
+  HTML. Markers are grouped by screen cell and show their count; a heatmap is
+  the other view; a session (one upload) can be chosen and drawn as a track.
+  Selecting a marker lists what was seen there, each with a link to inspect
+  it. Observations marked "exclude from map" are left out by the receiver.
+  Keyboard: arrow keys move, + and − zoom, 0 fits. The largest groups in view
+  are also listed as a table, so the content does not depend on seeing the
+  canvas.
+- **Tiles are off unless configured.** A tile request tells the tile server
+  which area is being looked at, so by default the map draws a plain
+  latitude / longitude grid with a scale bar and the browser fetches nothing.
+  The app options `map_tile_url` (a template with `{z}`, `{x}` and `{y}`) and
+  `map_tile_attribution` name a server; the bridge checks the template
+  (`bridge/biscuit_bridge/map_tiles.py`: `https`, or `http` to a private or
+  loopback IP address only; each placeholder once and only in the path or
+  query; no credentials or fragment) and adds its origin, and only its
+  origin, to `img-src`. A template that fails is not used, and the map says
+  why instead of the app stopping. Tiles are requested with no referrer, so
+  the tile server does not learn the Home Assistant address either. The
+  public `tile.openstreetmap.org` service is not a fit: its tile usage policy
+  requires a `Referer`, which this app does not send, and it refuses
+  requests without one.
+- **Saved searches.** The filters of the observations view or the map, kept
+  under a name (at most 50, names unique ignoring case) by the receiver in
+  `saved_searches.json` beside its token registry, owner-only and written
+  atomically. A saved search holds filters, never results. Filters are
+  checked as a live request when one is saved and again when the file is
+  read, so a hand-edited entry is skipped rather than run; a file that cannot
+  be read is reported, never replaced.
+
+Export with its privacy profile, lookup lists and the Settings area follow in
+the third part of stage 2.

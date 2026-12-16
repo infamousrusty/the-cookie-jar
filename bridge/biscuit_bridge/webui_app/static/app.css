@@ -292,3 +292,66 @@ meter { width: 100%; min-width: 80px; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* -- Map (data/map) -------------------------------------------------------- */
+.map-frame {
+  position: relative;
+  margin: 12px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+/* The canvas reads its background and ink from here: the grid and labels
+ * follow the theme without a colour in the script. */
+.map-canvas {
+  display: block;
+  width: 100%;
+  height: clamp(320px, 60vh, 680px);
+  background-color: #e8ecf1;
+  color: #1f2937;
+  touch-action: none;
+  cursor: grab;
+}
+.map-canvas:active { cursor: grabbing; }
+.map-controls {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.map-controls .btn { min-width: 40px; }
+.map-zoom { font-size: 18px; line-height: 1; }
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  color: var(--muted);
+}
+.legend li { display: inline-flex; align-items: center; gap: 6px; }
+.swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+}
+.swatch.cluster { background-color: #1f2937; width: 16px; height: 16px; }
+.map-note { margin-top: 4px; }
+details.collapsible > summary {
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+details.collapsible[open] > summary { margin-bottom: 8px; }
+/* The folded content is a card of its own; inside the fold it is not boxed twice. */
+details.collapsible > .card {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: none;
+}

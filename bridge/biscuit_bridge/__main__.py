@@ -56,6 +56,7 @@ async def _amain(cfg) -> int:
                 cfg.webui.port,
                 cfg.webui.allowed_peers,
                 receiver_admin=receiver_admin,
+                map_settings=cfg.webui.map,
             )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)

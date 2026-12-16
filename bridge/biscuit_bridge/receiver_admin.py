@@ -51,6 +51,9 @@ _MAX_RESPONSE_BYTES = 256 * 1024
 # A page of observations (100 rows with long advertising data) or one with its
 # original row fields. Far above a real page; a bound, not a target.
 _MAX_DATA_RESPONSE_BYTES = 2 * 1024 * 1024
+# The map's points: up to 5,000 short rows. About 1 MiB in practice; this
+# leaves room for names that JSON escapes to six bytes a character.
+_MAX_MAP_RESPONSE_BYTES = 4 * 1024 * 1024
 # An original upload is streamed, never held. The receiver's own cap on an
 # upload is 10 MiB by default and configurable; this is the bridge's ceiling.
 MAX_ORIGINAL_BYTES = 256 * 1024 * 1024
@@ -101,6 +104,13 @@ _KNOWN_ERRORS = frozenset(
         "index_not_updated",
         "audit_not_written",
         "index_error",
+        # Saved searches.
+        "invalid_filters",
+        "search_not_found",
+        "search_name_taken",
+        "search_limit",
+        "searches_unreadable",
+        "searches_not_saved",
     }
 )
 
@@ -469,6 +479,35 @@ class ReceiverAdmin:
         return data.project_sessions(
             await self._read("/v1/data/sessions", data.session_filters(params))
         )
+
+    async def map_points(self, params: Mapping[str, str]) -> dict[str, Any]:
+        raw = await self._call(
+            "GET",
+            "/v1/data/map/points",
+            params=data.map_filters(params),
+            limit=_MAX_MAP_RESPONSE_BYTES,
+        )
+        return data.project_map(raw)
+
+    async def searches(self) -> dict[str, Any]:
+        return data.project_searches(await self._read("/v1/data/searches"))
+
+    async def save_search(
+        self, body: Mapping[str, Any], search_id: object = None
+    ) -> dict[str, Any]:
+        """Create a saved search, or replace one's name and filters when ``search_id`` is given."""
+        clean = data.clean_search(body)
+        if search_id is None:
+            answer = await self._call("POST", "/v1/data/searches", clean)
+        else:
+            checked = data.valid_search_id(search_id)
+            answer = await self._call("PUT", f"/v1/data/searches/{checked}", clean)
+        return data.project_search(answer)
+
+    async def delete_search(self, search_id: object) -> dict[str, Any]:
+        checked = data.valid_search_id(search_id)
+        await self._call("DELETE", f"/v1/data/searches/{checked}")
+        return {"id": checked, "deleted": True}
 
     async def audit(self, params: Mapping[str, str]) -> dict[str, Any]:
         raw = await self._read("/v1/data/audit", data.page_filters(params, "audit"))

@@ -90,7 +90,8 @@ In the add-on image it runs as an optional second service beside the bridge
 | `archive.py` | The raw archive: staged, flushed, renamed into place; removal; quarantine |
 | `state.py` | Atomic, owner-only JSON state |
 | `admin.py` | Node administration over a Unix socket |
-| `data_api.py` | The data routes on the same socket: read, review, download, delete, re-index |
+| `data_api.py` | The data routes on the same socket: read, review, download, delete, re-index, the map |
+| `searches.py` | Saved searches for the data views, in an owner-only JSON file |
 | `diagnostics.py` | The support diagnostics document: every value in it is named there |
 | `server.py` | TLS, the two listeners, certificate reload, the retention timer, shutdown |
 | `cli.py` | `serve`, and the client commands for the admin socket |
@@ -271,6 +272,8 @@ owner-only and has no other authentication; the bridge is its only client.
 | `GET observations`, `GET observations/<id>`, `PATCH observations/<id>` | Search and filters; one record with its original row; review state, note (2000 characters) and map exclusion, all three required, audited |
 | `GET devices`, `GET devices/profile` | One row per address; every sighting of one address |
 | `GET sessions`, `GET audit` | Upload sessions; the audit trail, paged |
+| `GET map/points` | Positioned observations for the map, newest first, at most 5,000: id, time, radio, detection, address, name, signal, position, review state; the total and whether it was cut. The observation filters apply, less paging and `has_gps` |
+| `GET searches`, `POST searches`, `PUT searches/<id>`, `DELETE searches/<id>` | Saved searches (`searches.py`): a name of 1 to 64 printable characters, unique ignoring case, and the observation filters (text values, checked as a live request), at most 50. Kept in `saved_searches.json` (mode 0600, atomic writes); entries are checked again when read and skipped if they fail; a file that cannot be read is answered 500 `searches_unreadable` and never overwritten |
 
 - **Checked here too.** Unknown or repeated query keys, out-of-range numbers,
   malformed dates and labels are refused with `invalid_<name>`, whatever the

@@ -68,7 +68,7 @@ export function placeholder(text) {
 // reported by HTTP status only.
 export const ERRORS = {
   // Upload nodes.
-  invalid_name: "Give the node a name of 1 to 64 printable characters.",
+  invalid_name: "Give it a name of 1 to 64 printable characters.",
   invalid_quota: "The quota must be a whole number from 1 to 10000 uploads per hour.",
   invalid_enabled: "That change was not understood.",
   no_changes: "Nothing to change.",
@@ -116,6 +116,13 @@ export const ERRORS = {
   index_not_updated: "The original file was deleted but the index could not be updated. Delete again to finish.",
   audit_not_written: "The download was refused because it could not be recorded in the audit trail. Check the app log.",
   index_error: "The receiver could not read its index. Check the app log.",
+  // Saved searches.
+  invalid_filters: "Those filters cannot be saved.",
+  search_not_found: "That saved search no longer exists.",
+  search_name_taken: "A saved search already has that name.",
+  search_limit: "The limit of 50 saved searches is reached. Delete one to save another.",
+  searches_unreadable: "The receiver could not read its saved searches. Nothing was changed; check the app log.",
+  searches_not_saved: "The receiver could not save the change. Nothing was changed.",
 };
 
 function errorText(code, status) {

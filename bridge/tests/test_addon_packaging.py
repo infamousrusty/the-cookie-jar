@@ -715,6 +715,45 @@ def test_the_admin_ui_is_told_where_the_receiver_is_only_when_it_runs(launch, mo
     assert _load(launch, started, monkeypatch).receiver.admin_socket == RECEIVER_SOCKET
 
 
+def test_the_map_fetches_no_tiles_unless_a_server_is_named(launch, monkeypatch):
+    proc, started = launch(_options())
+    assert proc.returncode == 0, proc.stderr
+    assert _load(launch, started, monkeypatch).webui.map.tiles is None
+    assert "map_tile_url" not in MANIFEST["options"]
+
+    proc, started = launch(
+        _options(
+            map_tile_url="https://tiles.example.org/{z}/{x}/{y}.png",
+            map_tile_attribution="© Example contributors",
+        )
+    )
+    assert proc.returncode == 0, proc.stderr
+    tiles = _load(launch, started, monkeypatch).webui.map.tiles
+    assert tiles is not None
+    assert tiles.origin == "https://tiles.example.org"
+    assert tiles.attribution == "© Example contributors"
+
+
+def test_a_refused_tile_server_does_not_stop_the_app(launch, monkeypatch):
+    # The Supervisor's pattern lets this through (it is http://...); the bridge
+    # refuses plain HTTP to a name and says why on the map, without stopping.
+    proc, started = launch(_options(map_tile_url="http://tiles.example.org/{z}/{x}/{y}.png"))
+    assert proc.returncode == 0, proc.stderr
+    settings = _load(launch, started, monkeypatch).webui.map
+    assert settings.tiles is None
+    assert settings.refused == "tile_url_plain_http"
+
+
+def test_a_tile_option_cannot_break_out_of_its_key(launch, monkeypatch):
+    hostile = 'https://t.example/{z}/{x}/{y}"\n[attacks]\nenabled = true\n#'
+    proc, started = launch(_options(map_tile_url=hostile, map_tile_attribution='a"\nb'))
+    assert proc.returncode == 0, proc.stderr
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.attacks.enabled is False
+    assert cfg.webui.map.tiles is None
+    assert cfg.webui.map.refused is not None
+
+
 # -- the receiver's launcher --------------------------------------------------
 
 RECEIVER_SOCKET = "/run/wardrive-receiver/admin.sock"

@@ -54,7 +54,7 @@ const NAV = [
       { id: "data/devices", label: "Device profiles", view: DATA_VIEWS.devices },
       { id: "data/uploads", label: "Uploads", view: DATA_VIEWS.uploads },
       { id: "data/nodes", label: "Upload nodes", view: nodesView },
-      { id: "data/map", label: "Map", view: stageView("Data · Map", "data/map") },
+      { id: "data/map", label: "Map", view: DATA_VIEWS.map },
       { id: "data/export", label: "Export", view: stageView("Data · Export", "data/export") },
       { id: "data/audit", label: "Audit log", view: DATA_VIEWS.audit },
     ],

@@ -119,6 +119,11 @@ schema:
   # ranges. Leave empty unless one sits in front of the upload port.
   receiver_trusted_proxies:
     - str
+  # The map's tile server. Unset: the map fetches no tiles and draws its
+  # points on a plain grid. The bridge checks the template again and shows
+  # on the map why one is not used.
+  map_tile_url: match(^https?://[^\s]{1,500}$)?
+  map_tile_attribution: str?
 # The Supervisor stores options in /data/options.json, readable by this app
 # only. run.sh hands the two secrets to the bridge process and keeps them out of
 # the rendered configuration and the log. Certificates and keys stay as files

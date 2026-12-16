@@ -150,6 +150,8 @@ update moves an install to plain MQTT.
 | `receiver_tls_cert` / `receiver_tls_key` | The certificate (full chain) and key the upload port serves, under `/ssl`. Defaults `/ssl/fullchain.pem` and `/ssl/privkey.pem`, where the Let's Encrypt app writes them |
 | `receiver_retention_days` | Uploads and what was indexed from them are deleted after this many days (1 to 365, default 14) |
 | `receiver_trusted_proxies` | Addresses or CIDR ranges of reverse proxies in front of the upload port. Only their `X-Forwarded-For` is believed. Empty by default |
+| `map_tile_url` | The map's tile server, as a template with `{z}`, `{x}` and `{y}`. Unset by default: the map draws its points on a plain grid and fetches nothing, because every tile request tells the tile server which area you are looking at. `https`, or `http` to a private or loopback IP address only. A template the app does not accept is not used, and the map says why |
+| `map_tile_attribution` | The credit line the tile provider asks for, shown under the map |
 
 ### If the node does not appear in Home Assistant
 

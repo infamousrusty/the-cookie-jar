@@ -253,6 +253,11 @@ class Receiver:
         return self._archive_bytes
 
     @property
+    def saved_searches_path(self) -> Path:
+        """Where the data views' saved searches are kept (``searches.py``)."""
+        return self._data_dir / "saved_searches.json"
+
+    @property
     def database(self) -> WardriveDatabase:
         if self._db is None:
             raise RuntimeError("receiver is not started")
