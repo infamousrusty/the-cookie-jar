@@ -721,10 +721,11 @@ class Receiver:
                 self.database.audit_action_sync, action, target_type, target_id, details
             )
         except sqlite3.Error as err:
+            safe_target_id = target_id.replace("\r", "").replace("\n", "")
             _LOGGER.error(
                 "audit row not written: action=%s target=%s error=%s",
                 action,
-                target_id,
+                safe_target_id,
                 type(err).__name__,
             )
             return False
