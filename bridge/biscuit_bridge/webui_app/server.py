@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -36,13 +37,9 @@ from aiohttp import web
 
 from .. import __version__
 from ..access import WRITE_HEADER, write_refusal
-from ..ha_devices import (
-    BT_SCAN_TYPES,
-    DEVICE_COMMANDS,
-    WIFI_SCAN_MODES,
-    HaDevices,
-    HaDevicesError,
-)
+from ..catalogue import CATALOGUE
+from ..commands import CONN_COMMANDS, CommandError, plan
+from ..ha_devices import HaDevices, HaDevicesError
 from ..receiver_admin import ReceiverAdmin, ReceiverError, ReceiverUnavailable, read_limited
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -234,9 +231,51 @@ def _receiver_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
     ]
 
 
-# Local connection commands the Devices view may send, besides the device ones.
-_LOCAL_CONN_COMMANDS = ("connect", "disconnect")
 _LOCAL_ERROR_TEXT = 160
+_MAX_ARGS = 480
+_MAX_CONFIRM = 64
+_KEY = re.compile(r"[a-z0-9_]{1,64}")
+# A CommandError token (``unknown_key``, ``terms_not_accepted`` …) is a fixed
+# snake_case literal from our own code, safe to show.
+_SAFE_REASON = re.compile(r"[a-z_]{1,48}")
+
+
+def _catalogue() -> list[dict[str, Any]]:
+    """The command catalogue the Devices view renders, from the shared core.
+
+    One list drives both paths: the same core is vendored into the integration,
+    and the server that runs a command (the integration for a proxied Biscuit,
+    the runner for a local one) is the authority, so an unknown key is refused
+    there. The view groups by category and offers the offensive keys only for a
+    Biscuit whose attack master switch is on.
+    """
+    return [
+        {
+            "key": s.key,
+            "category": s.category,
+            "summary": s.summary,
+            "attack": bool(s.attack),
+            "requires_args": bool(s.requires_args),
+            "default_params": s.default_params,
+            "active": bool(s.active),
+            "capture": bool(s.capture),
+        }
+        for s in CATALOGUE
+    ]
+
+
+def _run_fields(body: dict[str, Any]) -> tuple[str, str, str] | None:
+    """``(key, args, confirm)`` from a run request body, or ``None`` if malformed."""
+    key = body.get("key")
+    args = body.get("args", "")
+    confirm = body.get("confirm", "")
+    if not isinstance(key, str) or not _KEY.fullmatch(key):
+        return None
+    if not isinstance(args, str) or len(args) > _MAX_ARGS:
+        return None
+    if not isinstance(confirm, str) or len(confirm) > _MAX_CONFIRM:
+        return None
+    return key, args, confirm
 
 
 def _local_devices(runner: Runner) -> dict[str, Any]:
@@ -249,6 +288,11 @@ def _local_devices(runner: Runner) -> dict[str, Any]:
         "connected": str(state.get("connected") or ""),
         "scan_state": str(state.get("scan_state") or "idle"),
         "counts": {kind: int(counts.get(kind, 0)) for kind in ("bt", "ap", "sta")},
+        # This bridge's own attack master switch and whether the terms are
+        # accepted, so the view offers the offensive controls the same way it
+        # does for a proxied Biscuit. The runner's planner is the authority.
+        "attacks_enabled": bool(state.get("attacks_enabled")),
+        "terms_accepted": bool(state.get("terms_accepted")),
         "devices": [
             {
                 "address": str(d.get("address", "")),
@@ -264,15 +308,28 @@ def _local_devices(runner: Runner) -> dict[str, Any]:
     }
 
 
+# The HTTP status for each ha_devices error code.
+_HA_STATUS = {
+    "bad_request": 400,
+    "device_not_found": 404,
+    "command_refused": 422,
+    "integration_missing": 503,
+    "ha_unauthorized": 503,
+    "ha_unavailable": 503,
+    "biscuit_unreachable": 504,
+}
+
+
 def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
     """The Devices view: Biscuits on this app's Bluetooth and behind Home Assistant.
 
-    Passive commands only, on both paths. A Biscuit behind Home Assistant is
-    driven through the integration's WebSocket commands (``ha_devices``),
-    which cannot express an attack; one on this app's Bluetooth goes through
-    the runner's queue and planner like every other command, and this route
-    lets only the device and connection commands through. Attacks stay where
-    ADR-0005 put them.
+    Full control on both paths, the same a Biscuit gets through the integration
+    (ADR-0016). A proxied Biscuit is driven through the integration's gated
+    ``run_command`` path (``ha_devices``); a local one goes through the runner's
+    queue and the shared planner. On both, an attack is refused unless the
+    terms are accepted, the master switch is on and a ``confirm`` echoes the
+    key, and it is audited. Attacks over MQTT stay refused (the runner checks
+    the command's source); this is the interface, not MQTT.
     """
 
     def answer(data: dict[str, Any], status: int = 200) -> web.Response:
@@ -290,10 +347,7 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
             {
                 "local": _local_devices(runner),
                 "homeassistant": remote,
-                "options": {
-                    "bt_scan_types": list(BT_SCAN_TYPES),
-                    "wifi_scan_modes": list(WIFI_SCAN_MODES),
-                },
+                "catalogue": _catalogue(),
             }
         )
 
@@ -301,65 +355,93 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
         if ha is None:
             return answer({"error": "ha_not_enabled"}, 404)
         try:
-            body = await _json_object(request, frozenset({"command", "scan_type", "mode"}))
+            body = await _json_object(request, frozenset({"key", "args", "confirm"}))
         except ReceiverError as err:
             return answer({"error": err.code}, err.status)
+        fields = _run_fields(body)
+        if fields is None:
+            return answer({"error": "bad_request"}, 400)
+        key, args, confirm = fields
         try:
             sent = await ha.command(
-                request.match_info["device_id"],
-                body.get("command"),
-                scan_type=body.get("scan_type"),
-                mode=body.get("mode"),
+                request.match_info["device_id"], key, args=args, confirm=confirm
             )
         except HaDevicesError as err:
-            status = {
-                "bad_request": 400,
-                "device_not_found": 404,
-                "command_refused": 422,
-                "integration_missing": 503,
-                "ha_unauthorized": 503,
-                "ha_unavailable": 503,
-                "biscuit_unreachable": 504,
-            }.get(err.code, 502)
             reply = {"error": err.code}
             if err.reason and err.code == "command_refused":
                 reply["reason"] = err.reason
-            return answer(reply, status)
+            return answer(reply, _HA_STATUS.get(err.code, 502))
         return answer({"sent": sent})
 
     async def local_command(request: web.Request) -> web.StreamResponse:
         try:
-            body = await _json_object(request, frozenset({"command", "type", "mode", "address"}))
+            body = await _json_object(
+                request, frozenset({"command", "key", "args", "confirm", "address"})
+            )
         except ReceiverError as err:
             return answer({"error": err.code}, err.status)
         command = body.get("command")
-        payload: dict[str, Any] = {"command": command}
-        if command == "start_bt_scan" and "type" in body:
-            if body["type"] not in BT_SCAN_TYPES:
-                return answer({"error": "bad_request"}, 400)
-            payload["type"] = body["type"]
-        elif command == "start_wifi_scan" and "mode" in body:
-            if body["mode"] not in WIFI_SCAN_MODES:
-                return answer({"error": "bad_request"}, 400)
-            payload["mode"] = body["mode"]
-        elif command == "connect":
-            # Only a Biscuit this app has found: the view offers no free text.
-            known = {d.address for d in runner.devices}
-            if body.get("address") not in known:
-                return answer({"error": "unknown_device"}, 404)
-            payload["address"] = body["address"]
-        if command not in (*DEVICE_COMMANDS, *_LOCAL_CONN_COMMANDS) or set(body) - set(payload):
-            return answer({"error": "bad_request"}, 400)
-        await runner.submit_command(payload)
-        # The runner works through its queue; the view reads the outcome from
-        # the next state it fetches.
-        return answer({"queued": command}, 202)
+        if command == "run":
+            return await _local_run(runner, body, answer)
+        if command in CONN_COMMANDS - {"discover"}:
+            return await _local_conn(runner, command, body, answer)
+        return answer({"error": "bad_request"}, 400)
 
     return [
         web.get("/api/control/devices", devices),
         web.post("/api/control/devices/ha/{device_id}/command", remote_command),
         web.post("/api/control/devices/local/command", local_command),
     ]
+
+
+async def _local_run(
+    runner: Runner, body: dict[str, Any], answer: Callable[..., web.Response]
+) -> web.Response:
+    """Run a catalogue command on this app's own Biscuit, through the planner."""
+    if set(body) - {"command", "key", "args", "confirm"}:
+        return answer({"error": "bad_request"}, 400)
+    fields = _run_fields(body)
+    if fields is None:
+        return answer({"error": "bad_request"}, 400)
+    key, args, confirm = fields
+    payload = {"command": "run", "key": key, "args": args, "confirm": confirm}
+    # Pre-check with the runner's own gating state, so a refusal (an unknown
+    # key, or an attack without the interlocks) is reported at once instead of
+    # vanishing into the queue. The runner re-plans and is the authority.
+    state = runner.state_snapshot()
+    try:
+        plan(
+            payload,
+            attacks_enabled=bool(state.get("attacks_enabled")),
+            terms_accepted=bool(state.get("terms_accepted")),
+        )
+    except CommandError as exc:
+        token = str(exc)
+        reason = token if _SAFE_REASON.fullmatch(token) else "refused"
+        return answer({"error": "command_refused", "reason": reason}, 422)
+    await runner.submit_command(payload)
+    return answer({"queued": key}, 202)
+
+
+async def _local_conn(
+    runner: Runner, command: str, body: dict[str, Any], answer: Callable[..., web.Response]
+) -> web.Response:
+    """Connect to a discovered Biscuit, or disconnect the current one."""
+    if command == "disconnect":
+        if set(body) - {"command"}:
+            return answer({"error": "bad_request"}, 400)
+        await runner.submit_command({"command": "disconnect"})
+        return answer({"queued": "disconnect"}, 202)
+    # connect: only to a Biscuit this app has found; the view offers no free text.
+    if set(body) - {"command", "address"}:
+        return answer({"error": "bad_request"}, 400)
+    address = body.get("address")
+    if not isinstance(address, str) or not address:
+        return answer({"error": "bad_request"}, 400)
+    if address not in {d.address for d in runner.devices}:
+        return answer({"error": "unknown_device"}, 404)
+    await runner.submit_command({"command": "connect", "address": address})
+    return answer({"queued": "connect"}, 202)
 
 
 def _overview_snapshot(runner: Runner) -> dict[str, object]:

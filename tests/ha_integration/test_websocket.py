@@ -1,12 +1,18 @@
 """The app's WebSocket commands (ADR-0016), inside a real Home Assistant core.
 
-Three subjects. The device list says what the app needs and nothing the
-Biscuit observed. The command path runs the three passive device commands and
-nothing else, whatever the attack options and the acceptance ledger say. And
-only an administrator may use either.
+Four subjects. The device list says what the app needs, nothing the Biscuit
+observed, and whether the attack master switch is on. The command path runs
+the full catalogue through the integration's own gated ``async_run_command``,
+so a benign command is sent and an offensive one is let through only with all
+three interlocks (terms accepted, master switch, confirm echo) and is audited.
+Every refusal carries the shared core's own token, never exception text. And
+only an administrator may use either command.
 """
 
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 import pytest
 from fakes import ADDRESS, Scanner
@@ -15,6 +21,7 @@ from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.biscuit_recon.const import (
+    AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
     CONF_FIRMWARE,
     DOMAIN,
@@ -26,6 +33,8 @@ from custom_components.biscuit_recon.legal_store import AcceptanceLedger
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
 PROXY_MAC = "AA:BB:CC:00:11:22"
+ATTACK = "atk_rickroll"  # a gated command that needs no arguments
+REGION = "uk_eu"
 
 
 async def add_entry(hass, *, options=None, data=None) -> MockConfigEntry:
@@ -40,6 +49,13 @@ async def add_entry(hass, *, options=None, data=None) -> MockConfigEntry:
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
     return entry
+
+
+async def accept_terms(hass) -> None:
+    ledger = AcceptanceLedger(hass.config.config_dir)
+    await hass.async_add_executor_job(
+        lambda: ledger.record(device_id=ADDRESS, region=REGION, accepted_by="test")
+    )
 
 
 @pytest.fixture
@@ -60,6 +76,13 @@ def device_id(hass, entry) -> str:
 async def call(client, **message):
     await client.send_json_auto_id(message)
     return await client.receive_json()
+
+
+def audit_lines(hass) -> list[dict]:
+    path = Path(hass.config.path(AUDIT_LOG_FILENAME))
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]
 
 
 # -- the device list ------------------------------------------------------------
@@ -83,7 +106,16 @@ async def test_the_list_describes_each_loaded_biscuit(hass, hass_ws_client, link
         "seconds_since_seen": device["seconds_since_seen"],
         "scan_state": "idle",
         "counts": {"bt": 0, "ap": 0, "sta": 0},
+        "attacks_enabled": False,
     }
+
+
+async def test_the_list_reports_the_attack_master_switch(hass, hass_ws_client, link):
+    entry = await add_entry(hass, options={OPT_ATTACKS_ENABLED: True})
+    client = await hass_ws_client(hass)
+    reply = await call(client, type="biscuit_recon/devices")
+    assert reply["result"]["devices"][0]["attacks_enabled"] is True
+    assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_the_list_holds_no_observation_and_no_proxy_address(
@@ -109,83 +141,120 @@ async def test_an_unloaded_biscuit_is_not_listed(hass, hass_ws_client, link, ent
     assert reply["result"] == {"devices": []}
 
 
-# -- the command path -----------------------------------------------------------
+# -- the command path: benign commands ------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("fields", "written", "state"),
+    ("key", "written", "state"),
     [
-        ({"command": "start_bt_scan"}, b"CMD:sniffbt:type=all", "bt"),
-        ({"command": "start_bt_scan", "scan_type": "all"}, b"CMD:sniffbt:type=all", "bt"),
-        ({"command": "start_wifi_scan"}, b"CMD:scanap:", "wifi"),
-        ({"command": "start_wifi_scan", "mode": "all"}, b"CMD:scanall:", "wifi"),
-        ({"command": "stop_scan"}, b"CMD:stopscan:", "idle"),
+        ("stopscan", b"CMD:stopscan:", "idle"),
+        ("scan_ap", b"CMD:scanap:", "scan_ap"),
+        ("sniffbt_all", b"CMD:sniffbt:type=all", "sniffbt_all"),
     ],
 )
-async def test_each_passive_command_is_sent(
-    hass, hass_ws_client, link, entry, fields, written, state
-):
+async def test_a_benign_command_is_sent(hass, hass_ws_client, link, entry, key, written, state):
     client = await hass_ws_client(hass)
     reply = await call(
-        client, type="biscuit_recon/command", device_id=device_id(hass, entry), **fields
+        client, type="biscuit_recon/command", device_id=device_id(hass, entry), key=key
     )
     assert reply["success"], reply
-    assert reply["result"] == {"sent": fields["command"]}
+    assert reply["result"] == {"sent": key}
     assert link.client.writes == [written]
     assert entry.runtime_data.scan_state == state
+    # A benign command is not audited.
+    assert audit_lines(hass) == []
 
 
-@pytest.mark.parametrize(
-    "fields",
-    [
-        {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
-        {"command": "run", "key": "scan_ap"},
-        {"command": "connect", "address": ADDRESS},
-        {"command": "set_min_rssi", "value": -50},
-    ],
-)
-async def test_anything_but_a_device_command_is_refused_with_every_interlock_open(
-    hass, hass_ws_client, link, fields
-):
-    """The options and the ledger say an attack may run; this path still refuses."""
-    entry = await add_entry(hass, options={OPT_ATTACKS_ENABLED: True, OPT_REGION: "GB"})
-    AcceptanceLedger(hass.config.config_dir).record(
-        device_id=ADDRESS, region="GB", accepted_by="test"
-    )
+# -- the command path: the three interlocks -------------------------------------
+
+
+async def test_an_attack_runs_only_with_every_interlock_and_is_audited(hass, hass_ws_client, link):
+    """Master switch on, terms accepted, confirm echoes the key: it is sent."""
+    entry = await add_entry(hass, options={OPT_ATTACKS_ENABLED: True, OPT_REGION: REGION})
+    await accept_terms(hass)
     client = await hass_ws_client(hass)
     reply = await call(
-        client, type="biscuit_recon/command", device_id=device_id(hass, entry), **fields
+        client,
+        type="biscuit_recon/command",
+        device_id=device_id(hass, entry),
+        key=ATTACK,
+        confirm=ATTACK,
     )
-    assert not reply["success"]
-    assert reply["error"]["code"] == "invalid_format"
-    assert link.client.writes == []
+    assert reply["success"], reply
+    assert reply["result"] == {"sent": ATTACK}
+    assert link.client.writes == [b"CMD:attack:type=rickroll"]
+    [record] = audit_lines(hass)
+    assert (record["command"], record["ok"], record["attack"]) == (ATTACK, True, True)
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_a_type_the_core_does_not_document_is_refused(hass, hass_ws_client, link, entry):
+@pytest.mark.parametrize(
+    ("options", "accept", "confirm", "token"),
+    [
+        # Master switch on and terms accepted, but no confirm echo.
+        ({OPT_ATTACKS_ENABLED: True, OPT_REGION: REGION}, True, "", "attack_requires_confirm"),
+        # Confirm given and terms accepted, but the master switch is off.
+        ({OPT_REGION: REGION}, True, ATTACK, "attacks_disabled"),
+        # Master switch on and confirm given, but the terms were never accepted.
+        ({OPT_ATTACKS_ENABLED: True, OPT_REGION: REGION}, False, ATTACK, "terms_not_accepted"),
+    ],
+)
+async def test_an_attack_is_refused_and_audited_when_an_interlock_is_open(
+    hass, hass_ws_client, link, options, accept, confirm, token
+):
+    entry = await add_entry(hass, options=options)
+    if accept:
+        await accept_terms(hass)
     client = await hass_ws_client(hass)
     reply = await call(
         client,
         type="biscuit_recon/command",
         device_id=device_id(hass, entry),
-        command="start_bt_scan",
-        scan_type="deauth",
+        key=ATTACK,
+        confirm=confirm,
     )
-    assert reply["error"] == {"code": "command_refused", "message": "bad_type"}
+    assert reply["error"] == {"code": "command_refused", "message": token}
+    assert link.client.writes == []
+    # The refused attempt is on the audit record.
+    [record] = audit_lines(hass)
+    assert (record["command"], record["ok"], record["attack"]) == (ATTACK, False, True)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_an_unknown_key_is_refused(hass, hass_ws_client, link, entry):
+    client = await hass_ws_client(hass)
     reply = await call(
         client,
         type="biscuit_recon/command",
         device_id=device_id(hass, entry),
-        command="start_wifi_scan",
-        mode="sta;CMD:x",
+        key="not_a_real_key",
     )
-    assert reply["error"] == {"code": "command_refused", "message": "bad_mode"}
+    assert reply["error"] == {"code": "command_refused", "message": "unknown_key"}
     assert link.client.writes == []
+    # An unknown key names no catalogue entry, so there is nothing to audit.
+    assert audit_lines(hass) == []
+
+
+async def test_a_command_needing_arguments_is_refused_without_them(
+    hass, hass_ws_client, link, entry
+):
+    client = await hass_ws_client(hass)
+    reply = await call(
+        client,
+        type="biscuit_recon/command",
+        device_id=device_id(hass, entry),
+        key="portal_delete",  # requires args
+    )
+    assert reply["error"] == {"code": "command_refused", "message": "args_required"}
+    assert link.client.writes == []
+
+
+# -- the command path: failures -------------------------------------------------
 
 
 async def test_an_unknown_device_is_not_found(hass, hass_ws_client, link, entry):
     client = await hass_ws_client(hass)
-    reply = await call(client, type="biscuit_recon/command", device_id="nope", command="stop_scan")
+    reply = await call(client, type="biscuit_recon/command", device_id="nope", key="stopscan")
     assert reply["error"] == {"code": "not_found", "message": "unknown_device"}
 
 
@@ -198,9 +267,10 @@ async def test_an_unreachable_biscuit_is_reported_without_the_exception_text(
         client,
         type="biscuit_recon/command",
         device_id=device_id(hass, entry),
-        command="start_wifi_scan",
+        key="scan_ap",
     )
     assert reply["error"] == {"code": "unreachable", "message": "send_failed"}
+    assert "secret internal detail" not in str(reply)
     assert entry.runtime_data.scan_state == "idle"
 
 
@@ -211,7 +281,7 @@ async def test_an_unreachable_biscuit_is_reported_without_the_exception_text(
     "message",
     [
         {"type": "biscuit_recon/devices"},
-        {"type": "biscuit_recon/command", "device_id": "x", "command": "stop_scan"},
+        {"type": "biscuit_recon/command", "device_id": "x", "key": "stopscan"},
     ],
 )
 async def test_a_user_who_is_not_an_administrator_is_refused(

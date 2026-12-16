@@ -11,11 +11,16 @@ This module is deliberately narrow, in the same way as ``receiver_admin``:
 
 * it sends exactly two kinds of message, rebuilt from validated fields;
   nothing a browser sends is forwarded;
-* only the three passive device commands exist here. A catalogue ``run``, and
-  so any attack, cannot be expressed. The integration refuses it again;
+* a command names a catalogue ``key`` with optional ``args`` and ``confirm``,
+  the same surface as the ``biscuit_recon.run_command`` action, so the app can
+  drive a Biscuit as fully as the integration can. The integration runs it
+  through its own gated path: an attack still needs the terms acceptance, the
+  master switch and a confirm that echoes the key (ADR-0005/0011/0016), and
+  this app is a second admin surface, not a weaker one;
 * every answer is projected through an allow-list of fields and types, so a
   field added to the integration does not reach a browser by accident;
-* error codes are mapped from known lists; nothing is echoed;
+* error codes are mapped from known lists; a refusal carries only the shared
+  core's own snake_case token, never exception text;
 * the token is sent once per connection, in the authentication message, and
   is never logged.
 
@@ -44,18 +49,19 @@ log = logging.getLogger("biscuit_bridge.ha_devices")
 WS_URL = "ws://supervisor/core/websocket"  # nosemgrep
 SUPERVISOR_ENV = "SUPERVISOR_TOKEN"
 
-# The three passive device commands of the shared core (commands.DEVICE_COMMANDS).
-DEVICE_COMMANDS = ("start_bt_scan", "start_wifi_scan", "stop_scan")
-# What each takes. The planner on the integration's side is the authority and
-# checks again; these lists only stop a bad value before it leaves the app.
-BT_SCAN_TYPES = ("all",)
-WIFI_SCAN_MODES = ("ap", "all")
-
 _TIMEOUT_SECONDS = 10.0
 _MAX_MESSAGE_BYTES = 256 * 1024
 _MAX_DEVICES = 64
 _MAX_TEXT = 64
 _MAX_SECONDS = 10.0**9
+# Bounds on what the app may send. The shared core validates the key, the args
+# and the confirm again and is the authority; these only keep an oversize or
+# malformed message off the wire.
+_MAX_KEY = 64
+_MAX_ARGS = 480
+_MAX_CONFIRM = 64
+# A catalogue key is lower-case snake/alnum (e.g. ``atk_bt_airtag``).
+_KEY = re.compile(rf"[a-z0-9_]{{1,{_MAX_KEY}}}")
 
 # Home Assistant device ids are 32 lower-case hex digits.
 _DEVICE_ID = re.compile(r"[0-9a-f]{32}")
@@ -80,8 +86,12 @@ COMMAND_REFUSED = "command_refused"
 BAD_RESPONSE = "ha_bad_response"
 BAD_REQUEST = "bad_request"
 
-# Reasons the integration's planner gives that are safe and useful to show.
-_KNOWN_REFUSALS = frozenset({"bad_type", "bad_mode"})
+# The integration's refusal reason is the shared core's own token, always a
+# short snake_case string (``terms_not_accepted``, ``attack_requires_confirm``,
+# ``unknown_key`` …) generated from fixed literals, never user data. Pass one on
+# when it has that shape, so the app can word every refusal without this module
+# tracking the core's whole list.
+_SAFE_REASON = re.compile(r"[a-z_]{1,48}")
 
 
 class HaDevicesError(Exception):
@@ -140,6 +150,10 @@ def _device(raw: object) -> dict[str, Any] | None:
         "seconds_since_seen": since,
         "scan_state": _text(raw.get("scan_state")) or "idle",
         "counts": {kind: _count(counts.get(kind)) for kind in ("bt", "ap", "sta")},
+        # Whether this Biscuit's attack master switch is on. The app offers the
+        # attack controls only then; the terms acceptance and the per-command
+        # confirm are enforced by the integration when one is pressed.
+        "attacks_enabled": raw.get("attacks_enabled") is True,
     }
 
 
@@ -156,7 +170,8 @@ def _error(error: object) -> HaDevicesError:
     if code == "unreachable":
         return HaDevicesError(BISCUIT_UNREACHABLE)
     if code == "command_refused":
-        return HaDevicesError(COMMAND_REFUSED, reason if reason in _KNOWN_REFUSALS else "")
+        text = reason if isinstance(reason, str) and _SAFE_REASON.fullmatch(reason) else ""
+        return HaDevicesError(COMMAND_REFUSED, text)
     if code == "invalid_format":
         # The app built the message; an integration older or newer than this
         # app may not take every field.
@@ -165,23 +180,26 @@ def _error(error: object) -> HaDevicesError:
 
 
 def validate_command(
-    device_id: object, command: object, scan_type: object = None, mode: object = None
+    device_id: object, key: object, args: object, confirm: object
 ) -> dict[str, str]:
-    """The fields of one command message, or ``HaDevicesError(BAD_REQUEST)``."""
+    """The fields of one command message, or ``HaDevicesError(BAD_REQUEST)``.
+
+    The shape only: a valid device id, a key that looks like a catalogue key,
+    and bounded ``args`` / ``confirm`` strings. Whether the key exists, whether
+    the args are right for it and whether an attack is authorised are the
+    integration's to decide; it is the authority.
+    """
     if not isinstance(device_id, str) or not _DEVICE_ID.fullmatch(device_id):
         raise HaDevicesError(BAD_REQUEST, "device_id")
-    if command not in DEVICE_COMMANDS:
-        raise HaDevicesError(BAD_REQUEST, "command")
-    fields = {"device_id": device_id, "command": str(command)}
-    if scan_type is not None:
-        if command != "start_bt_scan" or scan_type not in BT_SCAN_TYPES:
-            raise HaDevicesError(BAD_REQUEST, "scan_type")
-        fields["scan_type"] = str(scan_type)
-    if mode is not None:
-        if command != "start_wifi_scan" or mode not in WIFI_SCAN_MODES:
-            raise HaDevicesError(BAD_REQUEST, "mode")
-        fields["mode"] = str(mode)
-    return fields
+    if not isinstance(key, str) or not _KEY.fullmatch(key):
+        raise HaDevicesError(BAD_REQUEST, "key")
+    args = "" if args is None else args
+    confirm = "" if confirm is None else confirm
+    if not isinstance(args, str) or len(args) > _MAX_ARGS:
+        raise HaDevicesError(BAD_REQUEST, "args")
+    if not isinstance(confirm, str) or len(confirm) > _MAX_CONFIRM:
+        raise HaDevicesError(BAD_REQUEST, "confirm")
+    return {"device_id": device_id, "key": key, "args": args, "confirm": confirm}
 
 
 class HaDevices:
@@ -216,13 +234,13 @@ class HaDevices:
         return sorted(devices, key=lambda d: (d["name"].lower(), d["device_id"]))
 
     async def command(
-        self, device_id: object, command: object, *, scan_type: object = None, mode: object = None
+        self, device_id: object, key: object, *, args: object = "", confirm: object = ""
     ) -> str:
-        fields = validate_command(device_id, command, scan_type, mode)
+        fields = validate_command(device_id, key, args, confirm)
         result = await self._request({"type": "biscuit_recon/command", **fields})
-        if not isinstance(result, dict) or result.get("sent") != fields["command"]:
+        if not isinstance(result, dict) or result.get("sent") != fields["key"]:
             raise HaDevicesError(BAD_RESPONSE)
-        return fields["command"]
+        return fields["key"]
 
     async def close(self) -> None:
         async with self._lock:

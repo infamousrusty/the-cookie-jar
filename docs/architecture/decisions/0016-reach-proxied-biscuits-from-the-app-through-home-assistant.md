@@ -18,10 +18,20 @@ interface, although Home Assistant is connected to one.
 
 ADR-0011 left open how the app's interface drives a Biscuit that only the
 integration can reach. The owner asked (2026-12-16) that Biscuits behind Home
-Assistant's proxies are shown in the app and controlled from that one
-interface, over an authenticated channel, without weakening the attack
-interlocks ([ADR-0005](0005-attack-command-gating.md)) or the rule that
-attack commands are refused over MQTT
+Assistant's proxies are shown in the app and **controlled as fully as the
+integration controls them**, from that one interface, over an authenticated
+channel. The owner's reasoning: the integration and the app are two halves of
+one platform, installed by the same operator on the same Home Assistant
+machine; a Biscuit the operator can fully drive through the integration gains
+nothing from a second, narrower control surface in the app. The safeguard is
+the attack interlocks, not an artificial wall between the two interfaces, so
+the interlocks stay and the wall goes.
+
+This supersedes the first form of this decision, in which the app's channel
+carried the passive device commands only. It does not weaken the attack
+interlocks ([ADR-0005](0005-attack-command-gating.md),
+[ADR-0015](0015-passive-scan-buttons-on-the-biscuit-recon-device.md)) or the rule that attack commands are
+refused over MQTT
 ([ADR-0014](0014-tiered-broker-connection-for-a-standard-install.md), owner
 decision 3).
 
@@ -29,7 +39,11 @@ decision 3).
 
 - The channel must authenticate both ends without a new credential for the
   operator to create, store or rotate.
-- No new way to run an attack. The interlocks stay where they are.
+- Full parity with the integration: every catalogue command, offensive ones
+  included, is reachable from the app's interface.
+- No new way to run an attack, and no second, weaker gate. An attack is
+  authorised by exactly the interlocks ADR-0005 and ADR-0015 define, enforced
+  in one place.
 - Least data: the app needs each Biscuit's state, not what it observed.
 - No new listener or port. The app's interface stays ingress-only.
 - Must work on a stock install (the Mosquitto app, a VM with no adapter).
@@ -59,41 +73,62 @@ Chosen option: 1, the WebSocket API through the Supervisor.
   administrator. Both commands require an administrator
   (`websocket_api.require_admin`), so a non-admin Home Assistant user cannot
   use them either. Nothing new is generated, stored or shown.
-- **The command surface is the passive one only.** `biscuit_recon/command`
-  accepts exactly the three device commands of the shared core
-  (`start_bt_scan`, `start_wifi_scan`, `stop_scan`), planned by the core's own
-  `plan()` with the master switch and the terms acceptance forced off. A
-  catalogue `run`, and so every attack, is refused by the integration before
-  it reaches the planner, and refused again by the app before it is sent.
-  Attacks stay where ADR-0005 and ADR-0015 put them: the integration's
-  `run_command` action, behind its three interlocks.
+- **The command surface is the full catalogue, through one gated path.**
+  `biscuit_recon/command` names a catalogue `key`, with optional `args` and
+  `confirm`, and routes it through the integration's own `async_run_command`
+  — the same path the `biscuit_recon.run_command` action and the device
+  buttons use. The three interlocks apply exactly as they do there: an
+  offensive command runs only when the first-run terms are accepted, the
+  `attacks_enabled` master switch is on, and a `confirm` echoes the command
+  key; every attempt, allowed or refused, is audited. The app is a second
+  **admin** surface on the same machine, not a second, weaker path: it adds
+  no gate of its own and removes none. A refusal carries the shared core's
+  own token (`terms_not_accepted`, `attacks_disabled`,
+  `attack_requires_confirm`, `unknown_key`, `args_required`, …), never
+  exception text.
+- **The app's interface mirrors the gate, it does not replace it.** The
+  Devices view offers the offensive commands only for a Biscuit whose master
+  switch is on (`attacks_enabled` on each device summary), and asks for a
+  two-step confirmation that sends the `confirm` echo. These are affordances;
+  the authority is the integration's gated path, which checks all three
+  interlocks again whatever the app sends.
 - **The state is reduced at the source.** `biscuit_recon/devices` returns, for
   each Biscuit, its device id, title, address, firmware, link and health
-  fields, scan state and observation counts. The proxy is named without its
-  hardware address. What the Biscuit observed (`last_bt`, `last_ap`) is not
-  sent. The app reduces the answer again to fields of known types.
+  fields, scan state, observation counts and whether its attack master switch
+  is on. The proxy is named without its hardware address. What the Biscuit
+  observed (`last_bt`, `last_ap`) is not sent. The app reduces the answer
+  again to fields of known types.
 - **No new listener.** The app makes an outbound connection on the host's
   internal network; its interface still answers the ingress gateway only.
 
 ### Why not the others
 
 - **MQTT** would carry the commands over a broker that, on a standard install,
-  every client reaches with the same superuser login (finding of PR 79). The
-  integration would also depend on Home Assistant's MQTT integration being set
-  up, and the state would be visible to every broker client.
+  every client reaches with the same superuser login (finding of PR 79), and
+  attacks are refused over MQTT by owner decision 3. The integration would
+  also depend on Home Assistant's MQTT integration being set up, and the state
+  would be visible to every broker client.
 - **REST** cannot call a WebSocket-only command and offers no way to read a
   reduced state: the app would read whole entity states, including the
-  observation sensors' attributes, and would call `run_command`, the action
-  that can run an attack.
+  observation sensors' attributes. It could call `run_command`, but only one
+  command per HTTP round-trip and with no typed, reduced device list.
 - **A listener on the app** adds a port, a credential for the integration to
   hold, and a second trust boundary.
 
 ### Consequences
 
-- Good: Biscuits behind proxies show and scan in the app on a host with no
-  Bluetooth adapter. One interface operates both paths.
+- Good: Biscuits behind proxies show and are fully driven from the app on a
+  host with no Bluetooth adapter. One interface operates both paths with the
+  same capabilities.
+- Good: one gate, in one place. The interlocks are defined and enforced by the
+  integration's `async_run_command` (and, for the app's own Biscuit, the
+  runner's `plan`); the app cannot widen or narrow them.
 - Good: no credential to manage; access ends when the app is removed.
-- Good: two independent refusals of anything but a passive device command.
+- Neutral / trade-off: the app now presents the offensive commands. It does so
+  only behind the master switch and a confirmation, and every attempt is
+  audited by the integration exactly as the action path is. The audit record
+  does not distinguish the app from the action, which is acceptable: both are
+  the operator acting as an administrator on the same machine.
 - Bad / trade-off: `homeassistant_api: true` lets the app call any Home
   Assistant API as an administrator. The app is the operator's own code,
   already trusted with the Bluetooth stack and the broker, and the token never
@@ -109,15 +144,21 @@ Chosen option: 1, the WebSocket API through the Supervisor.
 - Bad / trade-off: one more WebSocket connection to Core while the app is
   running. The bridge holds one connection, opened on first use and reopened
   after a failure, and sends one request at a time.
-- Security impact: positive overall. The integration's offensive path is
-  unchanged; the app gains a passive control path with two refusals and a
-  reduced, typed state.
+- Security impact: neutral-to-positive. No new way to authorise an attack is
+  created: the app routes through the integration's existing gated path, so
+  the offensive capability is neither widened nor given a weaker entry. The
+  app gains a full control path with a reduced, typed state and the platform's
+  own authentication.
 
 ## More information
 
-- `custom_components/biscuit_recon/websocket.py`: the two commands.
+- `custom_components/biscuit_recon/websocket.py`: the two commands;
+  `biscuit_recon/command` routes through `async_run_command`.
+- `custom_components/biscuit_recon/__init__.py`: `async_run_command`, the one
+  gated path (the interlocks and the audit log).
 - `bridge/biscuit_bridge/ha_devices.py`: the app's client.
-- `bridge/biscuit_bridge/webui_app/server.py`: `api/control/devices`.
+- `bridge/biscuit_bridge/webui_app/server.py`: `api/control/devices` (the
+  Home Assistant path and the app's own-Bluetooth path, both full-catalogue).
 - Home Assistant developer docs, "App communication": the Core WebSocket
   proxy at `/core/websocket` on host `supervisor`, authenticated with
   `SUPERVISOR_TOKEN`, enabled by `homeassistant_api: true`.
@@ -126,4 +167,5 @@ Chosen option: 1, the WebSocket API through the Supervisor.
 - Home Assistant `homeassistant/components/hassio/__init__.py`: the
   Supervisor's user is created in the administrators group.
 - Refines [ADR-0011](0011-integration-as-proxy-transport.md), whose open
-  question it answers.
+  question it answers; keeps [ADR-0005](0005-attack-command-gating.md) and
+  [ADR-0015](0015-passive-scan-buttons-on-the-biscuit-recon-device.md) as the only attack gate.

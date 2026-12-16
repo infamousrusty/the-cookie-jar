@@ -4,10 +4,14 @@ A stand-in for Home Assistant's WebSocket API (as the Supervisor's proxy
 serves it) answers the two ``biscuit_recon`` commands. The tests drive the
 client directly, and through the Devices view's routes.
 
-Subjects: the handshake and the token; that only the passive commands can be
-sent and only validated fields are; that answers are reduced to known fields
-of known types; that every failure becomes a known code and never echoes what
-Home Assistant said; and that a dropped connection is reopened.
+Subjects: the handshake and the token; that a command names a catalogue key
+and carries only validated fields, so the app drives a Biscuit as fully as the
+integration does; that the three offensive interlocks still hold (an attack is
+refused unless the terms are accepted, the master switch is on and a confirm
+echoes the key) and that the gate is the integration's and the runner's, not
+this interface's; that answers are reduced to known fields of known types;
+that every failure becomes a known code and never echoes what Home Assistant
+said; and that a dropped connection is reopened.
 """
 
 from __future__ import annotations
@@ -22,7 +26,6 @@ aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
-from biscuit_bridge import ha_devices  # noqa: E402
 from biscuit_bridge.ha_devices import HaDevices, HaDevicesError, validate_command  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
 
@@ -45,6 +48,7 @@ def biscuit(**overrides: Any) -> dict[str, Any]:
         "seconds_since_seen": 4.2,
         "scan_state": "idle",
         "counts": {"bt": 3, "ap": 1, "sta": 0},
+        "attacks_enabled": False,
     }
     device.update(overrides)
     return device
@@ -100,7 +104,7 @@ class FakeHomeAssistant:
                     answer = {
                         "type": "result",
                         "success": True,
-                        "result": {"sent": message["command"]},
+                        "result": {"sent": message["key"]},
                     }
             if isinstance(answer, str):
                 await ws.send_str(answer)
@@ -223,27 +227,27 @@ def test_from_environment_needs_a_token(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "sent"),
+    "kwargs",
     [
-        ({"command": "start_bt_scan"}, {"command": "start_bt_scan"}),
-        (
-            {"command": "start_bt_scan", "scan_type": "all"},
-            {"command": "start_bt_scan", "scan_type": "all"},
-        ),
-        (
-            {"command": "start_wifi_scan", "mode": "all"},
-            {"command": "start_wifi_scan", "mode": "all"},
-        ),
-        ({"command": "stop_scan"}, {"command": "stop_scan"}),
+        {},  # a benign scan, no args, no confirm
+        {"args": "type=all"},  # a scan with args
+        {"confirm": "atk_rickroll"},  # an attack with its confirm echo
+        {"args": "ssid=Free WiFi", "confirm": "portal_start"},
     ],
 )
-def test_a_passive_command_is_sent_with_only_its_fields(kwargs, sent):
+def test_a_command_is_sent_with_its_validated_fields(kwargs):
     async def scenario(fake, client, _server):
-        command = kwargs.pop("command")
-        assert await client.command(DEVICE_ID, command, **kwargs) == command
+        key = kwargs.get("confirm") or "sniffbt_all"
+        assert await client.command(DEVICE_ID, key, **kwargs) == key
         [message] = fake.received
-        expected = {"type": "biscuit_recon/command", "device_id": DEVICE_ID, **sent}
-        assert message == {"id": message["id"], **expected}
+        assert message == {
+            "id": message["id"],
+            "type": "biscuit_recon/command",
+            "device_id": DEVICE_ID,
+            "key": key,
+            "args": kwargs.get("args", ""),
+            "confirm": kwargs.get("confirm", ""),
+        }
 
     run(scenario)
 
@@ -251,43 +255,53 @@ def test_a_passive_command_is_sent_with_only_its_fields(kwargs, sent):
 @pytest.mark.parametrize(
     ("args", "field"),
     [
-        ((DEVICE_ID, "run"), "command"),
-        ((DEVICE_ID, "connect"), "command"),
-        ((DEVICE_ID, "atk_rickroll"), "command"),
-        (("../../etc", "stop_scan"), "device_id"),
-        ((DEVICE_ID.upper(), "stop_scan"), "device_id"),
-        ((7, "stop_scan"), "device_id"),
-        ((DEVICE_ID, "start_bt_scan", "deauth"), "scan_type"),
-        ((DEVICE_ID, "stop_scan", "all"), "scan_type"),
-        ((DEVICE_ID, "start_wifi_scan", None, "sta;x"), "mode"),
-        ((DEVICE_ID, "start_bt_scan", None, "all"), "mode"),
+        ((DEVICE_ID, "Atk_Rickroll", "", ""), "key"),  # upper-case is not a key
+        ((DEVICE_ID, "", "", ""), "key"),
+        ((DEVICE_ID, "bad key!", "", ""), "key"),
+        ((DEVICE_ID, 7, "", ""), "key"),
+        (("../../etc", "stopscan", "", ""), "device_id"),
+        ((DEVICE_ID.upper(), "stopscan", "", ""), "device_id"),
+        ((7, "stopscan", "", ""), "device_id"),
+        ((DEVICE_ID, "stopscan", "x" * 481, ""), "args"),
+        ((DEVICE_ID, "stopscan", 7, ""), "args"),
+        ((DEVICE_ID, "stopscan", "", "x" * 65), "confirm"),
+        ((DEVICE_ID, "stopscan", "", 7), "confirm"),
     ],
 )
-def test_anything_else_is_refused_before_it_is_sent(args, field):
+def test_a_malformed_field_is_refused_before_it_is_sent(args, field):
     with pytest.raises(HaDevicesError) as err:
         validate_command(*args)
     assert (err.value.code, err.value.reason) == ("bad_request", field)
 
 
-def test_a_refused_command_never_reaches_home_assistant():
+def test_absent_args_and_confirm_default_to_empty():
+    assert validate_command(DEVICE_ID, "stopscan", None, None) == {
+        "device_id": DEVICE_ID,
+        "key": "stopscan",
+        "args": "",
+        "confirm": "",
+    }
+
+
+def test_a_malformed_command_never_reaches_home_assistant():
     async def scenario(fake, client, _server):
         with pytest.raises(HaDevicesError):
-            await client.command(DEVICE_ID, "run")
+            await client.command(DEVICE_ID, "not a key!")
         assert fake.received == []
         assert fake.connections == 0
 
     run(scenario)
 
 
-def test_an_answer_for_another_command_is_a_bad_response():
+def test_an_answer_for_another_key_is_a_bad_response():
     async def scenario(fake, client, _server):
         fake.answers["biscuit_recon/command"] = {
             "type": "result",
             "success": True,
-            "result": {"sent": "start_bt_scan"},
+            "result": {"sent": "sniffbt_all"},
         }
         with pytest.raises(HaDevicesError) as err:
-            await client.command(DEVICE_ID, "stop_scan")
+            await client.command(DEVICE_ID, "stopscan")
         assert err.value.code == "ha_bad_response"
 
     run(scenario)
@@ -308,6 +322,7 @@ def test_devices_are_reduced_to_known_fields_of_known_types():
                 seconds_since_seen="soon",
                 counts={"bt": -1, "ap": True, "sta": 2, "other": 9},
                 connected="yes",
+                attacks_enabled="on",  # only a real ``True`` enables it
             ),
             {"device_id": "short"},
             "not a device",
@@ -320,7 +335,17 @@ def test_devices_are_reduced_to_known_fields_of_known_types():
         assert device["seconds_since_seen"] is None
         assert device["counts"] == {"bt": 0, "ap": 0, "sta": 2}
         assert device["connected"] is False
+        assert device["attacks_enabled"] is False
         assert "11:22:33:44:55:66" not in json.dumps(device)
+
+    run(scenario)
+
+
+def test_the_attack_switch_is_passed_through_when_truly_on():
+    async def scenario(fake, client, _server):
+        fake.devices = [biscuit(attacks_enabled=True)]
+        [device] = await client.devices()
+        assert device["attacks_enabled"] is True
 
     run(scenario)
 
@@ -362,7 +387,11 @@ def test_a_malformed_list_is_a_bad_response(answer):
         ({"code": "unauthorized", "message": "Unauthorized"}, "ha_unauthorized", ""),
         ({"code": "not_found", "message": "unknown_device"}, "device_not_found", ""),
         ({"code": "unreachable", "message": "send_failed"}, "biscuit_unreachable", ""),
-        ({"code": "command_refused", "message": "bad_type"}, "command_refused", "bad_type"),
+        (
+            {"code": "command_refused", "message": "terms_not_accepted"},
+            "command_refused",
+            "terms_not_accepted",
+        ),
         ({"code": "command_refused", "message": "<script>"}, "command_refused", ""),
         ({"code": "invalid_format", "message": "extra keys"}, "command_refused", ""),
         ({"code": "home_assistant_error", "message": "internal"}, "ha_bad_response", ""),
@@ -373,7 +402,7 @@ def test_errors_map_to_known_codes_and_never_echo(error, code, reason):
     async def scenario(fake, client, _server):
         fake.answers["biscuit_recon/command"] = {"type": "result", "success": False, "error": error}
         with pytest.raises(HaDevicesError) as err:
-            await client.command(DEVICE_ID, "stop_scan")
+            await client.command(DEVICE_ID, "stopscan")
         assert (err.value.code, err.value.reason) == (code, reason)
 
     run(scenario)
@@ -383,9 +412,11 @@ def test_errors_map_to_known_codes_and_never_echo(error, code, reason):
 
 
 class StubRunner:
-    def __init__(self) -> None:
+    def __init__(self, *, attacks_enabled: bool = True, terms_accepted: bool = True) -> None:
         self.submitted: list[dict[str, Any]] = []
         self.devices = [type("D", (), {"address": "11:22:33:44:55:66"})()]
+        self._attacks_enabled = attacks_enabled
+        self._terms_accepted = terms_accepted
 
     def state_snapshot(self) -> dict[str, Any]:
         return {
@@ -395,24 +426,25 @@ class StubRunner:
             "scan_state": "idle",
             "counts": {"bt": 0, "ap": 0, "sta": 0},
             "last_error": "discover: No Bluetooth adapters found.\n",
-            "attacks_enabled": True,
+            "attacks_enabled": self._attacks_enabled,
+            "terms_accepted": self._terms_accepted,
         }
 
     async def submit_command(self, payload: dict[str, Any]) -> None:
         self.submitted.append(payload)
 
 
-def routes(scenario, *, with_ha: bool = True):
+def routes(scenario, *, with_ha: bool = True, runner: StubRunner | None = None):
     async def inner(fake, client, _server):
-        runner = StubRunner()
-        app = build_app(runner, ha_devices=client if with_ha else None)
+        the_runner = runner or StubRunner()
+        app = build_app(the_runner, ha_devices=client if with_ha else None)
         async with TestClient(TestServer(app)) as http:
-            return await scenario(fake, runner, http)
+            return await scenario(fake, the_runner, http)
 
     return run(inner)
 
 
-def test_the_view_lists_both_paths():
+def test_the_view_lists_both_paths_and_the_catalogue():
     async def scenario(_fake, _runner, http):
         resp = await http.get("/app/api/control/devices")
         assert resp.status == 200
@@ -427,8 +459,14 @@ def test_the_view_lists_both_paths():
             {"address": "11:22:33:44:55:66", "name": "Local", "rssi": -60}
         ]
         assert body["local"]["problem"] == "discover: No Bluetooth adapters found."
-        assert "attacks_enabled" not in json.dumps(body)
-        assert body["options"] == {"bt_scan_types": ["all"], "wifi_scan_modes": ["ap", "all"]}
+        assert body["local"]["attacks_enabled"] is True
+        assert body["local"]["terms_accepted"] is True
+        # The whole catalogue is offered; the view groups by category and shows
+        # the offensive keys only for a Biscuit whose switch is on.
+        keys = {c["key"] for c in body["catalogue"]}
+        assert {"sniffbt_all", "stopscan", "atk_rickroll"} <= keys
+        attack = next(c for c in body["catalogue"] if c["key"] == "atk_rickroll")
+        assert attack["attack"] is True
 
     routes(scenario)
 
@@ -453,7 +491,7 @@ def test_without_a_supervisor_the_remote_path_is_off():
         assert body["homeassistant"] == {"enabled": False}
         resp = await http.post(
             f"/app/api/control/devices/ha/{DEVICE_ID}/command",
-            json={"command": "stop_scan"},
+            json={"key": "stopscan"},
             headers=WRITE,
         )
         assert resp.status == 404
@@ -465,12 +503,28 @@ def test_a_remote_command_is_sent():
     async def scenario(fake, _runner, http):
         resp = await http.post(
             f"/app/api/control/devices/ha/{DEVICE_ID}/command",
-            json={"command": "start_wifi_scan", "mode": "all"},
+            json={"key": "sniffbt_all"},
             headers=WRITE,
         )
         assert resp.status == 200
-        assert await resp.json() == {"sent": "start_wifi_scan"}
-        assert fake.received[-1]["mode"] == "all"
+        assert await resp.json() == {"sent": "sniffbt_all"}
+        assert fake.received[-1]["key"] == "sniffbt_all"
+
+    routes(scenario)
+
+
+def test_a_remote_attack_is_forwarded_for_the_integration_to_gate():
+    async def scenario(fake, _runner, http):
+        resp = await http.post(
+            f"/app/api/control/devices/ha/{DEVICE_ID}/command",
+            json={"key": "atk_rickroll", "confirm": "atk_rickroll"},
+            headers=WRITE,
+        )
+        assert resp.status == 200
+        assert await resp.json() == {"sent": "atk_rickroll"}
+        # The interface forwards; the integration's gated path is the authority.
+        assert fake.received[-1]["key"] == "atk_rickroll"
+        assert fake.received[-1]["confirm"] == "atk_rickroll"
 
     routes(scenario)
 
@@ -478,12 +532,12 @@ def test_a_remote_command_is_sent():
 @pytest.mark.parametrize(
     ("body", "status", "error"),
     [
-        ({"command": "run", "key": "atk_rickroll"}, 400, "unknown_field"),
-        ({"command": "run"}, 400, "bad_request"),
-        ({"command": "start_bt_scan", "scan_type": "deauth"}, 400, "bad_request"),
+        ({"key": "stopscan", "mode": "ap"}, 400, "unknown_field"),
+        ({"key": "bad key!"}, 400, "bad_request"),
+        ({}, 400, "bad_request"),
     ],
 )
-def test_a_remote_attack_or_bad_field_is_refused(body, status, error):
+def test_a_remote_malformed_request_is_refused(body, status, error):
     async def scenario(fake, _runner, http):
         resp = await http.post(
             f"/app/api/control/devices/ha/{DEVICE_ID}/command", json=body, headers=WRITE
@@ -500,15 +554,15 @@ def test_a_remote_refusal_carries_only_a_known_reason():
         fake.answers["biscuit_recon/command"] = {
             "type": "result",
             "success": False,
-            "error": {"code": "command_refused", "message": "bad_mode"},
+            "error": {"code": "command_refused", "message": "terms_not_accepted"},
         }
         resp = await http.post(
             f"/app/api/control/devices/ha/{DEVICE_ID}/command",
-            json={"command": "start_wifi_scan", "mode": "ap"},
+            json={"key": "atk_rickroll", "confirm": "atk_rickroll"},
             headers=WRITE,
         )
         assert resp.status == 422
-        assert await resp.json() == {"error": "command_refused", "reason": "bad_mode"}
+        assert await resp.json() == {"error": "command_refused", "reason": "terms_not_accepted"}
 
     routes(scenario)
 
@@ -516,7 +570,7 @@ def test_a_remote_refusal_carries_only_a_known_reason():
 def test_a_remote_command_without_the_write_header_is_refused():
     async def scenario(fake, _runner, http):
         resp = await http.post(
-            f"/app/api/control/devices/ha/{DEVICE_ID}/command", json={"command": "stop_scan"}
+            f"/app/api/control/devices/ha/{DEVICE_ID}/command", json={"key": "stopscan"}
         )
         assert resp.status == 403
         assert fake.received == []
@@ -527,9 +581,18 @@ def test_a_remote_command_without_the_write_header_is_refused():
 @pytest.mark.parametrize(
     ("body", "queued"),
     [
-        ({"command": "start_bt_scan", "type": "all"}, None),
-        ({"command": "start_wifi_scan", "mode": "ap"}, None),
-        ({"command": "stop_scan"}, {"command": "stop_scan"}),
+        (
+            {"command": "run", "key": "sniffbt_all"},
+            {"command": "run", "key": "sniffbt_all", "args": "", "confirm": ""},
+        ),
+        (
+            {"command": "run", "key": "stopscan"},
+            {"command": "run", "key": "stopscan", "args": "", "confirm": ""},
+        ),
+        (
+            {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
+            {"command": "run", "key": "atk_rickroll", "args": "", "confirm": "atk_rickroll"},
+        ),
         (
             {"command": "connect", "address": "11:22:33:44:55:66"},
             {"command": "connect", "address": "11:22:33:44:55:66"},
@@ -541,24 +604,75 @@ def test_a_local_command_is_queued(body, queued):
     async def scenario(_fake, runner, http):
         resp = await http.post("/app/api/control/devices/local/command", json=body, headers=WRITE)
         assert resp.status == 202
-        assert runner.submitted == [queued or body]
+        assert runner.submitted == [queued]
 
     routes(scenario)
 
 
 @pytest.mark.parametrize(
-    ("body", "status"),
+    ("body", "reason"),
     [
-        ({"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"}, 400),
-        ({"command": "run"}, 400),
-        ({"command": "set_min_rssi"}, 400),
-        ({"command": "start_bt_scan", "type": "deauth"}, 400),
-        ({"command": "start_wifi_scan", "mode": "sta"}, 400),
-        ({"command": "stop_scan", "mode": "ap"}, 400),
-        ({"command": "connect", "address": "AA:AA:AA:AA:AA:AA"}, 404),
+        # An attack without its confirm echo is refused by the planner.
+        ({"command": "run", "key": "atk_rickroll"}, "attack_requires_confirm"),
+        # An unknown key is refused.
+        ({"command": "run", "key": "not_a_key"}, "unknown_key"),
     ],
 )
-def test_a_local_attack_or_unknown_target_is_refused(body, status):
+def test_a_local_run_is_refused_by_the_planner(body, reason):
+    async def scenario(_fake, runner, http):
+        resp = await http.post("/app/api/control/devices/local/command", json=body, headers=WRITE)
+        assert resp.status == 422
+        assert await resp.json() == {"error": "command_refused", "reason": reason}
+        assert runner.submitted == []
+
+    routes(scenario)
+
+
+def test_a_local_attack_is_refused_when_the_terms_are_not_accepted():
+    runner = StubRunner(attacks_enabled=True, terms_accepted=False)
+
+    async def scenario(_fake, the_runner, http):
+        resp = await http.post(
+            "/app/api/control/devices/local/command",
+            json={"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
+            headers=WRITE,
+        )
+        assert resp.status == 422
+        assert (await resp.json()) == {"error": "command_refused", "reason": "terms_not_accepted"}
+        assert the_runner.submitted == []
+
+    routes(scenario, runner=runner)
+
+
+def test_a_local_attack_is_refused_when_the_master_switch_is_off():
+    runner = StubRunner(attacks_enabled=False, terms_accepted=True)
+
+    async def scenario(_fake, the_runner, http):
+        resp = await http.post(
+            "/app/api/control/devices/local/command",
+            json={"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
+            headers=WRITE,
+        )
+        assert resp.status == 422
+        assert (await resp.json()) == {"error": "command_refused", "reason": "attacks_disabled"}
+        assert the_runner.submitted == []
+
+    routes(scenario, runner=runner)
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ({"command": "run"}, 400),  # no key
+        ({"command": "run", "key": "bad key!"}, 400),
+        ({"command": "run", "key": "stopscan", "address": "x"}, 400),  # stray field
+        ({"command": "set_min_rssi"}, 400),  # not a run/conn command
+        ({"command": "connect", "address": "AA:AA:AA:AA:AA:AA"}, 404),  # not discovered
+        ({"command": "connect"}, 400),  # no address
+        ({"command": "disconnect", "address": "x"}, 400),  # stray field
+    ],
+)
+def test_a_local_malformed_or_unknown_target_is_refused(body, status):
     async def scenario(_fake, runner, http):
         resp = await http.post("/app/api/control/devices/local/command", json=body, headers=WRITE)
         assert resp.status == status
@@ -567,10 +681,15 @@ def test_a_local_attack_or_unknown_target_is_refused(body, status):
     routes(scenario)
 
 
-def test_the_module_offers_only_the_core_device_commands():
-    from biscuit_bridge.commands import DEVICE_COMMANDS
+def test_a_local_command_without_the_write_header_is_refused():
+    async def scenario(_fake, runner, http):
+        resp = await http.post(
+            "/app/api/control/devices/local/command", json={"command": "disconnect"}
+        )
+        assert resp.status == 403
+        assert runner.submitted == []
 
-    assert set(ha_devices.DEVICE_COMMANDS) == DEVICE_COMMANDS
+    routes(scenario)
 
 
 # -- configuration ---------------------------------------------------------------
