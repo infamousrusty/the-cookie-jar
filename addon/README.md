@@ -27,6 +27,16 @@ offered by the Supervisor. For a short while after a release the new version
 is listed before its image has been pushed: an update that fails on the pull
 works when retried.
 
+### Release notes
+
+What changed in each version is in the app's **Changelog** tab and in the
+update dialog before you update, and in the app itself under **System → What's
+new** after. All three show the repository's [CHANGELOG.md](../CHANGELOG.md):
+`CHANGELOG.md` in this folder is a link to it, and the image carries a copy.
+The update dialog shows the whole changelog, newest release first (see
+[ADR-0017](../docs/architecture/decisions/0017-show-one-changelog-on-the-update-screens-and-in-the-app.md)).
+This is an alpha series: read the notes before each update.
+
 ### Build from source instead
 
 Each release also carries a bundle whose manifest names no registry image, so

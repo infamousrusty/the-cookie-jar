@@ -179,17 +179,20 @@ def test_frontend_has_no_unsafe_sinks():
     Scans executable lines only (``//`` comments stripped) so the file can still
     document the banned sinks by name.
     """
-    code = []
-    for line in (_STATIC / "app.js").read_text(encoding="utf-8").splitlines():
-        head = line.split("//", 1)[0]
-        code.append(head)
-    js = "\n".join(code)
-    for sink in (
-        "innerHTML",
-        "outerHTML",
-        "insertAdjacentHTML",
-        "document.write",
-        "eval(",
-        "new Function",
-    ):
-        assert sink not in js, f"unsafe sink {sink!r} present in app.js"
+    scripts = sorted(_STATIC.glob("*.js"))
+    assert {p.name for p in scripts} >= {"app.js", "changes.js"}
+    for script in scripts:
+        code = []
+        for line in script.read_text(encoding="utf-8").splitlines():
+            head = line.split("//", 1)[0]
+            code.append(head)
+        js = "\n".join(code)
+        for sink in (
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "new Function",
+        ):
+            assert sink not in js, f"unsafe sink {sink!r} present in {script.name}"
