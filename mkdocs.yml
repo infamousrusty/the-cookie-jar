@@ -5,8 +5,12 @@ docs_dir: docs
 use_directory_urls: false
 
 # The ADR template is scaffolding (placeholder tokens), not a published page.
+# The unified-recon-integration workplan is internal planning documentation
+# that uses Mermaid (which this site does not render); it is browsed on GitHub,
+# so it is excluded from the site build rather than added to the nav.
 exclude_docs: |
   architecture/decisions/adr-template.md
+  architecture/unified-recon-integration/*
 
 theme:
   name: material
