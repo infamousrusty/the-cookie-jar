@@ -30,7 +30,7 @@ from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEAD
 from biscuit_bridge.receiver_admin import ReceiverAdmin
 from biscuit_bridge.webui import build_app
 from wardrive_receiver.database import ALLOWED_REVIEW_STATES
-from wardrive_receiver.service import archive, data_api
+from wardrive_receiver.service import archive, data_api, searches
 from wardrive_receiver.service.server import Service
 from wardrive_receiver.service.settings import AdminConfig
 
@@ -177,6 +177,51 @@ async def _raw_observations(service: Service) -> list[dict]:
     return page["items"]
 
 
+def test_the_map_and_saved_searches_work_end_to_end(tmp_path):
+    async def body(ui, _service):
+        points = await _get(ui, "/app/api/data/map/points?radio_type=WIFI")
+        (point,) = points["items"]
+        assert point["mac"] == "AA:BB:CC:DD:EE:FF"
+        assert set(point) == set(receiver_data.MAP_FIELDS)
+        assert (points["total"], points["truncated"]) == (1, False)
+        config = await _get(ui, "/app/api/data/map/config")
+        assert config == {"tiles": None, "refused": None, "max_points": 5000}
+
+        filters = {"radio_type": "WIFI", "min_rssi": "-80", "has_gps": "1"}
+        async with ui.post(
+            "/app/api/data/searches",
+            json={"name": "Wi-Fi with a position", "filters": filters},
+            headers={**WRITE, **ADMIN},
+        ) as resp:
+            assert resp.status == 201
+            created = await resp.json()
+        assert created["filters"] == filters
+        listed = await _get(ui, "/app/api/data/searches")
+        assert listed == {"items": [created], "limit": 50}
+        # The saved filters run as they are on both views.
+        query = "&".join(f"{key}={value}" for key, value in created["filters"].items())
+        assert (await _get(ui, f"/app/api/data/observations?{query}"))["total"] == 1
+        async with ui.put(
+            f"/app/api/data/searches/{created['id']}",
+            json={"name": "Renamed", "filters": {}},
+            headers={**WRITE, **ADMIN},
+        ) as resp:
+            assert (await resp.json())["name"] == "Renamed"
+        async with ui.delete(
+            f"/app/api/data/searches/{created['id']}", headers={**WRITE, **ADMIN}
+        ) as resp:
+            assert await resp.json() == {"id": created["id"], "deleted": True}
+        # A refusal from the receiver arrives as its known code.
+        async with ui.post(
+            "/app/api/data/searches",
+            json={"name": "x", "filters": {"since": "2026-02-30"}},
+            headers={**WRITE, **ADMIN},
+        ) as resp:
+            assert (resp.status, await resp.json()) == (400, {"error": "invalid_since"})
+
+    _with_ui(tmp_path, body)
+
+
 def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
     for name in (
         "MAX_QUERY_LENGTH",
@@ -189,8 +234,13 @@ def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
         "MAX_SESSIONS",
         "PAGE_SIZE",
         "UPLOAD_FIELDS",
+        "MAX_MAP_POINTS",
+        "MAP_FIELDS",
+        "SAVED_FILTER_KEYS",
     ):
         assert getattr(receiver_data, name) == getattr(data_api, name), name
+    assert receiver_data.MAX_SAVED_SEARCHES == searches.MAX_SAVED_SEARCHES
+    assert receiver_data.MAX_SEARCH_NAME == searches.MAX_NAME_LENGTH
     assert receiver_data.REVIEW_STATES == ALLOWED_REVIEW_STATES
     assert receiver_data.PAYLOAD_EXTENSIONS == archive.PAYLOAD_EXTENSIONS
     assert receiver_admin.ACTOR_HEADER == data_api.ACTOR_HEADER
@@ -206,7 +256,7 @@ def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
 def test_the_ui_knows_every_refusal_the_data_routes_can_send():
     source = "".join(
         (SERVICE_SOURCES / name).read_text(encoding="utf-8")
-        for name in ("data_api.py", "receiver.py", "admin.py")
+        for name in ("data_api.py", "receiver.py", "admin.py", "searches.py")
     )
     sent = set(re.findall(r'(?:AdminError|_fail)\(\s*\d+,\s*"([a-z_]+)"', source))
     # Codes built from the parameter name: invalid_<parameter>.

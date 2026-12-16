@@ -125,3 +125,15 @@ configuration:
     description: >-
       Addresses or CIDR ranges of reverse proxies in front of the upload port.
       Only their X-Forwarded-For header is believed. Leave empty otherwise.
+  map_tile_url:
+    name: Map tile server
+    description: >-
+      Leave empty to keep the map offline: points are drawn on a plain grid
+      and nothing is fetched. Otherwise a tile URL with {z}, {x} and {y}, such
+      as https://tiles.example.org/{z}/{x}/{y}.png. Every tile request tells
+      that server which area you are looking at, so use one you run or trust.
+      https, or http to a private or loopback address only.
+  map_tile_attribution:
+    name: Map tile attribution
+    description: >-
+      The credit line the tile provider asks for, shown on the map.

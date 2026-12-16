@@ -203,8 +203,17 @@ def test_frontend_has_no_unsafe_sinks():
 
 def test_frontend_modules_load_only_from_this_origin():
     """Every import is a relative path to a file served from this sub-app."""
+    found = 0
     for path in sorted(_STATIC.glob("*.js")):
         source = path.read_text(encoding="utf-8")
-        for target in re.findall(r'from\s+"([^"]+)"', source):
+        # Import statements only: ``import ... from "x";`` on one line, or the
+        # closing ``} from "x";`` of one that spans several.
+        targets = re.findall(r'(?m)^(?:import\s[^;]*?|\}\s*)from\s+"([^"]+)";', source)
+        # No module is loaded any other way.
+        assert "import(" not in source, path.name
+        found += len(targets)
+        for target in targets:
             assert target.startswith("./") and target.endswith(".js"), (path.name, target)
             assert (_STATIC / target[2:]).is_file(), (path.name, target)
+    # app.js imports ui.js and data.js; data.js imports ui.js and map.js.
+    assert found >= 4, "imports were not found: update this test"
