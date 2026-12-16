@@ -21,14 +21,30 @@ already covers them):
   ``<base>/receiver/state``    one JSON object with the values below.
 
 The entities are unavailable unless both the bridge and the receiver are up.
+
+**First-seen device events** (opt-in, off by default; the receiver's
+``[events] first_seen``, the app option ``receiver_first_seen_events``). While
+the receiver reports them on, the bridge offers one Home Assistant ``event``
+entity ("New device seen") and publishes each event the receiver hands over
+to ``<base>/receiver/first_seen`` (QoS 1, not retained). An event carries a
+pseudonymous device key, the technology, radio type, detection category,
+vendor name, signal and time: never an address, network name, position or
+the node that uploaded it. Each is rebuilt here field by field
+(:func:`project_first_seen`). Home Assistant's recorder keeps them for its
+own retention, outside the receiver's; that is the reason for the opt-in.
+Events are taken only while the broker is connected; one taken just as the
+connection drops is lost, and that is logged as a count.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 from .receiver_errors import ReceiverError, ReceiverUnavailable
@@ -100,6 +116,107 @@ RUNNING_KEY = "running"
 PROBLEM_KEY = "retention_problem"
 
 
+EVENT_KEY = "first_seen"
+DEVICE_DETECTED = "device_detected"
+# Sent instead of the events an upload or a backlog could not carry.
+DEVICES_OMITTED = "devices_omitted"
+EVENT_TYPES = (DEVICE_DETECTED, DEVICES_OMITTED)
+# The receiver hands over at most this many per take (``first_seen.TAKE_LIMIT``)
+# and the bridge asks at most this many times per poll.
+TAKE_LIMIT = 50
+MAX_TAKES_PER_POLL = 10
+
+_DEVICE_KEY = re.compile(r"[0-9a-f]{20}")
+# Technology, radio type and detection category: identifiers and short labels.
+_LABEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .:/()+-]{0,39}")
+_MAX_VENDOR = 120
+_MAX_TIMESTAMP = 40
+_RSSI_RANGE = range(-200, 51)
+
+
+def _label(value: object) -> str | None:
+    return value if isinstance(value, str) and _LABEL.fullmatch(value) else None
+
+
+def _vendor(value: object) -> str | None:
+    if isinstance(value, str) and 0 < len(value) <= _MAX_VENDOR and value.isprintable():
+        return value
+    return None
+
+
+def _observed_at(value: object) -> str | None:
+    if not isinstance(value, str) or len(value) > _MAX_TIMESTAMP:
+        return None
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
+def _rssi(value: object) -> int | None:
+    """Signal in whole dBm. The receiver stores it as a number, often a float."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if not math.isfinite(value):
+        return None
+    whole = round(value)
+    return whole if whole in _RSSI_RANGE else None
+
+
+def _whole(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def project_first_seen(raw: object) -> dict[str, Any]:
+    """The receiver's take, rebuilt: known fields of the right kind only.
+
+    An event without a device key or technology of the expected shape is
+    dropped and counted as omitted; an optional field of the wrong kind
+    becomes ``None``. Anything else in the answer is not passed on.
+    """
+    if not isinstance(raw, dict):
+        raise ReceiverUnavailable("receiver_bad_response")
+    items, omitted, pending = (
+        raw.get("events"),
+        _whole(raw.get("omitted")),
+        _whole(raw.get("pending")),
+    )
+    if not isinstance(items, list) or omitted is None or pending is None:
+        raise ReceiverUnavailable("receiver_bad_response")
+    events: list[dict[str, Any]] = []
+    for item in items[:TAKE_LIMIT]:
+        key = item.get("device_key") if isinstance(item, dict) else None
+        technology = _label(item.get("technology")) if isinstance(item, dict) else None
+        if not isinstance(key, str) or not _DEVICE_KEY.fullmatch(key) or technology is None:
+            omitted += 1
+            continue
+        events.append(
+            {
+                "event_type": DEVICE_DETECTED,
+                "device_key": key,
+                "technology": technology,
+                "radio_type": _label(item.get("radio_type")),
+                "detection_category": _label(item.get("detection_category")),
+                "vendor_name": _vendor(item.get("vendor_name")),
+                "rssi": _rssi(item.get("rssi")),
+                "observed_at": _observed_at(item.get("timestamp")),
+            }
+        )
+    omitted += max(0, len(items) - TAKE_LIMIT)
+    return {"events": events, "omitted": omitted, "pending": pending}
+
+
+def event_topic(base: str) -> str:
+    return f"{base}/receiver/{EVENT_KEY}"
+
+
+def event_config_topic(discovery_prefix: str, node_slug: str) -> str:
+    return f"{discovery_prefix}/event/biscuit_{node_slug}/receiver_{EVENT_KEY}/config"
+
+
 def status_topic(base: str) -> str:
     return f"{base}/receiver/status"
 
@@ -162,16 +279,9 @@ def discovery(
     bridge_status_topic: str,
 ) -> dict[str, dict[str, Any]]:
     """Discovery topic -> configuration, for the receiver's entities."""
-    device = {
-        "identifiers": [f"biscuit_{node_slug}_receiver"],
-        "name": f"{node_name} upload receiver",
-        "manufacturer": "The Cookie Jar",
-        "model": "Wardrive upload receiver",
-        "via_device": f"biscuit_{node_slug}",
-    }
+    device = _device(node_slug, node_name)
     topics = config_topics(discovery_prefix, node_slug)
-    # Shown only while the bridge is there to ask and the receiver answers.
-    both = [{"topic": bridge_status_topic}, {"topic": status_topic(base)}]
+    both = _both(base, bridge_status_topic)
     configs: dict[str, dict[str, Any]] = {
         topics[0]: {
             # No name: Home Assistant then names it after its device class
@@ -220,14 +330,54 @@ def discovery(
     return configs
 
 
+def event_discovery(
+    *, base: str, node_slug: str, node_name: str, bridge_status_topic: str
+) -> dict[str, Any]:
+    """The configuration of the first-seen ``event`` entity."""
+    return {
+        "name": "New device seen",
+        "unique_id": f"biscuit_{node_slug}_receiver_{EVENT_KEY}",
+        "state_topic": event_topic(base),
+        "event_types": list(EVENT_TYPES),
+        "icon": "mdi:radar",
+        "availability": _both(base, bridge_status_topic),
+        "availability_mode": "all",
+        "device": _device(node_slug, node_name),
+    }
+
+
+def _device(node_slug: str, node_name: str) -> dict[str, Any]:
+    return {
+        "identifiers": [f"biscuit_{node_slug}_receiver"],
+        "name": f"{node_name} upload receiver",
+        "manufacturer": "The Cookie Jar",
+        "model": "Wardrive upload receiver",
+        "via_device": f"biscuit_{node_slug}",
+    }
+
+
+def _both(base: str, bridge_status_topic: str) -> list[dict[str, str]]:
+    """Available only while the bridge is there to ask and the receiver answers."""
+    return [{"topic": bridge_status_topic}, {"topic": status_topic(base)}]
+
+
 class StatusSource(Protocol):
     async def status(self) -> dict[str, int]: ...
 
+    async def take_first_seen(self) -> dict[str, Any]: ...
+
 
 class StatePublisher(Protocol):
+    @property
+    def is_connected(self) -> bool: ...
+
     def publish_receiver_available(self, available: bool) -> None: ...
 
     def publish_receiver_state(self, state: Mapping[str, int | float | None]) -> None: ...
+
+    def publish_receiver_events_entity(self, enabled: bool) -> None: ...
+
+    def publish_receiver_event(self, event: Mapping[str, Any]) -> bool: ...
 
 
 class ReceiverMonitor:
@@ -256,6 +406,8 @@ class ReceiverMonitor:
         self._reason = ""
         self._misses = 0  # failed polls in the current outage
         self._from_start = False  # the current outage began with the process
+        # Whether the receiver produces first-seen events; None until it says.
+        self._events: bool | None = None
 
     @property
     def available(self) -> bool | None:
@@ -269,7 +421,9 @@ class ReceiverMonitor:
 
     async def poll_once(self) -> None:
         try:
-            state = state_from_status(await self._source.status())
+            status = await self._source.status()
+            state = state_from_status(status)
+            status_events = status.get("first_seen_events")
         except ReceiverUnavailable as exc:
             self._went_offline(f"{exc.code}: {exc.cause}" if exc.cause else exc.code)
             return
@@ -297,6 +451,43 @@ class ReceiverMonitor:
         if state != self._state:
             self._state = state
             self._publisher.publish_receiver_state(state)
+        # Acted on only when the receiver says: one that predates the field
+        # leaves whatever was announced as it was.
+        if status_events in (0, 1):
+            await self._first_seen(status_events == 1)
+
+    async def _first_seen(self, enabled: bool) -> None:
+        """Offer or withdraw the event entity, then pass waiting events on."""
+        if enabled != self._events:
+            self._events = enabled
+            self._publisher.publish_receiver_events_entity(enabled)
+            if enabled:
+                log.info("first-seen device events are on; publishing them to MQTT")
+        if not enabled:
+            return
+        for _ in range(MAX_TAKES_PER_POLL):
+            # Taken only while they can be handed to the broker at once:
+            # nothing is queued here, and the receiver does not offer an
+            # event twice.
+            if not self._publisher.is_connected:
+                return
+            try:
+                taken = project_first_seen(await self._source.take_first_seen())
+            except ReceiverError as exc:
+                log.warning("first-seen events could not be read (%s)", exc.code)
+                return
+            except Exception:
+                # As in poll_once: a defect must not end the poll loop.
+                log.exception("could not read the first-seen events")
+                return
+            messages = list(taken["events"])
+            if taken["omitted"]:
+                messages.append({"event_type": DEVICES_OMITTED, "count": taken["omitted"]})
+            lost = sum(not self._publisher.publish_receiver_event(m) for m in messages)
+            if lost:
+                log.warning("%d first-seen event message(s) lost: the broker went away", lost)
+            if not taken["pending"]:
+                return
 
     def restate(self) -> None:
         """Publish what is known in full: called when the broker (re)connects.
@@ -309,6 +500,8 @@ class ReceiverMonitor:
         self._publisher.publish_receiver_available(self._available is True)
         if self._available and self._state is not None:
             self._publisher.publish_receiver_state(self._state)
+        if self._events is not None:
+            self._publisher.publish_receiver_events_entity(self._events)
 
     def _went_offline(self, reason: str) -> None:
         """Record a failed poll: publish on the change, log when it is news.

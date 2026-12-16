@@ -54,6 +54,7 @@ TOP_LEVEL = {
     "versions",
     "listener",
     "storage",
+    "events",
     "process",
     "nodes",
     "retention",
@@ -179,6 +180,7 @@ def test_the_shape_is_exactly_this(tmp_path):
         "retention_days": 14,
         "quarantine_days": 14,
     }
+    assert document["events"] == {"first_seen": False, "max_per_upload": 20}
     assert set(document["process"]) == {
         "uptime_seconds",
         "accepted_since_start",

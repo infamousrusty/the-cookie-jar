@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import math
+import re
 
 # ElementTree is used only to SERIALISE KML output (Element/SubElement/tostring),
 # never to parse untrusted XML, so B405's parse-vulnerability warning is N/A here.
@@ -73,9 +74,18 @@ NUMERIC_FIELDS = {
 }
 
 
+# First characters that make a spreadsheet read a cell as a formula (OWASP
+# "CSV injection"), with their full-width forms, which some spreadsheet
+# input paths fold to the ASCII ones.
+_FORMULA_STARTS = frozenset("=+-@\t\r\n\uff1d\uff0b\uff0d\uff20")
+# Characters XML 1.0 cannot carry at all (a node writes SSIDs and names
+# byte for byte); ElementTree would write them and produce a broken file.
+_XML_INVALID = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+
+
 def _value(row: dict[str, Any], key: str) -> Any:
     value = row.get(key)
-    if isinstance(value, str) and value[:1] in {"=", "+", "-", "@", "\t", "\r", "\n"}:
+    if isinstance(value, str) and value[:1] in _FORMULA_STARTS:
         if key in NUMERIC_FIELDS:
             try:
                 float(value)
@@ -84,6 +94,19 @@ def _value(row: dict[str, Any], key: str) -> Any:
         else:
             return "'" + value
     return value
+
+
+def _xml_text(value: Any, limit: int = 200) -> str:
+    return _XML_INVALID.sub("\ufffd", str(value))[:limit]
+
+
+def _placemark_name(row: dict[str, Any]) -> str:
+    """A network name, else an address, never a redaction marker."""
+    for key in ("ssid", "mac"):
+        value = row.get(key)
+        if isinstance(value, str) and value and value != "REDACTED":
+            return value
+    return f"Observation {row.get('id', '')}"
 
 
 def _kml(items: list[dict[str, Any]]) -> bytes:
@@ -110,9 +133,8 @@ def _kml(items: list[dict[str, Any]]) -> bytes:
             math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180
         ):
             continue
-        name = str(row.get("ssid") or row.get("mac") or f"Observation {row.get('id', '')}")[:200]
         placemark = ET.SubElement(document, "Placemark")
-        ET.SubElement(placemark, "name").text = name
+        ET.SubElement(placemark, "name").text = _xml_text(_placemark_name(row))
         details = [
             f"Observed: {row.get('timestamp') or 'unknown'}",
             f"Technology: {row.get('technology') or row.get('radio_type') or 'unknown'}",
@@ -120,7 +142,7 @@ def _kml(items: list[dict[str, Any]]) -> bytes:
             f"Vendor: {row.get('vendor_name') or 'unknown'}",
             f"RSSI: {row.get('rssi') if row.get('rssi') is not None else 'unknown'}",
         ]
-        ET.SubElement(placemark, "description").text = "\n".join(details)
+        ET.SubElement(placemark, "description").text = _xml_text("\n".join(details), 2000)
         point = ET.SubElement(placemark, "Point")
         try:
             altitude = float(row.get("altitude") or 0)

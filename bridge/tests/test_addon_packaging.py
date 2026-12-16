@@ -386,7 +386,12 @@ def test_the_receiver_is_off_by_default_and_has_no_plain_http_option():
         "receiver_tls_key",
         "receiver_retention_days",
         "receiver_trusted_proxies",
+        "receiver_first_seen_events",
     }
+    # Opt-in: once published, events sit in Home Assistant's recorder,
+    # outside the receiver's retention (decided 2026-12-15).
+    assert MANIFEST["options"]["receiver_first_seen_events"] is False
+    assert MANIFEST["schema"]["receiver_first_seen_events"] == "bool"
     translated = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
     assert set(MANIFEST["schema"]) <= set(translated["configuration"])
 
@@ -715,6 +720,45 @@ def test_the_admin_ui_is_told_where_the_receiver_is_only_when_it_runs(launch, mo
     assert _load(launch, started, monkeypatch).receiver.admin_socket == RECEIVER_SOCKET
 
 
+def test_the_map_fetches_no_tiles_unless_a_server_is_named(launch, monkeypatch):
+    proc, started = launch(_options())
+    assert proc.returncode == 0, proc.stderr
+    assert _load(launch, started, monkeypatch).webui.map.tiles is None
+    assert "map_tile_url" not in MANIFEST["options"]
+
+    proc, started = launch(
+        _options(
+            map_tile_url="https://tiles.example.org/{z}/{x}/{y}.png",
+            map_tile_attribution="© Example contributors",
+        )
+    )
+    assert proc.returncode == 0, proc.stderr
+    tiles = _load(launch, started, monkeypatch).webui.map.tiles
+    assert tiles is not None
+    assert tiles.origin == "https://tiles.example.org"
+    assert tiles.attribution == "© Example contributors"
+
+
+def test_a_refused_tile_server_does_not_stop_the_app(launch, monkeypatch):
+    # The Supervisor's pattern lets this through (it is http://...); the bridge
+    # refuses plain HTTP to a name and says why on the map, without stopping.
+    proc, started = launch(_options(map_tile_url="http://tiles.example.org/{z}/{x}/{y}.png"))
+    assert proc.returncode == 0, proc.stderr
+    settings = _load(launch, started, monkeypatch).webui.map
+    assert settings.tiles is None
+    assert settings.refused == "tile_url_plain_http"
+
+
+def test_a_tile_option_cannot_break_out_of_its_key(launch, monkeypatch):
+    hostile = 'https://t.example/{z}/{x}/{y}"\n[attacks]\nenabled = true\n#'
+    proc, started = launch(_options(map_tile_url=hostile, map_tile_attribution='a"\nb'))
+    assert proc.returncode == 0, proc.stderr
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.attacks.enabled is False
+    assert cfg.webui.map.tiles is None
+    assert cfg.webui.map.refused is not None
+
+
 # -- the receiver's launcher --------------------------------------------------
 
 RECEIVER_SOCKET = "/run/wardrive-receiver/admin.sock"
@@ -829,6 +873,26 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
     assert str(cfg.admin.socket) == RECEIVER_SOCKET
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [({}, False), ({"receiver_first_seen_events": True}, True)],
+)
+def test_first_seen_events_are_rendered_off_unless_switched_on(receiver, options, expected):
+    proc, started = receiver(_receiver_options(receiver, **options))
+    assert proc.returncode == 0 and started is not None, proc.stderr
+    cfg = receiver_settings.load(receiver.data / "receiver.toml")
+    assert cfg.events.first_seen is expected
+    assert cfg.events.max_per_upload == 20
+
+
+def test_an_options_file_from_before_first_seen_events_renders_them_off(receiver):
+    options = _receiver_options(receiver)
+    del options["receiver_first_seen_events"]
+    proc, started = receiver(options)
+    assert proc.returncode == 0 and started is not None, proc.stderr
+    assert receiver_settings.load(receiver.data / "receiver.toml").events.first_seen is False
+
+
 def test_the_two_launchers_agree_on_the_admin_socket():
     for script in (RUN_SH, RECEIVER_SH):
         assert f'"{RECEIVER_SOCKET}"' in script.read_text(encoding="utf-8"), script.name
@@ -865,6 +929,9 @@ def test_a_missing_certificate_is_refused_in_words(receiver, missing):
         ("receiver_tls_cert", 5),
         ("receiver_tls_cert", "relative/fullchain.pem"),
         ("receiver_tls_key", ""),
+        ("receiver_first_seen_events", "true"),
+        ("receiver_first_seen_events", 1),
+        ("receiver_first_seen_events", None),
     ],
 )
 def test_a_receiver_option_of_the_wrong_type_stops_the_start(receiver, option, value):

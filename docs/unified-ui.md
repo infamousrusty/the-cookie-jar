@@ -77,7 +77,12 @@ principles. The controls below are enforced in code, not left to convention.
 - **Output encoding and URL schemes.** Text is set as text, never parsed as
   markup. Link and resource URLs are scheme-checked (`http(s)` / `mailto` only).
 - **Admin-only, server-side.** Authorisation is enforced on the server behind
-  ingress, not by hiding controls in the client.
+  ingress, not by hiding controls in the client. The Supervisor removes any
+  `X-Remote-User-*` header a browser sent and sets its own; when it names the
+  user's groups, every data route, every receiver route and every write
+  refuses a user outside `system-admin` with 403 `admin_required` (a test
+  walks the router so a new route cannot miss the check). The app's panel is
+  admin-only by default (`panel_admin`), so this is the second layer.
 - **Ingress gateway only.** The listener refuses every peer that is not on its
   allow-list before any route runs (`bridge/biscuit_bridge/access.py`).
 - **No cross-site writes.** Every request that changes state, on the legacy
@@ -90,9 +95,11 @@ principles. The controls below are enforced in code, not left to convention.
   small, and hold only the expected fields.
 - **Least-privilege commands.** Control actions go through the same validated
   command queue as MQTT; the UI has no privileged path.
-- **No third-party calls without consent.** The map ships with tiles off by
-  default; `img-src` is derived from configured, self-hostable tile origins, so
-  an unconsented third-party tile fetch is impossible by default.
+- **No third-party calls without consent.** The map ships with tiles off: it
+  draws its points on a latitude and longitude grid and fetches nothing. Only
+  when the operator sets `map_tile_url` is that one origin added to
+  `img-src`, so an unconsented tile fetch is impossible by default. Tiles are
+  requested with no referrer.
 - **Supply chain.** The frontend has no runtime dependencies and loads nothing
   from a CDN. It is near-zero-dependency vanilla web components served from the
   add-on, which keeps the CSP tight and the supply chain minimal.
@@ -197,3 +204,136 @@ the receiver's command line.
   list of sections, fields and kinds (`receiver_diagnostics.py`); a value of
   the wrong kind becomes `null`, never text. The answer is `no-store` and is
   offered as a file, never rendered in the page.
+
+### Data views
+
+Stage 2, first part: the wardrive data that the receiver holds, read and
+reviewed from the app. The receiver serves it on its administration socket
+under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
+`receiver_admin.py` and reduces every answer with `receiver_data.py`.
+
+| View | What it does |
+| --- | --- |
+| Dashboard (`#/data/dashboard`) | Totals, archive size, counts by radio, detection, upload format and review state, each linking into Observations; index health (`PRAGMA quick_check` and the schema migrations) and a confirmed Re-index |
+| Observations (`#/data/observations`) | Search and filters (radio, detection, review state, signal range, dates, upload, with GPS only), kept in the address so a view can be bookmarked; inspect one record with its original row fields; set its review state, note and map exclusion |
+| Device profiles (`#/data/devices`) | Each address seen, with first and last seen, count, average signal and sessions; a profile with every sighting |
+| Uploads (`#/data/uploads`) | Each accepted upload with its node, format, size, hash and record count; its observations; the original file; delete |
+| Audit log (`#/data/audit`) | The receiver's audit trail, newest first |
+
+- **Who did it.** Each review, download, delete and re-index is written to the
+  receiver's audit trail with the Home Assistant user id that ingress
+  supplied (`X-Remote-User-Id`, sent on as `X-Cookie-Jar-Actor`).
+- **Original files.** `POST api/data/uploads/<id>/original` (a POST, so the
+  write guard applies). The receiver writes the audit row first and refuses
+  the download if it cannot. The bridge streams the file in 64 KiB chunks
+  with `application/octet-stream`, `Content-Disposition: attachment`,
+  `no-store`, a `sandbox` CSP and the receiver's SHA-256 in
+  `X-Upload-Sha256`; it stops at 256 MiB whatever the receiver declared. The
+  file name is built by the bridge from the upload id and a known extension.
+- **Delete.** The request must repeat the upload id as `confirm`, and the
+  button asks twice. The receiver removes the archive first, then the index
+  rows and records the hash and record count; if the archive cannot be
+  removed, nothing is deleted.
+- **Not a proxy.** Every filter is checked and rebuilt in the bridge (known
+  keys only, each once; numbers in range; dates as ISO 8601; labels from a
+  fixed character set) and checked again by the receiver. Page sizes are at
+  most 100. Answers are cut to known fields; a text value is capped at 4096
+  characters and a number must be finite. Error codes are compared with a
+  known list, never echoed.
+- **Bigger answers.** Data calls may return up to 2 MiB (the other admin
+  calls stay at 256 KiB).
+
+### Map and saved searches
+
+Stage 2, second part.
+
+- **Map (`#/data/map`).** Every positioned observation that matches the
+  filters, at most 5,000 (the newest; the view says when there are more), on
+  one `<canvas>` drawn by `static/map.js`: no library, no inline styles, no
+  HTML. Markers are grouped by screen cell and show their count; a heatmap is
+  the other view; a session (one upload) can be chosen and drawn as a track.
+  Selecting a marker lists what was seen there, each with a link to inspect
+  it. Observations marked "exclude from map" are left out by the receiver.
+  Keyboard: arrow keys move, + and − zoom, 0 fits. The largest groups in view
+  are also listed as a table, so the content does not depend on seeing the
+  canvas.
+- **Tiles are off unless configured.** A tile request tells the tile server
+  which area is being looked at, so by default the map draws a plain
+  latitude / longitude grid with a scale bar and the browser fetches nothing.
+  The app options `map_tile_url` (a template with `{z}`, `{x}` and `{y}`) and
+  `map_tile_attribution` name a server; the bridge checks the template
+  (`bridge/biscuit_bridge/map_tiles.py`: `https`, or `http` to a private or
+  loopback IP address only; each placeholder once and only in the path or
+  query; no credentials or fragment) and adds its origin, and only its
+  origin, to `img-src`. A template that fails is not used, and the map says
+  why instead of the app stopping. Tiles are requested with no referrer, so
+  the tile server does not learn the Home Assistant address either. The
+  public `tile.openstreetmap.org` service is not a fit: its tile usage policy
+  requires a `Referer`, which this app does not send, and it refuses
+  requests without one.
+- **Saved searches.** The filters of the observations view or the map, kept
+  under a name (at most 50, names unique ignoring case) by the receiver in
+  `saved_searches.json` beside its token registry, owner-only and written
+  atomically. A saved search holds filters, never results. Filters are
+  checked as a live request when one is saved and again when the file is
+  read, so a hand-edited entry is skipped rather than run; a file that cannot
+  be read is reported, never replaced.
+
+### Export, lookup lists and Settings
+
+Stage 2, third part.
+
+- **Export (`#/data/export`).** The observations that match the filters (the
+  "Export these…" link on the observations view and the map carries them
+  over), as CSV, JSON or KML, newest first, at most 10,000 rows; the view
+  says how many match and the file headers say how many were written. The
+  receiver builds the file and the bridge streams it to the browser with a
+  64 MiB ceiling, as a download only (`Content-Disposition: attachment`,
+  `nosniff`, a `sandbox` CSP).
+- **Two privacy profiles.** *Share-safe* is the default: device addresses
+  and network names become `REDACTED`, notes are dropped and positions keep
+  0, 1 or 2 decimal places (2 ≈ 1 km). The view says plainly that this
+  reduces, but does not remove, the risk of identifying someone. *Evidence*
+  carries the data as captured, for an investigation or a lawful request;
+  it is named twice (the profile and a separate acknowledgement the button
+  waits for) and the request must carry `confirm: "evidence"`.
+- **Every export is audited, and fails closed.** The audit entry
+  (`data_exported` or `evidence_exported`) records the format, profile,
+  rows, matches, size, the file's SHA-256, the filters and the account that
+  asked. If the entry cannot be written, no file is returned. The SHA-256 is
+  shown to the user, so a file handed on can be matched to its entry.
+- **Spreadsheet formula guard.** A CSV cell that starts with `=`, `+`, `-`,
+  `@`, a tab, a carriage return or a line feed (and the full-width forms of
+  the first four) is prefixed with `'`, so a captured network name cannot
+  run as a formula. KML text has characters XML does not allow replaced and
+  is escaped; a placemark is named after the network or address, never
+  "REDACTED".
+- **Lookup lists (Settings).** The built-in vendor prefixes, Bluetooth
+  company identifiers, Bluetooth service UUIDs and detection rules are
+  listed; an administrator can add a list of one of those kinds. An added
+  list is fetched once by the receiver, only from `raw.githubusercontent.com`,
+  `gist.githubusercontent.com` or `github.com` over HTTPS, with no
+  redirects, a 4 MiB limit counted after decompression, a 30 second timeout
+  and no proxy from the environment, and it is used **only if the file's
+  SHA-256 is exactly the one given**: there is no unpinned path from the UI.
+  The digest is checked before the file is parsed, then the entries are
+  validated as the built-in lists are. Lists are kept in `lookup_lists.json`
+  (owner-only, written atomically, at most 16) and applied under the
+  receiver's accept lock, so an upload is labelled with one set or the
+  other, never a mix. Nothing refreshes by itself: moving to a newer version
+  means giving that version's SHA-256. Removing one needs a confirmation.
+  Each change is audited (`lookup_list_added`, `lookup_list_updated` with
+  the previous SHA-256, `lookup_list_removed`).
+- **Detection signatures.** The classification rules in the order they are
+  tried (added lists first, then the built-in ones), each with its match,
+  category, confidence and where it came from; the fingerprint of the lookup
+  data in use; and the history of lookup data sets that labelled at least
+  one observation. Every observation records which set labelled it.
+- **Settings (`#/settings`).** The app options that shape these views
+  (`map_tile_url`, `receiver_retention_days`) shown read-only, because they
+  are set in the app's Configuration tab and a change restarts the app; the
+  export privacy rules; lookup lists; detection signatures.
+
+Not in this part: first-seen device events published to Home Assistant
+(opt-in, off by default) touch the bridge's MQTT publisher and the app
+options, so they follow as their own pull request.

@@ -131,3 +131,30 @@ def write_refusal(method: str, marker: str | None, fetch_site: str | None) -> st
     if fetch_site is not None and fetch_site != "same-origin":
         return "cross_site_request"
     return None
+
+
+# Set by the Supervisor on every ingress request, after it has discarded any
+# copy the browser sent (supervisor/api/ingress.py, ``_init_header``). Behind
+# ingress, then, they name the Home Assistant user who is signed in.
+REMOTE_USER_ID_HEADER = "X-Remote-User-Id"
+REMOTE_USER_GROUPS_HEADER = "X-Remote-User-Groups"
+# Home Assistant's administrators group (homeassistant.auth.const.GROUP_ID_ADMIN).
+ADMIN_GROUP = "system-admin"
+
+
+def admin_refusal(groups: str | None) -> str | None:
+    """Why a request must not reach administrator-only routes, or ``None``.
+
+    ``groups`` is the value of ``REMOTE_USER_GROUPS_HEADER``. The app's ingress
+    panel is administrator-only already (``panel_admin`` defaults to true);
+    this is the server-side second check. Where the header says who the user
+    is and they are not an administrator, the request is refused. Where it is
+    absent (an older Supervisor, a deployment outside Home Assistant) the
+    panel restriction and the listener's peer allow-list stand alone: a client
+    that could forge the header could only use it to refuse itself.
+    """
+    if groups is None:
+        return None
+    if ADMIN_GROUP in {group.strip() for group in groups.split(",")}:
+        return None
+    return "admin_required"

@@ -58,6 +58,8 @@ if ! jq -r --arg data_dir "${data_dir}" --arg socket "${admin_socket}" \
            else error("expected an integer, got \(type)") end;
   def strings: if type == "array" then map(str) | join(", ")
                else error("expected a list, got \(type)") end;
+  def bool: if type == "boolean" then tostring
+            else error("expected true or false, got \(type)") end;
 
   "# Rendered from options.json by receiver.sh on every start. Do not edit.",
   "[ingest]",
@@ -75,7 +77,11 @@ if ! jq -r --arg data_dir "${data_dir}" --arg socket "${admin_socket}" \
   "retention_days = \(.receiver_retention_days | int)",
   "",
   "[admin]",
-  "socket = \($socket | str)"
+  "socket = \($socket | str)",
+  "",
+  "[events]",
+  # Absent from an options file written before the option existed: off.
+  "first_seen = \(if has("receiver_first_seen_events") then .receiver_first_seen_events | bool else "false" end)"
 ' "${options}" >"${tmp}"; then
   log "error: the receiver options in ${options} are not usable"
   exit 2

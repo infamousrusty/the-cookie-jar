@@ -36,6 +36,7 @@ import socket
 import ssl
 import threading
 from collections.abc import Callable, Mapping
+from typing import Any
 
 import paho.mqtt.client as mqtt
 
@@ -571,6 +572,26 @@ class MqttPublisher:
             receiver_entities.state_topic(self.base), json.dumps(state), qos=1, retain=True
         )
 
+    def publish_receiver_events_entity(self, enabled: bool) -> None:
+        """Offer the first-seen ``event`` entity, or withdraw it (empty, retained)."""
+        topic = receiver_entities.event_config_topic(
+            self.cfg.node.discovery_prefix, slugify(self.cfg.node.node_id)
+        )
+        if not enabled:
+            self._publish(topic, "", qos=1, retain=True)
+            return
+        config = receiver_entities.event_discovery(
+            base=self.base,
+            node_slug=slugify(self.cfg.node.node_id),
+            node_name=self.cfg.node.name,
+            bridge_status_topic=self.status_topic,
+        )
+        self._publish(topic, json.dumps(config), qos=1, retain=True)
+
+    def publish_receiver_event(self, event: Mapping[str, Any]) -> bool:
+        """One first-seen event. Not retained: it happened once."""
+        return self._publish(receiver_entities.event_topic(self.base), json.dumps(event), qos=1)
+
     def _publish_receiver_discovery(self) -> None:
         """Announce the receiver's entities, or withdraw them.
 
@@ -583,6 +604,7 @@ class MqttPublisher:
         if not self.cfg.receiver.admin_socket:
             for topic in (
                 *receiver_entities.config_topics(dp, node_slug),
+                receiver_entities.event_config_topic(dp, node_slug),
                 receiver_entities.state_topic(self.base),
                 receiver_entities.status_topic(self.base),
             ):

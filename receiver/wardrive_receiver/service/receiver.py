@@ -15,6 +15,7 @@ The event loop only ever awaits. Two locks order the work:
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import logging
 import os
@@ -27,17 +28,26 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, TypeVar
+from urllib.parse import urlencode
 
 from ..database import WardriveDatabase
+from ..exports import serialise_export
+from ..lookup_lists import public_lookup_list
 from ..parser import DEFAULT_LIMITS, ParserLimits, PayloadError, parse_upload
 from ..security import (
     DEFAULT_SOURCE_QUOTA_PER_HOUR,
     SourceTokenRegistry,
+    apply_export_privacy,
     generate_token,
+    share_safe_export_privacy,
 )
 from . import diagnostics
 from .archive import ArchiveStore
+from .errors import AdminError
+from .first_seen import FirstSeenEvents, load_or_create_key
+from .lookups import Fetch, LookupLists
 from .settings import ServiceConfig
 from .state import StateError, read_json, write_json_atomic
 
@@ -70,15 +80,6 @@ class IngestRejected(Exception):
         self.retry_after = retry_after
 
 
-class AdminError(Exception):
-    """An administration request was refused."""
-
-    def __init__(self, status: int, code: str) -> None:
-        super().__init__(code)
-        self.status = status
-        self.code = code
-
-
 @dataclass(frozen=True, slots=True)
 class Source:
     """An authenticated node, as the ingest path sees it. Holds no credential."""
@@ -95,6 +96,41 @@ class AcceptResult:
     records: int
     payload_format: str
     sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class OriginalPayload:
+    """Where an archived upload's exact bytes are, and what the index says of them."""
+
+    path: Path
+    size: int
+    payload_format: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class ExportDocument:
+    """One export, serialised, and what it holds."""
+
+    body: bytes
+    content_type: str
+    extension: str
+    rows: int
+    total: int
+    truncated: bool
+    sha256: str
+
+
+# The most rows one export holds. The total that matched is reported, so the
+# operator can narrow the filters to take the rest.
+MAX_EXPORT_ROWS = 10_000
+# Detection rules shown in Settings; a remote rule list can hold thousands.
+MAX_SIGNATURES_SHOWN = 500
+# Export profiles. ``share_safe`` redacts addresses and network names, drops
+# notes and coarsens positions (``security.share_safe_export_privacy``);
+# ``evidence`` is the captured data as indexed, confirmed separately (review
+# finding S3).
+EXPORT_PROFILES = ("share_safe", "evidence")
 
 
 def idempotent_upload_id(source_id: str, idempotency_key: str) -> str:
@@ -124,13 +160,23 @@ def _safe_code(error: Exception) -> str:
 
 
 class Receiver:
-    def __init__(self, config: ServiceConfig, *, limits: ParserLimits = DEFAULT_LIMITS) -> None:
+    def __init__(
+        self,
+        config: ServiceConfig,
+        *,
+        limits: ParserLimits = DEFAULT_LIMITS,
+        fetch: Fetch | None = None,
+    ) -> None:
         self.config = config
         self._limits = limits
         self._data_dir = config.storage.data_dir
         self._sources_path = self._data_dir / "sources.json"
         self._archive = ArchiveStore(self._data_dir / "archive")
         self._registry = SourceTokenRegistry()
+        self._lookups = LookupLists(self._data_dir / "lookup_lists.json", fetch)
+        # Set at start when ``[events] first_seen`` is on and the key could be
+        # read or made; ``None`` means no events are produced.
+        self._first_seen: FirstSeenEvents | None = None
         self._db: WardriveDatabase | None = None
         self._archive_bytes = 0
         self._executor: ThreadPoolExecutor | None = None
@@ -219,9 +265,12 @@ class Receiver:
                 raise StateError("sources.json is not an object; move it aside to start afresh")
             self._registry = SourceTokenRegistry(saved)
             self._archive.prepare_sync()
+            self._first_seen = self._first_seen_sync()
             # Constructed here, on a worker thread: the constructor loads the
             # offline registries from disk and refuses to run on an event loop.
-            database = WardriveDatabase(self._data_dir / "wardrive.sqlite3")
+            database = WardriveDatabase(
+                self._data_dir / "wardrive.sqlite3", lookup_lists=self._lookups.effective_sync()
+            )
             database.initialize_sync()
             recovery = self._recover_sync(database)
             self._db = database
@@ -230,10 +279,38 @@ class Receiver:
         finally:
             os.umask(previous_umask)
 
+    def _first_seen_sync(self) -> FirstSeenEvents | None:
+        """First-seen events, if switched on and the device key is usable.
+
+        A key file that cannot be read or is not a key turns the events off
+        (and says so) rather than stopping the receiver or replacing the key:
+        uploads matter more than notifications about them.
+        """
+        events = self.config.events
+        if not events.first_seen:
+            return None
+        try:
+            key = load_or_create_key(self._data_dir)
+        except StateError as err:
+            _LOGGER.error("first-seen events are off: %s", err)
+            return None
+        _LOGGER.info("first-seen events are on: at most %d per upload", events.max_per_upload)
+        return FirstSeenEvents(key, max_per_upload=events.max_per_upload)
+
     async def stop(self) -> None:
         executor, self._executor = self._executor, None
         if executor is not None:
             await asyncio.get_running_loop().run_in_executor(None, executor.shutdown, True)
+
+    @property
+    def archive_bytes(self) -> int:
+        """Bytes the archive holds now (a running total, measured at start)."""
+        return self._archive_bytes
+
+    @property
+    def saved_searches_path(self) -> Path:
+        """Where the data views' saved searches are kept (``searches.py``)."""
+        return self._data_dir / "saved_searches.json"
 
     @property
     def database(self) -> WardriveDatabase:
@@ -360,7 +437,11 @@ class Receiver:
             raise IngestRejected(500, "storage_error") from None
         try:
             indexed = database.ingest_upload_sync(
-                payload, metadata, relative, records=parsed.records
+                payload,
+                metadata,
+                relative,
+                records=parsed.records,
+                include_new_devices=self._first_seen is not None,
             )
         except Exception as err:
             # Deliberately broad. Whatever went wrong, nothing was acknowledged,
@@ -384,6 +465,9 @@ class Receiver:
             )
             raise IngestRejected(500, "storage_error") from None
         self._archive_bytes += written
+        if self._first_seen is not None and not isinstance(indexed, int):
+            # After the commit: an event never names an upload that was not kept.
+            self._first_seen.add(indexed[1])
         return AcceptResult(
             "accepted",
             upload_id,
@@ -618,7 +702,16 @@ class Receiver:
             "quarantined": quarantined,
             "quarantine_bytes": quarantine_bytes,
             "last_retention_run": self._last_purge,
+            # 1 while first-seen events are produced; the bridge offers the
+            # Home Assistant event entity only then.
+            "first_seen_events": 1 if self._first_seen is not None else 0,
         }
+
+    def take_first_seen(self) -> dict[str, Any]:
+        """Events waiting for the bridge (``first_seen.py``); empty when off."""
+        if self._first_seen is None:
+            return {"events": [], "omitted": 0, "pending": 0}
+        return self._first_seen.take()
 
     async def diagnostics(self) -> dict[str, Any]:
         """A support document: settings, versions, counts and sizes only.
@@ -688,3 +781,291 @@ class Receiver:
             )
             document["audited"] = False
         return document
+
+    # -- the indexed data, for the administration UI --------------------------
+
+    async def read(self, function: Callable[..., _T], /, **kwargs: Any) -> _T:
+        """Run one read of the index on the worker pool, never on the event loop."""
+        return await self._run(functools.partial(function, **kwargs))
+
+    async def _audit(
+        self, action: str, target_type: str, target_id: str, details: dict[str, Any]
+    ) -> bool:
+        """Write one audit row. Return whether it was written; log if not."""
+        try:
+            await self._run(
+                self.database.audit_action_sync, action, target_type, target_id, details
+            )
+        except sqlite3.Error as err:
+            _LOGGER.error(
+                "audit row not written: action=%s target=%s error=%s",
+                action,
+                target_id,
+                type(err).__name__,
+            )
+            return False
+        return True
+
+    async def delete_upload(self, upload_id: str, *, actor: str | None = None) -> bool:
+        """Delete one upload: its archived bytes, then its index rows. Audited.
+
+        Returns ``False`` if there is no such upload. Takes the accept lock,
+        like retention, so an upload is never deleted while it is being
+        replayed and the archive size counter has one writer at a time.
+        """
+        async with self._accept_lock:
+            return await self._run(self._delete_upload_sync, upload_id, actor)
+
+    def _delete_upload_sync(self, upload_id: str, actor: str | None) -> bool:
+        database = self.database
+        row = database.get_upload_sync(upload_id)
+        if row is None:
+            return False
+        # Archive first, then the row, for the reason retention does it in this
+        # order: a crash in between leaves a row with no archive, which a second
+        # delete removes, never an archive with no row that recovery would bring
+        # back.
+        try:
+            released = self._archive.remove_sync(str(row["archive_relative_path"]))
+        except ValueError:
+            released = 0
+            _LOGGER.warning("delete: no archive at the indexed path: upload_id=%s", upload_id)
+        except OSError as err:
+            _LOGGER.error(
+                "delete refused, archive not removed: upload_id=%s error=%s",
+                upload_id,
+                err.strerror,
+            )
+            raise AdminError(500, "archive_not_removed") from None
+        self._archive_bytes = max(0, self._archive_bytes - released)
+        try:
+            deleted = database.delete_upload_sync(upload_id, action="delete_upload", actor=actor)
+        except sqlite3.Error as err:
+            _LOGGER.error(
+                "delete incomplete, index row not removed: upload_id=%s error=%s",
+                upload_id,
+                type(err).__name__,
+            )
+            raise AdminError(500, "index_not_updated") from None
+        _LOGGER.info("upload deleted by an operator: upload_id=%s", upload_id)
+        return bool(deleted)
+
+    async def original(self, upload_id: str, *, actor: str | None = None) -> OriginalPayload:
+        """Locate an upload's archived bytes for the operator to download.
+
+        Each hand-out is audited before it is allowed: the payload carries
+        device addresses, network names and positions, and "who took what out,
+        and when" must be answerable. If the audit row cannot be written, the
+        download is refused rather than made unrecorded.
+        """
+        found = await self._run(self._original_sync, upload_id)
+        details: dict[str, Any] = {"sha256": found.sha256, "bytes": found.size}
+        if actor:
+            details["actor"] = actor
+        if not await self._audit("upload_downloaded", "upload", upload_id, details):
+            raise AdminError(500, "audit_not_written")
+        return found
+
+    def _original_sync(self, upload_id: str) -> OriginalPayload:
+        row = self.database.get_upload_sync(upload_id)
+        if row is None:
+            raise AdminError(404, "upload_not_found")
+        path = self._archive.payload_path_sync(str(row["archive_relative_path"]))
+        if path is None:
+            raise AdminError(410, "archive_missing")
+        return OriginalPayload(
+            path=path,
+            size=path.stat().st_size,
+            payload_format=str(row["format"]),
+            sha256=str(row["sha256"]),
+        )
+
+    async def reindex(self, *, actor: str | None = None) -> dict[str, int]:
+        """Index archived uploads the index lacks; set aside what never will index.
+
+        The same recovery the receiver runs at every start, on demand. Under the
+        accept lock, so no upload is half-written while it looks.
+        """
+        async with self._accept_lock:
+            recovery = await self._run(self._recover_sync, self.database)
+            self._archive_bytes = await self._run(self._archive.size_bytes_sync)
+        details: dict[str, Any] = dict(recovery)
+        if actor:
+            details["actor"] = actor
+        await self._audit("reindex", "service", "index", details)
+        _LOGGER.info(
+            "reindex: indexed=%d quarantined=%d left_for_retry=%d archive_missing=%d",
+            recovery["indexed"],
+            recovery["quarantined"],
+            recovery["deferred"],
+            recovery["missing"],
+        )
+        return recovery
+
+    # -- export ------------------------------------------------------------------
+
+    async def export(
+        self,
+        *,
+        fmt: str,
+        profile: str,
+        precision: int,
+        filters: dict[str, Any],
+        described: dict[str, str],
+        actor: str | None = None,
+    ) -> ExportDocument:
+        """Serialise the matching observations under a privacy profile. Audited.
+
+        Like an original download, an export takes captured data out of the
+        receiver, so it is refused if its audit row cannot be written. The row
+        holds the digest of what was handed out, which ties a file found later
+        to the operator and the filters that produced it.
+        """
+        document = await self._run(
+            functools.partial(self._export_sync, fmt, profile, precision, filters)
+        )
+        details: dict[str, Any] = {
+            "format": document.extension,
+            "profile": profile,
+            "rows": document.rows,
+            "matched": document.total,
+            "bytes": len(document.body),
+            "sha256": document.sha256,
+            # As a query string: one plain value the audit view can show.
+            "filters": urlencode(sorted(described.items())),
+        }
+        if profile == "share_safe":
+            details["coordinate_decimals"] = precision
+        if actor:
+            details["actor"] = actor
+        action = "evidence_exported" if profile == "evidence" else "data_exported"
+        if not await self._audit(action, "observations", document.sha256[:16], details):
+            raise AdminError(500, "audit_not_written")
+        _LOGGER.info(
+            "observations exported: profile=%s format=%s rows=%d",
+            profile,
+            document.extension,
+            document.rows,
+        )
+        return document
+
+    def _export_sync(
+        self, fmt: str, profile: str, precision: int, filters: dict[str, Any]
+    ) -> ExportDocument:
+        result = self.database.export_observations_sync(limit=MAX_EXPORT_ROWS, **filters)
+        items = result["items"]
+        if profile == "share_safe":
+            items = share_safe_export_privacy(items, coordinate_precision=precision)
+        else:
+            items = apply_export_privacy(items)
+        body, content_type, extension = serialise_export(items, fmt)
+        return ExportDocument(
+            body=body,
+            content_type=content_type,
+            extension=extension,
+            rows=len(items),
+            total=int(result["total"]),
+            truncated=bool(result["truncated"]),
+            sha256=hashlib.sha256(body).hexdigest(),
+        )
+
+    # -- lookup lists and detection signatures ----------------------------------
+
+    async def lookup_lists(self) -> list[dict[str, Any]]:
+        return await self._run(self._lookups.public_sync)
+
+    async def _use_lookups(self, items: list[dict[str, Any]]) -> None:
+        await self._run(self.database.reload_lookup_lists_sync, items)
+
+    async def _audit_lookup(
+        self, action: str, item: dict[str, Any], actor: str | None, **extra: Any
+    ) -> None:
+        details: dict[str, Any] = {
+            "kind": item["kind"],
+            "url": item["url"],
+            "sha256": item["sha256"],
+            "entries": len(item["entries"]),
+            **extra,
+        }
+        if actor:
+            details["actor"] = actor
+        await self._audit(action, "lookup_list", item["id"], details)
+
+    async def add_lookup_list(
+        self, name: object, kind: object, url: object, pin: object, *, actor: str | None = None
+    ) -> dict[str, Any]:
+        """Fetch a pinned list, check it, store it and label new uploads with it.
+
+        The fetch happens before any lock is taken; the store and the switch
+        happen under the accept lock, so an upload being indexed is labelled
+        with the lists before the change or after it, never a mixture.
+        """
+        new = LookupLists.check_new(name, kind, url, pin)
+        await self._run(self._lookups.precheck_add_sync, new)
+        digest, entries = await self._lookups.fetch(new)
+        async with self._accept_lock:
+            items = await self._run(self._lookups.add_sync, new, digest, entries)
+            await self._use_lookups(items)
+        added = items[-1]
+        await self._audit_lookup("lookup_list_added", added, actor)
+        _LOGGER.info("lookup list added: kind=%s entries=%d", added["kind"], len(entries))
+        return public_lookup_list(added)
+
+    async def update_lookup_list(
+        self, list_id: str, pin: object, *, actor: str | None = None
+    ) -> dict[str, Any]:
+        """Move a list to the version with a new pin. The old one stays if it fails."""
+        checked = LookupLists.check_pin(pin)
+        current = await self._run(self._lookups.get_sync, list_id)
+        digest, entries = await self._lookups.fetch(
+            {"kind": current["kind"], "url": current["url"], "expected_sha256": checked}
+        )
+        async with self._accept_lock:
+            previous, items = await self._run(
+                self._lookups.replace_sync, list_id, checked, digest, entries
+            )
+            await self._use_lookups(items)
+        updated = next(item for item in items if item["id"] == list_id)
+        await self._audit_lookup(
+            "lookup_list_updated", updated, actor, previous_sha256=previous["sha256"]
+        )
+        _LOGGER.info("lookup list updated: kind=%s entries=%d", updated["kind"], len(entries))
+        return public_lookup_list(updated)
+
+    async def remove_lookup_list(self, list_id: str, *, actor: str | None = None) -> None:
+        async with self._accept_lock:
+            removed, items = await self._run(self._lookups.remove_sync, list_id)
+            await self._use_lookups(items)
+        await self._audit_lookup("lookup_list_removed", removed, actor)
+        _LOGGER.info("lookup list removed: kind=%s", removed["kind"])
+
+    async def signatures(self) -> dict[str, Any]:
+        """The detection rules in effect, where each came from, and the lookup sets."""
+        database = self.database
+        origins: dict[str, str] = {}
+        for source in database.lookup_lists:
+            if source.get("kind") == "classification_rules":
+                for rule in source.get("entries", []):
+                    origins.setdefault(str(rule.get("id")), str(source.get("name")))
+        rules = [
+            {
+                "id": rule["id"],
+                "technology": str(rule.get("technology") or "ANY"),
+                "category": rule["category"],
+                "confidence": rule.get("confidence"),
+                "match": [
+                    {key: match[key] for key in ("field", "operator", "value") if key in match}
+                    for match in rule["match"]
+                ],
+                "origin": origins.get(str(rule["id"]), "built_in"),
+            }
+            for rule in database.rules[:MAX_SIGNATURES_SHOWN]
+        ]
+        sets = await self._run(database.lookup_sets_sync)
+        return {
+            "lookup_sha256": database.lookup_sha256,
+            "entries": database.lookup_counts,
+            "rules": rules,
+            "rules_total": len(database.rules),
+            "lookup_sets": sets,
+        }
