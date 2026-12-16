@@ -16,6 +16,17 @@ Handling flags drive the safety controls:
     docs/legal-compliance.md).
   * ``active``  — transmits/probes rather than passively listening.
 
+Argument syntax and validation
+-------------------------------
+A command's *identity* parameters (``fixed_params`` — e.g. ``type=deauth``,
+``mode=basic``) are baked in and an operator can never change them, so no
+argument can morph one command into another (a scan into an attack, one attack
+into a different one). The parameters an operator *may* supply are declared
+explicitly in ``params`` as an allow-list, each with its own value rule
+(``ParamKind``). ``commands.plan`` rejects any parameter not on that list and
+any value that fails its rule, and only then composes the BLE frame — nothing
+an operator types is concatenated into the frame unvalidated.
+
 Nothing here performs an attack; it describes command strings the owner's device
 already accepts. The offensive capability lives in the vendor firmware. See
 docs/command-catalogue.md for the full reference and the lawful-use rules.
@@ -24,6 +35,52 @@ docs/command-catalogue.md for the full reference and the lawful-use rules.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
+
+
+class ParamKind(Enum):
+    """The value rule a declared operator parameter is validated against."""
+
+    ENUM = "enum"  # one of ``allowed``
+    BOOL = "bool"  # true | false
+    MAC = "mac"  # a single BLE/Wi-Fi MAC, AA:BB:CC:DD:EE:FF
+    CHANNEL = "channel"  # a single Wi-Fi channel, 1..196
+    CHANNELS = "channels"  # comma list of channels, e.g. 1,6,11
+    HEX = "hex"  # even-length hex payload
+    FILE = "file"  # a bare filename (no path separators, no traversal)
+    SSID = "ssid"  # a single SSID (printable, no frame delimiters)
+    SSIDS = "ssids"  # semicolon list of SSIDs, e.g. A;B;C
+    CREDENTIAL = "credential"  # a password/token (printable, no frame delimiters)
+    TARGETS = "targets"  # semicolon list of comma-separated target records
+    INDEX = "index"  # a small non-negative list index (0..255)
+
+
+@dataclass(frozen=True)
+class ParamSpec:
+    """One parameter an operator may supply to a command.
+
+    ``name`` is the key as it appears in the BLE param string (``name=value``).
+    ``allowed`` is the value allow-list for ``ParamKind.ENUM``.
+    """
+
+    name: str
+    kind: ParamKind
+    required: bool = False
+    allowed: frozenset[str] | None = None
+
+
+# Single source of truth for the documented Bluetooth scan targets. Used by the
+# parameterised ``sniffbt`` catalogue entry and by the ``start_bt_scan`` device
+# command so the two paths never drift.
+BT_SCAN_TYPES: frozenset[str] = frozenset(
+    {"all", "airtag", "flipper", "flock", "axon", "meshtastic"}
+)
+# Documented Wi-Fi scan modes exposed on the ``start_wifi_scan`` device command.
+WIFI_SCAN_MODES: dict[str, str] = {"ap": "scanap", "sta": "scansta", "all": "scanall"}
+# Bands accepted by the Flock IE-fingerprint scan (``flocksig``).
+FLOCKSIG_BANDS: frozenset[str] = frozenset({"2.4", "5", "both"})
+# The firmware caps a deauth/attack target list at 25 entries.
+MAX_TARGETS = 25
 
 
 @dataclass(frozen=True)
@@ -32,12 +89,18 @@ class CommandSpec:
     command: str  # base token sent as CMD:<command>:<params>
     category: str
     summary: str
-    default_params: str = ""  # params for fixed commands (e.g. "type=all")
-    requires_args: bool = False  # operator must supply real args (targets, etc.)
+    fixed_params: str = ""  # immutable identity params (e.g. "type=deauth,mode=basic")
+    params: tuple[ParamSpec, ...] = ()  # operator-settable params (allow-list)
+    one_of: tuple[str, ...] = ()  # at least one of these params must be supplied
     attack: bool = False  # master-enable + confirm + audit
     audit: bool = False  # audit-logged (no confirm gate)
     active: bool = False  # transmits/probes (not passive)
     capture: bool = False  # captures credential/handshake material
+
+    @property
+    def requires_args(self) -> bool:
+        """True if the operator must supply at least one required parameter."""
+        return any(p.required for p in self.params)
 
     @property
     def gated(self) -> bool:
@@ -52,9 +115,21 @@ def _c(*a, **k) -> CommandSpec:
     return CommandSpec(*a, **k)
 
 
+def _p(name: str, kind: ParamKind, required: bool = False, allowed=None) -> ParamSpec:
+    return ParamSpec(
+        name=name,
+        kind=kind,
+        required=required,
+        allowed=frozenset(allowed) if allowed is not None else None,
+    )
+
+
 CATALOGUE: list[CommandSpec] = [
     # -- Bulk Firmware ----------------------------------------------------
     _c("fw_updateall", "updateall", "Bulk Firmware", "Update firmware on all nodes", audit=True),
+    # -- Device management ------------------------------------------------
+    # Clears every phone bond stored on the Biscuit, then disconnects. Logged.
+    _c("bond_clearall", "bondclearall", "Device management", "Reset saved phone bonds", audit=True),
     # -- Wi-Fi Scanning (default surface) --------------------------------
     _c("scan_ap", "scanap", "Wi-Fi Scanning", "Wi-Fi AP scan (2.4/5 GHz)"),
     _c("scan_sta", "scansta", "Wi-Fi Scanning", "Wi-Fi station scan"),
@@ -71,7 +146,7 @@ CATALOGUE: list[CommandSpec] = [
         "sniffpmkid",
         "Wi-Fi Scanning",
         "PMKID capture (deauth)",
-        default_params="-d",
+        fixed_params="-d",
         capture=True,
         active=True,
     ),
@@ -80,7 +155,7 @@ CATALOGUE: list[CommandSpec] = [
         "sniffpmkid",
         "Wi-Fi Scanning",
         "PMKID capture (deauth, loop)",
-        default_params="-d -l",
+        fixed_params="-d -l",
         capture=True,
         active=True,
     ),
@@ -89,14 +164,15 @@ CATALOGUE: list[CommandSpec] = [
         "sniffpmkid",
         "Wi-Fi Scanning",
         "PMKID capture on channels",
-        default_params="channels=1,6,11",
-        requires_args=True,
+        params=(_p("channels", ParamKind.CHANNELS, required=True),),
         capture=True,
     ),
     _c("packetmonitor", "packetmonitor", "Wi-Fi Scanning", "Packet monitor", capture=True),
+    # Documented packet-statistics stream (DATA:STATS, counts EAPOL etc.).
+    _c("packetcount", "packetcount", "Wi-Fi Scanning", "Packet statistics", capture=True),
     _c("channelanalyze", "channelanalyze", "Wi-Fi Scanning", "Channel analyser"),
     _c("stopscan", "stopscan", "Wi-Fi Scanning", "Stop current scan"),
-    _c("stopscan_f", "stopscan", "Wi-Fi Scanning", "Force stop scan", default_params="-f"),
+    _c("stopscan_f", "stopscan", "Wi-Fi Scanning", "Force stop scan", fixed_params="-f"),
     # -- Wi-Fi Scanners (active) -----------------------------------------
     _c("scan_ping", "scanping", "Wi-Fi Scanners", "Ping sweep", active=True),
     _c("scan_arp", "scanarp", "Wi-Fi Scanners", "ARP scan", active=True),
@@ -110,51 +186,38 @@ CATALOGUE: list[CommandSpec] = [
     _c("btflockwardrive", "btflockwardrive", "Wardriving", "BT Flock wardrive", active=True),
     _c("wardriveall", "wardriveall", "Wardriving", "Combined wardrive", active=True),
     # -- Bluetooth Scanning (default surface) ----------------------------
-    _c("sniffbt_all", "sniffbt", "Bluetooth Scanning", "BT scan (all)", default_params="type=all"),
+    # Parameterised scan: sniffbt type={all,airtag,flipper,flock,axon,meshtastic}.
     _c(
-        "sniffbt_airtag",
+        "sniffbt",
         "sniffbt",
         "Bluetooth Scanning",
-        "BT scan (AirTag)",
-        default_params="type=airtag",
+        "BT scan by type",
+        params=(_p("type", ParamKind.ENUM, required=True, allowed=BT_SCAN_TYPES),),
     ),
-    _c(
-        "sniffbt_flipper",
-        "sniffbt",
-        "Bluetooth Scanning",
-        "BT scan (Flipper)",
-        default_params="type=flipper",
-    ),
-    _c(
-        "sniffbt_flock",
-        "sniffbt",
-        "Bluetooth Scanning",
-        "BT scan (Flock)",
-        default_params="type=flock",
-    ),
-    _c(
-        "sniffbt_axon",
-        "sniffbt",
-        "Bluetooth Scanning",
-        "BT scan (Axon)",
-        default_params="type=axon",
-    ),
-    _c(
-        "sniffbt_meshtastic",
-        "sniffbt",
-        "Bluetooth Scanning",
-        "BT scan (Meshtastic)",
-        default_params="type=meshtastic",
-    ),
+    # No-argument preset (the device-page button and quick runs use this).
+    _c("sniffbt_all", "sniffbt", "Bluetooth Scanning", "BT scan (all)", fixed_params="type=all"),
     _c("sniffskim", "sniffskim", "Bluetooth Scanning", "Skimmer detection"),
+    # Flock IE-fingerprint scan (C5 1.5.8+; dual-radio also WROOM 1.5.7+). All
+    # three arguments are mandatory per the firmware reference.
+    _c(
+        "flocksig",
+        "flocksig",
+        "Bluetooth Scanning",
+        "Flock IE-fingerprint scan",
+        params=(
+            _p("require_oui", ParamKind.BOOL, required=True),
+            _p("band", ParamKind.ENUM, required=True, allowed=FLOCKSIG_BANDS),
+            _p("full_sweep", ParamKind.BOOL, required=True),
+        ),
+    ),
     # -- Wi-Fi Attacks (GATED) -------------------------------------------
     _c(
         "atk_deauth_basic",
         "attack",
         "Wi-Fi Attacks",
         "Deauth by AP",
-        default_params="type=deauth,mode=basic",
-        requires_args=True,
+        fixed_params="type=deauth,mode=basic",
+        params=(_p("targets", ParamKind.TARGETS, required=True),),
         attack=True,
         active=True,
     ),
@@ -163,8 +226,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Deauth specific stations",
-        default_params="type=deauth,mode=targeted",
-        requires_args=True,
+        fixed_params="type=deauth,mode=targeted",
+        params=(_p("targets", ParamKind.TARGETS, required=True),),
         attack=True,
         active=True,
     ),
@@ -173,18 +236,28 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Deauth + EAPOL capture",
-        default_params="type=deauth,sniff=true",
-        requires_args=True,
+        fixed_params="type=deauth,sniff=true",
+        params=(_p("targets", ParamKind.TARGETS, required=True),),
         attack=True,
         active=True,
         capture=True,
+    ),
+    _c(
+        "atk_deauth_manual",
+        "attack",
+        "Wi-Fi Attacks",
+        "Deauth with custom source/destination",
+        fixed_params="type=deauth,mode=manual",
+        params=(_p("targets", ParamKind.TARGETS, required=True),),
+        attack=True,
+        active=True,
     ),
     _c(
         "atk_beacon_random",
         "attack",
         "Wi-Fi Attacks",
         "Random SSID beacon spam",
-        default_params="type=beacon,mode=random",
+        fixed_params="type=beacon,mode=random",
         attack=True,
         active=True,
     ),
@@ -193,8 +266,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Named SSID beacon spam",
-        default_params="type=beacon,mode=list",
-        requires_args=True,
+        fixed_params="type=beacon,mode=list",
+        params=(_p("ssids", ParamKind.SSIDS, required=True),),
         attack=True,
         active=True,
     ),
@@ -203,8 +276,17 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Clone AP beacon spam",
-        default_params="type=beacon,mode=aplist",
-        requires_args=True,
+        fixed_params="type=beacon,mode=aplist",
+        params=(_p("ssids", ParamKind.SSIDS, required=True),),
+        attack=True,
+        active=True,
+    ),
+    _c(
+        "atk_beacon_funny",
+        "attack",
+        "Wi-Fi Attacks",
+        "Built-in humorous SSID beacon spam",
+        fixed_params="type=beacon,mode=funny",
         attack=True,
         active=True,
     ),
@@ -213,7 +295,7 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Rick Roll beacon spam",
-        default_params="type=rickroll",
+        fixed_params="type=rickroll",
         attack=True,
         active=True,
     ),
@@ -222,8 +304,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Probe request flood",
-        default_params="type=probe",
-        requires_args=True,
+        fixed_params="type=probe",
+        params=(_p("targets", ParamKind.TARGETS, required=True),),
         attack=True,
         active=True,
     ),
@@ -232,8 +314,11 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Bad message attack",
-        default_params="type=badmsg",
-        requires_args=True,
+        fixed_params="type=badmsg",
+        params=(
+            _p("targeted", ParamKind.BOOL),
+            _p("targets", ParamKind.TARGETS, required=True),
+        ),
         attack=True,
         active=True,
     ),
@@ -242,8 +327,11 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Association sleep attack",
-        default_params="type=sleep",
-        requires_args=True,
+        fixed_params="type=sleep",
+        params=(
+            _p("targeted", ParamKind.BOOL),
+            _p("targets", ParamKind.TARGETS, required=True),
+        ),
         attack=True,
         active=True,
     ),
@@ -253,7 +341,7 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "Sour Apple (iOS spam)",
-        default_params="type=bt_apple",
+        fixed_params="type=bt_apple",
         attack=True,
         active=True,
     ),
@@ -262,7 +350,7 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "SwiftPair (Windows spam)",
-        default_params="type=bt_windows",
+        fixed_params="type=bt_windows",
         attack=True,
         active=True,
     ),
@@ -271,7 +359,7 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "Samsung BLE spam",
-        default_params="type=bt_samsung",
+        fixed_params="type=bt_samsung",
         attack=True,
         active=True,
     ),
@@ -280,7 +368,7 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "Google Fast Pair spam",
-        default_params="type=bt_google",
+        fixed_params="type=bt_google",
         attack=True,
         active=True,
     ),
@@ -289,7 +377,7 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "Flipper Zero spam",
-        default_params="type=bt_flipper",
+        fixed_params="type=bt_flipper",
         attack=True,
         active=True,
     ),
@@ -298,7 +386,7 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "BLE spam all types",
-        default_params="type=bt_all",
+        fixed_params="type=bt_all",
         attack=True,
         active=True,
     ),
@@ -306,9 +394,17 @@ CATALOGUE: list[CommandSpec] = [
         "atk_bt_airtag",
         "attack",
         "BLE Attacks",
-        "AirTag spoof by MAC",
-        default_params="type=bt_airtag",
-        requires_args=True,
+        "AirTag spoof (payload, MAC or last-scan index)",
+        fixed_params="type=bt_airtag",
+        # Firmware precedence: payload > mac > target. None is individually
+        # required, but at least one identifier must be supplied (checked in
+        # commands._validate_args by the catalogue's ``one_of`` rule below).
+        params=(
+            _p("payload", ParamKind.HEX),
+            _p("mac", ParamKind.MAC),
+            _p("target", ParamKind.INDEX),
+        ),
+        one_of=("payload", "mac", "target"),
         attack=True,
         active=True,
     ),
@@ -319,7 +415,13 @@ CATALOGUE: list[CommandSpec] = [
         "portalstart",
         "Evil Portal",
         "Start evil portal",
-        requires_args=True,
+        params=(
+            _p("ssid", ParamKind.SSID, required=True),
+            _p("bssid", ParamKind.MAC),
+            _p("channel", ParamKind.CHANNEL),
+            _p("file", ParamKind.FILE, required=True),
+            _p("deauth", ParamKind.BOOL),
+        ),
         attack=True,
         active=True,
     ),
@@ -338,7 +440,10 @@ CATALOGUE: list[CommandSpec] = [
         "portalremote",
         "Evil Portal",
         "Fetch remote portal manifest",
-        requires_args=True,
+        params=(
+            _p("ssid", ParamKind.SSID, required=True),
+            _p("password", ParamKind.CREDENTIAL, required=True),
+        ),
         attack=True,
         active=True,
     ),
@@ -347,7 +452,11 @@ CATALOGUE: list[CommandSpec] = [
         "portaldownload",
         "Evil Portal",
         "Download portal to device",
-        requires_args=True,
+        params=(
+            _p("ssid", ParamKind.SSID, required=True),
+            _p("password", ParamKind.CREDENTIAL, required=True),
+            _p("file", ParamKind.FILE, required=True),
+        ),
         attack=True,
         active=True,
     ),
@@ -356,7 +465,7 @@ CATALOGUE: list[CommandSpec] = [
         "portaldelete",
         "Evil Portal",
         "Delete portal from device",
-        requires_args=True,
+        params=(_p("file", ParamKind.FILE, required=True),),
         audit=True,
     ),
     _c(
@@ -364,7 +473,11 @@ CATALOGUE: list[CommandSpec] = [
         "karmastart",
         "Evil Portal",
         "Start karma attack",
-        requires_args=True,
+        params=(
+            _p("ssid", ParamKind.SSID, required=True),
+            _p("file", ParamKind.FILE, required=True),
+            _p("channel", ParamKind.CHANNEL),
+        ),
         attack=True,
         active=True,
     ),
@@ -377,11 +490,43 @@ INDEX: dict[str, CommandSpec] = {s.key: s for s in CATALOGUE}
 # operator can always stop, even with attacks disabled.
 STOP_COMMANDS = {"stopscan", "portalstop", "karmastop"}
 
+# The longest BLE command frame we will ever emit. A deauth/attack command may
+# carry the firmware's documented maximum of 25 targets, each up to four fields
+# (two MACs, a channel and a 32-byte SSID), so the frame can legitimately be
+# long; this ceiling admits that worst case and rejects anything absurd. Frame
+# safety against injection comes from rejecting control characters in every
+# value, not from this length.
+MAX_COMMAND_LEN = 2048
 
-def build_cmd(spec: CommandSpec, args: str = "") -> str:
-    """Build the BLE command string: CMD:<command>:<params>."""
-    params = args.strip() if args and args.strip() else spec.default_params
-    return f"CMD:{spec.command}:{params}"
+
+def compose_params(spec: CommandSpec, validated: dict[str, str] | None = None) -> str:
+    """Join a command's immutable identity params with validated operator params.
+
+    ``validated`` is the already-checked ``name -> value`` map from
+    ``commands._validate_args`` (never raw operator input). Identity params come
+    first, in their declared order, then operator params in their declared order.
+    """
+    # Flag-style fixed params (e.g. "-d -l", "-f") are not "key=value" and never
+    # carry operator params; emit them verbatim.
+    if spec.fixed_params.strip().startswith("-"):
+        return spec.fixed_params
+    parts: list[str] = []
+    if spec.fixed_params:
+        parts.append(spec.fixed_params)
+    for p in spec.params:
+        if validated and p.name in validated:
+            parts.append(f"{p.name}={validated[p.name]}")
+    return ",".join(parts)
+
+
+def build_cmd(spec: CommandSpec, validated: dict[str, str] | None = None) -> str:
+    """Build the BLE command string: CMD:<command>:<params>.
+
+    ``validated`` must be the output of ``commands._validate_args`` — a map of
+    operator parameters that have already passed their allow-list rules. Nothing
+    here is re-parsed from raw operator text.
+    """
+    return f"CMD:{spec.command}:{compose_params(spec, validated)}"
 
 
 def by_category() -> dict[str, list[CommandSpec]]:
