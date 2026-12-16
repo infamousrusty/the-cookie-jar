@@ -46,6 +46,7 @@ from ..access import (
 )
 from ..map_tiles import MapSettings
 from ..receiver_admin import (
+    MAX_EXPORT_BYTES,
     MAX_ORIGINAL_BYTES,
     ReceiverAdmin,
     ReceiverError,
@@ -363,6 +364,62 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
             await response.write_eof()
             return response
 
+    async def export(admin_: ReceiverAdmin, request: web.Request) -> web.StreamResponse:
+        body = await _json_object(
+            request, frozenset({"format", "profile", "coordinate_decimals", "filters", "confirm"})
+        )
+        async with admin_.export(body, actor=_actor(request)) as upstream:
+            response = web.StreamResponse(
+                headers={
+                    **_SECURITY_HEADERS,
+                    "Content-Security-Policy": _DOWNLOAD_CSP,
+                    "Content-Type": upstream.content_type,
+                    "Content-Disposition": f'attachment; filename="{upstream.filename}"',
+                    "Cache-Control": "no-store",
+                    "X-Export-Sha256": upstream.sha256,
+                    "X-Export-Rows": str(upstream.rows),
+                    "X-Export-Matched": str(upstream.matched),
+                }
+            )
+            if upstream.size is not None:
+                response.content_length = upstream.size
+            await response.prepare(request)
+            sent = 0
+            async for chunk in upstream.content.iter_chunked(_COPY_CHUNK):
+                sent += len(chunk)
+                if sent > MAX_EXPORT_BYTES:
+                    log.error("export cut off: larger than the bridge's limit")
+                    raise ConnectionAbortedError("export larger than the bridge's limit")
+                await response.write(chunk)
+            await response.write_eof()
+            return response
+
+    async def lookups(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.lookups())
+
+    async def add_lookup(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"name", "kind", "url", "expected_sha256"}))
+        return answer(await admin_.add_lookup(body, actor=_actor(request)), 201)
+
+    async def update_lookup(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"expected_sha256"}))
+        return answer(
+            await admin_.update_lookup(
+                request.match_info["list_id"], body.get("expected_sha256"), actor=_actor(request)
+            )
+        )
+
+    async def remove_lookup(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"confirm"}))
+        return answer(
+            await admin_.remove_lookup(
+                request.match_info["list_id"], body.get("confirm"), actor=_actor(request)
+            )
+        )
+
+    async def signatures(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.signatures())
+
     async def observations(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.observations(request.rel_url.query))
 
@@ -426,6 +483,12 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
         web.post("/api/data/searches", guarded(create_search)),
         web.put("/api/data/searches/{search_id}", guarded(update_search)),
         web.delete("/api/data/searches/{search_id}", guarded(delete_search)),
+        web.post("/api/data/export", guarded(export)),
+        web.get("/api/data/lookups", guarded(lookups)),
+        web.post("/api/data/lookups", guarded(add_lookup)),
+        web.put("/api/data/lookups/{list_id}", guarded(update_lookup)),
+        web.delete("/api/data/lookups/{list_id}", guarded(remove_lookup)),
+        web.get("/api/data/signatures", guarded(signatures)),
     ]
 
 

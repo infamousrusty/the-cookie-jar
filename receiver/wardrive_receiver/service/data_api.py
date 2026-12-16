@@ -13,9 +13,10 @@ Rules every handler here follows:
   with a fixed error code; nothing is clamped silently, nothing is echoed.
 * **Bounded output.** Pages are capped well below the UI client's response
   limit. Internal fields (the archive path) never leave the receiver.
-* **Audited changes.** Annotation, deletion, original-file hand-out and
-  re-indexing each write an audit row naming the operator's pseudonymous Home
-  Assistant account id when the UI supplied one (``X-Cookie-Jar-Actor``).
+* **Audited changes.** Annotation, deletion, original-file hand-out, export,
+  lookup-list changes and re-indexing each write an audit row naming the
+  operator's pseudonymous Home Assistant account id when the UI supplied one
+  (``X-Cookie-Jar-Actor``).
 """
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ from typing import Any
 from aiohttp import web
 
 from ..database import ALLOWED_REVIEW_STATES
-from .receiver import AdminError, Receiver
+from .lookups import valid_id as valid_lookup_id
+from .receiver import EXPORT_PROFILES, AdminError, Receiver
 from .searches import MAX_SAVED_SEARCHES, SavedSearches
 from .searches import valid_id as valid_search_id
 
@@ -637,6 +639,123 @@ async def delete_search(request: web.Request) -> web.Response:
     return _no_store({"id": search_id, "deleted": True})
 
 
+# -- export ---------------------------------------------------------------------
+
+EXPORT_FORMATS = ("csv", "json", "kml")
+# Decimal places a share-safe export may keep: two is about 1.1 km of
+# latitude. More would make "share-safe" a position again.
+SHARE_SAFE_DECIMALS = range(0, 3)
+_EXPORT_FIELDS = frozenset({"format", "profile", "coordinate_decimals", "filters", "confirm"})
+
+
+async def export_observations(request: web.Request) -> web.Response:
+    """The matching observations as a file, under a privacy profile.
+
+    ``share_safe`` (the default the interface offers) redacts addresses and
+    network names, drops notes and keeps 0 to 2 decimal places of position.
+    ``evidence`` is the data as indexed; it must be asked for by name
+    (``"confirm": "evidence"``) and is audited as an evidence export.
+    """
+    receiver = _receiver(request)
+    data = await _json_body(request, _EXPORT_FIELDS)
+    fmt = data.get("format")
+    if fmt not in EXPORT_FORMATS:
+        raise AdminError(400, "invalid_format")
+    profile = data.get("profile")
+    if profile not in EXPORT_PROFILES:
+        raise AdminError(400, "invalid_profile")
+    decimals = data.get("coordinate_decimals", max(SHARE_SAFE_DECIMALS))
+    if profile == "evidence":
+        if data.get("confirm") != "evidence":
+            raise AdminError(400, "confirmation_required")
+        if "coordinate_decimals" in data:
+            raise AdminError(400, "invalid_coordinate_decimals")
+    else:
+        if "confirm" in data:
+            raise AdminError(400, "unknown_field")
+        if isinstance(decimals, bool) or decimals not in SHARE_SAFE_DECIMALS:
+            raise AdminError(400, "invalid_coordinate_decimals")
+    raw_filters = data.get("filters", {})
+    described = canonical_filters(raw_filters)
+    document = await receiver.export(
+        fmt=str(fmt),
+        profile=str(profile),
+        precision=int(decimals),
+        filters={**observation_filter_args(described), "has_gps": parse_bool(described, "has_gps")},
+        described=described,
+        actor=_actor(request),
+    )
+    # Opaque bytes to the bridge, which names the file and sets its type.
+    return web.Response(
+        body=document.body,
+        headers={
+            "Content-Type": "application/octet-stream",
+            "Cache-Control": "no-store",
+            "X-Export-Format": document.extension,
+            "X-Export-Profile": str(profile),
+            "X-Export-Rows": str(document.rows),
+            "X-Export-Matched": str(document.total),
+            "X-Export-Sha256": document.sha256,
+        },
+    )
+
+
+# -- lookup lists and detection signatures -----------------------------------------
+
+
+def _lookup_id(request: web.Request) -> str:
+    value = request.match_info["list_id"]
+    if not valid_lookup_id(value):
+        raise AdminError(404, "lookup_not_found")
+    return value
+
+
+async def list_lookups(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    _only(request, frozenset())
+    return _no_store({"items": await receiver.lookup_lists()})
+
+
+async def add_lookup(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    fields = frozenset({"name", "kind", "url", "expected_sha256"})
+    data = await _json_body(request, fields)
+    if set(data) != fields:
+        raise AdminError(400, "missing_field")
+    item = await receiver.add_lookup_list(
+        data["name"], data["kind"], data["url"], data["expected_sha256"], actor=_actor(request)
+    )
+    return _no_store(item, status=201)
+
+
+async def update_lookup(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    list_id = _lookup_id(request)
+    data = await _json_body(request, frozenset({"expected_sha256"}))
+    if "expected_sha256" not in data:
+        raise AdminError(400, "missing_field")
+    item = await receiver.update_lookup_list(
+        list_id, data["expected_sha256"], actor=_actor(request)
+    )
+    return _no_store(item)
+
+
+async def remove_lookup(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    list_id = _lookup_id(request)
+    data = await _json_body(request, frozenset({"confirm"}))
+    if data.get("confirm") != list_id:
+        raise AdminError(400, "confirmation_required")
+    await receiver.remove_lookup_list(list_id, actor=_actor(request))
+    return _no_store({"id": list_id, "deleted": True})
+
+
+async def get_signatures(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    _only(request, frozenset())
+    return _no_store(await receiver.signatures())
+
+
 def add_data_routes(app: web.Application) -> None:
     """Register the data routes on the admin application.
 
@@ -663,3 +782,9 @@ def add_data_routes(app: web.Application) -> None:
     app.router.add_post("/v1/data/searches", create_search)
     app.router.add_put("/v1/data/searches/{search_id}", update_search)
     app.router.add_delete("/v1/data/searches/{search_id}", delete_search)
+    app.router.add_post("/v1/data/export", export_observations)
+    app.router.add_get("/v1/data/lookups", list_lookups)
+    app.router.add_post("/v1/data/lookups", add_lookup)
+    app.router.add_put("/v1/data/lookups/{list_id}", update_lookup)
+    app.router.add_delete("/v1/data/lookups/{list_id}", remove_lookup)
+    app.router.add_get("/v1/data/signatures", get_signatures)

@@ -214,7 +214,7 @@ input[type="number"] { width: 110px; }
 .table .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* --- Wardrive data views (data.js) --- */
-input[type="search"], input[type="date"], select, textarea {
+input[type="search"], input[type="date"], input[type="url"], select, textarea {
   background: var(--panel-2);
   color: var(--text);
   border: 1px solid var(--border);
@@ -355,3 +355,15 @@ details.collapsible > .card {
   margin: 0;
   background: none;
 }
+
+/* Export and Settings */
+/* The hidden attribute wins over a class that sets display (.field is flex). */
+[hidden] { display: none !important; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+fieldset.choices { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+fieldset.choices legend { font-size: 12px; color: var(--muted); padding: 0; margin-bottom: 4px; }
+fieldset.choices .field.checkbox { align-items: flex-start; }
+fieldset.choices .field.checkbox input { margin-top: 3px; }
+.block { display: block; margin-top: 2px; }
+details.list-actions summary { cursor: pointer; font-size: 13px; }
+details.list-actions input.mono { width: 34ch; max-width: 100%; }

@@ -279,5 +279,61 @@ Stage 2, second part.
   read, so a hand-edited entry is skipped rather than run; a file that cannot
   be read is reported, never replaced.
 
-Export with its privacy profile, lookup lists and the Settings area follow in
-the third part of stage 2.
+### Export, lookup lists and Settings
+
+Stage 2, third part.
+
+- **Export (`#/data/export`).** The observations that match the filters (the
+  "Export these…" link on the observations view and the map carries them
+  over), as CSV, JSON or KML, newest first, at most 10,000 rows; the view
+  says how many match and the file headers say how many were written. The
+  receiver builds the file and the bridge streams it to the browser with a
+  64 MiB ceiling, as a download only (`Content-Disposition: attachment`,
+  `nosniff`, a `sandbox` CSP).
+- **Two privacy profiles.** *Share-safe* is the default: device addresses
+  and network names become `REDACTED`, notes are dropped and positions keep
+  0, 1 or 2 decimal places (2 ≈ 1 km). The view says plainly that this
+  reduces, but does not remove, the risk of identifying someone. *Evidence*
+  carries the data as captured, for an investigation or a lawful request;
+  it is named twice (the profile and a separate acknowledgement the button
+  waits for) and the request must carry `confirm: "evidence"`.
+- **Every export is audited, and fails closed.** The audit entry
+  (`data_exported` or `evidence_exported`) records the format, profile,
+  rows, matches, size, the file's SHA-256, the filters and the account that
+  asked. If the entry cannot be written, no file is returned. The SHA-256 is
+  shown to the user, so a file handed on can be matched to its entry.
+- **Spreadsheet formula guard.** A CSV cell that starts with `=`, `+`, `-`,
+  `@`, a tab, a carriage return or a line feed (and the full-width forms of
+  the first four) is prefixed with `'`, so a captured network name cannot
+  run as a formula. KML text has characters XML does not allow replaced and
+  is escaped; a placemark is named after the network or address, never
+  "REDACTED".
+- **Lookup lists (Settings).** The built-in vendor prefixes, Bluetooth
+  company identifiers, Bluetooth service UUIDs and detection rules are
+  listed; an administrator can add a list of one of those kinds. An added
+  list is fetched once by the receiver, only from `raw.githubusercontent.com`,
+  `gist.githubusercontent.com` or `github.com` over HTTPS, with no
+  redirects, a 4 MiB limit counted after decompression, a 30 second timeout
+  and no proxy from the environment, and it is used **only if the file's
+  SHA-256 is exactly the one given**: there is no unpinned path from the UI.
+  The digest is checked before the file is parsed, then the entries are
+  validated as the built-in lists are. Lists are kept in `lookup_lists.json`
+  (owner-only, written atomically, at most 16) and applied under the
+  receiver's accept lock, so an upload is labelled with one set or the
+  other, never a mix. Nothing refreshes by itself: moving to a newer version
+  means giving that version's SHA-256. Removing one needs a confirmation.
+  Each change is audited (`lookup_list_added`, `lookup_list_updated` with
+  the previous SHA-256, `lookup_list_removed`).
+- **Detection signatures.** The classification rules in the order they are
+  tried (added lists first, then the built-in ones), each with its match,
+  category, confidence and where it came from; the fingerprint of the lookup
+  data in use; and the history of lookup data sets that labelled at least
+  one observation. Every observation records which set labelled it.
+- **Settings (`#/settings`).** The app options that shape these views
+  (`map_tile_url`, `receiver_retention_days`) shown read-only, because they
+  are set in the app's Configuration tab and a change restarts the app; the
+  export privacy rules; lookup lists; detection signatures.
+
+Not in this part: first-seen device events published to Home Assistant
+(opt-in, off by default) touch the bridge's MQTT publisher and the app
+options, so they follow as their own pull request.
