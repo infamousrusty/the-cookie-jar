@@ -854,6 +854,8 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "config.yaml",
         "Dockerfile",
         "run.sh",
+        "icon.png",
+        "logo.png",
         "rootfs/requirements.txt",
         "rootfs/biscuit_bridge/__main__.py",
         "rootfs/biscuit_bridge/webui_app/static/index.html",
