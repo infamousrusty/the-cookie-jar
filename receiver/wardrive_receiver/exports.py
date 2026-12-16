@@ -6,7 +6,6 @@ import csv
 import io
 import json
 import math
-import re
 
 # ElementTree is used only to SERIALISE KML output (Element/SubElement/tostring),
 # never to parse untrusted XML, so B405's parse-vulnerability warning is N/A here.
@@ -80,7 +79,20 @@ NUMERIC_FIELDS = {
 _FORMULA_STARTS = frozenset("=+-@\t\r\n\uff1d\uff0b\uff0d\uff20")
 # Characters XML 1.0 cannot carry at all (a node writes SSIDs and names
 # byte for byte); ElementTree would write them and produce a broken file.
-_XML_INVALID = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+# A translation table rather than a character class: the set is a list of code
+# points from the XML 1.0 ``Char`` production, and reads as one.
+_XML_INVALID = dict.fromkeys(
+    [
+        *range(0x00, 0x09),  # C0 controls before tab
+        0x0B,  # vertical tab
+        0x0C,  # form feed
+        *range(0x0E, 0x20),  # the rest of C0, after carriage return
+        *range(0xD800, 0xE000),  # lone surrogates
+        0xFFFE,
+        0xFFFF,
+    ],
+    "\ufffd",
+)
 
 
 def _value(row: dict[str, Any], key: str) -> Any:
@@ -97,7 +109,7 @@ def _value(row: dict[str, Any], key: str) -> Any:
 
 
 def _xml_text(value: Any, limit: int = 200) -> str:
-    return _XML_INVALID.sub("\ufffd", str(value))[:limit]
+    return str(value).translate(_XML_INVALID)[:limit]
 
 
 def _placemark_name(row: dict[str, Any]) -> str:
