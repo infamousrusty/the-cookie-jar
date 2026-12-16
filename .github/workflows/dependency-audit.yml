@@ -43,9 +43,12 @@ jobs:
           sudo install osv-scanner /usr/local/bin/osv-scanner
           rm -f osv-scanner
           osv-scanner --version
-      # Risk-tiered. The BLOCKING scan covers only what ships to users (the
-      # bridge and receiver runtime deps; the bridge's are mirrored by the
-      # integration manifest). The dev/CI
+      # Risk-tiered. The BLOCKING scan covers only what ships to users: the
+      # app image's lock (addon/requirements.txt), which pins the exact version
+      # of every package, direct or not, that the bridge and the receiver run
+      # on. The two range files it is compiled from are not scanned: a range
+      # names no version, so OSV-Scanner filters every entry as unscannable
+      # and reports "No issues found" whatever is installed. The dev/CI
       # toolchain (requirements-dev.txt, requirements-docs.txt) is scanned too
       # but ADVISORY: those are speculative transitive resolutions of pinned
       # tools (semgrep, mkdocs) that never reach a deployed node, are kept
@@ -53,9 +56,7 @@ jobs:
       # the gate on CVEs in code that is never executed in production.
       - name: Scan shipped dependencies (blocking)
         run: |
-          osv-scanner scan source \
-            --lockfile bridge/requirements.txt \
-            --lockfile receiver/requirements.txt
+          osv-scanner scan source --lockfile addon/requirements.txt
       - name: Scan dev/CI toolchain (advisory, non-blocking)
         continue-on-error: true
         run: |
