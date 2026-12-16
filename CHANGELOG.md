@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.0-alpha.7](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.6...v1.0.0-alpha.7) (2026-12-16)
+
+
+### Features
+
+* **app:** drive proxied Biscuits as fully as the integration from the app ([#84](https://github.com/infamousrusty/the-cookie-jar/issues/84)) ([ff669f5](https://github.com/infamousrusty/the-cookie-jar/commit/ff669f5c11011bd6a0913ad26bfb7231543a6f0b))
+* **app:** export with privacy profiles, pinned lookup lists and Settings ([#87](https://github.com/infamousrusty/the-cookie-jar/issues/87)) ([5edc0e2](https://github.com/infamousrusty/the-cookie-jar/commit/5edc0e20063fc931d68525fbb5f4a4ddb2954c14))
+* **app:** offline map and saved searches in the app's data views ([#86](https://github.com/infamousrusty/the-cookie-jar/issues/86)) ([e52f1ce](https://github.com/infamousrusty/the-cookie-jar/commit/e52f1ce21605258f1062b13b2e1e2514b73ad6f7))
+* **app:** wardrive data views in the app (dashboard, observations, devices, uploads, audit) ([#85](https://github.com/infamousrusty/the-cookie-jar/issues/85)) ([8131ff1](https://github.com/infamousrusty/the-cookie-jar/commit/8131ff114403ac57a4f3122fa9640c758ee4f046))
+
 ## [1.0.0-alpha.6](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.5...v1.0.0-alpha.6) (2026-12-16)
 
 
