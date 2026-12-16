@@ -18,9 +18,12 @@ public YAML files (`company_identifiers.yaml` and `service_uuids.yaml`).
 
 This repository does not contain a tool that downloads them: the predecessor project's
 updater script was not imported, and neither was its override directory under
-`/config`. Until pinned lookup lists arrive (review finding S8 in the
-[roadmap](../../../docs/ROADMAP.md)), a fuller list has to be prepared by hand in the
-column layout of the files here and committed like any other change. Review provenance,
+`/config`. The core will only load a remote list that is pinned to its content (review
+finding S8 in the [roadmap](../../../docs/ROADMAP.md)), but the receiver service has no
+way to add one yet, so a fuller list has to be prepared by hand in the column layout of
+the files here and committed like any other change. Whichever data is in effect, each
+observation records a digest of it, so a change to these files between releases is
+visible on the observations it labelled. Review provenance,
 download date and licence or redistribution terms before bundling a registry extract in
 a public release. Nothing fetches these lists at run time.
 
