@@ -194,8 +194,10 @@ the receiver's command line.
   once) and revoking need a second click within five seconds.
 - **Support diagnostics.** A button downloads the receiver's support
   diagnostics (`receiver/README.md`) as `cookie-jar-receiver-diagnostics.json`:
-  settings, versions, counts and sizes, with the app's version added, and
-  nothing from an upload, a node or the host. The route is
+  settings, versions, counts and sizes, with the app's version and its broker
+  connection (`connection`: profile, tier, shared account; never the broker's
+  address or a credential) added, and nothing from an upload, a node or the
+  host. The route is
   `POST api/receiver/diagnostics`, a POST on purpose: each document writes a
   row in the receiver's audit trail, so the write guard applies and another
   site cannot cause one. The bridge reduces the receiver's answer with its own

@@ -50,6 +50,16 @@ configuration:
       Path under /ssl to the CA certificate that signed the broker's
       certificate. Until this file exists the app runs without a broker
       connection, and its web UI says what is missing.
+  mqtt_plain_text:
+    name: Plain MQTT, not encrypted (insecure)
+    description: >-
+      Optional, off unless set. On: connect to the host and port above
+      without TLS, so set the port to the broker's plain listener (usually
+      1883). The broker must be on this host or your local network (a private
+      address); a broker on the internet is refused. The password and all
+      data then cross the network unencrypted, and anything on it can read
+      them. Attack commands are never accepted over MQTT. The app says this
+      in its log at every start and shows it on the Overview page.
   mqtt_client_cert:
     name: Client certificate (mutual TLS)
     description: >-

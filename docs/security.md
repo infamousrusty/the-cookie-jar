@@ -15,6 +15,12 @@ internal network. It is never a default, never the result of an upgrade, and
 its remaining risks are listed in section 4. The `tls` profile is the one that
 meets every requirement here without qualification.
 
+A second, narrower exception, by the owner's decision of 2026-12-16: plain
+MQTT to the operator's own broker on this host or the local network, by a
+hidden opt-in (`mqtt_plain_text`, ADR-0014 owner decision 4). It is weaker
+than `homeassistant` when the broker is on another machine, and is recorded
+with its own risks in section 4.
+
 ## 1. Assets
 
 - Observation data (device MACs, RSSI, names, GPS) — personal data; confidential.
@@ -28,6 +34,7 @@ meets every requirement here without qualification.
 |---|---|
 | Node ↔ broker, `tls` profile | MQTT over **TLS 1.2+**, per-node username + **mutual TLS** (client cert), per-node **ACL** limiting each node to `biscuit/<its id>/#` |
 | App ↔ the host's own broker, `homeassistant` profile | **No transport protection.** Plain MQTT that cannot leave the host: the broker is the one the Supervisor's service registry names, registered by an allow-listed app, at an address checked to be inside `172.30.32.0/23` on every attempt. Identity is the Supervisor's shared service account unless the operator gives the app its own. The Mosquitto app applies no access list: every login can read and write every topic. Attack-class commands are not accepted across this boundary (nor over MQTT on any profile) |
+| App ↔ the operator's own broker, plain MQTT (`mqtt_plain_text`) | **No transport protection, and it can cross the local network.** Only by an explicit, hidden opt-in. Every address the broker resolves to must be on this host or a local network (RFC 1918, link-local, IPv6 unique-local), checked and pinned before every attempt; an internet address is refused. Identity is the node's own login, sent in clear. Attack-class commands are not accepted across this boundary |
 | App ↔ Supervisor | The app's own token, used for one read (`GET /services/mqtt`). No Supervisor API role |
 | ESPHome node ↔ HA | Encrypted **native API** (per-node PSK) + authenticated OTA |
 | Node internals (add-on ↔ stock host) | Add-on **holds its own keys**; does not inherit trust from host firmware |
@@ -41,7 +48,8 @@ meets every requirement here without qualification.
   (`ask`, `homeassistant`, `tls`) is the only setting that selects how the
   broker is reached. The default is `ask`, which connects to nothing; an
   install that already has its CA certificate keeps verified TLS. Nothing
-  else can turn encryption or verification off.
+  can turn verification off. Encryption can be turned off only by the hidden
+  `mqtt_plain_text` opt-in, for a broker on this host or the local network.
 - **Plain text is derived, never configured** — in the `homeassistant` profile
   the address, port and transport come from the Supervisor's service entry,
   re-read before every attempt; `mqtt_host` and `mqtt_port` are ignored. The
@@ -49,8 +57,12 @@ meets every requirement here without qualification.
   `mqtt_service_provider`), every address the name resolves to must be inside
   the host's internal network, and the bridge connects to the address it
   checked. Otherwise no socket is opened and no credential is sent
-  (`bridge/biscuit_bridge/preflight.py`, `supervisor.py`). The standalone
-  bridge accepts `tls = false` for a loopback broker only.
+  (`bridge/biscuit_bridge/preflight.py`, `supervisor.py`).
+- **Plain MQTT by opt-in stays off the internet** — `mqtt_plain_text` (the
+  standalone bridge's `tls = false`) is accepted only when every address the
+  broker's name resolves to is on this host or a local network, checked again
+  and pinned before every attempt; otherwise `MQTT-09` and nothing is sent.
+  Together with `homeassistant` it is `MQTT-12`, not a silent choice.
 - **The service password stays in memory** — never written to `/data`, never
   put in the environment, never logged.
 - **Attack commands are not accepted over MQTT, on any profile** — the
@@ -66,7 +78,8 @@ meets every requirement here without qualification.
   2026-12-15).
 - **The tier is visible** — a warning in the log at every start, the Overview
   page, the retained topic `biscuit/<node>/connection` and a diagnostic
-  entity say `tls-mutual`, `tls` or `local`.
+  entity and the support diagnostics say `tls-mutual`, `tls`, `local` or
+  `plain`.
 - **Least-privilege ACLs** — `homeassistant/mosquitto/acl.conf`; a node can only
   write its own subtree and read only its own `cmd` topic.
 - **Per-node certificates** — generation steps in the Mosquitto README; one CN
@@ -125,8 +138,19 @@ host's internal network, and at each minor release of this project.
 | Any broker client can read observations and send this node commands, including a device on the local network holding any Home Assistant user's credentials | The Mosquitto app applies no access list (every login is a superuser), and publishes its plain listener on the host | Addresses are hashed by default; attack-class commands are refused over MQTT on every profile; the command allow-list; the plain ports can be taken off the local network in the Mosquitto app's Network settings (other apps on the host are unaffected). Scanning commands are still accepted from any client |
 | Another app registers itself as the MQTT service | The first registration wins | Provider allow-list and the internal-address check |
 
-Not yet in place, and tracked on the [roadmap](ROADMAP.md): the tier in the
-diagnostics download and the AppArmor profile. Not possible on the Mosquitto
+### Plain MQTT to the operator's own broker (`mqtt_plain_text`)
+
+Only for an install whose operator switched it on. Same review trigger as
+above.
+
+| Risk | Why it exists | What limits it |
+|---|---|---|
+| The broker password, every observation and every command can be read by anything on the local network | No TLS, by the operator's choice | Off unless set, hidden, and warned of at every start and wherever the tier is shown; confined to this host and local networks (never an internet address); addresses in observations are hashed by default |
+| Anything on the local network can alter traffic, impersonate the broker or send the node scanning commands | No broker authentication without TLS | Attack-class commands are refused over MQTT; the command allow-list; the address check stops the name being pointed off the network, though not at another device on it |
+| A broker name that later resolves somewhere else | DNS is not authenticated | Resolved and checked before every attempt, and the bridge connects to the checked address only |
+
+Not yet in place, and tracked on the [roadmap](ROADMAP.md): the AppArmor
+profile. Not possible on the Mosquitto
 app as shipped: holding a login to its own topics. The app applies no access
 list (measured in the smoke test, section 7), so this record assumes every
 login on that broker can read and write every topic.

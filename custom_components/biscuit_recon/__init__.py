@@ -32,7 +32,7 @@ from .const import (
 )
 from .coordinator import BiscuitConnection
 from .core import legal
-from .core.catalogue import INDEX, STOP_COMMANDS
+from .core.catalogue import BT_SCAN_TYPES, INDEX, STOP_COMMANDS
 from .core.commands import CommandError, plan
 from .core.identity import MacMode, generate_key_hex, key_from_hex
 from .legal_store import AcceptanceLedger
@@ -50,6 +50,7 @@ def _entry_region(hass: HomeAssistant, entry: ConfigEntry) -> str:
 
 SERVICE_RUN = "run_command"
 SERVICE_STOP = "stop_scan"
+SERVICE_SCAN_BT = "start_bt_scan"
 
 RUN_SCHEMA = vol.Schema(
     {
@@ -60,6 +61,15 @@ RUN_SCHEMA = vol.Schema(
     }
 )
 STOP_SCHEMA = vol.Schema({vol.Required("device_id"): cv.string})
+# A friendly, passive front door for the documented Bluetooth scan targets
+# (sniffbt type={all,airtag,flipper,flock,axon,meshtastic}). It runs through the
+# same validated path as run_command; the type is checked against the catalogue.
+SCAN_BT_SCHEMA = vol.Schema(
+    {
+        vol.Required("device_id"): cv.string,
+        vol.Optional("type", default="all"): vol.In(sorted(BT_SCAN_TYPES)),
+    }
+)
 
 
 def _mac_hash_key(hass: HomeAssistant, entry: ConfigEntry) -> bytes:
@@ -274,5 +284,16 @@ def _async_register_services(hass: HomeAssistant) -> None:
     async def _stop(call: ServiceCall) -> None:
         await async_stop_scan(hass, _entry_for_device(hass, call.data["device_id"]))
 
+    async def _scan_bt(call: ServiceCall) -> None:
+        # Passive scan: allow_gated stays True (its default) but sniffbt is not a
+        # gated command, so no interlock applies; the type is validated in core.
+        await async_run_command(
+            hass,
+            _entry_for_device(hass, call.data["device_id"]),
+            "sniffbt",
+            args=f"type={call.data.get('type', 'all')}",
+        )
+
     hass.services.async_register(DOMAIN, SERVICE_RUN, _run, schema=RUN_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_STOP, _stop, schema=STOP_SCHEMA)
+    hass.services.async_register(DOMAIN, SERVICE_SCAN_BT, _scan_bt, schema=SCAN_BT_SCHEMA)

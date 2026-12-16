@@ -31,7 +31,12 @@ from custom_components.biscuit_recon.const import (
     OPT_ATTACKS_ENABLED,
     OPT_REGION,
 )
-from custom_components.biscuit_recon.core.catalogue import INDEX, CommandSpec
+from custom_components.biscuit_recon.core.catalogue import (
+    INDEX,
+    CommandSpec,
+    ParamKind,
+    ParamSpec,
+)
 from custom_components.biscuit_recon.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
@@ -161,11 +166,22 @@ def test_every_button_command_is_in_the_catalogue_and_passive():
             assert button.is_passive(INDEX[description.command_key]), description.key
 
 
-@pytest.mark.parametrize("flag", ["attack", "audit", "capture", "active", "requires_args"])
+@pytest.mark.parametrize("flag", ["attack", "audit", "capture", "active"])
 def test_a_command_with_any_stronger_property_is_not_passive(flag):
     plain = CommandSpec("k", "cmd", "Category", "Summary")
     assert button.is_passive(plain) is True
     assert button.is_passive(dataclasses.replace(plain, **{flag: True})) is False
+
+
+def test_a_command_that_needs_arguments_is_not_passive():
+    # requires_args is derived from having a required operator parameter.
+    plain = CommandSpec("k", "cmd", "Category", "Summary")
+    assert button.is_passive(plain) is True
+    needs_args = dataclasses.replace(
+        plain, params=(ParamSpec("x", ParamKind.ENUM, required=True, allowed=frozenset({"a"})),)
+    )
+    assert needs_args.requires_args is True
+    assert button.is_passive(needs_args) is False
 
 
 @pytest.mark.parametrize("change", ["gated", "removed"])

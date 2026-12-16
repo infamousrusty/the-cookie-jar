@@ -36,8 +36,11 @@ Bluetooth source — a local adapter **or** an ESPHome Bluetooth Proxy with
   **Connection path** diagnostic, a **Connectivity** binary sensor, and
   buttons to start a Bluetooth or Wi-Fi scan and to stop one.
 - **Commands:** call the `biscuit_recon.run_command` action with the target
-  device and a catalogue `key` (e.g. `scan_all`, `sniffbt_all`). `stop_scan`
-  stops a scan. See [After adding a Biscuit](#after-adding-a-biscuit).
+  device and a catalogue `key` (e.g. `scan_all`, `sniffbt`), with optional
+  `args` such as `type=airtag` or `channels=1,6,11`. For Bluetooth scans the
+  `biscuit_recon.start_bt_scan` action offers the scan type
+  (`all`/`airtag`/`flipper`/`flock`/`axon`/`meshtastic`) as a dropdown.
+  `stop_scan` stops a scan. See [After adding a Biscuit](#after-adding-a-biscuit).
 - **Options:** per device — `attacks_enabled` (default off), **region** (terms
   of use), MAC handling (data minimisation), RSSI floor.
 

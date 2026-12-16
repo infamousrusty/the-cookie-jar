@@ -91,9 +91,10 @@ function stageView(title, ns) {
   };
 }
 
-// What stops the broker connection, each with the one action that resolves
-// it. The text comes from the bridge (preflight.py) and is set as text, never
-// as markup. Nothing is shown when there is nothing to do.
+// What stops the broker connection (MQTT-*) or the Bluetooth transport
+// (BLE-*), each with the one action that resolves it. The text comes from the
+// bridge and is set as text, never as markup. Nothing is shown when there is
+// nothing to do.
 function setupCard(findings) {
   if (!Array.isArray(findings) || findings.length === 0) return [];
   return [
@@ -101,7 +102,7 @@ function setupCard(findings) {
       h("h2", { class: "setup-title", text: "Set-up needed" }),
       h("p", {
         class: "setup-lead",
-        text: "The app is running, but it is not connected to the MQTT broker and will not connect until this is resolved.",
+        text: "The app is running, but what is listed here stops part of it until it is resolved.",
       }),
       h(
         "ul",
@@ -121,9 +122,16 @@ function setupCard(findings) {
   ];
 }
 
+// Whether a set-up finding stops the broker connection (rather than, say,
+// the Bluetooth transport).
+function brokerBlocked(findings) {
+  return Array.isArray(findings) && findings.some((f) => String(f.code).startsWith("MQTT-"));
+}
+
 // How the broker connection is protected, in the operator's words. "local"
-// is the Home Assistant broker reached inside the host: not encrypted, and
-// said so wherever the connection is shown.
+// is plain MQTT that stays inside the host, "plain" plain MQTT across the
+// local network: neither is encrypted, and that is said wherever the
+// connection is shown.
 function linkLabel(connection) {
   const tier = connection ? connection.tier : "";
   if (tier === "tls-mutual") return "TLS, client certificate";
@@ -133,6 +141,7 @@ function linkLabel(connection) {
       ? "inside this host, not encrypted, shared account"
       : "inside this host, not encrypted";
   }
+  if (tier === "plain") return "across the local network, NOT encrypted";
   return "—";
 }
 
@@ -151,7 +160,7 @@ async function overviewView(main) {
     if (!resp.ok) throw new Error("status " + resp.status);
     const s = await resp.json();
     const connected = Boolean(s.connected);
-    const blocked = Array.isArray(s.setup) && s.setup.length > 0;
+    const blocked = brokerBlocked(s.setup);
     render(setup, setupCard(s.setup));
     render(card, [
       h("div", { class: "stat-grid" }, [
@@ -163,7 +172,7 @@ async function overviewView(main) {
           s.mqtt_connected ? "connected" : blocked ? "set-up needed" : "not connected",
           s.mqtt_connected ? "ok" : "warn",
         ),
-        stat("Broker link", linkLabel(s.connection), s.connection && s.connection.tier === "local" ? "warn" : ""),
+        stat("Broker link", linkLabel(s.connection), s.connection && ["local", "plain"].includes(s.connection.tier) ? "warn" : ""),
         stat("Scan", s.scan_state || "idle", s.scan_state && s.scan_state !== "idle" ? "ok" : ""),
         stat("Bluetooth", String(s.counts ? s.counts.bt : 0)),
         stat("Access points", String(s.counts ? s.counts.ap : 0)),

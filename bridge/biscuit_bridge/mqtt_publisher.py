@@ -435,7 +435,7 @@ class MqttPublisher:
         self._connected.set()
         client.publish(self.status_topic, "online", qos=1, retain=True)
         # How this connection is protected, for whoever looks at the node in
-        # Home Assistant: tls-mutual, tls or local.
+        # Home Assistant: tls-mutual, tls, local or plain.
         client.publish(self.connection_topic, self.tier, qos=1, retain=True)
         client.subscribe(self.cmd_topic, qos=1)
         self._publish_discovery()
@@ -645,7 +645,7 @@ class MqttPublisher:
             retain=True,
         )
 
-        # How the broker connection is protected (tls-mutual / tls / local).
+        # How the broker connection is protected (tls-mutual / tls / local / plain).
         self._publish(
             f"{dp}/sensor/biscuit_{node_slug}/broker_connection/config",
             json.dumps(

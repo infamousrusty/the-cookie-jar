@@ -122,7 +122,9 @@ Why the others fall:
 ### Connection profiles
 
 One option, `mqtt_connection`, selects the profile. Nothing else can turn
-verification or encryption off.
+verification or encryption off. (Amended 2026-12-16, owner decision 4: one
+hidden switch turns encryption off for the operator's own broker on this host
+or the local network. Verification still cannot be turned off.)
 
 | | `homeassistant` | `homeassistant` with own account | `tls` | `tls` with client certificate |
 | --- | --- | --- | --- | --- |
@@ -246,6 +248,16 @@ meet all three original requirements without qualification.
    (see "As implemented"). The alternatives were to keep `tls` as it was and
    record the risk, or to refuse unless an operator whose broker enforces an
    access list opts in with a new option.
+4. **Plain MQTT to the operator's own broker: decided on 2026-12-16, this
+   host and the local network only.** Raised by the owner after running
+   alpha.5 with the EMQX app, which does not register with the Supervisor and
+   so had no set-up-free route ("locking a person to TLS or the built-in
+   broker is a touch barbaric"). A hidden option, off unless set, connects
+   without TLS to the broker the operator names. The owner chose to confine
+   it to addresses on this host or a local network; the alternative put to
+   the owner was any broker, anywhere, with the warning as the only
+   safeguard. This adopts option D in part: a broker on an address routed on
+   the internet stays refused.
 
 ### Consequences
 
@@ -255,8 +267,9 @@ meet all three original requirements without qualification.
 - Good: no new privilege. The app still maps `/ssl` read-only and holds no
   Supervisor role.
 - Bad / trade-off: an install whose broker app does not register with the
-  Supervisor (fact 9) gets no set-up-free tier. Its only profile is `tls`. A
-  hand-entered plain connection is option D and stays rejected.
+  Supervisor (fact 9) gets no set-up-free tier. Its only profile was `tls`;
+  since owner decision 4 it can also use plain MQTT by an explicit, hidden
+  opt-in, on this host or the local network only.
 - Bad / trade-off: two profiles to test and document. CI needs a second smoke
   test laid out like a stock install (a broker with one plain listener and the
   two system accounts, and a stand-in for the Supervisor's service endpoint).
@@ -282,14 +295,31 @@ Where the implementation is more specific than the text above:
   `ask` without one connects to nothing (`MQTT-02`). Neither case can reach
   plain MQTT.
 - **Rule 6.** The log, the Overview page, a retained topic and a diagnostic
-  entity carry the tier. The diagnostics download does not exist in the app
-  yet; it gains the tier when it does.
+  entity carry the tier. Since alpha.6 the support diagnostics download does
+  too (`connection`: profile, tier and whether the account is shared; never
+  the broker's address or a credential).
 - **Rule 8.** Declaring an MQTT service role is also what makes the entry
   readable: the Supervisor refuses `GET /services/mqtt` to an app whose
   manifest names no `mqtt` role. `mqtt:want` is the weakest that works.
 - **Findings.** Beside `MQTT-01` and `MQTT-02`: `MQTT-09` (plain MQTT to a
-  host that is not this machine, standalone bridge), `MQTT-10` (the entry
-  could not be read) and `MQTT-11` (the provider is not the accepted one).
+  broker not on this host or the local network), `MQTT-10` (the entry
+  could not be read), `MQTT-11` (the provider is not the accepted one) and
+  `MQTT-12` (plain MQTT switched on together with `homeassistant`).
+- **Plain MQTT (owner decision 4, 2026-12-16).** The app's hidden boolean
+  `mqtt_plain_text` (schema-only, no default, so it is listed under "Show
+  unused optional configuration options") renders the standalone bridge's
+  `mqtt.tls = false`. It applies under `tls` (and under `ask`, as an explicit
+  choice); under `homeassistant` it is `MQTT-12`, so neither broker is picked
+  for the operator. Every address the broker's name resolves to must be in
+  loopback, the host's internal network, RFC 1918, `169.254.0.0/16`,
+  `fc00::/7` or `fe80::/10`, checked again before every attempt and pinned
+  for the connection, as rule 3 does. The RFC 6598 shared space
+  (`100.64.0.0/10`) is not a local network and is refused. Tier `local` when
+  every address is on this host, `plain` otherwise, logged as a warning at
+  every start and shown wherever the tier is. Attack-class commands stay
+  refused over MQTT (rule 7). The residual risk is the one option D named:
+  the broker password and all traffic are readable and alterable by anything
+  on that network. It is recorded in `docs/security.md`.
 - **A broker announced with TLS** is verified against the operator's CA
   certificate when one is in place and against the system trust store
   otherwise, and is still confined to the host's internal network.
