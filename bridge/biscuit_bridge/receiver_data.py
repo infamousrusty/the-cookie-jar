@@ -54,6 +54,34 @@ _LABEL = re.compile(r"[A-Z0-9_]{1,40}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ACTOR = re.compile(r"[0-9a-f]{32}")
 _SEARCH_ID = re.compile(r"[0-9a-f]{32}")
+_LOOKUP_ID = re.compile(r"[0-9a-f]{32}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+# Export: formats, profiles, and the decimal places a share-safe export may
+# keep (two is about 1.1 km of latitude). The receiver enforces the same.
+EXPORT_FORMATS = ("csv", "json", "kml")
+EXPORT_PROFILES = ("share_safe", "evidence")
+SHARE_SAFE_DECIMALS = (0, 1, 2)
+MAX_EXPORT_ROWS = 10_000
+EXPORT_TYPES = {
+    "csv": "text/csv; charset=utf-8",
+    "json": "application/json",
+    "kml": "application/vnd.google-earth.kml+xml",
+}
+
+# Lookup lists: what the receiver accepts, mirrored so a bad value is refused
+# before it crosses the socket.
+LOOKUP_KINDS = (
+    "ieee_oui",
+    "bluetooth_company_ids",
+    "bluetooth_service_uuids",
+    "classification_rules",
+)
+MAX_LOOKUP_LISTS = 16
+MAX_LOOKUP_NAME = 64
+MAX_LOOKUP_URL = 2048
+MAX_SIGNATURES_SHOWN = 500
+RULE_OPERATORS = frozenset({"equals", "contains", "prefix", "present"})
 
 UPLOAD_FIELDS = (
     "upload_id",
@@ -197,6 +225,22 @@ MIGRATION_FIELDS = (
 )
 
 REINDEX_FIELDS = ("indexed", "missing", "quarantined", "deferred")
+
+LOOKUP_FIELDS = (
+    "id",
+    "name",
+    "kind",
+    "origin",
+    "enabled",
+    "url",
+    "expected_sha256",
+    "pinned",
+    "sha256",
+    "refreshed_at",
+    "entry_count",
+    "status",
+)
+LOOKUP_COUNT_KEYS = ("oui", "company_ids", "service_uuids", "rules")
 
 
 # -- checking browser input ----------------------------------------------------
@@ -695,3 +739,194 @@ def download_name(upload_id: str, payload_format: str) -> str:
     if extension is None:
         raise ReceiverUnavailable("receiver_bad_response")
     return f"wardrive-upload-{valid_upload_id(upload_id)}.{extension}"
+
+
+# -- export --------------------------------------------------------------------
+
+
+def clean_export(body: Mapping[str, Any]) -> dict[str, Any]:
+    """An export request as the receiver takes it, rebuilt from checked values.
+
+    The evidence profile (the data as indexed) must be named twice: as the
+    profile and as ``"confirm": "evidence"``. A share-safe export keeps 0 to 2
+    decimal places of position and never carries a confirmation.
+    """
+    if set(body) - {"format", "profile", "coordinate_decimals", "filters", "confirm"}:
+        raise _refuse("unknown_field")
+    fmt, profile = body.get("format"), body.get("profile")
+    if fmt not in EXPORT_FORMATS:
+        raise _refuse("invalid_format")
+    if profile not in EXPORT_PROFILES:
+        raise _refuse("invalid_profile")
+    clean: dict[str, Any] = {
+        "format": fmt,
+        "profile": profile,
+        "filters": saved_filters(body.get("filters", {})),
+    }
+    if profile == "evidence":
+        if body.get("confirm") != "evidence":
+            raise _refuse("confirmation_required")
+        if "coordinate_decimals" in body:
+            raise _refuse("invalid_coordinate_decimals")
+        clean["confirm"] = "evidence"
+    else:
+        if "confirm" in body:
+            raise _refuse("unknown_field")
+        decimals = body.get("coordinate_decimals", 2)
+        if isinstance(decimals, bool) or decimals not in SHARE_SAFE_DECIMALS:
+            raise _refuse("invalid_coordinate_decimals")
+        clean["coordinate_decimals"] = decimals
+    return clean
+
+
+def export_name(fmt: str, profile: str, when: datetime) -> str:
+    """The file name an export is offered under. Built from checked values only."""
+    if fmt not in EXPORT_FORMATS or profile not in EXPORT_PROFILES:
+        raise ReceiverUnavailable("receiver_bad_response")
+    label = "evidence" if profile == "evidence" else "share-safe"
+    return f"cookie-jar-{label}-{when.strftime('%Y%m%dT%H%M%SZ')}.{fmt}"
+
+
+# -- lookup lists and detection signatures -----------------------------------------
+
+
+def valid_lookup_id(value: object) -> str:
+    """Return ``value`` if it is a remote list id, else refuse (keeps the URL space closed)."""
+    if not isinstance(value, str) or not _LOOKUP_ID.fullmatch(value):
+        raise ReceiverError(404, "lookup_not_found")
+    return value
+
+
+def clean_pin(value: object) -> str:
+    if not isinstance(value, str):
+        raise _refuse("invalid_lookup_sha256")
+    pin = value.strip().lower()
+    if not pin:
+        raise _refuse("lookup_pin_required")
+    if not _SHA256.fullmatch(pin):
+        raise _refuse("invalid_lookup_sha256")
+    return pin
+
+
+def clean_lookup(body: Mapping[str, Any]) -> dict[str, str]:
+    """A new remote list: name, kind, HTTPS address and the document's SHA-256.
+
+    The receiver holds the address to its fixed hosts; this refuses what is
+    plainly not an HTTPS address so it never crosses the socket.
+    """
+    if set(body) != {"name", "kind", "url", "expected_sha256"}:
+        raise _refuse("missing_field")
+    name, kind, url = body["name"], body["kind"], body["url"]
+    if not isinstance(name, str):
+        raise _refuse("invalid_name")
+    name = name.strip()
+    if not 1 <= len(name) <= MAX_LOOKUP_NAME or not name.isprintable():
+        raise _refuse("invalid_name")
+    if kind not in LOOKUP_KINDS:
+        raise _refuse("invalid_lookup_kind")
+    if not isinstance(url, str):
+        raise _refuse("invalid_lookup_url")
+    url = url.strip()
+    if (
+        not url.startswith("https://")
+        or len(url) > MAX_LOOKUP_URL
+        or not url.isprintable()
+        or any(char.isspace() for char in url)
+    ):
+        raise _refuse("invalid_lookup_url")
+    return {
+        "name": name,
+        "kind": kind,
+        "url": url,
+        "expected_sha256": clean_pin(body["expected_sha256"]),
+    }
+
+
+def project_lookup(raw: object) -> dict[str, Any]:
+    row = project_row(raw, LOOKUP_FIELDS)
+    origin = row["origin"]
+    if row["kind"] not in LOOKUP_KINDS or origin not in ("built_in", "remote"):
+        raise ReceiverUnavailable("receiver_bad_response")
+    if origin == "remote" and not (isinstance(row["id"], str) and _LOOKUP_ID.fullmatch(row["id"])):
+        raise ReceiverUnavailable("receiver_bad_response")
+    if not isinstance(row["id"], str) or not isinstance(row["name"], str):
+        raise ReceiverUnavailable("receiver_bad_response")
+    row["name"] = row["name"][:MAX_LOOKUP_NAME]
+    for key in ("sha256", "expected_sha256"):
+        value = row[key]
+        row[key] = value if isinstance(value, str) and _SHA256.fullmatch(value) else ""
+    return row
+
+
+def project_lookups(raw: Mapping[str, Any]) -> dict[str, Any]:
+    items = raw.get("items")
+    if not isinstance(items, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    # Four built-in lists and at most sixteen remote ones.
+    return {
+        "items": [project_lookup(entry) for entry in items[: MAX_LOOKUP_LISTS + 4]],
+        "limit": MAX_LOOKUP_LISTS,
+    }
+
+
+def _lookup_counts(raw: object) -> dict[str, int]:
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {key: _whole(raw.get(key)) for key in LOOKUP_COUNT_KEYS}
+
+
+def _rule(raw: object) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    matches = raw.get("match")
+    if not isinstance(matches, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    conditions = []
+    for match in matches[:20]:
+        if not isinstance(match, Mapping) or match.get("operator") not in RULE_OPERATORS:
+            raise ReceiverUnavailable("receiver_bad_response")
+        condition = {"field": scalar(match.get("field"), 80), "operator": match["operator"]}
+        if "value" in match:
+            condition["value"] = scalar(match.get("value"), 256)
+        conditions.append(condition)
+    confidence = scalar(raw.get("confidence"))
+    return {
+        "id": scalar(raw.get("id"), 80),
+        "technology": scalar(raw.get("technology"), 40),
+        "category": scalar(raw.get("category"), 80),
+        "confidence": confidence if isinstance(confidence, (int, float)) else None,
+        "match": conditions,
+        "origin": scalar(raw.get("origin"), MAX_LOOKUP_NAME),
+    }
+
+
+def _lookup_set(raw: object) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    digest = raw.get("sha256")
+    if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "id": _whole(raw.get("id")),
+        "sha256": digest,
+        "first_used_at": scalar(raw.get("first_used_at"), 40),
+        "entries": _lookup_counts(raw.get("entries")),
+        "current": raw.get("current") is True,
+    }
+
+
+def project_signatures(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The detection rules in effect and the record of lookup data used."""
+    digest, rules, sets = raw.get("lookup_sha256"), raw.get("rules"), raw.get("lookup_sets")
+    if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+        raise ReceiverUnavailable("receiver_bad_response")
+    if not isinstance(rules, list) or not isinstance(sets, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "lookup_sha256": digest,
+        "entries": _lookup_counts(raw.get("entries")),
+        "rules": [_rule(entry) for entry in rules[:MAX_SIGNATURES_SHOWN]],
+        "rules_total": _whole(raw.get("rules_total")),
+        # Newest last, as the receiver lists them; a long history is cut from the front.
+        "lookup_sets": [_lookup_set(entry) for entry in sets[-200:]],
+    }

@@ -753,6 +753,74 @@ def normalise_record(
     return record.as_storage_dict()
 
 
+# The columns the observation list and the export read, never raw_json.
+_OBSERVATION_COLUMNS = (
+    "id,upload_id,source_row,timestamp,radio_type,detection_category,mac,ssid,auth_mode,"
+    "channel,frequency,rssi,latitude,longitude,altitude,accuracy,rcois,manufacturer_id,"
+    "service_uuids,manufacturer_data,service_data,advertising_data,address_type,"
+    "source_collection,node_mac,serial,method,signature_code,signature_profile,sf_flags,"
+    "spam_hint,record_type,technology,classification_confidence,classification_rule_id,"
+    "classification_evidence,vendor_name,vendor_prefix,vendor_registry,"
+    "bluetooth_company_id,bluetooth_company_name,service_uuid_names,mcc,mnc,lac,tac,"
+    "cell_id,enodeb_id,nci,pci,band,network_generation,rsrp,rsrq,sinr,review_status,note,"
+    "map_excluded"
+)
+
+
+def _observation_where(
+    *,
+    query: str = "",
+    radio_type: str = "",
+    detection_category: str = "",
+    upload_id: str = "",
+    min_rssi: float | None = None,
+    max_rssi: float | None = None,
+    has_gps: bool = False,
+    review_status: str = "",
+    since: str = "",
+    until: str = "",
+) -> tuple[str, list[Any]]:
+    """The WHERE clause shared by the observation list and the export.
+
+    Only fixed SQL fragments are joined; every value is a bound parameter.
+    """
+    clauses: list[str] = []
+    args: list[Any] = []
+    if query.strip():
+        like = f"%{query.strip()[:100]}%"
+        clauses.append(
+            "(mac LIKE ? OR ssid LIKE ? OR manufacturer_id LIKE ? OR service_uuids LIKE ? OR manufacturer_data LIKE ? OR service_data LIKE ? OR advertising_data LIKE ? OR rcois LIKE ? OR address_type LIKE ? OR node_mac LIKE ? OR serial LIKE ? OR method LIKE ? OR record_type LIKE ? OR raw_json LIKE ?)"
+        )
+        args.extend([like] * 14)
+    if radio_type and radio_type.lower() != "all":
+        clauses.append("radio_type=?")
+        args.append(radio_type.upper())
+    if detection_category and detection_category.lower() != "all":
+        clauses.append("detection_category=?")
+        args.append(detection_category.upper())
+    if upload_id:
+        clauses.append("upload_id=?")
+        args.append(upload_id)
+    if min_rssi is not None:
+        clauses.append("rssi>=?")
+        args.append(float(min_rssi))
+    if max_rssi is not None:
+        clauses.append("rssi<=?")
+        args.append(float(max_rssi))
+    if has_gps:
+        clauses.append("latitude IS NOT NULL AND longitude IS NOT NULL")
+    if review_status and review_status != "all":
+        clauses.append("review_status=?")
+        args.append(review_status)
+    if since:
+        clauses.append("timestamp>=?")
+        args.append(since[:10] + "T00:00:00" if len(since) == 10 else since[:40])
+    if until:
+        clauses.append("timestamp<=?")
+        args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
+    return ("WHERE " + " AND ".join(clauses) if clauses else ""), args
+
+
 class WardriveDatabase:
     """Synchronous sqlite layer; callers run methods in Home Assistant's executor."""
 
@@ -2009,51 +2077,22 @@ class WardriveDatabase:
         page = max(1, page)
         page_size = min(max(1, page_size), 200)
         offset = (page - 1) * page_size
-        clauses: list[str] = []
-        args: list[Any] = []
-        if query.strip():
-            like = f"%{query.strip()[:100]}%"
-            clauses.append(
-                "(mac LIKE ? OR ssid LIKE ? OR manufacturer_id LIKE ? OR service_uuids LIKE ? OR manufacturer_data LIKE ? OR service_data LIKE ? OR advertising_data LIKE ? OR rcois LIKE ? OR address_type LIKE ? OR node_mac LIKE ? OR serial LIKE ? OR method LIKE ? OR record_type LIKE ? OR raw_json LIKE ?)"
-            )
-            args.extend([like] * 14)
-        if radio_type and radio_type.lower() != "all":
-            clauses.append("radio_type=?")
-            args.append(radio_type.upper())
-        if detection_category and detection_category.lower() != "all":
-            clauses.append("detection_category=?")
-            args.append(detection_category.upper())
-        if upload_id:
-            clauses.append("upload_id=?")
-            args.append(upload_id)
-        if min_rssi is not None:
-            clauses.append("rssi>=?")
-            args.append(float(min_rssi))
-        if max_rssi is not None:
-            clauses.append("rssi<=?")
-            args.append(float(max_rssi))
-        if has_gps:
-            clauses.append("latitude IS NOT NULL AND longitude IS NOT NULL")
-        if review_status and review_status != "all":
-            clauses.append("review_status=?")
-            args.append(review_status)
-        if since:
-            clauses.append("timestamp>=?")
-            args.append(since[:10] + "T00:00:00" if len(since) == 10 else since[:40])
-        if until:
-            clauses.append("timestamp<=?")
-            args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
-        where = "WHERE " + " AND ".join(clauses) if clauses else ""
+        where, args = _observation_where(
+            query=query,
+            radio_type=radio_type,
+            detection_category=detection_category,
+            upload_id=upload_id,
+            min_rssi=min_rssi,
+            max_rssi=max_rssi,
+            has_gps=has_gps,
+            review_status=review_status,
+            since=since,
+            until=until,
+        )
         with self._connect() as db:
             total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
             rows = db.execute(  # nosemgrep
-                f"""SELECT id,upload_id,source_row,timestamp,radio_type,detection_category,mac,ssid,auth_mode,channel,frequency,rssi,
-                latitude,longitude,altitude,accuracy,rcois,manufacturer_id,service_uuids,manufacturer_data,service_data,advertising_data,address_type,
-                source_collection,node_mac,serial,method,signature_code,signature_profile,sf_flags,spam_hint,record_type,
-                technology,classification_confidence,classification_rule_id,classification_evidence,
-                vendor_name,vendor_prefix,vendor_registry,bluetooth_company_id,bluetooth_company_name,service_uuid_names,
-                mcc,mnc,lac,tac,cell_id,enodeb_id,nci,pci,band,network_generation,rsrp,rsrq,sinr,
-                review_status,note,map_excluded FROM observations {where}
+                f"""SELECT {_OBSERVATION_COLUMNS} FROM observations {where}
                 ORDER BY COALESCE(timestamp,'') DESC,id DESC LIMIT ? OFFSET ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 [*args, page_size, offset],
             ).fetchall()
@@ -2285,30 +2324,36 @@ class WardriveDatabase:
         upload_id: str = "",
         min_rssi: float | None = None,
         max_rssi: float | None = None,
+        has_gps: bool = False,
         since: str = "",
         until: str = "",
         review_status: str = "all",
-    ) -> list[dict[str, Any]]:
+    ) -> dict[str, Any]:
+        """Up to ``limit`` matching observations, newest first, and how many matched.
+
+        One query on one connection, under the database's operation lock, so
+        the rows and the count describe the same moment: an upload indexed
+        meanwhile can neither repeat nor drop a row, as paging would.
+        """
         limit = min(max(1, limit), 10000)
-        items: list[dict[str, Any]] = []
-        page = 1
-        while len(items) < limit:
-            batch_size = min(200, limit - len(items))
-            result = self.list_observations_sync(
-                page=page,
-                page_size=batch_size,
-                query=query,
-                radio_type=radio_type,
-                detection_category=detection_category,
-                upload_id=upload_id,
-                min_rssi=min_rssi,
-                max_rssi=max_rssi,
-                since=since,
-                until=until,
-                review_status=review_status,
-            )
-            items.extend(result["items"])
-            if not result["items"] or len(items) >= result["total"]:
-                break
-            page += 1
-        return items[:limit]
+        where, args = _observation_where(
+            query=query,
+            radio_type=radio_type,
+            detection_category=detection_category,
+            upload_id=upload_id,
+            min_rssi=min_rssi,
+            max_rssi=max_rssi,
+            has_gps=has_gps,
+            review_status=review_status,
+            since=since,
+            until=until,
+        )
+        with self._connect() as db:
+            db.execute("BEGIN")
+            total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
+            rows = db.execute(  # nosemgrep
+                f"""SELECT {_OBSERVATION_COLUMNS} FROM observations {where}
+                ORDER BY COALESCE(timestamp,'') DESC,id DESC LIMIT ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                [*args, limit],
+            ).fetchall()
+        return {"items": [dict(r) for r in rows], "total": total, "truncated": total > limit}

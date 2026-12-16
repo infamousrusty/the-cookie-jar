@@ -127,7 +127,7 @@ export const ERRORS = {
   archive_missing: "The original file of this upload is missing from the archive. Re-index to check the archive.",
   archive_not_removed: "The upload's original file could not be deleted. Nothing was removed; check the app log.",
   index_not_updated: "The original file was deleted but the index could not be updated. Delete again to finish.",
-  audit_not_written: "The download was refused because it could not be recorded in the audit trail. Check the app log.",
+  audit_not_written: "Refused because it could not be recorded in the audit trail. Nothing left the receiver; check the app log.",
   index_error: "The receiver could not read its index. Check the app log.",
   // Saved searches.
   invalid_filters: "Those filters cannot be saved.",
@@ -136,6 +136,25 @@ export const ERRORS = {
   search_limit: "The limit of 50 saved searches is reached. Delete one to save another.",
   searches_unreadable: "The receiver could not read its saved searches. Nothing was changed; check the app log.",
   searches_not_saved: "The receiver could not save the change. Nothing was changed.",
+  // Export.
+  invalid_format: "Choose CSV, JSON or KML.",
+  invalid_profile: "Choose share-safe or evidence.",
+  invalid_coordinate_decimals: "A share-safe export keeps 0, 1 or 2 decimal places of position.",
+  // Lookup lists.
+  lookup_not_found: "That lookup list no longer exists.",
+  invalid_lookup_kind: "Choose what kind of list it is.",
+  invalid_lookup_url: "The address must be an HTTPS address of a file on raw.githubusercontent.com or github.com (…/raw/…).",
+  invalid_lookup_sha256: "The SHA-256 must be 64 hexadecimal characters.",
+  lookup_pin_required: "Give the SHA-256 of the file: a list is only used if its content is pinned.",
+  lookup_pin_mismatch: "The file at that address is not the one with this SHA-256. Nothing was changed.",
+  invalid_lookup_payload: "The file is not a lookup list of that kind, or holds no valid entry. Nothing was changed.",
+  lookup_limit: "The limit of 16 lookup lists is reached. Remove one to add another.",
+  lookup_name_taken: "A lookup list already has that name.",
+  lookup_already_added: "That file is already added as a list of this kind.",
+  lookup_fetch_failed: "The file could not be fetched (no answer, not found, a redirect, or a certificate problem). Nothing was changed.",
+  lookup_too_large: "The file is larger than 4 MiB. Nothing was changed.",
+  lookups_unreadable: "The receiver could not read its lookup lists and is labelling with the built-in ones only. Check the app log.",
+  lookups_not_saved: "The receiver could not save the change. Nothing was changed.",
 };
 
 function errorText(code, status) {
@@ -176,11 +195,16 @@ export async function api(method, path, body) {
 // A file name the server offered: plain characters only, or none at all.
 const SAFE_FILENAME = /^[A-Za-z0-9._-]{1,128}$/;
 
-/** POST for a file and hand it to the browser to save. Nothing is rendered from it. */
-export async function downloadFile(path, fallbackName) {
+/**
+ * POST for a file and hand it to the browser to save. Nothing is rendered from it.
+ * `body`, when given, is sent as JSON (an export's format, profile and filters).
+ */
+export async function downloadFile(path, fallbackName, body) {
+  const init = { method: "POST", headers: headersFor("POST", body), cache: "no-store" };
+  if (body !== undefined) init.body = JSON.stringify(body);
   let resp;
   try {
-    resp = await fetch(path, { method: "POST", headers: headersFor("POST"), cache: "no-store" });
+    resp = await fetch(path, init);
   } catch {
     return { ok: false, error: "The request did not reach the app." };
   }
@@ -203,7 +227,17 @@ export async function downloadFile(path, fallbackName) {
   const match = /filename="([^"]+)"/.exec(resp.headers.get("Content-Disposition") || "");
   const name = match && SAFE_FILENAME.test(match[1]) ? match[1] : fallbackName;
   saveBlob(name, new Blob([blob], { type: "application/octet-stream" }));
-  return { ok: true, name, sha256: resp.headers.get("X-Upload-Sha256") || "" };
+  const count = (header) => {
+    const value = resp.headers.get(header);
+    return value !== null && /^\d{1,12}$/.test(value) ? Number(value) : null;
+  };
+  return {
+    ok: true,
+    name,
+    sha256: resp.headers.get("X-Upload-Sha256") || resp.headers.get("X-Export-Sha256") || "",
+    rows: count("X-Export-Rows"),
+    matched: count("X-Export-Matched"),
+  };
 }
 
 export function button(label, onClick, cls) {

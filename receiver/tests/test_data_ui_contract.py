@@ -10,6 +10,8 @@ from the other at run time.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -29,8 +31,10 @@ from biscuit_bridge import receiver_admin, receiver_data
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEADER, WRITE_HEADER
 from biscuit_bridge.receiver_admin import ReceiverAdmin
 from biscuit_bridge.webui import build_app
+from wardrive_receiver import lookup_lists
 from wardrive_receiver.database import ALLOWED_REVIEW_STATES
-from wardrive_receiver.service import archive, data_api, searches
+from wardrive_receiver.service import archive, data_api, lookups, searches
+from wardrive_receiver.service import receiver as receiver_module
 from wardrive_receiver.service.server import Service
 from wardrive_receiver.service.settings import AdminConfig
 
@@ -222,6 +226,93 @@ def test_the_map_and_saved_searches_work_end_to_end(tmp_path):
     _with_ui(tmp_path, body)
 
 
+def test_export_lookup_lists_and_signatures_work_end_to_end(tmp_path, monkeypatch):
+    rules = json.dumps(
+        {
+            "schema_version": 1,
+            "kind": "classification_rules",
+            "rules": [
+                {
+                    "id": "test-net",
+                    "category": "TEST_NETWORK",
+                    "match": [{"field": "SSID", "operator": "prefix", "value": "test-"}],
+                }
+            ],
+        }
+    ).encode()
+    url = "https://raw.githubusercontent.com/example/lists/main/rules.json"
+
+    async def fetched(address: str) -> bytes:
+        assert address == url
+        return rules
+
+    # The receiver's own fetcher, replaced at the one point it touches the network.
+    monkeypatch.setattr(lookups, "fetch_document", fetched)
+
+    async def body(ui, _service):
+        writes = {**WRITE, **ADMIN, REMOTE_USER_ID_HEADER: ACTOR}
+        async with ui.post(
+            "/app/api/data/export",
+            json={"format": "csv", "profile": "share_safe", "filters": {"radio_type": "WIFI"}},
+            headers=writes,
+        ) as resp:
+            assert resp.status == 200, await resp.text()
+            payload = await resp.read()
+            assert resp.headers["Content-Type"].startswith("text/csv")
+            assert resp.headers["X-Export-Sha256"] == hashlib.sha256(payload).hexdigest()
+            assert resp.headers["X-Export-Rows"] == "1"
+            assert "sandbox" in resp.headers["Content-Security-Policy"]
+            assert re.fullmatch(
+                r'attachment; filename="cookie-jar-share-safe-\d{8}T\d{6}Z\.csv"',
+                resp.headers["Content-Disposition"],
+            )
+        assert b"REDACTED" in payload and b"AA:BB:CC:DD:EE:FF" not in payload
+        async with ui.post(
+            "/app/api/data/export",
+            json={"format": "json", "profile": "evidence", "confirm": "evidence"},
+            headers=writes,
+        ) as resp:
+            assert resp.status == 200
+            evidence = json.loads(await resp.read())
+        assert {item["mac"] for item in evidence} >= {"AA:BB:CC:DD:EE:FF"}
+        audit = await _get(ui, "/app/api/data/audit")
+        actions = [entry["action"] for entry in audit["items"]]
+        assert actions[:2] == ["evidence_exported", "data_exported"]
+        assert audit["items"][0]["details"]["actor"] == ACTOR
+
+        pin = hashlib.sha256(rules).hexdigest()
+        async with ui.post(
+            "/app/api/data/lookups",
+            json={
+                "name": "Test rules",
+                "kind": "classification_rules",
+                "url": url,
+                "expected_sha256": pin.upper(),
+            },
+            headers=writes,
+        ) as resp:
+            assert resp.status == 201, await resp.text()
+            added = await resp.json()
+        assert added["sha256"] == pin and added["entry_count"] == 1
+        listed = await _get(ui, "/app/api/data/lookups")
+        assert [item["origin"] for item in listed["items"]] == ["built_in"] * 4 + ["remote"]
+        signatures = await _get(ui, "/app/api/data/signatures")
+        assert signatures["rules"][0]["id"] == "test-net"
+        assert signatures["rules"][0]["origin"] == "Test rules"
+        async with ui.put(
+            f"/app/api/data/lookups/{added['id']}",
+            json={"expected_sha256": "0" * 64},
+            headers=writes,
+        ) as resp:
+            assert (resp.status, await resp.json()) == (409, {"error": "lookup_pin_mismatch"})
+        async with ui.delete(
+            f"/app/api/data/lookups/{added['id']}", json={"confirm": added["id"]}, headers=writes
+        ) as resp:
+            assert await resp.json() == {"id": added["id"], "deleted": True}
+
+    _with_ui(tmp_path, body)
+
+
 def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
     for name in (
         "MAX_QUERY_LENGTH",
@@ -239,6 +330,21 @@ def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
         "SAVED_FILTER_KEYS",
     ):
         assert getattr(receiver_data, name) == getattr(data_api, name), name
+    assert receiver_data.EXPORT_FORMATS == data_api.EXPORT_FORMATS
+    assert receiver_data.EXPORT_PROFILES == receiver_module.EXPORT_PROFILES
+    assert tuple(data_api.SHARE_SAFE_DECIMALS) == receiver_data.SHARE_SAFE_DECIMALS
+    assert receiver_data.MAX_EXPORT_ROWS == receiver_module.MAX_EXPORT_ROWS
+    assert receiver_data.MAX_SIGNATURES_SHOWN == receiver_module.MAX_SIGNATURES_SHOWN
+    assert set(receiver_data.LOOKUP_KINDS) == lookup_lists.LOOKUP_KINDS
+    assert receiver_data.MAX_LOOKUP_LISTS == lookup_lists.MAX_LOOKUP_LISTS
+    assert receiver_data.MAX_LOOKUP_NAME == lookup_lists.MAX_LOOKUP_NAME_LENGTH
+    assert receiver_data.MAX_LOOKUP_URL == lookup_lists.MAX_LOOKUP_URL_LENGTH
+    remote = lookup_lists.public_lookup_list(
+        {"id": "f" * 32, "name": "n", "kind": "ieee_oui", "url": "u"}
+    )
+    assert set(receiver_data.LOOKUP_FIELDS) == set(remote)
+    for built_in in lookup_lists.default_lookup_lists():
+        assert set(built_in) <= set(receiver_data.LOOKUP_FIELDS)
     assert receiver_data.MAX_SAVED_SEARCHES == searches.MAX_SAVED_SEARCHES
     assert receiver_data.MAX_SEARCH_NAME == searches.MAX_NAME_LENGTH
     assert receiver_data.REVIEW_STATES == ALLOWED_REVIEW_STATES
@@ -256,7 +362,7 @@ def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
 def test_the_ui_knows_every_refusal_the_data_routes_can_send():
     source = "".join(
         (SERVICE_SOURCES / name).read_text(encoding="utf-8")
-        for name in ("data_api.py", "receiver.py", "admin.py", "searches.py")
+        for name in ("data_api.py", "receiver.py", "admin.py", "searches.py", "lookups.py")
     )
     sent = set(re.findall(r'(?:AdminError|_fail)\(\s*\d+,\s*"([a-z_]+)"', source))
     # Codes built from the parameter name: invalid_<parameter>.
@@ -267,6 +373,11 @@ def test_the_ui_knows_every_refusal_the_data_routes_can_send():
     )
     assert {"page", "page_size", "query", "since", "until", "limit"} <= parameters
     sent |= {f"invalid_{name}" for name in parameters}
+    # The lookup store's table of normaliser refusals.
+    store = (SERVICE_SOURCES / "lookups.py").read_text(encoding="utf-8")
+    table = set(re.findall(r'\(\d{3}, "([a-z_]+)"\)', store))
+    assert "lookup_pin_mismatch" in table, "the lookup refusals moved: update this test"
+    sent |= table
     # The UI's own checks make these unreachable: it sends a well-formed actor
     # id or none.
     unreachable = {"invalid_actor"}
