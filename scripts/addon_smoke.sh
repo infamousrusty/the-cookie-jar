@@ -802,6 +802,8 @@ pass "clean shutdown: the node goes offline on the announced broker"
 # under tls, to a broker on this host. Then the switch together with
 # homeassistant, which is a conflict and connects to nothing.
 docker rm "${app}" >/dev/null
+# Kept to put back afterwards: section 7 starts from the stock install's options.
+cp "${work}/first-data/options.json" "${work}/stock-options.json"
 jq --arg password "${addons_pw}" '.mqtt_connection = "tls" | .mqtt_plain_text = true
   | .mqtt_host = "core-mosquitto" | .mqtt_port = 1883 | .mqtt_username = "addons"
   | .mqtt_password = $password' "${work}/first-data/options.json" >"${work}/options.next"
@@ -827,6 +829,7 @@ start_first
 wait_for "the conflict between the two choices" setup_is '[false,[["MQTT-12",false]]]'
 pass "plain MQTT with homeassistant is a set-up finding (MQTT-12), not a silent choice"
 docker stop -t 30 "${app}" >/dev/null
+cat "${work}/stock-options.json" >"${work}/first-data/options.json"
 
 # ---------------------------------------------------------------------------
 echo "== 7. the Mosquitto app as shipped: logins and an access list (${platform})"
