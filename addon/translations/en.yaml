@@ -115,6 +115,15 @@ configuration:
     description: >-
       Addresses or CIDR ranges of reverse proxies in front of the upload port.
       Only their X-Forwarded-For header is believed. Leave empty otherwise.
+  receiver_first_seen_events:
+    name: Announce newly seen devices in Home Assistant
+    description: >-
+      Off by default. When on, each upload's devices that the receiver has not
+      seen before become events of a "New device seen" entity (at most 20 per
+      upload). An event names the device by a pseudonymous key, never its
+      address, network name or position. Home Assistant's recorder keeps
+      these events for its own history period, which the receiver's retention
+      does not shorten or delete.
   map_tile_url:
     name: Map tile server
     description: >-

@@ -24,6 +24,7 @@ from biscuit_bridge import receiver_entities
 from biscuit_bridge.config import BridgeConfig
 from biscuit_bridge.mqtt_publisher import MqttPublisher
 from biscuit_bridge.receiver_entities import (
+    MAX_TAKES_PER_POLL,
     OFFLINE,
     ONLINE,
     POLL_SECONDS,
@@ -31,9 +32,14 @@ from biscuit_bridge.receiver_entities import (
     RETRY_SECONDS,
     SENSORS,
     STARTUP_GRACE_POLLS,
+    TAKE_LIMIT,
     ReceiverMonitor,
     config_topics,
     discovery,
+    event_config_topic,
+    event_discovery,
+    event_topic,
+    project_first_seen,
     state_from_status,
     state_topic,
     status_topic,
@@ -624,6 +630,7 @@ def test_without_a_receiver_its_entities_and_topics_are_withdrawn():
         (topic, 1, True)
         for topic in (
             *config_topics("homeassistant", "node-01"),
+            event_config_topic("homeassistant", "node-01"),
             "biscuit/node-01/receiver/state",
             "biscuit/node-01/receiver/status",
         )
@@ -664,3 +671,267 @@ def test_a_broker_reconnect_restates_the_receiver_with_the_rest():
     runner._publish_state()
     assert publisher.calls[-2:] == ["publish_receiver_available", "publish_receiver_state"]
     assert "publish_scan_state" in publisher.calls
+
+
+# -- first-seen device events (opt-in) ------------------------------------------
+
+KEY = "ab" * 10  # 20 hex digits, as the receiver makes
+RAW_EVENT = {
+    "action": "device_detected",
+    "device_key": KEY,
+    "technology": "WIFI",
+    "radio_type": "WIFI",
+    "detection_category": "WIFI_ACCESS_POINT",
+    "vendor_name": "Example Vendor",
+    "timestamp": "2026-10-12T00:01:00",
+    "rssi": -58.0,
+    "source_name": None,
+}
+EVENT = {
+    "event_type": "device_detected",
+    "device_key": KEY,
+    "technology": "WIFI",
+    "radio_type": "WIFI",
+    "detection_category": "WIFI_ACCESS_POINT",
+    "vendor_name": "Example Vendor",
+    "rssi": -58,
+    "observed_at": "2026-10-12T00:01:00",
+}
+ON = {**STATUS, "first_seen_events": 1}
+OFF = {**STATUS, "first_seen_events": 0}
+
+
+def _take(*events, omitted: int = 0, pending: int = 0) -> dict:
+    return {"events": list(events), "omitted": omitted, "pending": pending}
+
+
+def test_an_event_is_rebuilt_from_known_fields_only():
+    taken = project_first_seen(
+        _take({**RAW_EVENT, "mac": "AA:BB:CC:DD:EE:FF", "ssid": "home", "latitude": 54.5})
+    )
+    assert taken == {"events": [EVENT], "omitted": 0, "pending": 0}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"device_key": "AA:BB:CC:DD:EE:FF"},
+        {"device_key": KEY.upper()},
+        {"device_key": KEY + "0"},
+        {"device_key": None},
+        {"technology": ""},
+        {"technology": "WIFI\nX"},
+        {"technology": 5},
+    ],
+)
+def test_an_event_without_a_usable_key_or_technology_is_dropped_and_counted(change):
+    taken = project_first_seen(_take({**RAW_EVENT, **change}, RAW_EVENT, omitted=2))
+    assert taken["events"] == [EVENT]
+    assert taken["omitted"] == 3
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "out", "expected"),
+    [
+        ("vendor_name", "x" * 121, "vendor_name", None),
+        ("vendor_name", "bell\x07", "vendor_name", None),
+        ("vendor_name", "", "vendor_name", None),
+        ("vendor_name", 7, "vendor_name", None),
+        ("timestamp", "yesterday", "observed_at", None),
+        ("timestamp", "2026-10-12T00:01:00" + " " * 30, "observed_at", None),
+        ("timestamp", 1700000000, "observed_at", None),
+        ("rssi", True, "rssi", None),
+        ("rssi", float("nan"), "rssi", None),
+        ("rssi", float("inf"), "rssi", None),
+        ("rssi", -201, "rssi", None),
+        ("rssi", 51, "rssi", None),
+        ("rssi", "-58", "rssi", None),
+        ("rssi", -57.6, "rssi", -58),
+        ("rssi", -40, "rssi", -40),
+        ("radio_type", "<script>", "radio_type", None),
+        ("detection_category", "Test Network", "detection_category", "Test Network"),
+        ("detection_category", "x" * 41, "detection_category", None),
+    ],
+)
+def test_an_optional_value_of_the_wrong_kind_becomes_null(field, value, out, expected):
+    (event,) = project_first_seen(_take({**RAW_EVENT, field: value}))["events"]
+    assert event[out] == expected
+    assert {k: v for k, v in event.items() if k != out} == {
+        k: v for k, v in EVENT.items() if k != out
+    }
+
+
+def test_more_events_than_one_take_holds_are_cut_and_counted():
+    taken = project_first_seen(_take(*[RAW_EVENT] * (TAKE_LIMIT + 3)))
+    assert len(taken["events"]) == TAKE_LIMIT
+    assert taken["omitted"] == 3
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        [],
+        {"events": {}, "omitted": 0, "pending": 0},
+        {"events": [], "omitted": -1, "pending": 0},
+        {"events": [], "omitted": True, "pending": 0},
+        {"events": [], "omitted": 0},
+        {"events": [], "pending": 0},
+    ],
+)
+def test_a_malformed_take_is_a_bad_response(raw):
+    with pytest.raises(ReceiverUnavailable) as caught:
+        project_first_seen(raw)
+    assert caught.value.code == "receiver_bad_response"
+
+
+def test_the_event_entity_is_an_mqtt_event_with_both_availabilities():
+    config = event_discovery(
+        base="biscuit/node-01",
+        node_slug="node-01",
+        node_name="Node",
+        bridge_status_topic="biscuit/node-01/status",
+    )
+    assert config["state_topic"] == event_topic("biscuit/node-01")
+    assert config["event_types"] == ["device_detected", "devices_omitted"]
+    assert config["availability"] == [
+        {"topic": "biscuit/node-01/status"},
+        {"topic": "biscuit/node-01/receiver/status"},
+    ]
+    assert config["availability_mode"] == "all"
+    assert config["device"]["identifiers"] == ["biscuit_node-01_receiver"]
+    assert event_config_topic("homeassistant", "node-01") == (
+        "homeassistant/event/biscuit_node-01/receiver_first_seen/config"
+    )
+
+
+class EventSource(Source):
+    """A scripted receiver that also hands over first-seen events."""
+
+    def __init__(self, status, *takes) -> None:
+        super().__init__(status)
+        self.takes = list(takes)
+        self.taken = 0
+
+    async def take_first_seen(self) -> dict:
+        self.taken += 1
+        answer = self.takes.pop(0) if self.takes else _take()
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+class EventRecorder(Recorder):
+    def __init__(self, *, connected: bool = True, delivers: bool = True) -> None:
+        super().__init__()
+        self.is_connected = connected
+        self.delivers = delivers
+
+    def publish_receiver_events_entity(self, enabled: bool) -> None:
+        self.published.append(("events_entity", enabled))
+
+    def publish_receiver_event(self, event) -> bool:
+        self.published.append(("event", dict(event)))
+        return self.delivers
+
+
+def _events(recorder: Recorder) -> list:
+    return [value for kind, value in recorder.published if kind == "event"]
+
+
+def test_switched_on_the_entity_is_offered_once_and_events_are_published(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    recorder = EventRecorder()
+    source = EventSource(ON, _take(RAW_EVENT, omitted=4))
+    _poll(ReceiverMonitor(source, recorder), 3)
+    assert [p for p in recorder.published if p[0] == "events_entity"] == [("events_entity", True)]
+    assert _events(recorder) == [EVENT, {"event_type": "devices_omitted", "count": 4}]
+    assert source.taken == 3  # asked every poll
+    assert "first-seen device events are on" in caplog.text
+
+
+def test_a_backlog_is_taken_while_more_wait_but_not_forever():
+    recorder = EventRecorder()
+    takes = [_take(RAW_EVENT, pending=1)] * (MAX_TAKES_PER_POLL + 5)
+    source = EventSource(ON, *takes)
+    _poll(ReceiverMonitor(source, recorder))
+    assert source.taken == MAX_TAKES_PER_POLL
+    assert len(_events(recorder)) == MAX_TAKES_PER_POLL
+
+
+def test_nothing_is_taken_while_the_broker_is_away():
+    recorder = EventRecorder(connected=False)
+    source = EventSource(ON, _take(RAW_EVENT))
+    _poll(ReceiverMonitor(source, recorder))
+    assert source.taken == 0
+    assert _events(recorder) == []
+
+
+def test_switched_off_the_entity_is_withdrawn_and_nothing_is_taken():
+    recorder = EventRecorder()
+    source = EventSource(OFF, _take(RAW_EVENT))
+    _poll(ReceiverMonitor(source, recorder), 2)
+    assert [p for p in recorder.published if p[0] == "events_entity"] == [("events_entity", False)]
+    assert source.taken == 0
+
+
+def test_switching_off_while_running_withdraws_the_entity():
+    recorder = EventRecorder()
+    source = EventSource(ON)
+    source.answers = [ON, OFF]
+    _poll(ReceiverMonitor(source, recorder), 2)
+    assert [v for k, v in recorder.published if k == "events_entity"] == [True, False]
+
+
+def test_a_receiver_that_does_not_report_the_switch_leaves_the_entity_alone():
+    recorder = EventRecorder()
+    source = EventSource(STATUS, _take(RAW_EVENT))
+    _poll(ReceiverMonitor(source, recorder))
+    assert not [p for p in recorder.published if p[0] in ("events_entity", "event")]
+    assert source.taken == 0
+
+
+def test_a_failed_take_is_logged_and_polling_goes_on(caplog):
+    recorder = EventRecorder()
+    source = EventSource(
+        ON, ReceiverUnavailable(cause="TimeoutError"), RuntimeError("boom"), _take(RAW_EVENT)
+    )
+    monitor = ReceiverMonitor(source, recorder)
+    _poll(monitor, 3)
+    assert monitor.available is True
+    assert _events(recorder) == [EVENT]
+    assert "first-seen events could not be read (receiver_unavailable)" in caplog.text
+    assert "could not read the first-seen events" in caplog.text
+    assert "boom" in caplog.text  # the traceback of a defect
+
+
+def test_messages_the_broker_did_not_take_are_counted_in_the_log(caplog):
+    recorder = EventRecorder(delivers=False)
+    source = EventSource(ON, _take(RAW_EVENT, RAW_EVENT, omitted=1))
+    _poll(ReceiverMonitor(source, recorder))
+    assert "3 first-seen event message(s) lost" in caplog.text
+
+
+def test_restating_repeats_the_event_entity_once_known():
+    recorder = EventRecorder()
+    monitor = ReceiverMonitor(EventSource(ON), recorder)
+    monitor.restate()
+    assert ("events_entity", True) not in recorder.published
+    _poll(monitor)
+    recorder.published.clear()
+    monitor.restate()
+    assert ("events_entity", True) in recorder.published
+
+
+def test_the_event_entity_is_announced_and_withdrawn_retained_and_events_are_not():
+    publisher, sent = _publisher(receiver=True)
+    publisher.publish_receiver_events_entity(True)
+    publisher.publish_receiver_events_entity(False)
+    assert publisher.publish_receiver_event(EVENT) is True
+    config_topic = event_config_topic("homeassistant", "node-01")
+    topic, payload, qos, retain = sent[0]
+    assert (topic, qos, retain) == (config_topic, 1, True)
+    assert json.loads(payload)["unique_id"] == "biscuit_node-01_receiver_first_seen"
+    assert sent[1] == (config_topic, "", 1, True)
+    topic, payload, qos, retain = sent[2]
+    assert (topic, qos, retain) == ("biscuit/node-01/receiver/first_seen", 1, False)
+    assert json.loads(payload) == EVENT

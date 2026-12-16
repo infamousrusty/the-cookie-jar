@@ -29,12 +29,17 @@ from service_helpers import (
 from biscuit_bridge import receiver_admin
 from biscuit_bridge.access import WRITE_HEADER
 from biscuit_bridge.receiver_admin import ReceiverAdmin
-from biscuit_bridge.receiver_entities import PROBLEM_KEY, SENSORS, ReceiverMonitor
+from biscuit_bridge.receiver_entities import (
+    DEVICE_DETECTED,
+    PROBLEM_KEY,
+    SENSORS,
+    ReceiverMonitor,
+)
 from biscuit_bridge.webui import build_app
 from wardrive_receiver import security
 from wardrive_receiver.service import admin as receiver_api
 from wardrive_receiver.service.server import Service
-from wardrive_receiver.service.settings import AdminConfig
+from wardrive_receiver.service.settings import AdminConfig, EventsConfig
 
 WRITE = {WRITE_HEADER: "1"}
 SERVICE_SOURCES = Path(receiver_api.__file__).resolve().parent
@@ -178,6 +183,77 @@ class Published:
     def publish_receiver_state(self, state) -> None:
         self.messages.append(("state", dict(state)))
 
+    is_connected = True
+
+    def publish_receiver_events_entity(self, enabled: bool) -> None:
+        self.messages.append(("events_entity", enabled))
+
+    def publish_receiver_event(self, event) -> bool:
+        self.messages.append(("event", dict(event)))
+        return True
+
+
+def test_first_seen_events_pass_from_the_real_receiver_to_the_publisher(tmp_path):
+    """Switched on: the entity is offered, and each new device is one event.
+
+    The bridge's own projection runs on the real receiver's answer, so a field
+    the receiver renamed would show here as an event dropped or a value lost.
+    """
+    root = short_directory()
+    config = replace(
+        make_config(tmp_path),
+        admin=AdminConfig(socket=root / "run" / "admin.sock"),
+        events=EventsConfig(first_seen=True),
+    )
+
+    async def scenario():
+        admin = ReceiverAdmin(str(config.admin.socket))
+        published = Published()
+        monitor = ReceiverMonitor(admin, published)
+        service = Service(config)
+        await service.start()
+        try:
+            issued = await admin.add("North gate")
+            url = f"http://127.0.0.1:{service.ingest_port}{INGEST_PATH}"
+            headers = {**bearer(issued["token"]), "Content-Type": "text/csv"}
+            async with aiohttp.ClientSession() as session:
+                for _ in range(2):  # the second upload holds no new device
+                    async with session.post(url, data=CSV_UPLOAD, headers=headers) as response:
+                        assert response.status == 200
+            await monitor.poll_once()
+            await monitor.poll_once()
+        finally:
+            await service.stop()
+        return published.messages
+
+    try:
+        messages = run(scenario())
+    finally:
+        cleanup(root)
+
+    assert ("events_entity", True) in messages
+    events = [value for kind, value in messages if kind == "event"]
+    assert len(events) == 2
+    assert {event["technology"] for event in events} == {"WIFI", "BLE"}
+    for event in events:
+        assert event["event_type"] == DEVICE_DETECTED
+        assert re.fullmatch(r"[0-9a-f]{20}", event["device_key"])
+        assert set(event) == {
+            "event_type",
+            "device_key",
+            "technology",
+            "radio_type",
+            "detection_category",
+            "vendor_name",
+            "rssi",
+            "observed_at",
+        }
+        assert event["observed_at"] is not None
+    assert next(e for e in events if e["technology"] == "WIFI")["rssi"] == -58
+    text = str(events)
+    for personal in ("AA:BB", "test-network", "54.5", "North gate"):
+        assert personal not in text
+
 
 def test_the_mqtt_entities_follow_the_real_receiver(tmp_path):
     """The bridge's poller against the real service: down, up, an upload, down.
@@ -224,10 +300,13 @@ def test_the_mqtt_entities_follow_the_real_receiver(tmp_path):
         "available",
         "available",
         "state",
+        # Off by default: the event entity is withdrawn, never offered.
+        "events_entity",
         "state",
         "state",
         "available",
     ]
+    assert ("events_entity", False) in messages
     assert [value for kind, value in messages if kind == "available"] == [False, True, False]
     empty, after_upload, after_retention = (value for kind, value in messages if kind == "state")
     # Retention has run and finished: the one thing that changed is that the

@@ -20,6 +20,7 @@ Authoritative topic layout for the fleet. All topics are rooted at
 | `biscuit/<node_id>/cmd/result` | node→HA | 1 | no | JSON command acknowledgement |
 | `biscuit/<node_id>/receiver/status` | node→HA | 1 | yes | `online` / `offline`: whether the upload receiver answered the bridge's last poll (only with the receiver switched on) |
 | `biscuit/<node_id>/receiver/state` | node→HA | 1 | yes | JSON: the upload receiver's counters (see below) |
+| `biscuit/<node_id>/receiver/first_seen` | node→HA | 1 | no | JSON: one first-seen device event (opt-in, off by default; see below) |
 
 ### BT observation payload
 
@@ -107,6 +108,42 @@ recognise, `receiver/status` goes `offline` and the entities show as
 unavailable. The last numbers stay retained on the broker but are never shown
 as current. Both topics sit inside the node's own subtree, so the per-node
 broker rules already cover them and no ACL change is needed.
+
+### First-seen device events (opt-in)
+
+Off by default. With the app option `receiver_first_seen_events` on, the
+receiver notes each device in an accepted upload that its index has not seen
+before, and the bridge publishes one message per device, not retained:
+
+```jsonc
+{
+  "event_type": "device_detected",
+  "device_key": "<20 hex digits>",      // HMAC-SHA256 of the address, per install, 80 bits
+  "technology": "WIFI",
+  "radio_type": "WIFI",
+  "detection_category": "WIFI_ACCESS_POINT",
+  "vendor_name": "Example Vendor",       // or null
+  "rssi": -58,                           // whole dBm, or null
+  "observed_at": "2026-10-12T00:01:00"   // when the upload says it was seen, or null
+}
+```
+
+No address, network name, position or uploading node is ever in it. The key
+is an HMAC under a secret kept in the receiver's data directory
+(`first_seen_key.json`), so one device has the same key on this install and
+an unrelated one anywhere else. At most 20 events per upload and 500 waiting
+are kept; the rest are reported as one `{"event_type": "devices_omitted",
+"count": N}` message. A device is "new" again once retention has deleted all
+of its observations, and an upload re-indexed at start announces nothing.
+Events wait in the receiver's memory until the bridge takes them, which it
+does only while the broker is connected; a receiver restart drops any still
+waiting, and one taken as the connection drops is lost (the bridge logs how
+many).
+
+**These events leave the receiver's retention.** Home Assistant's recorder
+keeps event entity history for its own period (`purge_keep_days`, 10 days by
+default), and deleting an upload in the receiver does not delete the events it
+caused. That is why the option is off by default.
 
 ## Connection behaviour
 
@@ -242,6 +279,12 @@ The sensors are available only while both the bridge and the receiver are up.
 With the receiver switched off, the bridge publishes an empty retained message
 to each of these topics and to the two state topics on every connect, which
 removes the entities an earlier configuration left in Home Assistant.
+
+While the receiver reports first-seen events on, the bridge also announces
+`homeassistant/event/biscuit_<node_id>/receiver_first_seen/config`, an `event`
+entity "New device seen" with the event types `device_detected` and
+`devices_omitted`, available under the same two conditions. When the receiver
+reports them off, the bridge withdraws it with an empty retained message.
 
 Route 1 (ESPHome) nodes create their own entities via the native API; the MQTT
 discovery entries above are produced by the Route 2 (BLE↔MQTT) bridge.

@@ -105,6 +105,10 @@ def configuration(config: ServiceConfig) -> dict[str, dict[str, Any]]:
             "retention_days": storage.retention_days,
             "quarantine_days": storage.quarantine_days,
         },
+        "events": {
+            "first_seen": config.events.first_seen,
+            "max_per_upload": config.events.max_per_upload,
+        },
     }
 
 

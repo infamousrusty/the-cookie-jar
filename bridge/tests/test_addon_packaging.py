@@ -386,7 +386,12 @@ def test_the_receiver_is_off_by_default_and_has_no_plain_http_option():
         "receiver_tls_key",
         "receiver_retention_days",
         "receiver_trusted_proxies",
+        "receiver_first_seen_events",
     }
+    # Opt-in: once published, events sit in Home Assistant's recorder,
+    # outside the receiver's retention (decided 2026-12-15).
+    assert MANIFEST["options"]["receiver_first_seen_events"] is False
+    assert MANIFEST["schema"]["receiver_first_seen_events"] == "bool"
     translated = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
     assert set(MANIFEST["schema"]) <= set(translated["configuration"])
 
@@ -868,6 +873,26 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
     assert str(cfg.admin.socket) == RECEIVER_SOCKET
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [({}, False), ({"receiver_first_seen_events": True}, True)],
+)
+def test_first_seen_events_are_rendered_off_unless_switched_on(receiver, options, expected):
+    proc, started = receiver(_receiver_options(receiver, **options))
+    assert proc.returncode == 0 and started is not None, proc.stderr
+    cfg = receiver_settings.load(receiver.data / "receiver.toml")
+    assert cfg.events.first_seen is expected
+    assert cfg.events.max_per_upload == 20
+
+
+def test_an_options_file_from_before_first_seen_events_renders_them_off(receiver):
+    options = _receiver_options(receiver)
+    del options["receiver_first_seen_events"]
+    proc, started = receiver(options)
+    assert proc.returncode == 0 and started is not None, proc.stderr
+    assert receiver_settings.load(receiver.data / "receiver.toml").events.first_seen is False
+
+
 def test_the_two_launchers_agree_on_the_admin_socket():
     for script in (RUN_SH, RECEIVER_SH):
         assert f'"{RECEIVER_SOCKET}"' in script.read_text(encoding="utf-8"), script.name
@@ -904,6 +929,9 @@ def test_a_missing_certificate_is_refused_in_words(receiver, missing):
         ("receiver_tls_cert", 5),
         ("receiver_tls_cert", "relative/fullchain.pem"),
         ("receiver_tls_key", ""),
+        ("receiver_first_seen_events", "true"),
+        ("receiver_first_seen_events", 1),
+        ("receiver_first_seen_events", None),
     ],
 )
 def test_a_receiver_option_of_the_wrong_type_stops_the_start(receiver, option, value):
