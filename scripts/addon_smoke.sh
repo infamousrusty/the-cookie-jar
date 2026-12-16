@@ -602,7 +602,11 @@ start_first() {
 start_first
 
 setup_view() { as_ingress curl -fsS "http://${app}:8099/app/api/overview" 2>/dev/null; }
-setup_is() { [ "$(setup_view | jq -c '[.mqtt_connected, [.setup[] | [.code, .rechecked]]]')" = "$1" ]; }
+# The broker's findings. BLE-01 (no Bluetooth: this container has no D-Bus) is
+# checked on its own below.
+setup_is() {
+  [ "$(setup_view | jq -c '[.mqtt_connected, [.setup[] | select(.code | startswith("MQTT-")) | [.code, .rechecked]]]')" = "$1" ]
+}
 wait_for "the app to ask for a connection profile" setup_is '[false,[["MQTT-02",false]]]'
 [ "$(setup_view | jq -r '.setup[0].problem')" = "mqtt_connection is ask: how to reach the MQTT broker has not been chosen yet" ] ||
   fail "the finding does not name the option: $(setup_view | jq -c '.setup')"
@@ -626,6 +630,18 @@ fi
   fail "the app did not stay up with a set-up finding outstanding"
 status_is offline || fail "the node's status changed although nothing may connect"
 pass "the app stays up under s6, logs the finding once and opens no broker connection"
+
+# No Bluetooth here (no system D-Bus in the container): one finding that
+# clears by itself, one log line for it, and no traceback, however long the
+# app runs. Before alpha.6 this was a warning every 30 seconds.
+ble_finding() { setup_view | jq -e '[.setup[] | select(.code == "BLE-01") | .rechecked] == [true]' >/dev/null; }
+wait_for "the Bluetooth set-up finding" ble_finding
+docker logs "${app}" >"${work}/first.log" 2>&1
+[ "$(grep -c -F "set-up needed [BLE-01] transport is ble" "${work}/first.log")" = "1" ] ||
+  fail "the Bluetooth finding is not in the log exactly once"
+[ "$(grep -c -F "Bluetooth discovery failed (" "${work}/first.log")" = "1" ] ||
+  fail "discovery failures are logged more than once for one cause"
+pass "no Bluetooth on the host is one finding (BLE-01) and one log line, no traceback"
 
 docker stop -t 30 "${app}" >/dev/null
 docker logs "${app}" >"${work}/first.log" 2>&1
@@ -781,6 +797,36 @@ grep -q "shutting down" "${work}/stock.log" ||
   fail "the bridge was killed instead of shutting down on SIGTERM"
 wait_for "the node to report offline on the announced broker" stock_status_is offline
 pass "clean shutdown: the node goes offline on the announced broker"
+
+# The operator's own broker without TLS (owner decision 4): the hidden switch,
+# under tls, to a broker on this host. Then the switch together with
+# homeassistant, which is a conflict and connects to nothing.
+docker rm "${app}" >/dev/null
+jq --arg password "${addons_pw}" '.mqtt_connection = "tls" | .mqtt_plain_text = true
+  | .mqtt_host = "core-mosquitto" | .mqtt_port = 1883 | .mqtt_username = "addons"
+  | .mqtt_password = $password' "${work}/first-data/options.json" >"${work}/options.next"
+cat "${work}/options.next" >"${work}/first-data/options.json"
+start_first
+wait_for "the node to join its own broker over plain MQTT" stock_status_is online
+wait_for "the plain-MQTT tier in the UI" link_is '{"profile":"plain","tier":"local","shared_account":false}'
+[ "$(as_core mosquitto_sub -t "biscuit/${node}/connection" -C 1 -W 5 2>/dev/null)" = "local" ] ||
+  fail "the plain-MQTT tier is not published for Home Assistant"
+docker logs "${app}" >"${work}/stock.log" 2>&1
+grep -q -F "mqtt_plain_text is true: plain MQTT, not encrypted, to core-mosquitto:1883, a broker on this host." "${work}/stock.log" ||
+  fail "the log does not warn that the connection is not encrypted"
+if grep -q -F -e "${addons_pw}" "${work}/stock.log"; then
+  fail "the broker password appears in the log"
+fi
+pass "plain MQTT by the hidden opt-in: connects to a broker on this host, tier local, warned of"
+
+docker stop -t 30 "${app}" >/dev/null
+docker rm "${app}" >/dev/null
+jq '.mqtt_connection = "homeassistant"' "${work}/first-data/options.json" >"${work}/options.next"
+cat "${work}/options.next" >"${work}/first-data/options.json"
+start_first
+wait_for "the conflict between the two choices" setup_is '[false,[["MQTT-12",false]]]'
+pass "plain MQTT with homeassistant is a set-up finding (MQTT-12), not a silent choice"
+docker stop -t 30 "${app}" >/dev/null
 
 # ---------------------------------------------------------------------------
 echo "== 7. the Mosquitto app as shipped: logins and an access list (${platform})"

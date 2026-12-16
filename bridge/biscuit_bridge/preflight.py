@@ -55,15 +55,22 @@ VERIFICATION_DISABLED = "MQTT-08"
 PLAINTEXT_NOT_LOCAL = "MQTT-09"
 SERVICE_UNREADABLE = "MQTT-10"
 PROVIDER_NOT_ACCEPTED = "MQTT-11"
+PLAIN_WITH_ANNOUNCED = "MQTT-12"
 
 PROFILE_TLS = "tls"
 PROFILE_HOMEASSISTANT = "homeassistant"
-PROFILE_LOOPBACK = "loopback"
+# The operator's own broker without TLS: an explicit, recorded opt-in
+# (ADR-0014, "As implemented"). Hidden in the add-on (`mqtt_plain_text`).
+PROFILE_PLAIN = "plain"
 
 # How well the connection is protected, as shown to the operator.
 TIER_TLS_MUTUAL = "tls-mutual"
 TIER_TLS = "tls"
+# Plain MQTT that does not leave this host.
 TIER_LOCAL = "local"
+# Plain MQTT across the local network: readable and alterable by anything on
+# that network. The weakest tier the bridge will use.
+TIER_PLAIN = "plain"
 
 # The Supervisor's internal network: every app, the Supervisor and Home
 # Assistant Core sit on it, and nothing outside the host does. A Supervisor
@@ -73,6 +80,20 @@ HOST_INTERNAL_NETWORK: tuple[IpNetwork, ...] = (ipaddress.ip_network("172.30.32.
 LOOPBACK: tuple[IpNetwork, ...] = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("::1/128"),
+)
+# Addresses that do not leave this host: the machine itself, and on Home
+# Assistant the internal network every app shares.
+THIS_HOST: tuple[IpNetwork, ...] = LOOPBACK + HOST_INTERNAL_NETWORK
+# A local network: the RFC 1918 ranges, link-local, and IPv6 unique-local and
+# link-local (RFC 4193, RFC 4291). Not the shared address space of RFC 6598,
+# which belongs to the provider, and nothing routed on the internet.
+LOCAL_NETWORK: tuple[IpNetwork, ...] = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
 )
 # The provider accepted without being named: the official Mosquitto app.
 OFFICIAL_PROVIDER = "core_mosquitto"
@@ -154,6 +175,31 @@ class _Wording:
 
     def setting(self, dotted: str) -> str:
         return dotted.replace(".", "_") if self.addon else dotted
+
+    @property
+    def plain_switch(self) -> str:
+        """The setting that chose plain MQTT, as the operator set it."""
+        return "mqtt_plain_text is true" if self.addon else "mqtt.tls is false"
+
+    @property
+    def plain_on(self) -> str:
+        """How the operator chooses plain MQTT to their own broker."""
+        if self.addon:
+            return (
+                "for one on this host or the local network without a certificate, set "
+                "mqtt_connection to tls, mqtt_host and mqtt_port to its plain listener, and "
+                "switch on the hidden option mqtt_plain_text (not encrypted)"
+            )
+        return (
+            "for one on this machine or the local network without a certificate, set "
+            "mqtt.connection to tls, mqtt.host and mqtt.port to its plain listener, and "
+            "mqtt.tls to false (not encrypted)"
+        )
+
+    @property
+    def plain_off(self) -> str:
+        """How the operator turns plain MQTT off again."""
+        return "set mqtt_plain_text to false" if self.addon else "set mqtt.tls to true"
 
     @property
     def place(self) -> str:
@@ -345,11 +391,24 @@ def _tls_target(cfg: BridgeConfig, notes: tuple[str, ...] = ()) -> Target:
 # -- the standalone bridge without TLS -----------------------------------------
 
 
-def _loopback_target(cfg: BridgeConfig) -> Target:
-    """``tls = false``: a broker on this machine, and nowhere else."""
+def _plain_target(cfg: BridgeConfig) -> Target:
+    """``tls = false``: plain MQTT to the operator's broker, on this host or the local network.
+
+    Every address the broker's name resolves to must be on this host or on a
+    local network (private, link-local or unique-local), now and on every
+    attempt; a broker on an address routed on the internet is a finding and
+    nothing is sent to it. The tier says which: ``local`` when every address
+    is on this host, ``plain`` when any is elsewhere on the network.
+    """
     m = cfg.mqtt
+    words = _Wording(cfg.addon)
+    switch = words.plain_switch
+    to_tls = (
+        f"{words.plain_off}, and give the broker's CA certificate in "
+        f"{words.setting('mqtt.ca_cert')}"
+    )
     try:
-        resolve_within(m.host, m.port, LOOPBACK)
+        addresses = resolve_within(m.host, m.port, THIS_HOST + LOCAL_NETWORK)
     except OSError as err:
         reason = (
             str(err).split(";", 1)[0]
@@ -359,26 +418,34 @@ def _loopback_target(cfg: BridgeConfig) -> Target:
         raise BrokerNotUsable(
             Finding(
                 PLAINTEXT_NOT_LOCAL,
-                f"mqtt.tls is false and mqtt.host is not this machine ({reason}); "
-                "plain MQTT is accepted for a loopback broker only",
-                "Set mqtt.tls to true and give the broker's CA certificate in "
-                "mqtt.ca_cert, or point mqtt.host at a broker on this machine "
-                "(127.0.0.1 or localhost)",
+                f"{switch} and {words.setting('mqtt.host')} is not on this host or the "
+                f"local network ({reason}); plain MQTT is accepted only for a broker "
+                "on a private, link-local or unique-local address",
+                f"Point {words.setting('mqtt.host')} at a broker on this host or the local "
+                f"network, or {to_tls}",
             )
         ) from err
+    on_this_host = all(_inside(address, THIS_HOST) for address in addresses)
+    if on_this_host:
+        tier, networks = TIER_LOCAL, THIS_HOST
+        reach = "a broker on this host. Any process or app on this host can read and alter it"
+    else:
+        tier, networks = TIER_PLAIN, THIS_HOST + LOCAL_NETWORK
+        reach = (
+            "a broker on the local network. The broker password, every observation "
+            "and every command cross the network unencrypted: anything on that network "
+            "can read them, and send this node scanning commands"
+        )
     return Target(
-        profile=PROFILE_LOOPBACK,
-        tier=TIER_LOCAL,
+        profile=PROFILE_PLAIN,
+        tier=tier,
         host=m.host,
         port=m.port,
         username=m.username,
         password=m.password,
         tls=None,
-        networks=LOOPBACK,
-        notes=(
-            "mqtt.tls is false: plain MQTT to a broker on this machine. Any "
-            "process on this machine can read and alter it",
-        ),
+        networks=networks,
+        notes=(f"{switch}: plain MQTT, not encrypted, to {m.host}:{m.port}, {reach}",),
     )
 
 
@@ -396,13 +463,31 @@ def static_target(cfg: BridgeConfig) -> Target | None:
     words = _Wording(cfg.addon)
     connection = words.setting("mqtt.connection")
     if m.connection == PROFILE_HOMEASSISTANT:
+        if not m.tls:
+            # Two choices that cannot both hold: the announced broker, or the
+            # operator's own at the address given. Neither is picked for them.
+            raise BrokerNotUsable(
+                Finding(
+                    PLAIN_WITH_ANNOUNCED,
+                    f"{connection} is homeassistant, which uses the broker an app on this "
+                    f"host announces, and {words.plain_switch}, which asks for plain MQTT "
+                    f"to the broker at {words.setting('mqtt.host')}",
+                    f"To use the broker at {words.setting('mqtt.host')} without TLS, set "
+                    f"{connection} to tls (TLS stays off while {words.plain_switch}); to "
+                    f"use the announced broker, {words.plain_off}",
+                )
+            )
         return None
+    if not m.tls:
+        # An explicit choice, under ask as under tls: the operator switched
+        # TLS off for their own broker.
+        return _plain_target(cfg)
     if m.connection == "ask":
         # An install that already has its CA certificate in place has chosen:
         # it keeps the strongest tier, so an upgrade that introduces this
         # option cannot cut a working TLS install off, and it never moves an
         # install to a weaker one.
-        if m.tls and m.ca_cert and _file_fault(m.ca_cert) is None:
+        if m.ca_cert and _file_fault(m.ca_cert) is None:
             return _tls_target(
                 cfg,
                 notes=(
@@ -421,8 +506,6 @@ def static_target(cfg: BridgeConfig) -> Target | None:
                 "another",
             )
         )
-    if not m.tls:
-        return _loopback_target(cfg)
     return _tls_target(cfg)
 
 
@@ -450,7 +533,8 @@ def announced_target(
                     f"{connection} is homeassistant, and no app on this host announces "
                     "an MQTT broker to the Supervisor",
                     "Install and start the Mosquitto broker app; this is checked again "
-                    f"by itself. For a broker elsewhere, {to_tls}",
+                    f"by itself. For another broker, such as EMQX, which does not announce "
+                    f"itself, {to_tls}, or {words.plain_on}",
                     rechecked=True,
                 )
             ) from err

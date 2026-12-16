@@ -596,7 +596,17 @@ def test_a_profile_the_bridge_does_not_know_stops_at_its_loader(launch, monkeypa
         _load(launch, started, monkeypatch)
 
 
-def test_the_manifest_offers_three_profiles_and_no_other_way_to_weaken_the_link():
+def test_plain_mqtt_is_off_unless_the_operator_switches_it_on(launch, monkeypatch):
+    _, started = launch(_options())
+    assert _load(launch, started, monkeypatch).mqtt.tls is True
+    _, started = launch(_options(mqtt_plain_text=False))
+    assert _load(launch, started, monkeypatch).mqtt.tls is True
+    _, started = launch(_options(mqtt_connection="tls", mqtt_plain_text=True))
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.mqtt.tls is False and cfg.mqtt.connection == "tls"
+
+
+def test_the_manifest_offers_three_profiles_and_one_hidden_plain_switch():
     assert MANIFEST["options"]["mqtt_connection"] == "ask"
     assert MANIFEST["schema"]["mqtt_connection"] == "list(ask|homeassistant|tls)"
     assert MANIFEST["schema"]["mqtt_service_provider"].endswith("?")  # optional, no default
@@ -604,11 +614,17 @@ def test_the_manifest_offers_three_profiles_and_no_other_way_to_weaken_the_link(
     # Reading the announced broker needs the service declared; "want" because
     # a node whose broker is elsewhere does not need this host to have one.
     assert MANIFEST["services"] == ["mqtt:want"]
-    # No switch for TLS or for verification: the profile is the only choice.
+    # No switch for verification. The one switch for TLS is the owner's
+    # recorded opt-in (ADR-0014 decision 4): optional, with no default, so it
+    # sits under "Show unused optional configuration options" and is off
+    # unless an operator sets it.
+    assert MANIFEST["schema"]["mqtt_plain_text"] == "bool?"
+    assert "mqtt_plain_text" not in MANIFEST["options"]
     broker_options = {name for name in MANIFEST["schema"] if name.startswith("mqtt_")}
     assert broker_options == {
         "mqtt_connection",
         "mqtt_service_provider",
+        "mqtt_plain_text",
         "mqtt_host",
         "mqtt_port",
         "mqtt_username",

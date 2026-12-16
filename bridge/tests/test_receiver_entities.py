@@ -362,6 +362,7 @@ def test_the_log_names_the_local_cause_of_an_outage(caplog):
     monitor = ReceiverMonitor(Source(STATUS, down), Recorder())
     _poll(monitor, 2)
     assert "is not available (receiver_unavailable: ConnectionRefusedError)" in caplog.text
+    assert "receiver.sh" not in caplog.text
 
 
 def test_a_new_reason_while_offline_is_logged_but_not_published_again(caplog):
@@ -377,7 +378,7 @@ def test_a_new_reason_while_offline_is_logged_but_not_published_again(caplog):
     monitor = ReceiverMonitor(source, recorder)
     _poll(monitor, 7)
     assert recorder.published[2:] == [("available", False)]
-    assert [r.getMessage().split("(")[1] for r in caplog.records] == [
+    assert [r.getMessage().split("(")[1].split(";")[0] for r in caplog.records] == [
         "receiver_unavailable: FileNotFoundError)",
         "receiver_unavailable: TimeoutError)",
         "receiver_error)",
@@ -410,6 +411,8 @@ def test_a_receiver_that_never_comes_up_is_warned_of_after_the_grace_and_once(ca
     _poll(monitor, 1)
     assert len(caplog.records) == 1
     assert "is not available (receiver_unavailable: FileNotFoundError)" in caplog.text
+    # No status socket means no receiver process: the log says where to look.
+    assert "the receiver.sh lines earlier in this log say why" in caplog.text
     _poll(monitor, STARTUP_GRACE_POLLS * 3)
     assert len(caplog.records) == 1
     assert recorder.published == [("available", False)]
