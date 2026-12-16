@@ -77,7 +77,13 @@ Legend: **gated** = attack (master switch + confirm + audit); *audit* = logged;
 `sniff_pinescan` · `sniff_multissid` · `sniff_pmkid` (`capture`) ·
 `sniff_pmkid_d` (`-d`, `capture`,`active`) · `sniff_pmkid_dl` (`-d -l`) ·
 `sniff_pmkid_channels` (`channels=…`) · `packetmonitor` (`capture`) ·
-`channelanalyze` · `stopscan` · `stopscan_f` (`-f`).
+`packetcount` (`capture`, `DATA:STATS` statistics) · `channelanalyze` ·
+`stopscan` · `stopscan_f` (`-f`).
+
+### Device management
+
+`bond_clearall` (`bondclearall`, *audit*) — clears every phone bond stored on
+the Biscuit, then disconnects.
 
 ### Wi-Fi Scanners (active)
 
@@ -103,26 +109,40 @@ The `sniffbt` key takes a required `type` from the allow-list
 or, in Home Assistant, with the dedicated `biscuit_recon.start_bt_scan` action,
 which offers the same list as a dropdown. An undocumented type is refused.
 
+`flocksig` is the Flock IE-fingerprint scan (C5 firmware 1.5.8+, dual-radio
+also WROOM 1.5.7+). All three arguments are mandatory:
+`require_oui=<true|false>,band=<2.4|5|both>,full_sweep=<true|false>`.
+
 ### Wi-Fi Attacks — GATED
 
 | key | CMD | syntax |
 |---|---|---|
 | `atk_deauth_basic` | `attack` | `type=deauth,mode=basic,targets=BSSID,CH;...` |
 | `atk_deauth_targeted` | `attack` | `type=deauth,mode=targeted,targets=STA,BSSID,CH;...` |
+| `atk_deauth_manual` | `attack` | `type=deauth,mode=manual,targets=SRC,DST,CH;...` |
 | `atk_deauth_sniff` | `attack` | `type=deauth,...,sniff=true` (`capture`) |
 | `atk_beacon_random` | `attack` | `type=beacon,mode=random` |
 | `atk_beacon_list` | `attack` | `type=beacon,mode=list,ssids=A;B;C` |
 | `atk_beacon_aplist` | `attack` | `type=beacon,mode=aplist,ssids=A;B` |
+| `atk_beacon_funny` | `attack` | `type=beacon,mode=funny` (built-in list) |
 | `atk_rickroll` | `attack` | `type=rickroll` |
 | `atk_probe` | `attack` | `type=probe,targets=SSID,BSSID,CH;...` |
-| `atk_badmsg` | `attack` | `type=badmsg,targets=STA,BSSID,CH,SSID;...` |
-| `atk_sleep` | `attack` | `type=sleep,targets=STA,BSSID,CH,SSID;...` |
+| `atk_badmsg` | `attack` | `type=badmsg[,targeted=true],targets=STA,BSSID,CH,SSID;...` |
+| `atk_sleep` | `attack` | `type=sleep[,targeted=true],targets=STA,BSSID,CH,SSID;...` |
+
+A target list carries at most 25 entries (the firmware maximum). `targeted=true`
+on `atk_badmsg` / `atk_sleep` marks the targets explicitly; the default is a
+broadcast to all provided stations.
 
 ### BLE Attacks — GATED
 
 `atk_bt_apple` · `atk_bt_windows` · `atk_bt_samsung` · `atk_bt_google` ·
-`atk_bt_flipper` · `atk_bt_all` · `atk_bt_airtag` (`mac=XX:XX:XX:XX:XX:XX`,
-optional `payload=HEX`). All `CMD:attack:type=bt_…`.
+`atk_bt_flipper` · `atk_bt_all` · `atk_bt_airtag`. All `CMD:attack:type=bt_…`.
+
+`atk_bt_airtag` needs one identifier, in firmware precedence order:
+`payload=HEX` (the 22-byte public key captured from an AirTag scan, preferred),
+`mac=XX:XX:XX:XX:XX:XX` (looks the payload up in the last-scan list), or
+`target=N` (legacy last-scan index). At least one is required.
 
 ### Evil Portal — GATED (offensive) / *audit* (management)
 
@@ -138,6 +158,18 @@ optional `payload=HEX`). All `CMD:attack:type=bt_…`.
 | `portal_delete` | `portaldelete file=X.html` | *audit* |
 | `karma_start` | `karmastart ssid=X,file=X.html,channel=N` | **gated** |
 | `karma_stop` | `karmastop` | *audit* (always allowed to halt) |
+
+## Not yet exposed: firmware update (OTA)
+
+The firmware's `CMD:ota:start3,<ssidB64>,<passwordB64>,<prod|beta>,<normal|force>`
+family (and `CMD:ota:cancel:`) is **deliberately not in this catalogue**. It is
+unlike every other command: positional comma-separated arguments rather than the
+validated `name=value` grammar, Base64-encoded Wi-Fi credentials in the frame,
+and a multi-stage install/verify/reconnect state machine with its own
+`OTA:STATUS:` progress stream. Exposing it safely needs a dedicated
+credential-handling path and progress UI, tracked as its own roadmap item rather
+than forced through the `run_command` argument model. `fw_updateall`
+(`updateall`, *audit*) remains for the node-wide update trigger.
 
 ## Response prefixes
 

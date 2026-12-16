@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from .catalogue import (
     INDEX,
     MAX_COMMAND_LEN,
+    MAX_TARGETS,
     WIFI_SCAN_MODES,
     CommandSpec,
     ParamKind,
@@ -55,7 +56,11 @@ _FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # if they appeared inside an operator value.
 _FRAME_BREAK = set("\r\n")
 _PARAM_DELIMS = set(",;=")
-_MAX_VALUE_LEN = 128
+# Scalar values (passwords, single SSIDs, ...) are short; list values (targets,
+# ssids) are bounded instead by their element count and per-element rules, so
+# the blanket cap here is the frame ceiling and the real bound is per kind.
+_MAX_VALUE_LEN = MAX_COMMAND_LEN
+_MAX_CREDENTIAL_LEN = 64  # WPA passphrase 8-63, or 64 hex PSK
 
 
 class CommandError(ValueError):
@@ -204,6 +209,9 @@ def _validate_args(spec: CommandSpec, args: str) -> dict[str, str]:
         if pspec.required and pspec.name not in supplied:
             raise CommandError("args_required")
 
+    if spec.one_of and not any(name in supplied for name in spec.one_of):
+        raise CommandError("args_required")
+
     return supplied
 
 
@@ -234,6 +242,10 @@ def _validate_value(kind: ParamKind, value: str, allowed: frozenset[str] | None)
     if kind is ParamKind.CHANNEL:
         _validate_channel(value)
         return
+    if kind is ParamKind.INDEX:
+        if not value.isdigit() or not (0 <= int(value) <= 255):
+            raise CommandError("bad_value")
+        return
     if kind is ParamKind.CHANNELS:
         parts = value.split(",")
         if not (1 <= len(parts) <= 14):
@@ -254,7 +266,7 @@ def _validate_value(kind: ParamKind, value: str, allowed: frozenset[str] | None)
         return
     if kind is ParamKind.CREDENTIAL:
         # A password may be anything printable except the frame/param delimiters.
-        if any(ch in _PARAM_DELIMS for ch in value):
+        if len(value) > _MAX_CREDENTIAL_LEN or any(ch in _PARAM_DELIMS for ch in value):
             raise CommandError("bad_value")
         return
     if kind is ParamKind.SSIDS:
@@ -292,7 +304,7 @@ def _validate_targets(value: str) -> None:
     """Validate the documented deauth/probe target grammar: ``rec;rec;…`` where
     each record is comma-separated fields (BSSID/STA MAC, channel, SSID)."""
     records = value.split(";")
-    if not (1 <= len(records) <= 32):
+    if not (1 <= len(records) <= MAX_TARGETS):
         raise CommandError("bad_value")
     for record in records:
         fields = record.split(",")
