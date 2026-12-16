@@ -1,0 +1,524 @@
+"""The indexed wardrive data, for the add-on's administration UI.
+
+Served on the receiver's admin Unix socket beside the node routes in
+``admin.py``, so it shares that boundary: no network path reaches it, and the
+one client is the add-on's UI, after Home Assistant has authenticated the
+operator through ingress. That client checks every value before it crosses
+the socket; this module checks them all again, because it is the authority.
+
+Rules every handler here follows:
+
+* **Typed, bounded input.** Query parameters are parsed into fixed types with
+  fixed ranges. An unknown parameter, or a known one out of range, is refused
+  with a fixed error code; nothing is clamped silently, nothing is echoed.
+* **Bounded output.** Pages are capped well below the UI client's response
+  limit. Internal fields (the archive path) never leave the receiver.
+* **Audited changes.** Annotation, deletion, original-file hand-out and
+  re-indexing each write an audit row naming the operator's pseudonymous Home
+  Assistant account id when the UI supplied one (``X-Cookie-Jar-Actor``).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from datetime import datetime
+from typing import Any
+
+from aiohttp import web
+
+from ..database import ALLOWED_REVIEW_STATES
+from .receiver import AdminError, Receiver
+
+# The receiver behind the admin application. Defined here, where the most
+# handlers use it; ``admin`` imports it.
+RECEIVER: web.AppKey[Receiver] = web.AppKey("receiver", Receiver)
+
+ACTOR_HEADER = "X-Cookie-Jar-Actor"
+
+# Home Assistant user ids are 32 lower-case hex digits (uuid4().hex).
+_ACTOR = re.compile(r"[0-9a-f]{32}")
+_UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
+# Technology / radio type / detection category labels as the index stores them.
+_LABEL = re.compile(r"[A-Z0-9_]{1,40}")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+MAX_QUERY_LENGTH = 100
+MAX_NOTE_LENGTH = 2000
+MAX_ADDRESS_LENGTH = 64
+MAX_OBSERVATION_ID = 2**63 - 1
+# RSSI is a dBm figure; anything outside this is a typing error, not a filter.
+MIN_RSSI = -200.0
+MAX_RSSI = 50.0
+
+# Page sizes are capped below the database's own caps so that one page of the
+# widest rows (observations with long advertising data) stays well inside the
+# UI client's response limit.
+PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
+MAX_PAGE = 1_000_000
+MAX_SESSIONS = 500
+# Integrity results are one line per problem; a badly damaged file can have
+# thousands. The first few say enough.
+MAX_INTEGRITY_LINES = 20
+
+REVIEW_FILTERS = frozenset({"all", *ALLOWED_REVIEW_STATES})
+
+# Upload fields that may leave the receiver. Notably not the archive path.
+UPLOAD_FIELDS = (
+    "upload_id",
+    "received_at",
+    "format",
+    "content_type",
+    "sha256",
+    "integrity_status",
+    "payload_bytes",
+    "record_count",
+    "indexed_at",
+    "source_id",
+    "source_name",
+)
+
+_FILTERS_OBSERVATIONS = frozenset(
+    {
+        "page",
+        "page_size",
+        "query",
+        "radio_type",
+        "detection_category",
+        "upload_id",
+        "min_rssi",
+        "max_rssi",
+        "has_gps",
+        "review_status",
+        "since",
+        "until",
+    }
+)
+_FILTERS_DEVICES = frozenset(
+    {"page", "page_size", "query", "technology", "detection_category", "since", "until"}
+)
+
+
+def _receiver(request: web.Request) -> Receiver:
+    return request.app[RECEIVER]
+
+
+def _actor(request: web.Request) -> str | None:
+    value = request.headers.get(ACTOR_HEADER)
+    if value is None:
+        return None
+    if not _ACTOR.fullmatch(value):
+        raise AdminError(400, "invalid_actor")
+    return value
+
+
+def _only(request: web.Request, allowed: frozenset[str]) -> dict[str, str]:
+    """The query string as a plain mapping, refusing unknown or repeated keys."""
+    query = request.rel_url.query
+    keys = [key for key, _value in query.items()]
+    if len(keys) != len(set(keys)):
+        raise AdminError(400, "invalid_filter")
+    if set(keys) - allowed:
+        raise AdminError(400, "unknown_filter")
+    return {key: query[key] for key in keys}
+
+
+def parse_int(params: dict[str, str], key: str, default: int, low: int, high: int) -> int:
+    raw = params.get(key)
+    if raw is None:
+        return default
+    if not re.fullmatch(r"\d{1,19}", raw):
+        raise AdminError(400, f"invalid_{key}")
+    value = int(raw)
+    if not low <= value <= high:
+        raise AdminError(400, f"invalid_{key}")
+    return value
+
+
+def parse_rssi(params: dict[str, str], key: str) -> float | None:
+    raw = params.get(key)
+    if raw is None or raw == "":
+        return None
+    if not re.fullmatch(r"-?\d{1,3}(\.\d{1,2})?", raw):
+        raise AdminError(400, "invalid_rssi")
+    value = float(raw)
+    if not (math.isfinite(value) and MIN_RSSI <= value <= MAX_RSSI):
+        raise AdminError(400, "invalid_rssi")
+    return value
+
+
+def parse_text(params: dict[str, str], key: str, limit: int = MAX_QUERY_LENGTH) -> str:
+    value = params.get(key, "")
+    if len(value) > limit or not value.isprintable():
+        raise AdminError(400, f"invalid_{key}")
+    return value.strip()
+
+
+def parse_label(params: dict[str, str], key: str, *, extra: frozenset[str] = frozenset()) -> str:
+    """A technology or category filter: empty / ``all`` for none, else a label."""
+    value = params.get(key, "")
+    if value in ("", "all"):
+        return ""
+    if value in extra or _LABEL.fullmatch(value):
+        return value
+    raise AdminError(400, f"invalid_{key}")
+
+
+def parse_when(params: dict[str, str], key: str) -> str:
+    """A date (``YYYY-MM-DD``) or an ISO 8601 date-time, as the index compares them."""
+    value = params.get(key, "")
+    if value == "":
+        return ""
+    if len(value) > 40:
+        raise AdminError(400, f"invalid_{key}")
+    try:
+        if _DATE.fullmatch(value):
+            datetime.strptime(value, "%Y-%m-%d")
+        else:
+            datetime.fromisoformat(value)
+    except ValueError:
+        raise AdminError(400, f"invalid_{key}") from None
+    return value
+
+
+def parse_review(params: dict[str, str]) -> str:
+    value = params.get("review_status", "all") or "all"
+    if value not in REVIEW_FILTERS:
+        raise AdminError(400, "invalid_review_status")
+    return value
+
+
+def parse_upload_filter(params: dict[str, str]) -> str:
+    value = params.get("upload_id", "")
+    if value and not _UPLOAD_ID.fullmatch(value):
+        raise AdminError(400, "invalid_upload_id")
+    return value
+
+
+def parse_bool(params: dict[str, str], key: str) -> bool:
+    value = params.get(key, "")
+    if value in ("", "0", "false"):
+        return False
+    if value in ("1", "true"):
+        return True
+    raise AdminError(400, f"invalid_{key}")
+
+
+def _upload_id(request: web.Request) -> str:
+    value = request.match_info["upload_id"]
+    if not _UPLOAD_ID.fullmatch(value):
+        raise AdminError(404, "upload_not_found")
+    return value
+
+
+def _observation_id(request: web.Request) -> int:
+    value = request.match_info["observation_id"]
+    if not re.fullmatch(r"[1-9]\d{0,18}", value) or int(value) > MAX_OBSERVATION_ID:
+        raise AdminError(404, "observation_not_found")
+    return int(value)
+
+
+def _upload_public(row: dict[str, Any]) -> dict[str, Any]:
+    return {field: row.get(field) for field in UPLOAD_FIELDS}
+
+
+def _no_store(data: dict[str, Any], status: int = 200) -> web.Response:
+    # Every answer here carries personal data (addresses, names, positions).
+    return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
+
+
+async def _json_body(request: web.Request, allowed: frozenset[str]) -> dict[str, Any]:
+    try:
+        data = json.loads(await request.read() or b"{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise AdminError(400, "invalid_json") from None
+    if not isinstance(data, dict):
+        raise AdminError(400, "invalid_json")
+    if set(data) - allowed:
+        raise AdminError(400, "unknown_field")
+    return data
+
+
+# -- handlers -----------------------------------------------------------------
+
+
+async def get_stats(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    _only(request, frozenset())
+    stats = await receiver.read(receiver.database.stats_sync, archive_bytes=receiver.archive_bytes)
+    latest = stats.get("latest_upload")
+    return _no_store(
+        {
+            "uploads": stats["uploads"],
+            "observations": stats["observations"],
+            "mapped_observations": stats["mapped_observations"],
+            "archive_bytes": stats["archive_bytes"],
+            "max_archive_bytes": receiver.config.storage.max_archive_bytes,
+            "integrity_warnings": stats["integrity_warnings"],
+            "latest_upload": (
+                {
+                    key: latest.get(key)
+                    for key in ("upload_id", "received_at", "record_count", "format")
+                }
+                if isinstance(latest, dict)
+                else None
+            ),
+            "radio_types": stats["radio_types"],
+            "detection_categories": stats["detection_categories"],
+            "retention_days": receiver.config.storage.retention_days,
+        }
+    )
+
+
+async def list_uploads(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    params = _only(request, frozenset({"page", "page_size", "query"}))
+    result = await receiver.read(
+        receiver.database.list_uploads_sync,
+        page=parse_int(params, "page", 1, 1, MAX_PAGE),
+        page_size=parse_int(params, "page_size", 25, 1, PAGE_SIZE["uploads"]),
+        query=parse_text(params, "query"),
+    )
+    result["items"] = [_upload_public(item) for item in result["items"]]
+    return _no_store(result)
+
+
+async def get_upload(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    upload_id = _upload_id(request)
+    row = await receiver.read(receiver.database.get_upload_sync, upload_id=upload_id)
+    if row is None:
+        raise AdminError(404, "upload_not_found")
+    metadata = row.get("source_metadata")
+    return _no_store(
+        {
+            **_upload_public(row),
+            "source_metadata": metadata if isinstance(metadata, dict) else {},
+        }
+    )
+
+
+async def download_original(request: web.Request) -> web.StreamResponse:
+    receiver = _receiver(request)
+    upload_id = _upload_id(request)
+    found = await receiver.original(upload_id, actor=_actor(request))
+    # Served as opaque bytes. The payload was written by a node, so it must
+    # never be given a type a browser would render; the UI passes it on as an
+    # attachment for the same reason.
+    return web.FileResponse(
+        found.path,
+        headers={
+            "Content-Type": "application/octet-stream",
+            "Cache-Control": "no-store",
+            "X-Upload-Format": found.payload_format,
+            "X-Upload-Sha256": found.sha256,
+        },
+    )
+
+
+async def delete_upload(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    upload_id = _upload_id(request)
+    data = await _json_body(request, frozenset({"confirm"}))
+    # The operator types or confirms the id: a stray request for the wrong
+    # upload, or a replayed one, deletes nothing.
+    if data.get("confirm") != upload_id:
+        raise AdminError(400, "confirmation_required")
+    if not await receiver.delete_upload(upload_id, actor=_actor(request)):
+        raise AdminError(404, "upload_not_found")
+    return _no_store({"upload_id": upload_id, "deleted": True})
+
+
+async def list_observations(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    params = _only(request, _FILTERS_OBSERVATIONS)
+    min_rssi = parse_rssi(params, "min_rssi")
+    max_rssi = parse_rssi(params, "max_rssi")
+    if min_rssi is not None and max_rssi is not None and min_rssi > max_rssi:
+        raise AdminError(400, "invalid_rssi")
+    result = await receiver.read(
+        receiver.database.list_observations_sync,
+        page=parse_int(params, "page", 1, 1, MAX_PAGE),
+        page_size=parse_int(params, "page_size", 50, 1, PAGE_SIZE["observations"]),
+        query=parse_text(params, "query"),
+        radio_type=parse_label(params, "radio_type"),
+        detection_category=parse_label(params, "detection_category"),
+        upload_id=parse_upload_filter(params),
+        min_rssi=min_rssi,
+        max_rssi=max_rssi,
+        has_gps=parse_bool(params, "has_gps"),
+        review_status=parse_review(params),
+        since=parse_when(params, "since"),
+        until=parse_when(params, "until"),
+    )
+    return _no_store(result)
+
+
+async def get_observation(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    observation_id = _observation_id(request)
+    row = await receiver.read(receiver.database.get_observation_sync, observation_id=observation_id)
+    if row is None:
+        raise AdminError(404, "observation_not_found")
+    return _no_store(row)
+
+
+def clean_note(value: object) -> str:
+    """An analyst note: text, at most 2,000 characters, line breaks allowed."""
+    if not isinstance(value, str) or len(value) > MAX_NOTE_LENGTH:
+        raise AdminError(400, "invalid_note")
+    if not all(char.isprintable() or char in "\n\t" for char in value):
+        raise AdminError(400, "invalid_note")
+    return value
+
+
+async def update_observation(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    observation_id = _observation_id(request)
+    data = await _json_body(request, frozenset({"note", "review_status", "map_excluded"}))
+    if set(data) != {"note", "review_status", "map_excluded"}:
+        raise AdminError(400, "missing_field")
+    review = data["review_status"]
+    if not isinstance(review, str) or review not in ALLOWED_REVIEW_STATES:
+        raise AdminError(400, "invalid_review_status")
+    excluded = data["map_excluded"]
+    if not isinstance(excluded, bool):
+        raise AdminError(400, "invalid_map_excluded")
+    updated = await receiver.read(
+        receiver.database.update_observation_sync,
+        observation_id=observation_id,
+        note=clean_note(data["note"]),
+        review_status=review,
+        map_excluded=excluded,
+        actor=_actor(request),
+    )
+    if not updated:
+        raise AdminError(404, "observation_not_found")
+    return _no_store({"id": observation_id, "updated": True})
+
+
+async def list_devices(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    params = _only(request, _FILTERS_DEVICES)
+    result = await receiver.read(
+        receiver.database.device_profiles_sync,
+        page=parse_int(params, "page", 1, 1, MAX_PAGE),
+        page_size=parse_int(params, "page_size", 50, 1, PAGE_SIZE["devices"]),
+        query=parse_text(params, "query"),
+        technology=parse_label(params, "technology"),
+        detection_category=parse_label(
+            params, "detection_category", extra=frozenset({"FLOCK_FAMILY"})
+        ),
+        since=parse_when(params, "since"),
+        until=parse_when(params, "until"),
+    )
+    return _no_store(result)
+
+
+def clean_address(value: str) -> str:
+    """A device address as the index groups it (MAC, BSSID or similar)."""
+    if not 1 <= len(value) <= MAX_ADDRESS_LENGTH or not value.isprintable():
+        raise AdminError(400, "invalid_address")
+    return value
+
+
+async def get_device(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    params = _only(request, frozenset({"technology", "address"}))
+    technology = parse_label(params, "technology")
+    if not technology:
+        raise AdminError(400, "invalid_technology")
+    profile = await receiver.read(
+        receiver.database.device_profile_sync,
+        mac=clean_address(params.get("address", "")),
+        technology=technology,
+    )
+    if profile is None:
+        raise AdminError(404, "device_not_found")
+    return _no_store(profile)
+
+
+async def list_sessions(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    params = _only(request, frozenset({"limit"}))
+    return _no_store(
+        await receiver.read(
+            receiver.database.map_sessions_sync,
+            limit=parse_int(params, "limit", 100, 1, MAX_SESSIONS),
+        )
+    )
+
+
+async def list_audit(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    params = _only(request, frozenset({"page", "page_size"}))
+    result = await receiver.read(
+        receiver.database.audit_log_sync,
+        page=parse_int(params, "page", 1, 1, MAX_PAGE),
+        page_size=parse_int(params, "page_size", 50, 1, PAGE_SIZE["audit"]),
+    )
+    result["items"] = [
+        {
+            key: item.get(key)
+            for key in ("id", "created_at", "action", "target_type", "target_id", "details")
+        }
+        for item in result["items"]
+    ]
+    return _no_store(result)
+
+
+async def get_health(request: web.Request) -> web.Response:
+    """Index health: a quick integrity check, the schema and every migration."""
+    receiver = _receiver(request)
+    _only(request, frozenset())
+    integrity = await receiver.read(receiver.database.integrity_check_sync, full=False)
+    migrations = await receiver.read(receiver.database.migration_statuses_sync)
+    return _no_store(
+        {
+            "integrity": {
+                "ok": bool(integrity["ok"]),
+                "check": integrity["check"],
+                "results": integrity["results"][:MAX_INTEGRITY_LINES],
+                "foreign_key_violations": len(integrity["foreign_key_violations"]),
+                "schema_version": integrity["schema_version"],
+            },
+            "migrations": [
+                {
+                    key: item.get(key)
+                    for key in (
+                        "migration_key",
+                        "state",
+                        "rows_processed",
+                        "started_at",
+                        "updated_at",
+                        "completed_at",
+                    )
+                }
+                for item in migrations
+            ],
+        }
+    )
+
+
+async def run_reindex(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    return _no_store(await receiver.reindex(actor=_actor(request)))
+
+
+def add_data_routes(app: web.Application) -> None:
+    """Register the data routes on the admin application."""
+    app.router.add_get("/v1/data/stats", get_stats)
+    app.router.add_get("/v1/data/health", get_health)
+    app.router.add_post("/v1/data/reindex", run_reindex)
+    app.router.add_get("/v1/data/uploads", list_uploads)
+    app.router.add_get("/v1/data/uploads/{upload_id}", get_upload)
+    app.router.add_post("/v1/data/uploads/{upload_id}/original", download_original)
+    app.router.add_delete("/v1/data/uploads/{upload_id}", delete_upload)
+    app.router.add_get("/v1/data/observations", list_observations)
+    app.router.add_get("/v1/data/observations/{observation_id}", get_observation)
+    app.router.add_patch("/v1/data/observations/{observation_id}", update_observation)
+    app.router.add_get("/v1/data/devices", list_devices)
+    app.router.add_get("/v1/data/devices/profile", get_device)
+    app.router.add_get("/v1/data/sessions", list_sessions)
+    app.router.add_get("/v1/data/audit", list_audit)

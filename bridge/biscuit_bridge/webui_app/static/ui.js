@@ -1,0 +1,299 @@
+// Unified admin UI — shared building blocks.
+//
+// Every view module imports its DOM, request and formatting helpers from here,
+// so the security rules hold in one place:
+//   * DOM is built with createElement + textContent + setAttribute only (`h`).
+//     No HTML-string sinks, so `require-trusted-types-for 'script'` never trips.
+//   * Links are same-origin hash routes or scheme-checked external URLs.
+//   * Every write carries the header the server requires of it (`api`), which a
+//     page on another site cannot send.
+//   * Error codes from the server are looked up in a fixed table; a code that is
+//     not in it is never shown as text.
+
+"use strict";
+
+const SAFE_URL = /^(https?:|mailto:)/i;
+
+/** Build an element. props: {text, class, id, attrs:{}, href}. Never uses HTML-string sinks. */
+export function h(tag, props = {}, children = []) {
+  const el = document.createElement(tag);
+  if (props.class) el.className = props.class;
+  if (props.id) el.id = props.id;
+  if (typeof props.text === "string") el.textContent = props.text;
+  if (props.attrs) {
+    for (const [k, v] of Object.entries(props.attrs)) {
+      if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v === true ? "" : String(v));
+    }
+  }
+  if (props.href !== undefined) {
+    // Only ever same-origin hash routes or scheme-checked external links.
+    if (props.href.startsWith("#") || SAFE_URL.test(props.href)) {
+      el.setAttribute("href", props.href);
+    }
+  }
+  const kids = Array.isArray(children) ? children : [children];
+  for (const kid of kids) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+/** Replace all children of `parent` with `nodes` (no HTML-string clearing). */
+export function render(parent, nodes) {
+  parent.replaceChildren(...(Array.isArray(nodes) ? nodes : [nodes]).filter((n) => n !== null && n !== undefined));
+}
+
+export function viewHeader(title, lead) {
+  return [
+    h("h1", { class: "view-title", text: title }),
+    lead ? h("p", { class: "view-lead", text: lead }) : null,
+  ];
+}
+
+export function stat(label, value, pillClass) {
+  return h("div", { class: "stat" }, [
+    h("div", { class: "stat-label", text: label }),
+    pillClass
+      ? h("div", { class: "stat-value" }, [h("span", { class: "pill " + pillClass, text: value })])
+      : h("div", { class: "stat-value", text: value }),
+  ]);
+}
+
+export function placeholder(text) {
+  return h("p", { class: "placeholder", text });
+}
+
+// What each server error code means to an operator. Codes not listed here are
+// reported by HTTP status only.
+export const ERRORS = {
+  // Upload nodes.
+  invalid_name: "Give the node a name of 1 to 64 printable characters.",
+  invalid_quota: "The quota must be a whole number from 1 to 10000 uploads per hour.",
+  invalid_enabled: "That change was not understood.",
+  no_changes: "Nothing to change.",
+  source_not_found: "That node no longer exists.",
+  maximum_sources: "The receiver already has its maximum number of nodes.",
+  state_not_written: "The receiver could not save the change. Nothing was changed.",
+  // The receiver as a whole.
+  receiver_not_enabled: "The receiver is not enabled in this app's configuration.",
+  receiver_unavailable: "The receiver is not answering. Check the app log.",
+  receiver_bad_response: "The receiver gave an answer this page does not understand.",
+  receiver_error: "The receiver reported an error. Check the app log.",
+  admin_required: "Only Home Assistant administrators can use this.",
+  missing_request_header: "The request was refused by the app's cross-site guard.",
+  cross_site_request: "The request was refused by the app's cross-site guard.",
+  // Captured data.
+  invalid_filter: "A filter was given twice.",
+  unknown_filter: "A filter was not understood.",
+  invalid_page: "That page does not exist.",
+  invalid_page_size: "That page size is not allowed.",
+  invalid_query: "Search text must be at most 100 printable characters.",
+  invalid_radio_type: "That technology is not a valid filter.",
+  invalid_technology: "That technology is not a valid filter.",
+  invalid_detection_category: "That detection category is not a valid filter.",
+  invalid_upload_id: "That upload id is not valid.",
+  invalid_rssi: "Signal strength must be a number of dBm between -200 and 50, minimum no higher than maximum.",
+  invalid_has_gps: "The position filter was not understood.",
+  invalid_review_status: "That review state is not valid.",
+  invalid_since: "The start date is not a valid date.",
+  invalid_until: "The end date is not a valid date.",
+  invalid_limit: "That limit is not allowed.",
+  invalid_address: "That device address is not valid.",
+  invalid_note: "A note can hold at most 2,000 characters of text.",
+  invalid_map_excluded: "The map setting was not understood.",
+  missing_field: "Part of the change was missing.",
+  unknown_field: "Part of the change was not understood.",
+  invalid_json: "The request was not understood.",
+  json_required: "The request was not understood.",
+  body_too_large: "The change is too large.",
+  confirmation_required: "Confirm the action to go ahead.",
+  upload_not_found: "That upload no longer exists.",
+  observation_not_found: "That observation no longer exists.",
+  device_not_found: "No observations of that device are held.",
+  archive_missing: "The original file of this upload is missing from the archive. Re-index to check the archive.",
+  archive_not_removed: "The upload's original file could not be deleted. Nothing was removed; check the app log.",
+  index_not_updated: "The original file was deleted but the index could not be updated. Delete again to finish.",
+  audit_not_written: "The download was refused because it could not be recorded in the audit trail. Check the app log.",
+  index_error: "The receiver could not read its index. Check the app log.",
+};
+
+function errorText(code, status) {
+  return ERRORS[code] || "The request was refused (" + status + ").";
+}
+
+function headersFor(method, body) {
+  const headers = { Accept: "application/json" };
+  if (method !== "GET") headers["X-Cookie-Jar-Request"] = "1";
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  return headers;
+}
+
+/** Call the admin API. Writes carry the header the server requires of them. */
+export async function api(method, path, body) {
+  const init = { method, headers: headersFor(method, body), cache: "no-store" };
+  if (body !== undefined) init.body = JSON.stringify(body);
+  let resp;
+  try {
+    resp = await fetch(path, init);
+  } catch {
+    return { ok: false, error: "The request did not reach the app." };
+  }
+  let data = {};
+  try {
+    data = await resp.json();
+  } catch {
+    /* an empty or non-JSON answer is reported by status below */
+  }
+  if (resp.ok) return { ok: true, data };
+  const code = typeof data.error === "string" ? data.error : "";
+  return { ok: false, code, error: errorText(code, resp.status) };
+}
+
+// A file name the server offered: plain characters only, or none at all.
+const SAFE_FILENAME = /^[A-Za-z0-9._-]{1,128}$/;
+
+/** POST for a file and hand it to the browser to save. Nothing is rendered from it. */
+export async function downloadFile(path, fallbackName) {
+  let resp;
+  try {
+    resp = await fetch(path, { method: "POST", headers: headersFor("POST"), cache: "no-store" });
+  } catch {
+    return { ok: false, error: "The request did not reach the app." };
+  }
+  if (!resp.ok) {
+    let code = "";
+    try {
+      const data = await resp.json();
+      code = typeof data.error === "string" ? data.error : "";
+    } catch {
+      /* reported by status */
+    }
+    return { ok: false, error: errorText(code, resp.status) };
+  }
+  let blob;
+  try {
+    blob = await resp.blob();
+  } catch {
+    return { ok: false, error: "The download was interrupted." };
+  }
+  const match = /filename="([^"]+)"/.exec(resp.headers.get("Content-Disposition") || "");
+  const name = match && SAFE_FILENAME.test(match[1]) ? match[1] : fallbackName;
+  saveBlob(name, new Blob([blob], { type: "application/octet-stream" }));
+  return { ok: true, name, sha256: resp.headers.get("X-Upload-Sha256") || "" };
+}
+
+export function button(label, onClick, cls) {
+  const el = h("button", { class: "btn" + (cls ? " " + cls : ""), text: label, attrs: { type: "button" } });
+  el.addEventListener("click", onClick);
+  return el;
+}
+
+/** A button that asks once more before it acts: first click arms, second runs. */
+export function confirmButton(label, confirmLabel, onConfirm, cls) {
+  let armed = false;
+  let timer = null;
+  const el = button(label, () => {
+    if (!armed) {
+      armed = true;
+      el.textContent = confirmLabel;
+      el.classList.add("armed");
+      timer = setTimeout(() => {
+        armed = false;
+        el.textContent = label;
+        el.classList.remove("armed");
+      }, 5000);
+      return;
+    }
+    clearTimeout(timer);
+    el.disabled = true;
+    onConfirm();
+  }, cls);
+  return el;
+}
+
+export function formatBytes(n) {
+  if (typeof n !== "number") return "—";
+  if (n < 1024 * 1024) return Math.round(n / 1024) + " KiB";
+  if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MiB";
+  return (n / (1024 * 1024 * 1024)).toFixed(2) + " GiB";
+}
+
+/** Format an ISO time for display in the browser's locale; "—" if absent or unreadable. */
+export function formatTime(value) {
+  if (typeof value !== "string" || value === "") return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+export function formatNumber(value) {
+  return typeof value === "number" ? value.toLocaleString() : "—";
+}
+
+/** Hand a blob to the browser as a file to save. */
+export function saveBlob(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.setAttribute("href", url);
+  link.setAttribute("download", filename);
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // The download has its own reference by now; do not keep the document alive.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Hand `text` to the browser as a JSON file to save. */
+export function saveAsFile(filename, text) {
+  saveBlob(filename, new Blob([text], { type: "application/json" }));
+}
+
+/** A table from column headings and rows of cells (nodes or text). */
+export function table(headings, rows, caption) {
+  return h("div", { class: "table-wrap" }, [
+    h("table", { class: "table" }, [
+      caption ? h("caption", { class: "sr-only", text: caption }) : null,
+      h("thead", {}, [h("tr", {}, headings.map((title) => h("th", { text: title, attrs: { scope: "col" } })))]),
+      h("tbody", {}, rows.map((cells) => h("tr", {}, cells.map((cell) => h("td", {}, [cell]))))),
+    ]),
+  ]);
+}
+
+/** Previous / next paging for a server page {page, pages, total}. */
+export function pager(result, onPage) {
+  const page = result.page || 1;
+  const pages = Math.max(result.pages || 1, 1);
+  const prev = button("Previous", () => onPage(page - 1), "secondary");
+  const next = button("Next", () => onPage(page + 1), "secondary");
+  prev.disabled = page <= 1;
+  next.disabled = page >= pages;
+  return h("div", { class: "row pager" }, [
+    prev,
+    h("span", { class: "muted", text: "Page " + page + " of " + pages + " · " + formatNumber(result.total) + " in all" }),
+    next,
+  ]);
+}
+
+/** A labelled form field. */
+export function field(label, control) {
+  if (!control.id) control.id = "f-" + Math.random().toString(36).slice(2, 10);
+  return h("div", { class: "field" }, [h("label", { attrs: { for: control.id }, text: label }), control]);
+}
+
+/** A <select> from [value, label] pairs. */
+export function select(options, value) {
+  const el = h("select", {}, options.map(([v, label]) => h("option", { attrs: { value: v }, text: label })));
+  el.value = value === undefined || value === null ? "" : String(value);
+  return el;
+}
+
+/** A label for an index value such as BLE or FLOCK_SIGNATURE. */
+export function label(value) {
+  if (typeof value !== "string" || value === "") return "—";
+  return value
+    .toLowerCase()
+    .split("_")
+    .map((word) => (word.length <= 3 ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1)))
+    .join(" ");
+}

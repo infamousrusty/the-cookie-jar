@@ -90,6 +90,7 @@ In the add-on image it runs as an optional second service beside the bridge
 | `archive.py` | The raw archive: staged, flushed, renamed into place; removal; quarantine |
 | `state.py` | Atomic, owner-only JSON state |
 | `admin.py` | Node administration over a Unix socket |
+| `data_api.py` | The data routes on the same socket: read, review, download, delete, re-index |
 | `diagnostics.py` | The support diagnostics document: every value in it is named there |
 | `server.py` | TLS, the two listeners, certificate reload, the retention timer, shutdown |
 | `cli.py` | `serve`, and the client commands for the admin socket |
@@ -254,6 +255,35 @@ operation with a different purpose. It is not offered yet, and when it is it
 will be asked for separately, confirmed and audited, never folded into this
 one (review finding S3).
 
+### Data API
+
+The add-on's data views (`../docs/unified-ui.md`) read the index through the
+same administration socket, under `/v1/data/*` (`data_api.py`). The socket is
+owner-only and has no other authentication; the bridge is its only client.
+
+| Route | Does |
+| --- | --- |
+| `GET stats`, `GET health` | Totals and counts; `PRAGMA quick_check`, the schema version and each migration |
+| `POST reindex` | Recovery as at start (an archived upload missing from the index is indexed, a damaged one quarantined), then the archive size measured again; audited |
+| `GET uploads`, `GET uploads/<id>` | Upload rows (never the archive path) |
+| `POST uploads/<id>/original` | The archived payload, as it arrived; the audit row (`upload_downloaded`) is written first and the download refused (500 `audit_not_written`) if it cannot be; 410 `archive_missing` when the index names a file that is gone |
+| `DELETE uploads/<id>` | Body `{"confirm": "<id>"}`. Archive first, then the index rows, under the same lock as an upload; if the archive cannot be removed nothing is deleted (500 `archive_not_removed`); audited with the hash and record count |
+| `GET observations`, `GET observations/<id>`, `PATCH observations/<id>` | Search and filters; one record with its original row; review state, note (2000 characters) and map exclusion, all three required, audited |
+| `GET devices`, `GET devices/profile` | One row per address; every sighting of one address |
+| `GET sessions`, `GET audit` | Upload sessions; the audit trail, paged |
+
+- **Checked here too.** Unknown or repeated query keys, out-of-range numbers,
+  malformed dates and labels are refused with `invalid_<name>`, whatever the
+  bridge already checked. Pages hold at most 100 rows.
+- **Who.** `X-Cookie-Jar-Actor`, when present, must be 32 hexadecimal digits
+  (a Home Assistant user id); it is put into each audit row the request
+  writes.
+- **Payload path.** The original is found inside the archive root only: a
+  symbolic link, at the entry or the payload, or anything other than exactly
+  one `payload.*` regular file, is refused.
+- **Database errors** are answered 500 `index_error`; the log names the error
+  class only.
+
 ### Configuration
 
 ```toml
@@ -321,8 +351,9 @@ read.
 The service runs in the add-on image as an optional second service, with node
 management in the add-on's own interface (`addon/README.md`), and its counters
 are Home Assistant entities, published by the bridge over MQTT discovery
-(`../docs/mqtt-topics.md`). Support diagnostics are done (above); the
-evidence export they were split from (S3) arrives with the `data/*` views.
+(`../docs/mqtt-topics.md`). Support diagnostics are done (above), and so is the data API the add-on's
+data views use (above). The evidence export that diagnostics were split
+from (S3) arrives with the export view, with its own confirmation and audit.
 The indexed first-seen lookup (S2) and lookup provenance and pinning (S8)
 are done in the core (above). First-seen events will be published to Home
 Assistant only when the owner switches them on (off by default), because

@@ -12,6 +12,7 @@ Covers the Stage-1 invariants that matter for security review:
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -174,22 +175,36 @@ def test_overview_projection_is_allowlisted():
 
 
 def test_frontend_has_no_unsafe_sinks():
-    """Guard the safe-DOM invariant at the source level.
+    """Guard the safe-DOM invariant at the source level, in every script.
 
-    Scans executable lines only (``//`` comments stripped) so the file can still
+    Scans executable lines only (``//`` comments stripped) so a file can still
     document the banned sinks by name.
     """
-    code = []
-    for line in (_STATIC / "app.js").read_text(encoding="utf-8").splitlines():
-        head = line.split("//", 1)[0]
-        code.append(head)
-    js = "\n".join(code)
-    for sink in (
-        "innerHTML",
-        "outerHTML",
-        "insertAdjacentHTML",
-        "document.write",
-        "eval(",
-        "new Function",
-    ):
-        assert sink not in js, f"unsafe sink {sink!r} present in app.js"
+    scripts = sorted(_STATIC.glob("*.js"))
+    assert {path.name for path in scripts} >= {"app.js", "ui.js", "data.js"}
+    for path in scripts:
+        code = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            head = line.split("//", 1)[0]
+            code.append(head)
+        js = "\n".join(code)
+        for sink in (
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "new Function",
+            'setAttribute("style"',
+            'setAttribute("on',
+        ):
+            assert sink not in js, f"unsafe sink {sink!r} present in {path.name}"
+
+
+def test_frontend_modules_load_only_from_this_origin():
+    """Every import is a relative path to a file served from this sub-app."""
+    for path in sorted(_STATIC.glob("*.js")):
+        source = path.read_text(encoding="utf-8")
+        for target in re.findall(r'from\s+"([^"]+)"', source):
+            assert target.startswith("./") and target.endswith(".js"), (path.name, target)
+            assert (_STATIC / target[2:]).is_file(), (path.name, target)

@@ -1,0 +1,572 @@
+"""Checks and projections for the admin UI's wardrive data views.
+
+The UI reaches the receiver's indexed data through the receiver's admin
+socket (``wardrive_receiver.service.data_api``). This module is the bridge's
+half of that boundary and follows the rules of :mod:`receiver_admin`:
+
+* **Browser input is rebuilt, never forwarded.** Every query parameter and
+  body field is checked against a fixed type and range here, and only the
+  checked values are sent on. The receiver checks them again; it is the
+  authority, this is the first line.
+* **Answers are projected through allow-lists.** A field the receiver starts
+  returning does not reach a browser until it is named here. Values must be
+  plain JSON scalars of bounded size; anything else is dropped.
+
+The limits mirror the receiver's. A contract test
+(``receiver/tests/test_admin_ui_contract.py``) keeps the two equal.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable, Mapping
+from datetime import datetime
+from typing import Any
+
+from .receiver_errors import ReceiverError, ReceiverUnavailable
+
+MAX_QUERY_LENGTH = 100
+MAX_NOTE_LENGTH = 2000
+MAX_ADDRESS_LENGTH = 64
+MAX_OBSERVATION_ID = 2**63 - 1
+MIN_RSSI = -200.0
+MAX_RSSI = 50.0
+MAX_PAGE = 1_000_000
+MAX_SESSIONS = 500
+PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
+REVIEW_STATES = frozenset({"new", "reviewed", "interesting", "ignored"})
+# The payload formats the receiver archives, and the extension each is saved as.
+PAYLOAD_EXTENSIONS = {"json": "json", "csv": "csv", "biscuit_stream": "txt"}
+
+# Longest text value passed to a browser from one field. Advertising and
+# manufacturer data are hex and can be long; nothing legitimate is longer.
+_MAX_TEXT = 4096
+# Bounds on the "original row fields" of one observation.
+_MAX_RAW_FIELDS = 200
+_MAX_RAW_KEY = 128
+
+_UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
+_LABEL = re.compile(r"[A-Z0-9_]{1,40}")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ACTOR = re.compile(r"[0-9a-f]{32}")
+
+UPLOAD_FIELDS = (
+    "upload_id",
+    "received_at",
+    "format",
+    "content_type",
+    "sha256",
+    "integrity_status",
+    "payload_bytes",
+    "record_count",
+    "indexed_at",
+    "source_id",
+    "source_name",
+)
+
+OBSERVATION_FIELDS = (
+    "id",
+    "upload_id",
+    "source_row",
+    "timestamp",
+    "radio_type",
+    "detection_category",
+    "mac",
+    "ssid",
+    "auth_mode",
+    "channel",
+    "frequency",
+    "rssi",
+    "latitude",
+    "longitude",
+    "altitude",
+    "accuracy",
+    "rcois",
+    "manufacturer_id",
+    "service_uuids",
+    "manufacturer_data",
+    "service_data",
+    "advertising_data",
+    "address_type",
+    "source_collection",
+    "node_mac",
+    "serial",
+    "method",
+    "signature_code",
+    "signature_profile",
+    "sf_flags",
+    "spam_hint",
+    "record_type",
+    "technology",
+    "classification_confidence",
+    "classification_rule_id",
+    "classification_evidence",
+    "vendor_name",
+    "vendor_prefix",
+    "vendor_registry",
+    "bluetooth_company_id",
+    "bluetooth_company_name",
+    "service_uuid_names",
+    "mcc",
+    "mnc",
+    "lac",
+    "tac",
+    "cell_id",
+    "enodeb_id",
+    "nci",
+    "pci",
+    "band",
+    "network_generation",
+    "rsrp",
+    "rsrq",
+    "sinr",
+    "review_status",
+    "note",
+    "map_excluded",
+)
+
+DEVICE_FIELDS = (
+    "technology",
+    "mac",
+    "vendor_name",
+    "detection_categories",
+    "observations",
+    "first_seen",
+    "last_seen",
+    "average_rssi",
+    "min_rssi",
+    "max_rssi",
+    "first_rssi",
+    "latest_rssi",
+    "rssi_trend",
+    "sessions",
+)
+
+DEVICE_HISTORY_FIELDS = (
+    "id",
+    "upload_id",
+    "timestamp",
+    "radio_type",
+    "detection_category",
+    "ssid",
+    "rssi",
+    "latitude",
+    "longitude",
+    "vendor_name",
+    "review_status",
+)
+
+SESSION_FIELDS = (
+    "upload_id",
+    "received_at",
+    "format",
+    "record_count",
+    "first_observed",
+    "last_observed",
+    "mapped_observations",
+)
+
+AUDIT_FIELDS = ("id", "created_at", "action", "target_type", "target_id")
+
+MIGRATION_FIELDS = (
+    "migration_key",
+    "state",
+    "rows_processed",
+    "started_at",
+    "updated_at",
+    "completed_at",
+)
+
+REINDEX_FIELDS = ("indexed", "missing", "quarantined", "deferred")
+
+
+# -- checking browser input ----------------------------------------------------
+
+
+def _refuse(code: str) -> ReceiverError:
+    return ReceiverError(400, code)
+
+
+def valid_upload_id(value: object) -> str:
+    """Return ``value`` if it is an upload id, else refuse.
+
+    What keeps browser input out of the admin socket's URL space.
+    """
+    if not isinstance(value, str) or not _UPLOAD_ID.fullmatch(value):
+        raise ReceiverError(404, "upload_not_found")
+    return value
+
+
+def valid_observation_id(value: object) -> int:
+    if (
+        not isinstance(value, str)
+        or not re.fullmatch(r"[1-9]\d{0,18}", value)
+        or int(value) > MAX_OBSERVATION_ID
+    ):
+        raise ReceiverError(404, "observation_not_found")
+    return int(value)
+
+
+def actor_from(value: str | None) -> str | None:
+    """The operator's Home Assistant account id, as ingress names it, or ``None``.
+
+    The Supervisor sets ``X-Remote-User-Id`` itself, after discarding any copy
+    the browser sent, and only ingress can reach the UI; so the id is the
+    authenticated user's. Anything not shaped like an id is ignored, not
+    forwarded.
+    """
+    if value is not None and _ACTOR.fullmatch(value):
+        return value
+    return None
+
+
+def _single(params: Mapping[str, str], allowed: frozenset[str]) -> dict[str, str]:
+    keys = [key for key, _value in params.items()]
+    if len(keys) != len(set(keys)):
+        raise _refuse("invalid_filter")
+    if set(keys) - allowed:
+        raise _refuse("unknown_filter")
+    return {key: params[key] for key in keys}
+
+
+def _int(params: dict[str, str], key: str, low: int, high: int) -> str | None:
+    raw = params.get(key)
+    if raw is None or raw == "":
+        return None
+    if not re.fullmatch(r"\d{1,19}", raw) or not low <= int(raw) <= high:
+        raise _refuse(f"invalid_{key}")
+    return str(int(raw))
+
+
+def _rssi(params: dict[str, str], key: str) -> str | None:
+    raw = params.get(key)
+    if raw is None or raw == "":
+        return None
+    if not re.fullmatch(r"-?\d{1,3}(\.\d{1,2})?", raw) or not MIN_RSSI <= float(raw) <= MAX_RSSI:
+        raise _refuse("invalid_rssi")
+    return raw
+
+
+def _text(params: dict[str, str], key: str) -> str | None:
+    value = params.get(key, "")
+    if len(value) > MAX_QUERY_LENGTH or not value.isprintable():
+        raise _refuse(f"invalid_{key}")
+    return value.strip() or None
+
+
+def _label(params: dict[str, str], key: str, extra: frozenset[str] = frozenset()) -> str | None:
+    value = params.get(key, "")
+    if value in ("", "all"):
+        return None
+    if value in extra or _LABEL.fullmatch(value):
+        return value
+    raise _refuse(f"invalid_{key}")
+
+
+def _when(params: dict[str, str], key: str) -> str | None:
+    value = params.get(key, "")
+    if value == "":
+        return None
+    if len(value) > 40:
+        raise _refuse(f"invalid_{key}")
+    try:
+        if _DATE.fullmatch(value):
+            datetime.strptime(value, "%Y-%m-%d")
+        else:
+            datetime.fromisoformat(value)
+    except ValueError:
+        raise _refuse(f"invalid_{key}") from None
+    return value
+
+
+def _keep(**values: str | None) -> dict[str, str]:
+    return {key: value for key, value in values.items() if value is not None}
+
+
+def page_filters(params: Mapping[str, str], kind: str) -> dict[str, str]:
+    """Paging alone (uploads take a search too; see :func:`upload_filters`)."""
+    checked = _single(params, frozenset({"page", "page_size"}))
+    return _keep(
+        page=_int(checked, "page", 1, MAX_PAGE),
+        page_size=_int(checked, "page_size", 1, PAGE_SIZE[kind]),
+    )
+
+
+def upload_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(params, frozenset({"page", "page_size", "query"}))
+    return _keep(
+        page=_int(checked, "page", 1, MAX_PAGE),
+        page_size=_int(checked, "page_size", 1, PAGE_SIZE["uploads"]),
+        query=_text(checked, "query"),
+    )
+
+
+def observation_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(
+        params,
+        frozenset(
+            {
+                "page",
+                "page_size",
+                "query",
+                "radio_type",
+                "detection_category",
+                "upload_id",
+                "min_rssi",
+                "max_rssi",
+                "has_gps",
+                "review_status",
+                "since",
+                "until",
+            }
+        ),
+    )
+    upload = checked.get("upload_id", "")
+    if upload and not _UPLOAD_ID.fullmatch(upload):
+        raise _refuse("invalid_upload_id")
+    review = checked.get("review_status", "") or "all"
+    if review != "all" and review not in REVIEW_STATES:
+        raise _refuse("invalid_review_status")
+    gps = checked.get("has_gps", "")
+    if gps not in ("", "0", "1", "true", "false"):
+        raise _refuse("invalid_has_gps")
+    low, high = _rssi(checked, "min_rssi"), _rssi(checked, "max_rssi")
+    if low is not None and high is not None and float(low) > float(high):
+        raise _refuse("invalid_rssi")
+    return _keep(
+        page=_int(checked, "page", 1, MAX_PAGE),
+        page_size=_int(checked, "page_size", 1, PAGE_SIZE["observations"]),
+        query=_text(checked, "query"),
+        radio_type=_label(checked, "radio_type"),
+        detection_category=_label(checked, "detection_category"),
+        upload_id=upload or None,
+        min_rssi=low,
+        max_rssi=high,
+        has_gps="1" if gps in ("1", "true") else None,
+        review_status=review if review != "all" else None,
+        since=_when(checked, "since"),
+        until=_when(checked, "until"),
+    )
+
+
+def device_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(
+        params,
+        frozenset(
+            {"page", "page_size", "query", "technology", "detection_category", "since", "until"}
+        ),
+    )
+    return _keep(
+        page=_int(checked, "page", 1, MAX_PAGE),
+        page_size=_int(checked, "page_size", 1, PAGE_SIZE["devices"]),
+        query=_text(checked, "query"),
+        technology=_label(checked, "technology"),
+        detection_category=_label(checked, "detection_category", extra=frozenset({"FLOCK_FAMILY"})),
+        since=_when(checked, "since"),
+        until=_when(checked, "until"),
+    )
+
+
+def device_key(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(params, frozenset({"technology", "address"}))
+    technology = _label(checked, "technology")
+    if technology is None:
+        raise _refuse("invalid_technology")
+    address = checked.get("address", "")
+    if not 1 <= len(address) <= MAX_ADDRESS_LENGTH or not address.isprintable():
+        raise _refuse("invalid_address")
+    return {"technology": technology, "address": address}
+
+
+def session_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(params, frozenset({"limit"}))
+    return _keep(limit=_int(checked, "limit", 1, MAX_SESSIONS))
+
+
+def clean_annotation(body: Mapping[str, Any]) -> dict[str, Any]:
+    """An annotation as the receiver takes it: all three fields, checked."""
+    if set(body) != {"note", "review_status", "map_excluded"}:
+        raise _refuse("missing_field")
+    note = body["note"]
+    if (
+        not isinstance(note, str)
+        or len(note) > MAX_NOTE_LENGTH
+        or not all(char.isprintable() or char in "\n\t" for char in note)
+    ):
+        raise _refuse("invalid_note")
+    review = body["review_status"]
+    if not isinstance(review, str) or review not in REVIEW_STATES:
+        raise _refuse("invalid_review_status")
+    excluded = body["map_excluded"]
+    if not isinstance(excluded, bool):
+        raise _refuse("invalid_map_excluded")
+    return {"note": note, "review_status": review, "map_excluded": excluded}
+
+
+# -- projecting answers --------------------------------------------------------
+
+
+def scalar(value: object, limit: int = _MAX_TEXT) -> str | int | float | bool | None:
+    """A plain JSON scalar of bounded size, or ``None``.
+
+    Text is cut at ``limit`` characters; a number must be finite; anything
+    else (a list, an object) is dropped rather than passed on.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        return value[:limit]
+    return None
+
+
+def project_row(raw: object, fields: tuple[str, ...]) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {field: scalar(raw.get(field)) for field in fields}
+
+
+def project_mapping(raw: object, *, keys: int = _MAX_RAW_FIELDS) -> dict[str, Any]:
+    """A flat mapping of text keys to scalars: original row fields, metadata."""
+    if not isinstance(raw, Mapping):
+        return {}
+    projected: dict[str, Any] = {}
+    for key, value in raw.items():
+        if len(projected) >= keys:
+            break
+        if not isinstance(key, str) or not 1 <= len(key) <= _MAX_RAW_KEY:
+            continue
+        if not key.isprintable():
+            continue
+        projected[key] = scalar(value)
+    return projected
+
+
+def _whole(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ReceiverUnavailable("receiver_bad_response")
+    return value
+
+
+def project_page(
+    raw: Mapping[str, Any], item: Callable[[object], dict[str, Any]]
+) -> dict[str, Any]:
+    items = raw.get("items")
+    if not isinstance(items, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "items": [item(entry) for entry in items],
+        "page": _whole(raw.get("page")),
+        "page_size": _whole(raw.get("page_size")),
+        "total": _whole(raw.get("total")),
+        "pages": _whole(raw.get("pages")),
+    }
+
+
+def _counts(raw: object) -> dict[str, int]:
+    """A label -> count mapping (technologies, categories)."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        str(key)[:40]: value
+        for key, value in list(raw.items())[:100]
+        if isinstance(value, int) and not isinstance(value, bool)
+    }
+
+
+def project_stats(raw: Mapping[str, Any]) -> dict[str, Any]:
+    latest = raw.get("latest_upload")
+    return {
+        **{
+            key: _whole(raw.get(key))
+            for key in (
+                "uploads",
+                "observations",
+                "mapped_observations",
+                "archive_bytes",
+                "max_archive_bytes",
+                "integrity_warnings",
+                "retention_days",
+            )
+        },
+        "latest_upload": (
+            project_row(latest, ("upload_id", "received_at", "record_count", "format"))
+            if isinstance(latest, Mapping)
+            else None
+        ),
+        "radio_types": _counts(raw.get("radio_types")),
+        "detection_categories": _counts(raw.get("detection_categories")),
+    }
+
+
+def project_upload_detail(raw: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        **project_row(raw, UPLOAD_FIELDS),
+        "source_metadata": project_mapping(raw.get("source_metadata"), keys=50),
+    }
+
+
+def project_observation(raw: Mapping[str, Any]) -> dict[str, Any]:
+    return {**project_row(raw, OBSERVATION_FIELDS), "raw": project_mapping(raw.get("raw"))}
+
+
+def project_device(raw: Mapping[str, Any]) -> dict[str, Any]:
+    history = raw.get("history")
+    if not isinstance(history, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "summary": project_row(raw.get("summary"), DEVICE_FIELDS),
+        "history": [project_row(entry, DEVICE_HISTORY_FIELDS) for entry in history[:250]],
+    }
+
+
+def project_sessions(raw: Mapping[str, Any]) -> dict[str, Any]:
+    items = raw.get("items")
+    if not isinstance(items, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    rows = [project_row(entry, SESSION_FIELDS) for entry in items[:MAX_SESSIONS]]
+    return {"items": rows, "total": len(rows)}
+
+
+def project_audit_entry(raw: object) -> dict[str, Any]:
+    row = project_row(raw, AUDIT_FIELDS)
+    row["details"] = project_mapping(
+        raw.get("details") if isinstance(raw, Mapping) else None, keys=20
+    )
+    return row
+
+
+def project_health(raw: Mapping[str, Any]) -> dict[str, Any]:
+    integrity = raw.get("integrity")
+    migrations = raw.get("migrations")
+    if not isinstance(integrity, Mapping) or not isinstance(migrations, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    results = integrity.get("results")
+    return {
+        "integrity": {
+            "ok": integrity.get("ok") is True,
+            "check": scalar(integrity.get("check"), 20),
+            "results": [str(line)[:200] for line in results[:20]]
+            if isinstance(results, list)
+            else [],
+            "foreign_key_violations": scalar(integrity.get("foreign_key_violations")),
+            "schema_version": scalar(integrity.get("schema_version")),
+        },
+        "migrations": [project_row(entry, MIGRATION_FIELDS) for entry in migrations[:50]],
+    }
+
+
+def project_reindex(raw: Mapping[str, Any]) -> dict[str, int]:
+    return {key: _whole(raw.get(key)) for key in REINDEX_FIELDS}
+
+
+def download_name(upload_id: str, payload_format: str) -> str:
+    """The file name an original is offered under. Built from checked values only."""
+    extension = PAYLOAD_EXTENSIONS.get(payload_format)
+    if extension is None:
+        raise ReceiverUnavailable("receiver_bad_response")
+    return f"wardrive-upload-{valid_upload_id(upload_id)}.{extension}"
