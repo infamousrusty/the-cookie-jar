@@ -27,7 +27,7 @@ meets every requirement here without qualification.
 | Boundary | Control |
 |---|---|
 | Node ↔ broker, `tls` profile | MQTT over **TLS 1.2+**, per-node username + **mutual TLS** (client cert), per-node **ACL** limiting each node to `biscuit/<its id>/#` |
-| App ↔ the host's own broker, `homeassistant` profile | **No transport protection.** Plain MQTT that cannot leave the host: the broker is the one the Supervisor's service registry names, registered by an allow-listed app, at an address checked to be inside `172.30.32.0/23` on every attempt. Identity is the Supervisor's shared service account unless the operator gives the app its own. No ACL on a stock broker. Attack-class commands are not accepted across this boundary under the shared account |
+| App ↔ the host's own broker, `homeassistant` profile | **No transport protection.** Plain MQTT that cannot leave the host: the broker is the one the Supervisor's service registry names, registered by an allow-listed app, at an address checked to be inside `172.30.32.0/23` on every attempt. Identity is the Supervisor's shared service account unless the operator gives the app its own. The Mosquitto app applies no access list: every login can read and write every topic. Attack-class commands are not accepted across this boundary (nor over MQTT on any profile) |
 | App ↔ Supervisor | The app's own token, used for one read (`GET /services/mqtt`). No Supervisor API role |
 | ESPHome node ↔ HA | Encrypted **native API** (per-node PSK) + authenticated OTA |
 | Node internals (add-on ↔ stock host) | Add-on **holds its own keys**; does not inherit trust from host firmware |
