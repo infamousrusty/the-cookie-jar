@@ -122,7 +122,9 @@ Why the others fall:
 ### Connection profiles
 
 One option, `mqtt_connection`, selects the profile. Nothing else can turn
-verification or encryption off.
+verification or encryption off. (Amended 2026-12-16, owner decision 4: one
+hidden switch turns encryption off for the operator's own broker on this host
+or the local network. Verification still cannot be turned off.)
 
 | | `homeassistant` | `homeassistant` with own account | `tls` | `tls` with client certificate |
 | --- | --- | --- | --- | --- |
@@ -241,6 +243,21 @@ meet all three original requirements without qualification.
    refused over MQTT under the shared account and stay available from the
    app's own interface. The alternative put to the owner was to allow them
    and record the risk.
+3. **Rule 7 on every profile: decided on 2026-12-15, refuse everywhere.**
+   Put to the owner once the Mosquitto app was found to apply no access list
+   (see "As implemented"). The alternatives were to keep `tls` as it was and
+   record the risk, or to refuse unless an operator whose broker enforces an
+   access list opts in with a new option.
+4. **Plain MQTT to the operator's own broker: decided on 2026-12-16, this
+   host and the local network only.** Raised by the owner after running
+   alpha.5 with the EMQX app, which does not register with the Supervisor and
+   so had no set-up-free route ("locking a person to TLS or the built-in
+   broker is a touch barbaric"). A hidden option, off unless set, connects
+   without TLS to the broker the operator names. The owner chose to confine
+   it to addresses on this host or a local network; the alternative put to
+   the owner was any broker, anywhere, with the warning as the only
+   safeguard. This adopts option D in part: a broker on an address routed on
+   the internet stays refused.
 
 ### Consequences
 
@@ -250,8 +267,9 @@ meet all three original requirements without qualification.
 - Good: no new privilege. The app still maps `/ssl` read-only and holds no
   Supervisor role.
 - Bad / trade-off: an install whose broker app does not register with the
-  Supervisor (fact 9) gets no set-up-free tier. Its only profile is `tls`. A
-  hand-entered plain connection is option D and stays rejected.
+  Supervisor (fact 9) gets no set-up-free tier. Its only profile was `tls`;
+  since owner decision 4 it can also use plain MQTT by an explicit, hidden
+  opt-in, on this host or the local network only.
 - Bad / trade-off: two profiles to test and document. CI needs a second smoke
   test laid out like a stock install (a broker with one plain listener and the
   two system accounts, and a stand-in for the Supervisor's service endpoint).
@@ -277,17 +295,53 @@ Where the implementation is more specific than the text above:
   `ask` without one connects to nothing (`MQTT-02`). Neither case can reach
   plain MQTT.
 - **Rule 6.** The log, the Overview page, a retained topic and a diagnostic
-  entity carry the tier. The diagnostics download does not exist in the app
-  yet; it gains the tier when it does.
+  entity carry the tier. Since alpha.6 the support diagnostics download does
+  too (`connection`: profile, tier and whether the account is shared; never
+  the broker's address or a credential).
 - **Rule 8.** Declaring an MQTT service role is also what makes the entry
   readable: the Supervisor refuses `GET /services/mqtt` to an app whose
   manifest names no `mqtt` role. `mqtt:want` is the weakest that works.
 - **Findings.** Beside `MQTT-01` and `MQTT-02`: `MQTT-09` (plain MQTT to a
-  host that is not this machine, standalone bridge), `MQTT-10` (the entry
-  could not be read) and `MQTT-11` (the provider is not the accepted one).
+  broker not on this host or the local network), `MQTT-10` (the entry
+  could not be read), `MQTT-11` (the provider is not the accepted one) and
+  `MQTT-12` (plain MQTT switched on together with `homeassistant`).
+- **Plain MQTT (owner decision 4, 2026-12-16).** The app's hidden boolean
+  `mqtt_plain_text` (schema-only, no default, so it is listed under "Show
+  unused optional configuration options") renders the standalone bridge's
+  `mqtt.tls = false`. It applies under `tls` (and under `ask`, as an explicit
+  choice); under `homeassistant` it is `MQTT-12`, so neither broker is picked
+  for the operator. Every address the broker's name resolves to must be in
+  loopback, the host's internal network, RFC 1918, `169.254.0.0/16`,
+  `fc00::/7` or `fe80::/10`, checked again before every attempt and pinned
+  for the connection, as rule 3 does. The RFC 6598 shared space
+  (`100.64.0.0/10`) is not a local network and is refused. Tier `local` when
+  every address is on this host, `plain` otherwise, logged as a warning at
+  every start and shown wherever the tier is. Attack-class commands stay
+  refused over MQTT (rule 7). The residual risk is the one option D named:
+  the broker password and all traffic are readable and alterable by anything
+  on that network. It is recorded in `docs/security.md`.
 - **A broker announced with TLS** is verified against the operator's CA
   certificate when one is in place and against the system trust store
   otherwise, and is still confined to the host's internal network.
+- **Rule 7 covers every profile, not only the shared account** (2026-12-15,
+  PR 79; owner decision 3 below). The second column of the profile table
+  assumed a login of the app's own with an operator's ACL keeps other
+  clients to their own topics. On the Mosquitto app that is false. It checks
+  logins with `mosquitto-go-auth` (backends `files,http`), and its HTTP
+  backend answers `/superuser` and `/acl` with 200 for every login
+  ([mosq-nginx]). Mosquitto 2.1 runs ACL callbacks in registration order, the
+  plugin registers before the `acl_file` callback, and go-auth never defers,
+  so an `acl_file` added through `customize` ([mosq-docs]) is never
+  consulted. Every login can read and write every topic. Measured on the
+  app's image 7.1.3 in `scripts/addon_smoke.sh` section 7, which fails if a
+  later image starts applying the list. A login of the app's own therefore
+  does not make a command's sender known. The same broker's TLS listener
+  applies the same (no) access list, and the bridge cannot tell from a
+  connection what any broker enforces, so attack-class commands over MQTT
+  are refused on every profile; the app's own interface keeps them. The second column's "Topic access"
+  is "everything" on this broker, and the own-login recipe planned for the
+  compensating controls is dropped. Taking the plain ports off the local
+  network (the app's Network settings) is still documented.
 
 ## More information
 
@@ -304,6 +358,7 @@ Where the implementation is more specific than the text above:
 [emqx-manifest]: https://github.com/hassio-addons/app-emqx/blob/2fe826ecb01078e40c05983adc41ea3e7325754e/emqx/config.yaml
 [sup-hostnet]: https://github.com/home-assistant/supervisor/blob/0f9cb81295e3dd4d8aa25a1345e8a0b5176508ac/supervisor/docker/app.py#L190-L194
 [mosq-docs]: https://github.com/home-assistant/app-mosquitto/blob/0e0f1b9b2b89ff531a709210c5a80cbed321f341/mosquitto/DOCS.md
+[mosq-nginx]: https://github.com/home-assistant/app-mosquitto/blob/0e0f1b9b2b89ff531a709210c5a80cbed321f341/mosquitto/rootfs/usr/share/tempio/nginx.gtpl
 [ha-services]: https://github.com/home-assistant/developers.home-assistant/blob/50b518898989b67bb76b69827f227aa6f0acd32a/docs/apps/communication.md#services-api
 [z2m-entry]: https://github.com/zigbee2mqtt/hassio-zigbee2mqtt/blob/60086166cc5b2c4ea1308f536c8fc5f845d0c228/common/rootfs/docker-entrypoint.sh#L92-L99
 [sup-mqtt]: https://github.com/home-assistant/supervisor/blob/0f9cb81295e3dd4d8aa25a1345e8a0b5176508ac/supervisor/services/modules/mqtt.py#L71-L85

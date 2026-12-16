@@ -8,6 +8,9 @@ CMD_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26a8"
 RSP_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26a9"
 STATUS_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26aa"
 SETTINGS_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26ab"
+# Optional encrypted-link setup/verification (LE Secure Connections, Just Works).
+# Reading it is the only pairing trigger; absent on older firmware.
+SECURITY_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26ac"
 
 # Standard Bluetooth Device Information Service characteristics, tried as
 # fallback sources during claim-based onboarding.

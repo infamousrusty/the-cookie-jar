@@ -275,20 +275,125 @@ def test_the_standalone_bridge_may_use_plain_mqtt_on_this_machine(host):
             pytest.skip("IPv6 loopback is not available")
         raise
     assert target is not None
-    assert (target.profile, target.tier, target.tls) == ("loopback", "local", None)
-    assert target.networks == preflight.LOOPBACK
-    assert "Any process on this machine can read and alter it" in target.notes[0]
+    assert (target.profile, target.tier, target.tls) == ("plain", "local", None)
+    # Confined to this host on every attempt, so the tier cannot quietly
+    # become a network one if the name later resolves elsewhere.
+    assert target.networks == preflight.THIS_HOST
+    assert "mqtt.tls is false: plain MQTT, not encrypted" in target.notes[0]
+    assert "a broker on this host" in target.notes[0]
 
 
-@pytest.mark.parametrize("host", ["192.0.2.10", "172.30.32.5", "no-such-host.invalid"])
-def test_plain_mqtt_to_any_other_host_is_a_finding(host):
-    # It used to be accepted for any host, without a word.
+def _resolving(monkeypatch, *addresses: str) -> None:
+    """Make every name resolve to ``addresses``."""
+
+    def getaddrinfo(host, port, *_args, **_kwargs):
+        family = {True: preflight.socket.AF_INET6, False: preflight.socket.AF_INET}
+        return [(family[":" in a], 1, 6, "", (a, port)) for a in addresses]
+
+    monkeypatch.setattr(preflight.socket, "getaddrinfo", getaddrinfo)
+
+
+@pytest.mark.parametrize("address", ["172.30.32.5", "172.30.33.200"])
+def test_plain_mqtt_to_another_app_on_the_host_is_the_local_tier(monkeypatch, address):
+    # The EMQX app, say: it does not announce itself to the Supervisor, so the
+    # homeassistant profile cannot find it, but it is on the host's network.
+    _resolving(monkeypatch, address)
+    target = preflight.static_target(
+        _cfg(connection="tls", tls=False, host="a0d7b954-emqx", port=1883, password="pw")
+    )
+    assert target is not None
+    assert (target.profile, target.tier, target.tls) == ("plain", "local", None)
+    assert target.networks == preflight.THIS_HOST
+    assert (target.username, target.password) == ("biscuit-node", "pw")
+    assert target.notes[0].startswith(
+        "mqtt_plain_text is true: plain MQTT, not encrypted, to a0d7b954-emqx:1883, "
+        "a broker on this host"
+    )
+
+
+@pytest.mark.parametrize(
+    "address", ["192.168.1.20", "10.0.0.5", "172.16.4.4", "169.254.1.1", "fd12::5", "fe80::1"]
+)
+def test_plain_mqtt_to_a_broker_on_the_local_network_is_the_plain_tier(monkeypatch, address):
+    _resolving(monkeypatch, address)
+    cfg = _cfg(connection="tls", tls=False, host="broker.lan", port=1883)
+    target = preflight.static_target(cfg)
+    assert target is not None
+    assert (target.profile, target.tier, target.tls) == ("plain", "plain", None)
+    assert target.networks == preflight.THIS_HOST + preflight.LOCAL_NETWORK
+    note = target.notes[0]
+    assert "a broker on the local network" in note
+    assert "cross the network unencrypted" in note and "scanning commands" in note
+
+
+def test_plain_mqtt_counts_as_a_choice_while_the_profile_is_ask(monkeypatch):
+    # Switching TLS off is an explicit act; it is not asked about again.
+    _resolving(monkeypatch, "192.168.1.20")
+    cfg = _cfg(connection="ask", tls=False, host="broker.lan", port=1883)
+    target = preflight.static_target(cfg)
+    assert target is not None and target.tier == "plain"
+
+
+@pytest.mark.parametrize(
+    ("addon", "switch", "connection"),
+    [
+        (True, "mqtt_plain_text is true", "mqtt_connection"),
+        (False, "mqtt.tls is false", "mqtt.connection"),
+    ],
+)
+def test_plain_mqtt_with_the_homeassistant_profile_is_a_conflict(addon, switch, connection):
+    # The announced broker, or the operator's own without TLS: neither is
+    # picked for them, and the plain switch is not silently ignored.
     finding = _finding(
-        lambda: preflight.static_target(_cfg(addon=False, tls=False, host=host, port=1883))
+        lambda: preflight.static_target(_cfg(addon=addon, connection="homeassistant", tls=False))
+    )
+    assert finding.code == preflight.PLAIN_WITH_ANNOUNCED == "MQTT-12"
+    assert finding.problem.startswith(f"{connection} is homeassistant")
+    assert switch in finding.problem
+    assert f"set {connection} to tls" in finding.fix
+    assert finding.rechecked is False
+
+
+def test_the_homeassistant_profile_with_tls_left_on_reads_the_announced_broker():
+    assert preflight.static_target(_cfg(connection="homeassistant")) is None
+
+
+@pytest.mark.parametrize(
+    "addresses",
+    [
+        ("192.0.2.10",),  # documentation range: not a local network
+        ("8.8.8.8",),
+        ("100.64.0.1",),  # the provider's shared space (RFC 6598)
+        ("2001:db8::1",),
+        ("192.168.1.20", "8.8.8.8"),  # one address outside is enough
+    ],
+)
+def test_plain_mqtt_to_a_broker_on_the_internet_is_a_finding(monkeypatch, addresses):
+    # The owner's decision of 2026-12-16: this host and the local network only.
+    _resolving(monkeypatch, *addresses)
+    finding = _finding(
+        lambda: preflight.static_target(
+            _cfg(connection="tls", tls=False, host="broker.example", port=1883)
+        )
     )
     assert finding.code == preflight.PLAINTEXT_NOT_LOCAL == "MQTT-09"
-    assert "plain MQTT is accepted for a loopback broker only" in finding.problem
-    assert "Set mqtt.tls to true" in finding.fix
+    assert finding.problem.startswith(
+        "mqtt_plain_text is true and mqtt_host is not on this host or the local network"
+    )
+    assert "plain MQTT is accepted only for a broker on a private" in finding.problem
+    assert "set mqtt_plain_text to false" in finding.fix
+    assert finding.rechecked is False
+
+
+def test_a_name_that_does_not_resolve_is_a_finding_for_plain_mqtt():
+    finding = _finding(
+        lambda: preflight.static_target(
+            _cfg(addon=False, tls=False, host="no-such-host.invalid", port=1883)
+        )
+    )
+    assert finding.code == "MQTT-09"
+    assert "no-such-host.invalid could not be resolved" in finding.problem
+    assert "set mqtt.tls to true" in finding.fix
 
 
 # -- the announced broker ----------------------------------------------------------
@@ -350,6 +455,9 @@ def test_no_announced_broker_is_a_finding_that_clears_by_itself():
     )
     assert finding.code == preflight.NO_BROKER_ANNOUNCED == "MQTT-01"
     assert "Install and start the Mosquitto broker app" in finding.fix
+    # A broker that never announces itself (EMQX) has a route in the fix.
+    assert "such as EMQX" in finding.fix and "set mqtt_connection to tls" in finding.fix
+    assert "mqtt_plain_text" in finding.fix
     # The broker app removes its entry while it is stopped: looked at again
     # on every attempt, no restart of this app needed.
     assert finding.rechecked is True
@@ -459,13 +567,14 @@ def test_an_ipv4_mapped_address_inside_the_host_is_inside(monkeypatch):
     assert preflight.resolve_within("core-mosquitto", 1883, INSIDE) == ["::ffff:172.30.33.4"]
 
 
-# -- attacks over MQTT under the shared account -------------------------------------
+# -- attack commands over MQTT: refused on every profile ---------------------------
 
 
 class _Publisher:
     """What the runner asks of the publisher here, and a record of replies."""
 
-    def __init__(self, shared_account: bool) -> None:
+    def __init__(self, profile: str, shared_account: bool) -> None:
+        self.profile = profile
         self.shared_account = shared_account
         self.results: list[dict] = []
 
@@ -476,13 +585,15 @@ class _Publisher:
         return lambda *_args, **_kwargs: None
 
 
-def _runner(tmp_path, *, shared_account: bool) -> tuple[Runner, _Publisher]:
+def _runner(
+    tmp_path, *, shared_account: bool, profile: str = "homeassistant"
+) -> tuple[Runner, _Publisher]:
     cfg = BridgeConfig()
     cfg.attacks.enabled = True
     cfg.attacks.audit_log = str(tmp_path / "audit.jsonl")
     cfg.legal.require_acceptance = False
     cfg.legal.acceptance_log = str(tmp_path / "acceptance.jsonl")
-    publisher = _Publisher(shared_account)
+    publisher = _Publisher(profile, shared_account)
     return Runner(cfg, publisher), publisher  # type: ignore[arg-type]
 
 
@@ -539,10 +650,39 @@ def test_the_same_attack_from_the_interface_passes_this_gate(tmp_path):
     assert str(refusal.value) == "not_connected"
 
 
-def test_with_its_own_account_or_tls_mqtt_attacks_are_gated_as_before(tmp_path):
+def test_an_attack_over_mqtt_is_refused_on_the_announced_broker_with_the_nodes_own_login_too(
+    tmp_path,
+):
+    # A login of its own does not make the sender known: the Mosquitto app
+    # answers every login as a superuser, so no access list keeps others off
+    # the command topic (measured in scripts/addon_smoke.sh, section 7).
     runner, _ = _runner(tmp_path, shared_account=False)
     with pytest.raises(CommandError) as refusal:
         asyncio.run(runner._execute(dict(ATTACK), OVER_MQTT))
+    assert str(refusal.value) == ATTACK_NOT_OVER_MQTT
+    record = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert record["ok"] is False and record["detail"] == ATTACK_NOT_OVER_MQTT
+
+
+@pytest.mark.parametrize("profile", ["tls", "ask"])
+def test_an_attack_over_mqtt_is_refused_on_the_operators_own_broker_too(tmp_path, profile):
+    # The owner's decision of 2026-12-15: refused over MQTT on every profile.
+    # The bridge cannot check what a broker allows, and the Mosquitto app's
+    # TLS listener applies no access list either. `ask` with a CA
+    # certificate in place connects as `tls` (the upgrade path).
+    runner, _ = _runner(tmp_path, shared_account=False, profile=profile)
+    with pytest.raises(CommandError) as refusal:
+        asyncio.run(runner._execute(dict(ATTACK), OVER_MQTT))
+    assert str(refusal.value) == ATTACK_NOT_OVER_MQTT
+    record = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert record["ok"] is False and record["detail"] == ATTACK_NOT_OVER_MQTT
+
+
+@pytest.mark.parametrize("profile", ["tls", "homeassistant"])
+def test_scanning_over_mqtt_is_accepted_on_every_profile(tmp_path, profile):
+    runner, _ = _runner(tmp_path, shared_account=False, profile=profile)
+    with pytest.raises(CommandError) as refusal:
+        asyncio.run(runner._execute({"command": "run", "key": "scan_ap"}, OVER_MQTT))
     assert str(refusal.value) == "not_connected"
 
 

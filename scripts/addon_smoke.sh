@@ -30,7 +30,10 @@
 #      by a stand-in for the Supervisor's service registry. The app must wait
 #      while no broker is announced, join it without a restart once one is,
 #      say which tier it is on, and keep the service password out of the log
-#      and off the disk.
+#      and off the disk. Then the Mosquitto app's own image, as shipped, with a
+#      login for the app and the access list its documentation describes:
+#      measure what that list restricts, and check that the app, on its own
+#      login there, still refuses an attack command sent over MQTT.
 #
 # Needs: docker, openssl, jq, python3 with PyYAML.
 set -euo pipefail
@@ -42,6 +45,10 @@ platform="${2:?usage: $0 IMAGE PLATFORM}"
 # not read image references in shell scripts). Pulled from the ECR mirror of the
 # Docker official image, which is not subject to Docker Hub's anonymous limits.
 broker_image="public.ecr.aws/docker/library/eclipse-mosquitto:2.0.23@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9"
+# The Mosquitto app as the Home Assistant app store ships it (section 7), by
+# version and the digest of its multi-architecture index. Bump by hand, and read
+# section 7's measurement again when you do.
+mosquitto_app_image="ghcr.io/home-assistant/app-mosquitto:7.1.3@sha256:f126117ec9499f6b872f746255d68a7b44398ac1181dae47cc5ef39d2ffefcc1"
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 version="$(sed -n 's/^version:[[:space:]]*"\([^"]*\)".*/\1/p' "${repo}/addon/config.yaml")"
@@ -56,6 +63,8 @@ app="${id}-app"
 ingress="${id}-ingress"
 stock="${id}-stock"
 registry="${id}-supervisor"
+mosq="${id}-mosquitto"
+appsup="${id}-appsupervisor"
 # The Supervisor's internal network: ingress requests always come from its
 # gateway address, and apps get theirs from the upper half of the subnet.
 hassio_subnet="172.30.32.0/23"
@@ -81,8 +90,12 @@ cleanup() {
     docker logs "${stock}" >&2 2>&1 || true
     echo "---- stand-in Supervisor log ----" >&2
     docker logs "${registry}" >&2 2>&1 || true
+    echo "---- Mosquitto app log ----" >&2
+    docker logs "${mosq}" >&2 2>&1 || true
+    echo "---- stand-in Supervisor (Mosquitto app) log ----" >&2
+    docker logs "${appsup}" >&2 2>&1 || true
   fi
-  docker rm -f "${app}" "${broker}" "${ingress}" "${stock}" "${registry}" >/dev/null 2>&1 || true
+  docker rm -f "${app}" "${broker}" "${ingress}" "${stock}" "${registry}" "${mosq}" "${appsup}" >/dev/null 2>&1 || true
   docker network rm "${net}" >/dev/null 2>&1 || true
   rm -rf "${work}" 2>/dev/null || true
   exit "${status}"
@@ -455,6 +468,22 @@ if grep -q -F "mqtt_connection is ask" "${work}/explicit.log"; then
 fi
 pass "the tls profile, chosen explicitly, connects the same way without the reminder"
 
+# Rule 7 (ADR-0014; the owner's decision of 2026-12-15): an attack command that
+# arrives over MQTT is refused on every profile, even from Home Assistant's own
+# account on a broker with an ACL. The refusal is the answer on cmd/result.
+attack='{"command":"run","key":"atk_rickroll","confirm":"atk_rickroll"}'
+attack_refused() { # CLIENT... -> true when an attack published by that client is refused
+  "$@" mosquitto_sub -t "biscuit/${node}/cmd/result" -C 1 -W 20 >"${work}/attack.result" 2>/dev/null &
+  local result_sub=$!
+  sleep 3
+  "$@" mosquitto_pub -t "biscuit/${node}/cmd" -m "${attack}" -q 1
+  wait "${result_sub}" || true
+  jq -e '.ok == false and .error == "attack_not_accepted_over_mqtt"' "${work}/attack.result" >/dev/null
+}
+attack_refused as_ha ||
+  fail "an attack command over MQTT was not refused on the tls profile: $(cat "${work}/attack.result")"
+pass "an attack command sent over MQTT is refused on the tls profile too (rule 7)"
+
 receiver_ready() { [ "$(receiver_view | jq -r '.reachable')" = "true" ]; }
 wait_for "the receiver to answer the admin UI" receiver_ready
 [ "$(receiver_view | jq -c '[.status.sources, (.sources | length)]')" = "[0,0]" ] ||
@@ -573,7 +602,11 @@ start_first() {
 start_first
 
 setup_view() { as_ingress curl -fsS "http://${app}:8099/app/api/overview" 2>/dev/null; }
-setup_is() { [ "$(setup_view | jq -c '[.mqtt_connected, [.setup[] | [.code, .rechecked]]]')" = "$1" ]; }
+# The broker's findings. BLE-01 (no Bluetooth: this container has no D-Bus) is
+# checked on its own below.
+setup_is() {
+  [ "$(setup_view | jq -c '[.mqtt_connected, [.setup[] | select(.code | startswith("MQTT-")) | [.code, .rechecked]]]')" = "$1" ]
+}
 wait_for "the app to ask for a connection profile" setup_is '[false,[["MQTT-02",false]]]'
 [ "$(setup_view | jq -r '.setup[0].problem')" = "mqtt_connection is ask: how to reach the MQTT broker has not been chosen yet" ] ||
   fail "the finding does not name the option: $(setup_view | jq -c '.setup')"
@@ -597,6 +630,18 @@ fi
   fail "the app did not stay up with a set-up finding outstanding"
 status_is offline || fail "the node's status changed although nothing may connect"
 pass "the app stays up under s6, logs the finding once and opens no broker connection"
+
+# No Bluetooth here (no system D-Bus in the container): one finding that
+# clears by itself, one log line for it, and no traceback, however long the
+# app runs. Before alpha.6 this was a warning every 30 seconds.
+ble_finding() { setup_view | jq -e '[.setup[] | select(.code == "BLE-01") | .rechecked] == [true]' >/dev/null; }
+wait_for "the Bluetooth set-up finding" ble_finding
+docker logs "${app}" >"${work}/first.log" 2>&1
+[ "$(grep -c -F "set-up needed [BLE-01] transport is ble" "${work}/first.log")" = "1" ] ||
+  fail "the Bluetooth finding is not in the log exactly once"
+[ "$(grep -c -F "Bluetooth discovery failed (" "${work}/first.log")" = "1" ] ||
+  fail "discovery failures are logged more than once for one cause"
+pass "no Bluetooth on the host is one finding (BLE-01) and one log line, no traceback"
 
 docker stop -t 30 "${app}" >/dev/null
 docker logs "${app}" >"${work}/first.log" 2>&1
@@ -752,5 +797,263 @@ grep -q "shutting down" "${work}/stock.log" ||
   fail "the bridge was killed instead of shutting down on SIGTERM"
 wait_for "the node to report offline on the announced broker" stock_status_is offline
 pass "clean shutdown: the node goes offline on the announced broker"
+
+# The operator's own broker without TLS (owner decision 4): the hidden switch,
+# under tls, to a broker on this host. Then the switch together with
+# homeassistant, which is a conflict and connects to nothing.
+docker rm "${app}" >/dev/null
+# Kept to put back afterwards: section 7 starts from the stock install's options.
+cp "${work}/first-data/options.json" "${work}/stock-options.json"
+jq --arg password "${addons_pw}" '.mqtt_connection = "tls" | .mqtt_plain_text = true
+  | .mqtt_host = "core-mosquitto" | .mqtt_port = 1883 | .mqtt_username = "addons"
+  | .mqtt_password = $password' "${work}/first-data/options.json" >"${work}/options.next"
+cat "${work}/options.next" >"${work}/first-data/options.json"
+start_first
+wait_for "the node to join its own broker over plain MQTT" stock_status_is online
+wait_for "the plain-MQTT tier in the UI" link_is '{"profile":"plain","tier":"local","shared_account":false}'
+[ "$(as_core mosquitto_sub -t "biscuit/${node}/connection" -C 1 -W 5 2>/dev/null)" = "local" ] ||
+  fail "the plain-MQTT tier is not published for Home Assistant"
+docker logs "${app}" >"${work}/stock.log" 2>&1
+grep -q -F "mqtt_plain_text is true: plain MQTT, not encrypted, to core-mosquitto:1883, a broker on this host." "${work}/stock.log" ||
+  fail "the log does not warn that the connection is not encrypted"
+if grep -q -F -e "${addons_pw}" "${work}/stock.log"; then
+  fail "the broker password appears in the log"
+fi
+pass "plain MQTT by the hidden opt-in: connects to a broker on this host, tier local, warned of"
+
+docker stop -t 30 "${app}" >/dev/null
+docker rm "${app}" >/dev/null
+jq '.mqtt_connection = "homeassistant"' "${work}/first-data/options.json" >"${work}/options.next"
+cat "${work}/options.next" >"${work}/first-data/options.json"
+start_first
+wait_for "the conflict between the two choices" setup_is '[false,[["MQTT-12",false]]]'
+pass "plain MQTT with homeassistant is a set-up finding (MQTT-12), not a silent choice"
+docker stop -t 30 "${app}" >/dev/null
+cat "${work}/stock-options.json" >"${work}/first-data/options.json"
+
+# ---------------------------------------------------------------------------
+echo "== 7. the Mosquitto app as shipped: logins and an access list (${platform})"
+# ---------------------------------------------------------------------------
+# The broker most Home Assistant hosts run, as it ships: the Mosquitto app's
+# own image, started the way the Supervisor starts it (s6 as PID 1, options
+# from the Supervisor, /share and /ssl mapped, /data its own), against a
+# stand-in for the parts of the Supervisor it uses: its options, the service
+# registry it announces itself in, the discovery call, and the check of a Home
+# Assistant login. The app gets a login of its own (`logins`) and the access
+# list its documentation describes (`customize` -> `acl_file`).
+#
+# What is measured is what that access list does, because ADR-0014 rests on
+# it: whether a login can be held to its own topics on this broker. Then The
+# Cookie Jar joins the broker the app announced, with its own login, and
+# refuses an attack command sent over MQTT (ADR-0014, rule 7).
+docker stop -t 30 "${app}" >/dev/null 2>&1 || true
+docker rm -f "${app}" "${stock}" "${registry}" >/dev/null
+mkdir -p "${work}/appsup/state" "${work}/share/mosquitto" "${work}/mosquitto-ssl"
+cj_pw="$(openssl rand -hex 32)"
+visitor_pw="$(openssl rand -hex 32)"
+
+# The Mosquitto app's options as the Supervisor would hand them over: the
+# manifest's defaults, one login for The Cookie Jar, and the customize folder.
+jq -n --arg password "${cj_pw}" '{logins: [{username: "cookie-jar", password: $password}],
+  log_dest: [], log_type: [], require_certificate: false, certfile: "fullchain.pem",
+  keyfile: "privkey.pem", customize: {active: true, folder: "mosquitto"}}' \
+  >"${work}/appsup/options.json"
+# A Home Assistant user, checked by the Supervisor when it logs in to the broker.
+jq -n --arg password "${visitor_pw}" '{"ha-visitor": $password}' >"${work}/appsup/users.json"
+
+# The access list, as the app's documentation lays it out: the two system
+# accounts keep everything, The Cookie Jar's login gets its own subtree and its
+# discovery entries, and nobody else is listed. Under Mosquitto's own rules an
+# unlisted login may do nothing at all.
+printf '%s\n' 'acl_file /share/mosquitto/accesscontrollist' >"${work}/share/mosquitto/acl.conf"
+printf '%s\n' 'user addons' 'topic readwrite #' '' 'user homeassistant' 'topic readwrite #' '' \
+  'user cookie-jar' "topic readwrite biscuit/${node}/#" \
+  "topic write homeassistant/+/biscuit_${node}/#" >"${work}/share/mosquitto/accesscontrollist"
+# Proof that the folder is read at all: one more file, with an effect that can
+# be seen from outside (a listener on 1885, inside the container only).
+printf '%s\n' 'listener 1885 127.0.0.1' 'protocol mqtt' >"${work}/share/mosquitto/probe.conf"
+
+cat >"${work}/appsup/supervisor.py" <<'PY'
+"""The parts of the Supervisor that the Mosquitto app and The Cookie Jar use."""
+
+import http.server
+import json
+import os
+import pathlib
+import sys
+import uuid
+
+TOKEN = os.environ["SUPERVISOR_TOKEN"]
+HERE = pathlib.Path(sys.argv[1])
+STATE = pathlib.Path(sys.argv[2])
+ENTRY = STATE / "mqtt.json"
+
+
+class Supervisor(http.server.BaseHTTPRequestHandler):
+    def _token_ok(self):
+        # bashio sends the token as a bearer token; the app's nginx forwards
+        # login checks with X-Supervisor-Token.
+        return self.headers.get("Authorization") == f"Bearer {TOKEN}" or (
+            self.headers.get("X-Supervisor-Token") == TOKEN
+        )
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(length) or b"{}")
+
+    def _send(self, status, body):
+        payload = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _ok(self, data=None):
+        self._send(200, {"result": "ok", "data": data if data is not None else {}})
+
+    def _refuse(self, status, message):
+        self._send(status, {"result": "error", "message": message})
+
+    def do_GET(self):
+        if not self._token_ok():
+            return self._refuse(401, "Unauthorized")
+        if self.path == "/addons/self/options/config":
+            return self._ok(json.loads((HERE / "options.json").read_text()))
+        if self.path == "/services/mqtt":
+            if not ENTRY.exists():
+                return self._refuse(400, "Service not enabled")
+            return self._ok(json.loads(ENTRY.read_text()))
+        return self._refuse(404, "Not found")
+
+    def do_POST(self):
+        if not self._token_ok():
+            return self._refuse(401, "Unauthorized")
+        if self.path == "/services/mqtt":
+            # The Supervisor names the app that announced the service.
+            entry = {**self._body(), "addon": "core_mosquitto"}
+            nxt = STATE / "mqtt.next"
+            nxt.write_text(json.dumps(entry))
+            nxt.replace(ENTRY)
+            return self._ok()
+        if self.path == "/discovery":
+            self._body()
+            return self._ok({"uuid": uuid.uuid4().hex})
+        if self.path == "/auth":
+            body = self._body()
+            users = json.loads((HERE / "users.json").read_text())
+            password = body.get("password")
+            if password is not None and users.get(body.get("username")) == password:
+                return self._ok({"group_ids": []})
+            return self._refuse(401, "Unauthorized")
+        return self._refuse(404, "Not found")
+
+    def do_DELETE(self):
+        if not self._token_ok():
+            return self._refuse(401, "Unauthorized")
+        if self.path == "/services/mqtt":
+            ENTRY.unlink(missing_ok=True)
+            return self._ok()
+        return self._refuse(404, "Not found")
+
+
+http.server.ThreadingHTTPServer(("0.0.0.0", 80), Supervisor).serve_forever()
+PY
+chmod -R a+rX "${work}/appsup" "${work}/share" "${work}/mosquitto-ssl"
+chmod a+rwx "${work}/appsup/state"
+docker run -d --name "${appsup}" --platform "${platform}" --network "${net}" \
+  --network-alias supervisor -e "SUPERVISOR_TOKEN=${supervisor_token}" -e PYTHONUNBUFFERED=1 \
+  -v "${work}/appsup:/appsup" --entrypoint python3 "${image}" \
+  /appsup/supervisor.py /appsup /appsup/state >/dev/null
+
+# The Mosquitto app. The hostname is what it announces; /data is its own.
+docker run -d --name "${mosq}" --platform "${platform}" --network "${net}" \
+  --hostname core-mosquitto --network-alias core-mosquitto \
+  -e "SUPERVISOR_TOKEN=${supervisor_token}" --tmpfs /data \
+  -v "${work}/share:/share:ro" -v "${work}/mosquitto-ssl:/ssl:ro" \
+  "${mosquitto_app_image}" >/dev/null
+
+announced() { [ -s "${work}/appsup/state/mqtt.json" ]; }
+wait_for "the Mosquitto app to announce itself to the Supervisor" announced
+jq -e '.addon == "core_mosquitto" and .host == "core-mosquitto" and .port == 1883 and .ssl == false
+  and .username == "addons" and (.password | length) == 64' "${work}/appsup/state/mqtt.json" >/dev/null ||
+  fail "the Mosquitto app's service entry is not the one ADR-0014 describes"
+addons_pw="$(jq -r .password "${work}/appsup/state/mqtt.json")"
+pass "the Mosquitto app ${mosquitto_app_image%%@*} starts and announces core-mosquitto:1883, plain, as addons"
+
+mosq_client() { # TOOL USER PASSWORD ARGS... -> a client inside the Mosquitto app, on 1883
+  docker exec "${mosq}" "$1" -h localhost -p 1883 -u "$2" -P "$3" "${@:4}"
+}
+logs_in() { mosq_client mosquitto_pub "$1" "$2" -t "probe/login" -m 1 -q 1 2>/dev/null; }
+wait_for "the broker to accept the system account" logs_in addons "${addons_pw}"
+logs_in cookie-jar "${cj_pw}" || fail "the login from the app's options is refused"
+logs_in ha-visitor "${visitor_pw}" || fail "a Home Assistant login is refused"
+if logs_in cookie-jar "${visitor_pw}" || logs_in nobody "${cj_pw}"; then
+  fail "the broker accepts a wrong password or an unknown user"
+fi
+docker exec "${mosq}" mosquitto_pub -h 127.0.0.1 -p 1885 -u addons -P "${addons_pw}" \
+  -t probe/folder -m 1 2>/dev/null ||
+  fail "the customize folder is not read (the listener it adds is not there)"
+pass "logins: the app's own and Home Assistant's are accepted, wrong ones refused; the customize folder is read"
+
+reaches() { # TOPIC USER PASSWORD -> true when that login's publish reaches a subscriber with every right
+  local mark
+  mark="$(openssl rand -hex 8)"
+  mosq_client mosquitto_sub addons "${addons_pw}" -t "$1" -C 1 -W 10 >"${work}/seen" 2>/dev/null &
+  local sub=$!
+  sleep 3
+  mosq_client mosquitto_pub "$2" "$3" -t "$1" -m "${mark}" -q 1 2>/dev/null || true
+  wait "${sub}" || true
+  [ "$(cat "${work}/seen")" = "${mark}" ]
+}
+reads() { # TOPIC USER PASSWORD -> true when that login receives what is published there
+  local mark
+  mark="$(openssl rand -hex 8)"
+  mosq_client mosquitto_sub "$2" "$3" -t "$1" -C 1 -W 10 >"${work}/seen" 2>/dev/null &
+  local sub=$!
+  sleep 3
+  mosq_client mosquitto_pub addons "${addons_pw}" -t "$1" -m "${mark}" -q 1 2>/dev/null || true
+  wait "${sub}" || true
+  [ "$(cat "${work}/seen")" = "${mark}" ]
+}
+# The measurement itself works: a login with every right reaches the subscriber.
+reaches "biscuit/${node}/probe" homeassistant "$(docker exec "${mosq}" jq -r .homeassistant.password /data/system_user.json)" ||
+  fail "the probe cannot see a publish that every rule allows"
+# Measured on Mosquitto app 7.1.3: its login plugin answers every logged-in
+# user as a superuser, and Mosquitto asks it before the access list, so the
+# list is never consulted. If any line below fails, the app now enforces its
+# access list: revisit ADR-0014 rule 7 and the guide in homeassistant/mosquitto.
+reaches "outside/probe" cookie-jar "${cj_pw}" ||
+  fail "the access list now stops the app's login publishing outside its subtree"
+reads "outside/probe" cookie-jar "${cj_pw}" ||
+  fail "the access list now stops the app's login reading outside its subtree"
+reaches "biscuit/${node}/cmd" ha-visitor "${visitor_pw}" ||
+  fail "the access list now stops an unlisted Home Assistant login publishing commands"
+pass "measured: the access list does not restrict any login; anything that can log in can publish to biscuit/${node}/cmd"
+
+# The Cookie Jar on the broker the app announced, with the login made for it.
+jq --arg password "${cj_pw}" '.mqtt_connection = "homeassistant" | .mqtt_username = "cookie-jar"
+  | .mqtt_password = $password' "${work}/first-data/options.json" >"${work}/options.next"
+cat "${work}/options.next" >"${work}/first-data/options.json"
+start_first
+as_visitor() { mosq_client "$1" ha-visitor "${visitor_pw}" "${@:2}"; }
+own_status_is() { [ "$(as_visitor mosquitto_sub -t "biscuit/${node}/status" -C 1 -W 3 2>/dev/null)" = "$1" ]; }
+wait_for "the node to join the Mosquitto app with its own login" own_status_is online
+wait_for "the UI to report the local tier on the app's own login" \
+  link_is '{"profile":"homeassistant","tier":"local","shared_account":false}'
+pass "the node joins the Mosquitto app with its own login, on the local tier"
+
+# Rule 7: the attack a Home Assistant login sends is refused, though this
+# broker let that login publish there.
+attack_refused as_visitor ||
+  fail "an attack command over MQTT was not refused on the app's own login: $(cat "${work}/attack.result")"
+pass "an attack command sent over MQTT is refused on the app's own login too (rule 7)"
+
+docker stop -t 30 "${app}" >/dev/null
+wait_for "the node to report offline on the Mosquitto app" own_status_is offline
+docker stop -t 30 "${mosq}" >/dev/null
+[ ! -e "${work}/appsup/state/mqtt.json" ] ||
+  fail "the Mosquitto app did not withdraw its service entry on stop"
+pass "clean shutdown: the node goes offline, and the Mosquitto app withdraws its service entry"
 
 echo "== all add-on smoke checks passed for ${platform}"

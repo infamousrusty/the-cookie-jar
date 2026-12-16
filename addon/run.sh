@@ -83,7 +83,8 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "host = \(.mqtt_host | str)",
   "port = \(.mqtt_port | int)",
   "username = \(.mqtt_username | str)",
-  "tls = true",
+  # Plain MQTT only when the operator switched it on (a hidden option).
+  "tls = \(if .mqtt_plain_text == true then "false" else "true" end)",
   "ca_cert = \(.mqtt_ca_cert | str)",
   (.mqtt_client_cert | opt | "client_cert = \(.)"),
   (.mqtt_client_key | opt | "client_key = \(.)"),

@@ -11,6 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+import voluptuous as vol
 from fakes import ADDRESS, Scanner
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import EVENT_STATE_CHANGED
@@ -208,6 +209,59 @@ async def test_a_scan_command_is_written_and_sets_the_scan_state(hass, link, ent
     await hass.async_block_till_done()
     assert link.client.writes == [b"CMD:scanap:"]
     assert state_of(hass, "sensor", "scan").state == "scan_ap"
+
+
+async def test_run_command_passes_validated_args(hass, link, entry):
+    await hass.services.async_call(
+        DOMAIN,
+        "run_command",
+        {"device_id": device_id(hass, entry), "key": "sniffbt", "args": "type=airtag"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert link.client.writes == [b"CMD:sniffbt:type=airtag"]
+
+
+async def test_run_command_refuses_a_bad_arg_value(hass, link, entry):
+    with pytest.raises(HomeAssistantError, match="command refused"):
+        await hass.services.async_call(
+            DOMAIN,
+            "run_command",
+            {"device_id": device_id(hass, entry), "key": "sniffbt", "args": "type=spoof"},
+            blocking=True,
+        )
+    assert link.client.writes == []
+
+
+async def test_start_bt_scan_service_writes_the_chosen_type(hass, link, entry):
+    await hass.services.async_call(
+        DOMAIN,
+        "start_bt_scan",
+        {"device_id": device_id(hass, entry), "type": "flipper"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert link.client.writes == [b"CMD:sniffbt:type=flipper"]
+    assert state_of(hass, "sensor", "scan").state == "sniffbt"
+
+
+async def test_start_bt_scan_defaults_to_all(hass, link, entry):
+    await hass.services.async_call(
+        DOMAIN, "start_bt_scan", {"device_id": device_id(hass, entry)}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert link.client.writes == [b"CMD:sniffbt:type=all"]
+
+
+async def test_start_bt_scan_rejects_undocumented_type(hass, link, entry):
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN,
+            "start_bt_scan",
+            {"device_id": device_id(hass, entry), "type": "spoof"},
+            blocking=True,
+        )
+    assert link.client.writes == []
 
 
 async def test_an_audited_command_is_on_disk_before_it_is_sent(hass, link, entry, monkeypatch):

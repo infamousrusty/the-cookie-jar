@@ -25,7 +25,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .acceptance import AcceptanceLedger
-from .ble_transport import BiscuitBleClient, DiscoveredDevice, discover
+from .ble_transport import (
+    NO_ADAPTER,
+    BiscuitBleClient,
+    BluetoothError,
+    DiscoveredDevice,
+    discover,
+)
 from .catalogue import INDEX, STOP_COMMANDS, CommandSpec
 from .commands import CommandError, plan
 from .config import BridgeConfig
@@ -43,6 +49,7 @@ from .parser import (
     Unknown,
     parse_line,
 )
+from .preflight import Finding
 from .receiver_entities import ReceiverMonitor, StatusSource
 from .stream import TIME_SYNC_MIN_INTERVAL, MinInterval
 
@@ -53,8 +60,41 @@ log = logging.getLogger("biscuit_bridge.runner")
 # (or, standalone, a process on this machine).
 OVER_MQTT = "mqtt"
 FROM_INTERFACE = "interface"
-# The error an attack sent over MQTT under the shared broker account gets.
+# The error an attack command sent over MQTT gets, on every profile.
 ATTACK_NOT_OVER_MQTT = "attack_not_accepted_over_mqtt"
+# The error a command gets when the bridge itself is at fault. The exception's
+# text stays in the local log: it is not for whoever sent the command.
+INTERNAL_ERROR = "internal_error"
+
+# Set-up finding: this host has no Bluetooth the BLE transport can use.
+BLUETOOTH_NOT_USABLE = "BLE-01"
+# Discovery that keeps failing is retried less and less often, up to this.
+DISCOVERY_BACKOFF_MAX = 900.0
+
+
+def _bluetooth_finding(code: str) -> Finding:
+    """What to do about a host whose Bluetooth the BLE transport cannot use.
+
+    Checked again by itself: the next discovery that works clears it.
+    """
+    if code == NO_ADAPTER:
+        problem = "transport is ble, and this host has no Bluetooth adapter the app can use"
+    else:  # BLUETOOTH_UNAVAILABLE
+        problem = (
+            "transport is ble, and Bluetooth on this host cannot be used: the Bluetooth "
+            "service (BlueZ) is not running, the adapter is switched off, or the system "
+            "D-Bus cannot be reached"
+        )
+    return Finding(
+        BLUETOOTH_NOT_USABLE,
+        problem,
+        "Give the host a working Bluetooth adapter (on a virtual machine, pass a USB "
+        "Bluetooth adapter through to it), or set transport to uart for a Biscuit on a "
+        "serial port. A Biscuit reached through ESPHome Bluetooth proxies is used "
+        "through the Biscuit Recon integration, not this transport. This is checked "
+        "again by itself",
+        rechecked=True,
+    )
 
 
 def _log_time_sync_failure(future: Future) -> None:
@@ -77,6 +117,12 @@ def _catalogue_entry(payload: dict) -> CommandSpec | None:
     if str(payload.get("command", "")).strip().lower() != "run":
         return None
     return INDEX.get(str(payload.get("key", "")).strip())
+
+
+def _command_name(payload: dict) -> str:
+    """The command's name for a log line: a known word or "a"."""
+    name = str(payload.get("command", "")).strip().lower()
+    return name if name.isidentifier() and len(name) <= 32 else "a"
 
 
 class Runner:
@@ -104,6 +150,8 @@ class Runner:
         self.min_rssi: int = cfg.privacy.min_rssi
         self.counts = {"bt": 0, "ap": 0, "sta": 0}
         self.last_error: str = ""
+        # Set while this host's Bluetooth cannot be used (BLE-01).
+        self._bluetooth_finding: Finding | None = None
         # A device can ask for the time as often as it likes; answer sparingly.
         self._time_sync_gate = MinInterval(TIME_SYNC_MIN_INTERVAL)
 
@@ -136,9 +184,10 @@ class Runner:
                 "tier": self.pub.tier,
                 "shared_account": self.pub.shared_account,
             },
-            # What stops the broker connection, each with its fix; empty when
-            # nothing does (preflight.py).
-            "setup": [finding.as_dict() for finding in self.pub.findings],
+            # What stops the broker connection (MQTT-*, preflight.py) or the
+            # Bluetooth transport (BLE-01), each with its fix; empty when
+            # nothing does.
+            "setup": [finding.as_dict() for finding in self._findings()],
             "last_error": self.last_error,
             "attacks_enabled": self.cfg.attacks.enabled,
             "legal_region": self.cfg.legal.region,
@@ -148,6 +197,24 @@ class Runner:
                 else True
             ),
         }
+
+    def _findings(self) -> tuple[Finding, ...]:
+        ble = (self._bluetooth_finding,) if self._bluetooth_finding is not None else ()
+        return tuple(self.pub.findings) + ble
+
+    def _bluetooth_failed(self, exc: BluetoothError) -> None:
+        """Record a Bluetooth failure that is about this host, once."""
+        if not exc.about_host:
+            return
+        finding = _bluetooth_finding(exc.code)
+        if finding != self._bluetooth_finding:
+            self._bluetooth_finding = finding
+            log.warning("set-up needed %s", finding.line())
+
+    def _bluetooth_works(self) -> None:
+        if self._bluetooth_finding is not None:
+            self._bluetooth_finding = None
+            log.info("Bluetooth is usable again; set-up finding %s cleared", BLUETOOTH_NOT_USABLE)
 
     # -- lifecycle -------------------------------------------------------
 
@@ -203,14 +270,46 @@ class Runner:
     # -- loops -----------------------------------------------------------
 
     async def _discovery_loop(self) -> None:
+        """Look for Biscuits in range, every ``discover_interval`` seconds.
+
+        A failure is logged when it starts and when its cause changes, not on
+        every round. While it lasts the interval doubles, up to
+        ``DISCOVERY_BACKOFF_MAX``; the first round that works restores it.
+        """
+        interval = self.cfg.ble.discover_interval
+        delay = interval
+        failing = ""  # the cause last logged; "" while discovery works
         while not self._stop.is_set():
             try:
-                self.devices = await discover(self.cfg.ble.discover_timeout)
+                devices = await discover(self.cfg.ble.discover_timeout)
+            except Exception as exc:  # a BLE fault must not end the loop
+                if isinstance(exc, BluetoothError):
+                    cause, detail = exc.code, exc.detail
+                    self._bluetooth_failed(exc)
+                else:
+                    cause, detail = type(exc).__name__, str(exc)
+                self.last_error = f"discover: {cause}"
+                delay = min(delay * 2, max(interval, DISCOVERY_BACKOFF_MAX))
+                if cause != failing:
+                    failing = cause
+                    log.warning(
+                        "Bluetooth discovery failed (%s: %s); trying again less often, "
+                        "at most every %d s, and logging again only if the cause changes",
+                        cause,
+                        detail,
+                        int(max(interval, DISCOVERY_BACKOFF_MAX)),
+                    )
+                else:
+                    log.debug("Bluetooth discovery still failing (%s); next in %d s", cause, delay)
+            else:
+                if failing:
+                    log.info("Bluetooth discovery works again")
+                    failing = ""
+                self._bluetooth_works()
+                delay = interval
+                self.devices = devices
                 self.pub.publish_devices([d.as_dict() for d in self.devices])
-            except Exception as exc:  # BLE adapter hiccups shouldn't kill us
-                self.last_error = f"discover: {exc}"
-                log.warning("discovery failed: %s", exc)
-            await asyncio.sleep(self.cfg.ble.discover_interval)
+            await asyncio.sleep(delay)
 
     async def _command_loop(self) -> None:
         while not self._stop.is_set():
@@ -219,10 +318,18 @@ class Runner:
                 await self._execute(payload, source)
             except CommandError as exc:
                 self._reply(payload, ok=False, error=str(exc))
-            except Exception as exc:
-                self.last_error = str(exc)
-                self._reply(payload, ok=False, error=f"exception:{exc}")
-                log.exception("command failed")
+            except BluetoothError as exc:
+                # Expected on a host without (working) Bluetooth, or a device
+                # out of range: one line, no traceback. The reply carries the
+                # code only; the library's text can hold a device address.
+                self.last_error = exc.code
+                self._bluetooth_failed(exc)
+                self._reply(payload, ok=False, error=exc.code)
+                log.warning("%s command failed: %s", _command_name(payload), exc)
+            except Exception:
+                self.last_error = INTERNAL_ERROR
+                self._reply(payload, ok=False, error=INTERNAL_ERROR)
+                log.exception("%s command failed", _command_name(payload))
 
     # -- execution -------------------------------------------------------
 
@@ -240,16 +347,19 @@ class Runner:
         return self._legal.is_accepted(self.cfg.node.node_id, self.cfg.legal.region)
 
     def _refused_over_mqtt(self, payload: dict, source: str) -> bool:
-        """Whether this is an attack sent over MQTT under the shared account.
+        """Whether this is an attack command that arrived over MQTT.
 
-        On a stock Home Assistant broker every app, and anyone with a Home
-        Assistant login, can publish to this node's command topic, so the
-        confirmation carried in a command says nothing about who sent it.
-        With the Supervisor's shared account in use, attacks are taken from
-        the bridge's own interface only, which ingress authenticates
-        (ADR-0014, rule 7). Scanning commands are not affected.
+        Attacks are taken from the bridge's own interface only, which ingress
+        authenticates, on every connection profile (ADR-0014, rule 7, as the
+        owner decided on 2026-12-15). Over MQTT the sender is whoever could
+        publish to this node's command topic, and the bridge cannot check
+        what a broker allows: on the Mosquitto app every login is a
+        superuser and no access list is applied (measured on the app's own
+        image, scripts/addon_smoke.sh section 7), whichever profile or login
+        the bridge itself uses. The confirmation carried in a command says
+        nothing about who sent it. Scanning commands are not affected.
         """
-        if source != OVER_MQTT or not self.pub.shared_account:
+        if source != OVER_MQTT:
             return False
         spec = _catalogue_entry(payload)
         return spec is not None and spec.attack
@@ -258,8 +368,8 @@ class Runner:
         if self._refused_over_mqtt(payload, source):
             self._audit_if_sensitive(payload, ok=False, detail=ATTACK_NOT_OVER_MQTT)
             log.warning(
-                "refused an attack command received over MQTT: the broker account "
-                "is the Supervisor's shared one, so its sender is unknown"
+                "refused an attack command received over MQTT: its sender is "
+                "unknown; attacks are taken from the app's own interface only"
             )
             raise CommandError(ATTACK_NOT_OVER_MQTT)
         try:
@@ -334,8 +444,18 @@ class Runner:
         if self.cfg.transport != "ble":
             raise CommandError("ble_transport_disabled")
         await self._disconnect()
-        self._ble = BiscuitBleClient(address, on_line=self._on_line)
-        await self._ble.connect()
+        client = BiscuitBleClient(address, on_line=self._on_line)
+        try:
+            await client.connect()
+        except BaseException:
+            # Release whatever the attempt opened; a half-open client is not kept.
+            try:
+                await client.disconnect()
+            except Exception as exc:
+                log.debug("cleanup after a failed connect: %s", exc)
+            raise
+        self._ble = client
+        self._bluetooth_works()
         self.connected = address
         self.pub.publish_connected(address)
         self._reply({"command": "connect"}, ok=True, extra={"address": address})

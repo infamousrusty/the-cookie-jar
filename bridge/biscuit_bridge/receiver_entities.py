@@ -230,6 +230,17 @@ class StatePublisher(Protocol):
     def publish_receiver_state(self, state: Mapping[str, int | float | None]) -> None: ...
 
 
+def _hint(reason: str) -> str:
+    """What the operator can do, for a cause that has one clear reading."""
+    if reason.endswith("FileNotFoundError"):
+        # No status socket: the receiver process is not running at all.
+        return (
+            "; the receiver is not running, and the receiver.sh lines earlier in this "
+            "log say why. If you do not use it, switch receiver_enabled off"
+        )
+    return ""
+
+
 class ReceiverMonitor:
     """Poll the receiver's status and publish it when it changes.
 
@@ -337,5 +348,7 @@ class ReceiverMonitor:
         ):
             # Said when it starts and when the cause changes, not on every
             # poll for as long as it lasts.
-            log.warning("the upload receiver's status is not available (%s)", reason)
+            log.warning(
+                "the upload receiver's status is not available (%s)%s", reason, _hint(reason)
+            )
         self._reason = reason

@@ -15,7 +15,7 @@ Authoritative topic layout for the fleet. All topics are rooted at
 | `biscuit/<node_id>/devices` | node→HA | 1 | yes | JSON: Biscuit devices discovered in range |
 | `biscuit/<node_id>/connected` | node→HA | 1 | yes | BLE address of the connected Biscuit (or empty) |
 | `biscuit/<node_id>/scan` | node→HA | 1 | yes | scan state: `idle` / `wifi` / `bt` |
-| `biscuit/<node_id>/connection` | node→HA | 1 | yes | how this node's broker connection is protected: `tls-mutual` (verified TLS with a client certificate), `tls` (verified TLS) or `local` (plain MQTT that stays inside the Home Assistant host, or on the bridge's own machine) |
+| `biscuit/<node_id>/connection` | node→HA | 1 | yes | how this node's broker connection is protected: `tls-mutual` (verified TLS with a client certificate), `tls` (verified TLS), `local` (plain MQTT that stays inside the Home Assistant host, or on the bridge's own machine) or `plain` (plain MQTT across the local network, by the operator's opt-in) |
 | `biscuit/<node_id>/cmd` | HA→node | 1 | no | JSON command (see below) |
 | `biscuit/<node_id>/cmd/result` | node→HA | 1 | no | JSON command acknowledgement |
 | `biscuit/<node_id>/receiver/status` | node→HA | 1 | yes | `online` / `offline`: whether the upload receiver answered the bridge's last poll (only with the receiver switched on) |
@@ -179,6 +179,13 @@ Published to `biscuit/<node_id>/cmd`:
 Device (scan) commands require a connected Biscuit; if none is connected they
 return `{"ok":false,"error":"not_connected"}`.
 
+A `discover` or `connect` that Bluetooth cannot carry out returns a short
+code, never the library's message (which can hold a device address):
+`no_bluetooth_adapter` or `bluetooth_unavailable` (the host's Bluetooth; also
+shown as the `BLE-01` set-up finding), `device_not_found`, `connect_timeout`
+or `bluetooth_failed`. A fault in the bridge itself returns `internal_error`;
+its detail is in the app's log only.
+
 **Full catalogue.** Any documented command can be run by catalogue key:
 `{"command":"run","key":"scan_all"}` (see `command-catalogue.md`). Attack
 commands are **gated**: they require the deployment master switch
@@ -189,14 +196,14 @@ attack/sensitive command is written to an append-only audit log (allowed or
 refused). Unknown keys/commands are rejected — the bridge emits only documented
 commands and never automates attacks.
 
-**Attack commands and the shared broker account.** When the app uses the
-Supervisor's shared service account (the `homeassistant` profile without a
-login of its own), an attack command that arrives on `cmd` is refused with
+**Attack commands are not accepted over MQTT.** On every connection
+profile an attack command that arrives on `cmd` is refused with
 `{"ok":false,"error":"attack_not_accepted_over_mqtt"}` and audited, whatever
-it carries: on a stock broker anything that can log in can publish there, so
-the confirmation says nothing about who sent it. The same command from the
-app's own interface is handled as before. Scanning commands are not affected.
-With the `tls` profile, or with the node's own login, nothing changes.
+it carries: the bridge cannot check who may publish there, and on the
+Mosquitto app anything that can log in can (it treats every login as a
+superuser and applies no access list), so the confirmation says nothing about
+who sent it. The same command from the app's own interface is handled as
+before. Scanning commands are not affected.
 
 Example:
 
@@ -220,7 +227,7 @@ Each node publishes retained discovery configs under the HA discovery prefix
 - `homeassistant/sensor/biscuit_<node_id>/connected/config` — "Connected Biscuit".
 - `homeassistant/sensor/biscuit_<node_id>/scan/config` — "Scan state".
 - `homeassistant/sensor/biscuit_<node_id>/broker_connection/config` — "Broker
-  connection" (diagnostic): `tls-mutual`, `tls` or `local`, from the
+  connection" (diagnostic): `tls-mutual`, `tls`, `local` or `plain`, from the
   `connection` topic.
 - `homeassistant/binary_sensor/biscuit_<node_id>/link/config` — "Node link"
   (connectivity, driven by the LWT `status` topic).

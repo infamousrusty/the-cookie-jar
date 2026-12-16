@@ -60,8 +60,11 @@ line from its `config.yaml`.
 
 ## Requirements on the host
 
-- A working **Bluetooth adapter** (BLE). The app reaches BlueZ over the host
-  D-Bus (`host_dbus: true`).
+- A working **Bluetooth adapter** (BLE), for `transport: ble`. The app reaches
+  BlueZ over the host D-Bus (`host_dbus: true`). A host without one (often a
+  virtual machine) shows the `BLE-01` set-up finding and keeps running; a
+  Biscuit reached through ESPHome Bluetooth proxies is used through the
+  Biscuit Recon integration instead.
 - An **MQTT broker**: the Mosquitto broker app on the same host, with no
   certificates to make, or any broker reached over verified TLS. Which one is
   the first thing the app asks; see the next section.
@@ -101,19 +104,59 @@ limits them. The app does what it can on its own side:
   internal network (`172.30.32.0/23`). Otherwise it sends nothing.
 - The service password is held in memory only: it is not written to `/data`
   and not logged.
-- While the shared service account is in use, attack commands that arrive
-  over MQTT are refused, because anything that can log in to the broker could
-  have sent them. They remain available from the app's own interface, with
-  the same acceptance and confirmation as before.
+- Attack commands that arrive over MQTT are refused, on this profile and on
+  `tls`, because anything that can log in to the broker could have sent
+  them. A login of the app's own does not change that: the Mosquitto app
+  treats every login as a superuser, and an access list added through its
+  `customize` option is not applied. They remain available from the app's
+  own interface, with the same acceptance and confirmation as before.
+- To keep devices on your local network off the broker's plain port, clear
+  the host ports for 1883 and 1884 in the Mosquitto app's **Network**
+  settings. Apps on the host, Home Assistant included, reach the broker on
+  the host's internal network and are not affected; devices elsewhere then
+  need the TLS port.
 - The connection's tier is in the log at every start, on the Overview page
   and in the **Broker connection** diagnostic entity in Home Assistant.
 
 For `tls`, [`../homeassistant/mosquitto/`](../homeassistant/mosquitto/README.md)
 has the broker's reference configuration, ACL and certificate steps, which are
 what CI tests this app against. The EMQX app does not register with the
-Supervisor, so `tls` is its only profile: see
-[`../homeassistant/emqx/`](../homeassistant/emqx/README.md) (its name on the
-host is `a0d7b954-emqx`, not `core-mosquitto`).
+Supervisor, so `homeassistant` cannot find it: use `tls`, or plain MQTT below.
+See [`../homeassistant/emqx/`](../homeassistant/emqx/README.md) (its name on
+the host is `a0d7b954-emqx`, not `core-mosquitto`).
+
+### Plain MQTT to your own broker (hidden option, not encrypted)
+
+For a broker that has no certificate and does not register with the
+Supervisor (EMQX, or a broker on another machine on your network), there is
+one more route. It is hidden under **Show unused optional configuration
+options** and off unless you set it:
+
+1. Set `mqtt_connection` to `tls`.
+2. Set `mqtt_host` and `mqtt_port` to the broker's plain listener (usually
+   port 1883), and `mqtt_username` / `mqtt_password` to the node's account.
+3. Switch on `mqtt_plain_text`, then restart the app.
+
+What it accepts and what it costs:
+
+- **Nothing is encrypted.** The broker password, every observation and every
+  command cross the network in clear. Anything on that network can read
+  them, and send the node scanning commands.
+- The broker must be on this host or your local network: every address its
+  name resolves to must be loopback, the host's internal network, a private
+  IPv4 range (RFC 1918), link-local, or IPv6 unique-local or link-local. A
+  broker on an address routed on the internet is refused with `MQTT-09` and
+  nothing is sent. The check is made again before every connection attempt.
+- Attack commands are never accepted over MQTT, as on every profile.
+- The log says so at every start, the Overview page shows the tier (`local`
+  for a broker on this host, `plain` for one elsewhere on the network) and so
+  do the support diagnostics and the **Broker connection** entity.
+- With `mqtt_connection` set to `homeassistant`, the switch is a conflict
+  (`MQTT-12`) and nothing connects until one of them is changed.
+
+Owner decision 4 in
+[ADR-0014](../docs/architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md)
+records why this exists and why the internet is excluded.
 
 An install from before this option existed reads `ask` after the update. If
 its CA certificate is in place it keeps its verified TLS connection, and the
@@ -129,6 +172,7 @@ update moves an install to plain MQTT.
 | `mqtt_connection` | How to reach the broker: `ask` (default; nothing is connected until you choose), `homeassistant` or `tls`. See above |
 | `mqtt_service_provider` | Optional, `homeassistant` only. The slug of the broker app to accept in place of the official Mosquitto app, as the `MQTT-11` finding names it |
 | `mqtt_host` / `mqtt_port` | The broker's address, for `tls`. Ignored by `homeassistant` |
+| `mqtt_plain_text` | Hidden, off unless set. Plain MQTT, not encrypted, to `mqtt_host`, on this host or the local network only. See "Plain MQTT to your own broker" |
 | `mqtt_username` / `mqtt_password` | The node's broker account. Required for `tls`. With `homeassistant`, leave the password empty to use the Supervisor's service account. The password is masked in the UI |
 | `mqtt_ca_cert` | For `tls`: the CA certificate that signed the broker's certificate. Default `/ssl/mqtt-ca.crt`. Until the file is there the app runs without a broker connection and says so (see below) |
 | `mqtt_client_cert` / `mqtt_client_key` | Optional. This node's certificate and key under `/ssl`, for a broker that requires mutual TLS. Set both or neither; the key must not be passphrase-protected |
@@ -158,7 +202,7 @@ connects when the cause is gone.
 
 | Code | What was found | What to do |
 | --- | --- | --- |
-| `MQTT-01` | `mqtt_connection` is `homeassistant` and no app on the host has registered an MQTT broker with the Supervisor. The Mosquitto app withdraws its registration while it is stopped | Install and start the Mosquitto broker app. Checked again by itself |
+| `MQTT-01` | `mqtt_connection` is `homeassistant` and no app on the host has registered an MQTT broker with the Supervisor. The Mosquitto app withdraws its registration while it is stopped; the EMQX app never registers | Install and start the Mosquitto broker app. Checked again by itself. For EMQX or another broker, use `tls`, or plain MQTT (see above) |
 | `MQTT-02` | `mqtt_connection` is `ask`. A new install is here | Set it to `homeassistant` or to `tls` (see "Connecting to the MQTT broker") |
 | `MQTT-03` | `mqtt_ca_cert` is not set, or names a path that does not exist, is not a file or cannot be read. An install that has chosen `tls` is here until its certificate is in place | Put the CA certificate that signed the broker's certificate at that path, or set the option to where it is. The app reads certificates from Home Assistant's `/ssl` folder. [`../homeassistant/mosquitto/README.md`](../homeassistant/mosquitto/README.md) shows how to make one |
 | `MQTT-04` | The file `mqtt_ca_cert` names is not a PEM CA certificate | Point the option at the PEM file of the CA certificate |
@@ -166,9 +210,11 @@ connects when the cause is gone.
 | `MQTT-06` | `mqtt_client_cert` or `mqtt_client_key` names a path that does not exist, is not a file or cannot be read | Put the node's certificate and key in `/ssl`, or clear both options |
 | `MQTT-07` | The certificate and key do not belong together, or the key has a passphrase | Supply the certificate with the key it was issued for, with no passphrase on the key |
 | `MQTT-08` | `mqtt.tls_insecure` is set (standalone bridge only; the app has no such option) | Remove it. Verification of the broker's certificate cannot be turned off |
-| `MQTT-09` | `mqtt.tls` is `false` and `mqtt.host` is not this machine (standalone bridge only; the app has no such option) | Plain MQTT is accepted for a loopback broker only. Turn TLS on, or point the bridge at a broker on the same machine |
+| `MQTT-09` | `mqtt_plain_text` is on (standalone: `mqtt.tls` is `false`) and `mqtt_host` resolves to an address that is not on this host or the local network, or does not resolve | Point `mqtt_host` at a broker on this host or the local network, or switch plain MQTT off and use TLS |
 | `MQTT-10` | The broker's registration could not be read from the Supervisor: it refused, did not answer, or returned something unusable | Checked again by itself. If it stays, restart the app, or use `tls`. On the standalone bridge, which has no Supervisor, `homeassistant` cannot work: use `tls` |
 | `MQTT-11` | The broker on this host was registered by an app other than the one accepted, and the finding names it | If that app is this host's broker, set `mqtt_service_provider` to the name shown. Otherwise use `tls` |
+| `MQTT-12` | `mqtt_connection` is `homeassistant` and `mqtt_plain_text` is on: the announced broker and your own cannot both be used | For your own broker without TLS, set `mqtt_connection` to `tls`. For the announced one, switch `mqtt_plain_text` off |
+| `BLE-01` | `transport` is `ble`, and the host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine), or use `uart`. A Biscuit reached through Bluetooth proxies is used through the Biscuit Recon integration. Checked again by itself |
 
 `MQTT-03` to `MQTT-07` concern the certificate settings, so they arise once
 `tls` is chosen. The standalone bridge reports the same findings with its own
