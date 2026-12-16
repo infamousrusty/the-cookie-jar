@@ -38,7 +38,9 @@ decision 3).
 
 1. **Home Assistant's WebSocket API through the Supervisor's proxy.** The
    integration registers two admin-only WebSocket commands. The app connects
-   to `ws://supervisor/core/websocket` with the token the Supervisor issued
+   to the Supervisor's Core WebSocket proxy (`/core/websocket` on the host
+   name `supervisor`, plain WebSocket on the host's internal network, the
+   only way the Supervisor serves it) with the token the Supervisor issued
    to its container (`homeassistant_api: true`).
 2. **MQTT.** The integration publishes each Biscuit's state and subscribes to
    a command topic; the app's bridge does the reverse.
@@ -117,7 +119,7 @@ Chosen option: 1, the WebSocket API through the Supervisor.
 - `bridge/biscuit_bridge/ha_devices.py`: the app's client.
 - `bridge/biscuit_bridge/webui_app/server.py`: `api/control/devices`.
 - Home Assistant developer docs, "App communication": the Core WebSocket
-  proxy at `ws://supervisor/core/websocket`, authenticated with
+  proxy at `/core/websocket` on host `supervisor`, authenticated with
   `SUPERVISOR_TOKEN`, enabled by `homeassistant_api: true`.
 - Supervisor `supervisor/api/proxy.py`: the proxy refuses command types under
   `supervisor/` and `hassio/`; everything else is forwarded.

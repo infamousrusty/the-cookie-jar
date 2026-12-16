@@ -3,10 +3,9 @@
 A Biscuit behind an ESPHome Bluetooth proxy is connected to Home Assistant
 Core, through the ``biscuit_recon`` integration, not to this app. The app
 reaches those Biscuits through two WebSocket commands the integration
-registers, over the Supervisor's proxy to Core
-(``ws://supervisor/core/websocket``), authenticated with the token the
-Supervisor issued to this container (``SUPERVISOR_TOKEN``, granted by
-``homeassistant_api: true`` in the app's manifest).
+registers, over the Supervisor's proxy to Core (``WS_URL``), authenticated
+with the token the Supervisor issued to this container (``SUPERVISOR_TOKEN``,
+granted by ``homeassistant_api: true`` in the app's manifest).
 
 This module is deliberately narrow, in the same way as ``receiver_admin``:
 
@@ -38,7 +37,11 @@ import aiohttp
 
 log = logging.getLogger("biscuit_bridge.ha_devices")
 
-WS_URL = "ws://supervisor/core/websocket"
+# Plain WebSocket by necessity: the Supervisor serves its API, and this proxy,
+# only over plain HTTP on the host's internal network, which every app uses
+# (supervisor.py reaches it the same way). There is no TLS endpoint to use,
+# so the Semgrep insecure-WebSocket rule is suppressed on this line only.
+WS_URL = "ws://supervisor/core/websocket"  # nosemgrep
 SUPERVISOR_ENV = "SUPERVISOR_TOKEN"
 
 # The three passive device commands of the shared core (commands.DEVICE_COMMANDS).
