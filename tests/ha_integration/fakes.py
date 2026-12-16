@@ -81,6 +81,7 @@ class FakeLink:
         self.clients: list[FakeClient] = []
         self.reachable = True
         self.passive_scanners: list[Scanner] = []
+        self.connectable_scanners: list[Scanner] = []  # named in the connection path
         self.readable: dict[str, bytes] = {}  # characteristic -> value
         self.reads: list[str] = []
         self.establish_error: Exception | None = None
@@ -103,7 +104,8 @@ class FakeLink:
         return None
 
     def scanner_devices(self, _hass, _address, connectable=True):
-        return [] if connectable else [ScannerDevice(s) for s in self.passive_scanners]
+        scanners = self.connectable_scanners + ([] if connectable else self.passive_scanners)
+        return [ScannerDevice(s) for s in scanners]
 
     async def establish(self, _cls, _device, _name, disconnected_callback=None, **_kwargs):
         self.establishing += 1

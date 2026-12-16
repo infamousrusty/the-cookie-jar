@@ -36,6 +36,7 @@ from ..security import (
     SourceTokenRegistry,
     generate_token,
 )
+from . import diagnostics
 from .archive import ArchiveStore
 from .settings import ServiceConfig
 from .state import StateError, read_json, write_json_atomic
@@ -618,3 +619,72 @@ class Receiver:
             "quarantine_bytes": quarantine_bytes,
             "last_retention_run": self._last_purge,
         }
+
+    async def diagnostics(self) -> dict[str, Any]:
+        """A support document: settings, versions, counts and sizes only.
+
+        See :mod:`diagnostics` for what may be in it and why. Each part that
+        needs the disk or the index is read on its own, so a damaged index
+        still yields a document (with that part listed as unavailable), and
+        making one is written to the audit trail.
+        """
+        document: dict[str, Any] = {
+            "schema": diagnostics.SCHEMA,
+            "generated_at": diagnostics.now(),
+            "versions": diagnostics.versions(),
+            **diagnostics.configuration(self.config),
+            "process": {
+                "uptime_seconds": int(time.time() - self._started_at),
+                "accepted_since_start": self._accepted,
+                "replayed_since_start": self._duplicates,
+                "archive_bytes": self._archive_bytes,
+            },
+            "nodes": diagnostics.nodes(self._registry.list_sources()),
+            "retention": diagnostics.retention(self._last_purge),
+            diagnostics.PART_INDEX: None,
+            diagnostics.PART_QUARANTINE: None,
+            diagnostics.PART_FILES: None,
+        }
+        unavailable: list[str] = []
+
+        async def part(name: str, read: Callable[[], Any]) -> None:
+            try:
+                document[name] = await self._run(read)
+            except (sqlite3.Error, OSError) as err:
+                # The class of the failure, never its text: an operating
+                # system error message carries a path.
+                _LOGGER.warning("diagnostics: %s could not be read (%s)", name, type(err).__name__)
+                unavailable.append(name)
+
+        def read_quarantine() -> dict[str, int]:
+            entries, size = self._archive.quarantine_summary_sync()
+            return {"entries": entries, "bytes": size}
+
+        await part(
+            diagnostics.PART_INDEX,
+            lambda: diagnostics.index(self.database.stats_sync(self._archive_bytes)),
+        )
+        await part(diagnostics.PART_QUARANTINE, read_quarantine)
+        await part(diagnostics.PART_FILES, lambda: diagnostics.file_sizes(self.database.path))
+        document["unavailable"] = unavailable
+
+        # Recorded even though nothing personal is in it: "who took what out,
+        # and when" has to be answerable for every kind of output.
+        try:
+            await self._run(
+                self.database.audit_action_sync,
+                "diagnostics_created",
+                "service",
+                "support_diagnostics",
+                {"schema": diagnostics.SCHEMA, "unavailable": unavailable},
+            )
+            document["audited"] = True
+        except sqlite3.Error as err:
+            # Diagnostics are wanted most when the index is unwell, so this
+            # does not refuse them. The gap is logged, and the document says
+            # that it was not recorded.
+            _LOGGER.error(
+                "audit row not written: action=diagnostics_created error=%s", type(err).__name__
+            )
+            document["audited"] = False
+        return document
