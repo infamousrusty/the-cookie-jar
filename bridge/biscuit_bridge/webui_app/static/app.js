@@ -4,56 +4,34 @@
 //   * No innerHTML / insertAdjacentHTML / document.write anywhere. All DOM is
 //     built with createElement + textContent + setAttribute via the `h` helper,
 //     so `require-trusted-types-for 'script'` never trips.
-//   * No eval / new Function / inline handlers. This file is the only script,
-//     served same-origin.
+//   * No eval / new Function / inline handlers. The only scripts are this
+//     module and the modules it imports (ui.js, data.js), served same-origin.
 //   * External navigation is scheme-checked before any href is set.
 //
 //   * Every write carries a custom header (see `api`), which the server
 //     requires: a cross-site page cannot send it.
 //
-// Scope so far: the shell (nav, router, settings skeleton), a live read-only
-// Overview, management of the receiver's upload nodes, and the Devices view:
-// the Biscuits this app's Bluetooth reaches and those Home Assistant reaches
-// through its proxies, with the passive scans only (ADR-0016). Other
-// control/* and data/* views arrive in later stages.
+// The shared helpers (safe DOM, requests, formatting) live in ui.js and the
+// wardrive data views in data.js; this file is the shell: navigation, router,
+// the live Overview, upload nodes and settings.
+// The Devices view (control/devices) lives here too: the Biscuits this
+// app's Bluetooth reaches and those Home Assistant reaches through its
+// proxies, driven across the full catalogue through the integration's
+// gated path (ADR-0016).
 
-"use strict";
-
-// ---------------------------------------------------------------------------
-// Safe DOM
-// ---------------------------------------------------------------------------
-
-const SAFE_URL = /^(https?:|mailto:)/i;
-
-/** Build an element. props: {text, class, attrs:{}, href}. Never uses HTML-string sinks. */
-function h(tag, props = {}, children = []) {
-  const el = document.createElement(tag);
-  if (props.class) el.className = props.class;
-  if (props.id) el.id = props.id;
-  if (typeof props.text === "string") el.textContent = props.text;
-  if (props.attrs) {
-    for (const [k, v] of Object.entries(props.attrs)) {
-      if (v !== null && v !== undefined) el.setAttribute(k, String(v));
-    }
-  }
-  if (props.href !== undefined) {
-    // Only ever same-origin hash routes or scheme-checked external links.
-    if (props.href.startsWith("#") || SAFE_URL.test(props.href)) {
-      el.setAttribute("href", props.href);
-    }
-  }
-  const kids = Array.isArray(children) ? children : [children];
-  for (const kid of kids) {
-    if (kid === null || kid === undefined) continue;
-    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
-  }
-  return el;
-}
-
-/** Replace all children of `parent` with `nodes` (no HTML-string clearing). */
-function render(parent, nodes) {
-  parent.replaceChildren(...(Array.isArray(nodes) ? nodes : [nodes]));
-}
+import {
+  api,
+  button,
+  confirmButton,
+  ERRORS,
+  formatBytes,
+  h,
+  render,
+  saveAsFile,
+  stat,
+  viewHeader,
+} from "./ui.js";
+import { DATA_VIEWS } from "./data.js";
 
 // ---------------------------------------------------------------------------
 // Information architecture (one nav; control/* + data/* + system)
@@ -76,12 +54,14 @@ const NAV = [
   {
     label: "Data",
     items: [
-      { id: "data/dashboard", label: "Dashboard", view: stageView("Data · Dashboard", "data/dashboard") },
-      { id: "data/observations", label: "Observations", view: stageView("Data · Observations", "data/observations") },
-      { id: "data/uploads", label: "Uploads", view: stageView("Data · Uploads", "data/uploads") },
+      { id: "data/dashboard", label: "Dashboard", view: DATA_VIEWS.dashboard },
+      { id: "data/observations", label: "Observations", view: DATA_VIEWS.observations },
+      { id: "data/devices", label: "Device profiles", view: DATA_VIEWS.devices },
+      { id: "data/uploads", label: "Uploads", view: DATA_VIEWS.uploads },
       { id: "data/nodes", label: "Upload nodes", view: nodesView },
       { id: "data/map", label: "Map", view: stageView("Data · Map", "data/map") },
       { id: "data/export", label: "Export", view: stageView("Data · Export", "data/export") },
+      { id: "data/audit", label: "Audit log", view: DATA_VIEWS.audit },
     ],
   },
   {
@@ -100,13 +80,6 @@ const DEFAULT_ROUTE = "overview";
 // Views
 // ---------------------------------------------------------------------------
 
-function viewHeader(title, lead) {
-  return [
-    h("h1", { class: "view-title", text: title }),
-    lead ? h("p", { class: "view-lead", text: lead }) : null,
-  ];
-}
-
 /** A clearly-labelled placeholder for a view that lands in a later stage. */
 function stageView(title, ns) {
   return function () {
@@ -121,15 +94,6 @@ function stageView(title, ns) {
       ]),
     ];
   };
-}
-
-function stat(label, value, pillClass) {
-  return h("div", { class: "stat" }, [
-    h("div", { class: "stat-label", text: label }),
-    pillClass
-      ? h("div", { class: "stat-value" }, [h("span", { class: "pill " + pillClass, text: value })])
-      : h("div", { class: "stat-value", text: value }),
-  ]);
 }
 
 // What stops the broker connection (MQTT-*) or the Bluetooth transport
@@ -235,112 +199,6 @@ async function overviewView(main) {
 // What the receiver's ingest listener serves; shown so an operator can
 // configure a node without reading the documentation.
 const INGEST_PATH = "/api/biscuit_wardrive/v1/ingest";
-
-const NODE_ERRORS = {
-  invalid_name: "Give the node a name of 1 to 64 printable characters.",
-  invalid_quota: "The quota must be a whole number from 1 to 10000 uploads per hour.",
-  invalid_enabled: "That change was not understood.",
-  no_changes: "Nothing to change.",
-  source_not_found: "That node no longer exists.",
-  maximum_sources: "The receiver already has its maximum number of nodes.",
-  state_not_written: "The receiver could not save the change. Nothing was changed.",
-  receiver_not_enabled: "The receiver is not enabled in this app's configuration.",
-  receiver_unavailable: "The receiver is not answering. Check the app log.",
-  receiver_bad_response: "The receiver gave an answer this page does not understand.",
-  receiver_error: "The receiver reported an error. Check the app log.",
-  // Devices view (api/control/devices)
-  bad_request: "That command is not offered here.",
-  unknown_device: "That Biscuit is no longer in range.",
-  ha_not_enabled: "This app is not running under Home Assistant.",
-  device_not_found: "Home Assistant no longer has that Biscuit.",
-  biscuit_unreachable: "Home Assistant could not reach that Biscuit. Check that a proxy with active connections can hear it.",
-  command_refused: "The Biscuit Recon integration refused that command.",
-  integration_missing: "The Biscuit Recon integration is not installed or not loaded in Home Assistant, or is older than this app.",
-  ha_unauthorized: "Home Assistant refused this app's access.",
-  ha_unavailable: "Home Assistant is not answering.",
-  ha_bad_response: "Home Assistant gave an answer this page does not understand.",
-};
-
-/** Call the admin API. Writes carry the header the server requires of them. */
-async function api(method, path, body) {
-  const headers = { Accept: "application/json" };
-  const init = { method, headers, cache: "no-store" };
-  if (method !== "GET") headers["X-Cookie-Jar-Request"] = "1";
-  if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
-    init.body = JSON.stringify(body);
-  }
-  let resp;
-  try {
-    resp = await fetch(path, init);
-  } catch {
-    return { ok: false, error: "The request did not reach the app." };
-  }
-  let data = {};
-  try {
-    data = await resp.json();
-  } catch {
-    /* an empty or non-JSON answer is reported by status below */
-  }
-  if (resp.ok) return { ok: true, data };
-  const code = typeof data.error === "string" ? data.error : "";
-  const reason = typeof data.reason === "string" ? data.reason : "";
-  return {
-    ok: false,
-    code,
-    reason,
-    error: NODE_ERRORS[code] || "The request was refused (" + resp.status + ").",
-  };
-}
-
-function button(label, onClick, cls) {
-  const el = h("button", { class: "btn" + (cls ? " " + cls : ""), text: label, attrs: { type: "button" } });
-  el.addEventListener("click", onClick);
-  return el;
-}
-
-/** A button that asks once more before it acts: first click arms, second runs. */
-function confirmButton(label, confirmLabel, onConfirm, cls) {
-  let armed = false;
-  let timer = null;
-  const el = button(label, () => {
-    if (!armed) {
-      armed = true;
-      el.textContent = confirmLabel;
-      el.classList.add("armed");
-      timer = setTimeout(() => {
-        armed = false;
-        el.textContent = label;
-        el.classList.remove("armed");
-      }, 5000);
-      return;
-    }
-    clearTimeout(timer);
-    el.disabled = true;
-    onConfirm();
-  }, cls);
-  return el;
-}
-
-function formatBytes(n) {
-  if (typeof n !== "number") return "—";
-  if (n < 1024 * 1024) return Math.round(n / 1024) + " KiB";
-  return (n / (1024 * 1024)).toFixed(1) + " MiB";
-}
-
-/** Hand `text` to the browser as a file to save. Nothing is rendered from it. */
-function saveAsFile(filename, text) {
-  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
-  const link = document.createElement("a");
-  link.setAttribute("href", url);
-  link.setAttribute("download", filename);
-  link.hidden = true;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  // The download has its own reference by now; do not keep the document alive.
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 /** Support diagnostics for the receiver: a file safe to attach to a bug report. */
 function diagnosticsCard() {
@@ -705,11 +563,11 @@ function remoteCard(remote, catalogue, refresh) {
   const title = h("h2", { class: "card-title", text: "Through Home Assistant" });
   const lead = h("p", { class: "muted", text: "Biscuits that Home Assistant reaches through its Bluetooth proxies (the Biscuit Recon integration). Full control, the same the integration gives; an attack still passes the integration's own safeguards." });
   if (!remote.enabled) {
-    return h("div", { class: "card" }, [title, h("p", { class: "placeholder", text: NODE_ERRORS.ha_not_enabled })]);
+    return h("div", { class: "card" }, [title, h("p", { class: "placeholder", text: ERRORS.ha_not_enabled })]);
   }
   if (!remote.reachable) {
     return h("div", { class: "card" }, [title, lead,
-      h("p", { class: "notice", text: NODE_ERRORS[remote.error] || NODE_ERRORS.ha_unavailable })]);
+      h("p", { class: "notice", text: ERRORS[remote.error] || ERRORS.ha_unavailable })]);
   }
   if (!remote.devices.length) {
     return h("div", { class: "card" }, [title, lead,
@@ -856,16 +714,20 @@ function buildNav(navEl, activeId) {
   render(navEl, groups);
 }
 
-function currentRouteId() {
+/** The route and its parameters: "#/data/observations?radio_type=BLE". */
+function currentRoute() {
   const raw = (location.hash || "").replace(/^#\/?/, "");
-  return ROUTES.has(raw) ? raw : DEFAULT_ROUTE;
+  const cut = raw.indexOf("?");
+  const id = cut < 0 ? raw : raw.slice(0, cut);
+  const params = new URLSearchParams(cut < 0 ? "" : raw.slice(cut + 1));
+  return ROUTES.has(id) ? { id, params } : { id: DEFAULT_ROUTE, params: new URLSearchParams() };
 }
 
 async function routeTo(main, navEl) {
-  const id = currentRouteId();
+  const { id, params } = currentRoute();
   const route = ROUTES.get(id);
   buildNav(navEl, id);
-  const result = route.view(main);
+  const result = route.view(main, params);
   // A view either renders into `main` itself (async, live) or returns nodes.
   if (result && result.then) {
     await result;

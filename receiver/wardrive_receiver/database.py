@@ -2143,8 +2143,19 @@ class WardriveDatabase:
 
     @_serialized_sync_operation
     def update_observation_sync(
-        self, observation_id: int, *, note: str, review_status: str, map_excluded: bool
+        self,
+        observation_id: int,
+        *,
+        note: str,
+        review_status: str,
+        map_excluded: bool,
+        actor: str | None = None,
     ) -> bool:
+        """Set an observation's analyst annotations. The original row is untouched.
+
+        ``actor`` is the operator's pseudonymous account id, when known; it is
+        recorded in the audit row, never the note's text.
+        """
         if review_status not in ALLOWED_REVIEW_STATES:
             raise ValueError("invalid_review_status")
         note = note[:2000]
@@ -2165,7 +2176,11 @@ class WardriveDatabase:
                     "observation",
                     str(observation_id),
                     json.dumps(
-                        {"review_status": review_status, "map_excluded": map_excluded},
+                        {
+                            "review_status": review_status,
+                            "map_excluded": map_excluded,
+                            **({"actor": actor} if actor else {}),
+                        },
                         separators=(",", ":"),
                     ),
                 ),
@@ -2173,7 +2188,9 @@ class WardriveDatabase:
         return True
 
     @_serialized_sync_operation
-    def delete_upload_sync(self, upload_id: str, action: str = "delete_upload") -> bool:
+    def delete_upload_sync(
+        self, upload_id: str, action: str = "delete_upload", actor: str | None = None
+    ) -> bool:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
@@ -2182,6 +2199,8 @@ class WardriveDatabase:
             if not row:
                 return False
             details = {"sha256": row["sha256"], "record_count": row["record_count"]}
+            if actor:
+                details["actor"] = actor
             db.execute(
                 "INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)",
                 (_now(), action, "upload", upload_id, json.dumps(details, separators=(",", ":"))),

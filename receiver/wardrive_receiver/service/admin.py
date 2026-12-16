@@ -3,8 +3,9 @@
 There is no authentication in this module because there is no network path to
 it: the socket lives in a private directory and is mode 0600, so only the
 service's own user on the same host can open it. The command line (``cli``)
-talks to it, and the add-on's administration UI will, on the operator's behalf
-after Home Assistant has authenticated them.
+talks to it, and so does the add-on's administration UI, on the operator's
+behalf after Home Assistant has authenticated them. The indexed data routes
+(``/v1/data/*``) are in ``data_api``.
 
 Tokens are generated here and returned exactly once, in the response that
 creates or rotates them. They are never stored and cannot be read back.
@@ -13,7 +14,9 @@ creates or rotates them. They are never stored and cannot be read back.
 from __future__ import annotations
 
 import json
+import logging
 import re
+import sqlite3
 from typing import Any
 
 from aiohttp import web
@@ -23,10 +26,11 @@ from ..security import (
     MAX_SOURCE_NAME_LENGTH,
     MAX_SOURCE_QUOTA_PER_HOUR,
 )
+from .data_api import RECEIVER, add_data_routes
 from .receiver import AdminError, Receiver
 from .state import StateError
 
-RECEIVER: web.AppKey[Receiver] = web.AppKey("receiver", Receiver)
+_LOGGER = logging.getLogger(__name__)
 
 _SOURCE_ID = re.compile(r"[0-9a-f]{16}")
 _MAX_BODY_BYTES = 16 * 1024
@@ -87,7 +91,12 @@ async def _errors(request: web.Request, handler: Any) -> web.StreamResponse:
     except StateError:
         # The credential file could not be written; nothing was changed.
         response = _fail(500, "state_not_written")
-    # Every response here may concern credentials.
+    except sqlite3.Error as err:
+        # The index could not be read or written. The class of the failure is
+        # logged; its text (which can name a path) is not passed on.
+        _LOGGER.error("admin request failed in the index: %s", type(err).__name__)
+        response = _fail(500, "index_error")
+    # Every response here may concern credentials or personal data.
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -153,4 +162,5 @@ def build_admin_app(receiver: Receiver) -> web.Application:
     app.router.add_post("/v1/sources/{source_id}/rotate", rotate_source)
     app.router.add_patch("/v1/sources/{source_id}", update_source)
     app.router.add_delete("/v1/sources/{source_id}", remove_source)
+    add_data_routes(app)
     return app

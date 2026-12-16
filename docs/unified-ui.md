@@ -77,7 +77,12 @@ principles. The controls below are enforced in code, not left to convention.
 - **Output encoding and URL schemes.** Text is set as text, never parsed as
   markup. Link and resource URLs are scheme-checked (`http(s)` / `mailto` only).
 - **Admin-only, server-side.** Authorisation is enforced on the server behind
-  ingress, not by hiding controls in the client.
+  ingress, not by hiding controls in the client. The Supervisor removes any
+  `X-Remote-User-*` header a browser sent and sets its own; when it names the
+  user's groups, every data route, every receiver route and every write
+  refuses a user outside `system-admin` with 403 `admin_required` (a test
+  walks the router so a new route cannot miss the check). The app's panel is
+  admin-only by default (`panel_admin`), so this is the second layer.
 - **Ingress gateway only.** The listener refuses every peer that is not on its
   allow-list before any route runs (`bridge/biscuit_bridge/access.py`).
 - **No cross-site writes.** Every request that changes state, on the legacy
@@ -250,3 +255,44 @@ an offensive section.
   when the operator leaves it.
 - **Outside Home Assistant** (no Supervisor token), the second path says so
   and every command to it answers 404.
+
+### Data views
+
+Stage 2, first part: the wardrive data that the receiver holds, read and
+reviewed from the app. The receiver serves it on its administration socket
+under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
+`receiver_admin.py` and reduces every answer with `receiver_data.py`.
+
+| View | What it does |
+| --- | --- |
+| Dashboard (`#/data/dashboard`) | Totals, archive size, counts by radio, detection, upload format and review state, each linking into Observations; index health (`PRAGMA quick_check` and the schema migrations) and a confirmed Re-index |
+| Observations (`#/data/observations`) | Search and filters (radio, detection, review state, signal range, dates, upload, with GPS only), kept in the address so a view can be bookmarked; inspect one record with its original row fields; set its review state, note and map exclusion |
+| Device profiles (`#/data/devices`) | Each address seen, with first and last seen, count, average signal and sessions; a profile with every sighting |
+| Uploads (`#/data/uploads`) | Each accepted upload with its node, format, size, hash and record count; its observations; the original file; delete |
+| Audit log (`#/data/audit`) | The receiver's audit trail, newest first |
+
+- **Who did it.** Each review, download, delete and re-index is written to the
+  receiver's audit trail with the Home Assistant user id that ingress
+  supplied (`X-Remote-User-Id`, sent on as `X-Cookie-Jar-Actor`).
+- **Original files.** `POST api/data/uploads/<id>/original` (a POST, so the
+  write guard applies). The receiver writes the audit row first and refuses
+  the download if it cannot. The bridge streams the file in 64 KiB chunks
+  with `application/octet-stream`, `Content-Disposition: attachment`,
+  `no-store`, a `sandbox` CSP and the receiver's SHA-256 in
+  `X-Upload-Sha256`; it stops at 256 MiB whatever the receiver declared. The
+  file name is built by the bridge from the upload id and a known extension.
+- **Delete.** The request must repeat the upload id as `confirm`, and the
+  button asks twice. The receiver removes the archive first, then the index
+  rows and records the hash and record count; if the archive cannot be
+  removed, nothing is deleted.
+- **Not a proxy.** Every filter is checked and rebuilt in the bridge (known
+  keys only, each once; numbers in range; dates as ISO 8601; labels from a
+  fixed character set) and checked again by the receiver. Page sizes are at
+  most 100. Answers are cut to known fields; a text value is capped at 4096
+  characters and a number must be finite. Error codes are compared with a
+  known list, never echoed.
+- **Bigger answers.** Data calls may return up to 2 MiB (the other admin
+  calls stay at 256 KiB).
+
+The map, saved searches, export with its privacy profile, lookup lists and
+the Settings area follow in the next parts of stage 2.

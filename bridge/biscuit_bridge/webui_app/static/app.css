@@ -230,6 +230,66 @@ input[type="number"] { width: 110px; }
   margin-top: 10px;
 }
 .attack-controls .muted { margin: 0 0 6px; }
+/* --- Wardrive data views (data.js) --- */
+input[type="search"], input[type="date"], select, textarea {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 9px;
+  font: inherit;
+}
+textarea { width: 100%; resize: vertical; }
+input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-visible, a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+}
+.filters .row { grid-column: 1 / -1; margin: 0; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field label { font-size: 12px; color: var(--muted); }
+.field.checkbox { flex-direction: row; align-items: center; gap: 8px; }
+.field.checkbox label { font-size: 13px; color: var(--text); }
+.annotation { display: grid; gap: 10px; max-width: 640px; margin-top: 12px; }
+.annotation .row { margin: 0; }
+.table-wrap { overflow-x: auto; }
+/* Wide data tables scroll sideways on a narrow screen rather than breaking
+   addresses and dates into fragments. */
+.table-wrap > .table { min-width: 720px; }
+.table-wrap .btn, .table-wrap .pill, .table-wrap .mono { white-space: nowrap; }
+.field input, .field select { width: 100%; }
+.field.checkbox input { width: auto; }
+.card-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.card-pair > .card { margin-bottom: 0; }
+.card-pair + * { margin-top: 16px; }
+.card-subtitle { font-size: 14px; margin: 8px 0 0; }
+.row.spread { justify-content: space-between; }
+.pager { justify-content: space-between; }
+.details {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) 1fr;
+  gap: 4px 16px;
+  margin: 8px 0 12px;
+}
+.details dt { color: var(--muted); font-size: 13px; }
+.details dd { margin: 0; overflow-wrap: anywhere; }
+details > summary { cursor: pointer; color: var(--accent); margin: 8px 0; }
+a.btn { display: inline-block; text-decoration: none; }
+meter { width: 100%; min-width: 80px; }
+.small { font-size: 12px; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 
 @media (max-width: 720px) {
   .app-body { flex-direction: column; }

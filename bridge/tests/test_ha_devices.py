@@ -385,7 +385,7 @@ def test_a_malformed_list_is_a_bad_response(answer):
     [
         ({"code": "unknown_command", "message": "Unknown command."}, "integration_missing", ""),
         ({"code": "unauthorized", "message": "Unauthorized"}, "ha_unauthorized", ""),
-        ({"code": "not_found", "message": "unknown_device"}, "device_not_found", ""),
+        ({"code": "not_found", "message": "unknown_device"}, "ha_device_not_found", ""),
         ({"code": "unreachable", "message": "send_failed"}, "biscuit_unreachable", ""),
         (
             {"code": "command_refused", "message": "terms_not_accepted"},
