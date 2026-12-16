@@ -130,25 +130,79 @@ function stat(label, value, pillClass) {
   ]);
 }
 
+// What stops the broker connection, each with the one action that resolves
+// it. The text comes from the bridge (preflight.py) and is set as text, never
+// as markup. Nothing is shown when there is nothing to do.
+function setupCard(findings) {
+  if (!Array.isArray(findings) || findings.length === 0) return [];
+  return [
+    h("div", { class: "card setup-card", attrs: { role: "alert" } }, [
+      h("h2", { class: "setup-title", text: "Set-up needed" }),
+      h("p", {
+        class: "setup-lead",
+        text: "The app is running, but it is not connected to the MQTT broker and will not connect until this is resolved.",
+      }),
+      h(
+        "ul",
+        { class: "setup-list" },
+        findings.map((f) =>
+          h("li", {}, [
+            h("span", { class: "pill warn", text: f.code }),
+            h("p", { class: "setup-problem", text: f.problem + "." }),
+            h("p", {
+              class: "setup-fix",
+              text: f.fix + (f.rechecked ? "." : ", then restart the app."),
+            }),
+          ]),
+        ),
+      ),
+    ]),
+  ];
+}
+
+// How the broker connection is protected, in the operator's words. "local"
+// is the Home Assistant broker reached inside the host: not encrypted, and
+// said so wherever the connection is shown.
+function linkLabel(connection) {
+  const tier = connection ? connection.tier : "";
+  if (tier === "tls-mutual") return "TLS, client certificate";
+  if (tier === "tls") return "TLS, verified";
+  if (tier === "local") {
+    return connection.shared_account
+      ? "inside this host, not encrypted, shared account"
+      : "inside this host, not encrypted";
+  }
+  return "—";
+}
+
 async function overviewView(main) {
   render(main, [
     ...viewHeader("Overview", "Live status of this node."),
+    h("div", { id: "overview-setup" }),
     h("div", { class: "card", id: "overview-card" }, [
       h("p", { class: "placeholder", text: "Loading…" }),
     ]),
   ]);
   const card = main.querySelector("#overview-card");
+  const setup = main.querySelector("#overview-setup");
   try {
     const resp = await fetch("api/overview", { headers: { Accept: "application/json" } });
     if (!resp.ok) throw new Error("status " + resp.status);
     const s = await resp.json();
     const connected = Boolean(s.connected);
+    const blocked = Array.isArray(s.setup) && s.setup.length > 0;
+    render(setup, setupCard(s.setup));
     render(card, [
       h("div", { class: "stat-grid" }, [
         stat("Node", s.name || "—"),
         stat("Transport", s.transport || "—"),
         stat("Connection", connected ? "connected" : "not connected", connected ? "ok" : ""),
-        stat("Broker", s.mqtt_connected ? "connected" : "not connected", s.mqtt_connected ? "ok" : "warn"),
+        stat(
+          "Broker",
+          s.mqtt_connected ? "connected" : blocked ? "set-up needed" : "not connected",
+          s.mqtt_connected ? "ok" : "warn",
+        ),
+        stat("Broker link", linkLabel(s.connection), s.connection && s.connection.tier === "local" ? "warn" : ""),
         stat("Scan", s.scan_state || "idle", s.scan_state && s.scan_state !== "idle" ? "ok" : ""),
         stat("Bluetooth", String(s.counts ? s.counts.bt : 0)),
         stat("Access points", String(s.counts ? s.counts.ap : 0)),
@@ -246,6 +300,44 @@ function formatBytes(n) {
   return (n / (1024 * 1024)).toFixed(1) + " MiB";
 }
 
+/** Hand `text` to the browser as a file to save. Nothing is rendered from it. */
+function saveAsFile(filename, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.setAttribute("href", url);
+  link.setAttribute("download", filename);
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // The download has its own reference by now; do not keep the document alive.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Support diagnostics for the receiver: a file safe to attach to a bug report. */
+function diagnosticsCard() {
+  const note = h("span", { class: "muted", attrs: { role: "status", "aria-live": "polite" } });
+  const download = button("Download support diagnostics", async () => {
+    download.disabled = true;
+    note.textContent = "";
+    const r = await api("POST", "api/receiver/diagnostics");
+    download.disabled = false;
+    if (!r.ok) {
+      note.textContent = r.error;
+      return;
+    }
+    saveAsFile("cookie-jar-receiver-diagnostics.json", JSON.stringify(r.data, null, 2) + "\n");
+    note.textContent = r.data.receiver && r.data.receiver.audited
+      ? "Saved. The receiver recorded this in its audit trail."
+      : "Saved. The receiver could not record this in its audit trail: check the app log.";
+  }, "secondary");
+  return h("div", { class: "card" }, [
+    h("h2", { class: "card-title", text: "Support diagnostics" }),
+    h("p", { class: "muted", text: "Settings, versions, counts and sizes, for a bug report. It holds nothing from an upload (no device address, network name or position), no node name or token, and no path or address of this machine. It is made when you ask and is not kept by the app." }),
+    h("div", { class: "row" }, [download, note]),
+  ]);
+}
+
 /** The one-time token panel. The token is held in the DOM only, until dismissed. */
 function tokenPanel(issued, nodeName, onDismiss) {
   const field = h("input", {
@@ -288,12 +380,15 @@ async function nodesView(main) {
   const message = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
   const listCard = h("div", { class: "card" });
   const formCard = h("div", { class: "card" });
+  const supportCard = diagnosticsCard();
+  supportCard.hidden = true;
   render(main, [
     ...viewHeader("Upload nodes", "Devices and scripts allowed to upload captures to the receiver."),
     statusCard,
     tokenSlot,
     formCard,
     listCard,
+    supportCard,
   ]);
 
   const say = (text) => {
@@ -370,6 +465,7 @@ async function nodesView(main) {
       render(statusCard, h("p", { class: "placeholder", text: "The receiver is not enabled. Turn it on in this app's configuration to accept uploads from nodes." }));
       formCard.hidden = true;
       listCard.hidden = true;
+      supportCard.hidden = true;
       return;
     }
     if (!s.reachable) {
@@ -379,10 +475,12 @@ async function nodesView(main) {
       ]);
       formCard.hidden = true;
       listCard.hidden = true;
+      supportCard.hidden = true;
       return;
     }
     formCard.hidden = false;
     listCard.hidden = false;
+    supportCard.hidden = false;
     const st = s.status || {};
     render(statusCard, h("div", { class: "stat-grid" }, [
       stat("Receiver", "running", "ok"),

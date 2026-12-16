@@ -134,12 +134,28 @@ is proven before any data touches the DOM:
   surface.
 - A single read-only `api/overview` endpoint exposing an allow-listed projection
   of the node state (no internal fields leak through the UI).
+- **Set-up findings.** `api/overview` carries `setup`: a list, empty when
+  nothing is wrong, of `{"code", "problem", "fix", "rechecked"}` for each
+  broker setting the bridge cannot use (`preflight.py`). The Overview page
+  shows them in a "Set-up needed" card above the status tiles, announced to
+  assistive technology (`role="alert"`), and the Broker tile reads "set-up
+  needed". `rechecked` is true for a condition the bridge keeps checking by
+  itself (no broker registered yet); the card then does not ask for a
+  restart. The text names settings and paths only, never a secret, and is set
+  as text. The page at `/`, which ingress opens first, shows the same card
+  from `api/state`.
+- **Connection tier.** `api/overview` carries `connection`:
+  `{"profile", "tier", "shared_account"}`. The "Broker link" tile turns it
+  into words ("TLS, client certificate", "TLS, verified", "inside this host,
+  not encrypted, shared account") and is highlighted for the unencrypted
+  tier, so the weaker tier is never left to be inferred. The page at `/` has
+  the same line.
 - The shell: header, unified navigation (`control/*`, `data/*`, settings), hash
   router, live Overview, and clearly-labelled placeholders for views that arrive
   in later stages.
 
-The legacy `webui.py` index keeps serving unchanged at `/` until Stage 5, so no
-existing functionality regresses.
+The legacy `webui.py` index keeps serving at `/` until Stage 5, so no existing
+functionality regresses.
 
 ### Upload nodes
 
@@ -155,8 +171,8 @@ the receiver's command line.
   through one module, `bridge/biscuit_bridge/receiver_admin.py`. Without that
   setting the view says the receiver is not enabled and every write answers
   404.
-- **Not a proxy.** The browser cannot name a path on the socket. Five fixed
-  operations exist; a node id must be sixteen hexadecimal digits before it is
+- **Not a proxy.** The browser cannot name a path on the socket. Six fixed
+  operations exist (the five here and the diagnostics download below); a node id must be sixteen hexadecimal digits before it is
   put into a URL; names and quotas are checked before anything is sent; the
   retention and any later administration call are not reachable from here
   until a view is written for them.
@@ -171,3 +187,13 @@ the receiver's command line.
   read back: a lost token is replaced by rotating it.
 - **Destructive actions ask twice.** Rotating (the old token stops working at
   once) and revoking need a second click within five seconds.
+- **Support diagnostics.** A button downloads the receiver's support
+  diagnostics (`receiver/README.md`) as `cookie-jar-receiver-diagnostics.json`:
+  settings, versions, counts and sizes, with the app's version added, and
+  nothing from an upload, a node or the host. The route is
+  `POST api/receiver/diagnostics`, a POST on purpose: each document writes a
+  row in the receiver's audit trail, so the write guard applies and another
+  site cannot cause one. The bridge reduces the receiver's answer with its own
+  list of sections, fields and kinds (`receiver_diagnostics.py`); a value of
+  the wrong kind becomes `null`, never text. The answer is `no-store` and is
+  offered as a file, never rendered in the page.

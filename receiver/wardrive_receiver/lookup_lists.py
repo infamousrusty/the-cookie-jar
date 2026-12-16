@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -60,12 +61,35 @@ def normalise_lookup_url(value: Any) -> str:
 
 
 def normalise_expected_sha256(value: Any) -> str:
-    """Return an optional lowercase content pin."""
+    """Return a lowercase content pin, or "" when none was given."""
     digest = str(value or "").strip().lower()
     if not digest:
         return ""
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("invalid_lookup_sha256")
+    return digest
+
+
+def require_pin(expected_sha256: Any, *, allow_unpinned: bool = False) -> str:
+    """The content pin of a remote list, which it must have (review finding S8).
+
+    A list fetched from somebody else's repository decides how new
+    observations are labelled. Without a pin, whoever controls that
+    repository can change the labels at the next refresh and nothing here
+    would notice. ``allow_unpinned`` is the administrator's explicit, per-list
+    decision to accept that; it is never the default.
+    """
+    digest = normalise_expected_sha256(expected_sha256)
+    if not digest and not allow_unpinned:
+        raise ValueError("lookup_pin_required")
+    return digest
+
+
+def verify_document(payload: bytes, expected_sha256: str) -> str:
+    """Digest fetched bytes before they are parsed and hold them to the pin."""
+    digest = document_sha256(payload)
+    if expected_sha256 and not hmac.compare_digest(digest, expected_sha256):
+        raise ValueError("lookup_pin_mismatch")
     return digest
 
 
@@ -224,7 +248,7 @@ def normalise_lookup_payload(kind: Any, payload: Any) -> list[dict[str, Any]]:
 
 
 def document_sha256(payload: bytes) -> str:
-    """Digest remote bytes before parsing so an optional content pin is enforceable."""
+    """Digest remote bytes before parsing, so the content pin can be enforced."""
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -267,7 +291,12 @@ def default_lookup_lists() -> list[dict[str, Any]]:
 
 
 def load_persisted_lists(value: Any) -> list[dict[str, Any]]:
-    """Fail closed while loading cached remote list entries from HA Store."""
+    """Fail closed while loading cached remote list entries from a store.
+
+    A list is loaded only if it is pinned and its cached content is what was
+    pinned, or if it carries the administrator's explicit ``allow_unpinned``.
+    Anything else is dropped, like any other entry that does not validate.
+    """
     raw_items = value.get("items") if isinstance(value, dict) else None
     if not isinstance(raw_items, list):
         return []
@@ -288,18 +317,26 @@ def load_persisted_lists(value: Any) -> list[dict[str, Any]]:
             record_id = str(item.get("id") or "")
             if not re.fullmatch(r"[0-9a-f]{32}", record_id):
                 continue
+            # ``is True``: a truthy string from a hand-edited store is not consent.
+            allow_unpinned = item.get("allow_unpinned") is True
+            expected = require_pin(item.get("expected_sha256"), allow_unpinned=allow_unpinned)
+            cached = normalise_expected_sha256(item.get("sha256"))
+            if expected and not hmac.compare_digest(cached, expected):
+                # The cached entries are not the document that was pinned.
+                continue
             result.append(
                 {
                     "id": record_id,
                     "name": _text(item.get("name"), MAX_LOOKUP_NAME_LENGTH) or "Remote lookup",
                     "kind": kind,
                     "url": normalise_lookup_url(item.get("url")),
-                    "expected_sha256": normalise_expected_sha256(item.get("expected_sha256")),
+                    "expected_sha256": expected,
+                    "allow_unpinned": allow_unpinned,
                     "enabled": bool(item.get("enabled", True)),
                     "entries": entries,
                     "etag": _text(item.get("etag"), 512),
                     "last_modified": _text(item.get("last_modified"), 128),
-                    "sha256": normalise_expected_sha256(item.get("sha256")),
+                    "sha256": cached,
                     "refreshed_at": _text(item.get("refreshed_at"), 40),
                 }
             )
@@ -318,6 +355,7 @@ def public_lookup_list(item: dict[str, Any]) -> dict[str, Any]:
         "enabled": bool(item.get("enabled", True)),
         "url": item["url"],
         "expected_sha256": item.get("expected_sha256", ""),
+        "pinned": bool(item.get("expected_sha256")),
         "sha256": item.get("sha256", ""),
         "refreshed_at": item.get("refreshed_at", ""),
         "entry_count": len(item.get("entries", [])),

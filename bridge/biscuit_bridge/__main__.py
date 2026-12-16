@@ -17,7 +17,7 @@ import sys
 import threading
 
 from . import __version__
-from .config import ConfigError, load
+from .config import load
 from .mqtt_publisher import MqttPublisher
 from .runner import Runner
 
@@ -29,7 +29,20 @@ EXIT_CONFIG = 78
 
 async def _amain(cfg) -> int:
     pub = MqttPublisher(cfg)
-    runner = Runner(cfg, pub)
+
+    # Client for the upload receiver's admin socket, when the receiver is on.
+    # Two users: the admin UI (node management) and the MQTT entities. Neither
+    # is needed for BLE control, so a failure here is reported and survived.
+    receiver_admin = None
+    if cfg.receiver.admin_socket:
+        try:
+            from .receiver_admin import ReceiverAdmin
+
+            receiver_admin = ReceiverAdmin(cfg.receiver.admin_socket)
+        except Exception as exc:
+            log.warning("upload receiver client failed to start: %s", exc)
+
+    runner = Runner(cfg, pub, receiver_status=receiver_admin)
 
     # Optional web UI (add-on device management view).
     aiorunner = None
@@ -37,11 +50,6 @@ async def _amain(cfg) -> int:
         try:
             from . import webui
 
-            receiver_admin = None
-            if cfg.receiver.admin_socket:
-                from .receiver_admin import ReceiverAdmin
-
-                receiver_admin = ReceiverAdmin(cfg.receiver.admin_socket)
             aiorunner = await webui.start(
                 runner,
                 cfg.webui.host,
@@ -97,8 +105,10 @@ def main(argv=None) -> int:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
 
-    # A configuration the bridge cannot use is the operator's to fix: say what
-    # is wrong on one line and stop. A traceback buries the one useful fact.
+    # A configuration the bridge cannot run with is the operator's to fix: say
+    # what is wrong on one line and stop. A traceback buries the one useful
+    # fact. Broker settings are not among these: one that cannot be used stops
+    # the broker connection only, and is reported as a set-up finding.
     try:
         cfg = load(args.config)
     except ValueError as exc:  # every refusal in config.load() and validate()
@@ -107,9 +117,6 @@ def main(argv=None) -> int:
     log.info("starting bridge for node %s (transport=%s)", cfg.node.node_id, cfg.transport)
     try:
         return asyncio.run(_amain(cfg))
-    except ConfigError as exc:
-        log.error("configuration error: %s", exc)
-        return EXIT_CONFIG
     except KeyboardInterrupt:
         return 0
 
