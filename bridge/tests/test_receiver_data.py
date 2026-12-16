@@ -43,6 +43,7 @@ UPLOAD = "0123456789abcdef0123456789abcdef"
 ACTOR = "a" * 32
 SHA = "ab" * 32
 PAYLOAD = b"MAC,SSID\nAA:BB:CC:DD:EE:FF,net\n"
+SEARCH = "c" * 32
 
 
 class StubRunner:
@@ -68,6 +69,13 @@ class FakeData:
         self.original_body = PAYLOAD
         # When set, the original is sent in these chunks with no declared length.
         self.stream_chunks: list[bytes] | None = None
+        self.search = {
+            "id": SEARCH,
+            "name": "Wi-Fi",
+            "filters": {"radio_type": "WIFI", "has_gps": "1"},
+            "updated_at": "2026-12-16T05:00:00+00:00",
+            "owner": "not on the allow-list",
+        }
 
     def app(self) -> web.Application:
         app = web.Application()
@@ -216,6 +224,32 @@ class FakeData:
                     ]
                 )
             )
+        if (method, path) == ("GET", "/v1/data/map/points"):
+            point = {key: observation[key] for key in receiver_data.MAP_FIELDS if key != "id"}
+            return web.json_response(
+                {
+                    "items": [
+                        {**point, "id": 1, "longitude": -1.5, "note": "private"},
+                        # No real position: never drawn.
+                        {**point, "id": 2, "latitude": 91.0, "longitude": 0.0},
+                        {**point, "id": 3, "latitude": "54", "longitude": 1.0},
+                        {**point, "id": 4, "latitude": True, "longitude": 1.0},
+                        {**point, "id": 5, "latitude": None, "longitude": None},
+                    ],
+                    "total": 9,
+                    "limit": 5000,
+                    "truncated": True,
+                    "sql": "SELECT",
+                }
+            )
+        if (method, path) == ("GET", "/v1/data/searches"):
+            return web.json_response({"items": [self.search], "limit": 50, "path": "/data"})
+        if (method, path) == ("POST", "/v1/data/searches"):
+            return web.json_response({**self.search, **body}, status=201)
+        if (method, path) == ("PUT", f"/v1/data/searches/{SEARCH}"):
+            return web.json_response({**self.search, **body})
+        if (method, path) == ("DELETE", f"/v1/data/searches/{SEARCH}"):
+            return web.json_response({"id": SEARCH, "deleted": True})
         return web.json_response({"error": "not_in_fake"}, status=404)  # pragma: no cover
 
 
@@ -262,7 +296,14 @@ DATA_ROUTES = [
     ("GET", "/app/api/data/devices/profile"),
     ("GET", "/app/api/data/sessions"),
     ("GET", "/app/api/data/audit"),
+    ("GET", "/app/api/data/map/points"),
+    ("GET", "/app/api/data/searches"),
+    ("POST", "/app/api/data/searches"),
+    ("PUT", f"/app/api/data/searches/{SEARCH}"),
+    ("DELETE", f"/app/api/data/searches/{SEARCH}"),
 ]
+# Answered by the bridge alone: the map's tile settings.
+BRIDGE_DATA_ROUTES = [("GET", "/app/api/data/map/config")]
 RECEIVER_ROUTES = [
     ("GET", "/app/api/receiver"),
     ("POST", "/app/api/receiver/nodes"),
@@ -276,7 +317,7 @@ RECEIVER_ROUTES = [
 def test_every_data_and_node_route_is_for_administrators_only():
     async def body(client, fake):
         answers = []
-        for method, path in DATA_ROUTES + RECEIVER_ROUTES:
+        for method, path in DATA_ROUTES + BRIDGE_DATA_ROUTES + RECEIVER_ROUTES:
             async with client.request(
                 method,
                 path,
@@ -303,9 +344,10 @@ def test_every_data_route_is_on_the_admin_check_list():
             path.removeprefix("/app")
             .replace(UPLOAD, "{upload_id}")
             .replace("/observations/7", "/observations/{observation_id}")
+            .replace(SEARCH, "{search_id}")
             .replace("0123456789abcdef", "{source_id}"),
         )
-        for method, path in DATA_ROUTES + RECEIVER_ROUTES
+        for method, path in DATA_ROUTES + BRIDGE_DATA_ROUTES + RECEIVER_ROUTES
     }
     found = {
         (route.method, route.resource.canonical)
@@ -787,3 +829,190 @@ def test_pure_checks():
     )
     with pytest.raises(ReceiverUnavailable):
         receiver_data.project_reindex({"indexed": -1})
+
+
+# -- the map and saved searches ------------------------------------------------------
+
+
+def test_map_points_carry_drawn_fields_and_real_positions_only():
+    async def body(client, fake):
+        async with client.get("/app/api/data/map/points?radio_type=WIFI&limit=10") as resp:
+            status, data = await _json(resp)
+            cache = resp.headers.get("Cache-Control")
+        return status, data, cache, fake.calls[-1][2]
+
+    status, data, cache, sent = _serve(body)
+    assert (status, cache) == (200, "no-store")
+    assert [point["id"] for point in data["items"]] == [1]
+    assert set(data["items"][0]) == set(receiver_data.MAP_FIELDS)
+    assert (data["total"], data["limit"], data["truncated"]) == (9, 5000, True)
+    assert "sql" not in data
+    assert sent == {"radio_type": "WIFI", "limit": "10"}
+
+
+def test_map_filters_are_checked_before_they_cross():
+    async def body(client, fake):
+        refused = []
+        for query in ("has_gps=1", "page=2", "limit=0", "limit=5001", "radio_type=x y"):
+            async with client.get("/app/api/data/map/points?" + query) as resp:
+                refused.append(await _json(resp))
+        return refused, fake.calls
+
+    refused, calls = _serve(body)
+    assert [code for _status, code in refused] == [
+        {"error": "unknown_filter"},
+        {"error": "unknown_filter"},
+        {"error": "invalid_limit"},
+        {"error": "invalid_limit"},
+        {"error": "invalid_radio_type"},
+    ]
+    assert calls == []
+
+
+def test_a_map_answer_that_is_not_a_map_is_not_passed_on():
+    async def body(client, fake):
+        fake.override = lambda _r: web.json_response({"items": [], "total": 0, "limit": 1})
+        async with client.get("/app/api/data/map/points") as resp:
+            return await _json(resp)
+
+    assert _serve(body) == (503, {"error": "receiver_bad_response"})
+
+
+def test_saved_searches_are_rebuilt_on_the_way_in_and_projected_on_the_way_out():
+    async def body(client, fake):
+        async with client.get("/app/api/data/searches") as resp:
+            listed = await _json(resp)
+        async with client.post(
+            "/app/api/data/searches",
+            json={"name": "  Strong  ", "filters": {"min_rssi": "-60", "review_status": "all"}},
+            headers=WRITE,
+        ) as resp:
+            created = await _json(resp)
+        created_sent = fake.calls[-1][3]
+        async with client.put(
+            f"/app/api/data/searches/{SEARCH}",
+            json={"name": "Renamed", "filters": {}},
+            headers=WRITE,
+        ) as resp:
+            replaced = await _json(resp)
+        async with client.delete(f"/app/api/data/searches/{SEARCH}", headers=WRITE) as resp:
+            deleted = await _json(resp)
+        return listed, created, created_sent, replaced, deleted
+
+    listed, created, created_sent, replaced, deleted = _serve(body)
+    assert listed == (
+        200,
+        {
+            "items": [
+                {
+                    "id": SEARCH,
+                    "name": "Wi-Fi",
+                    "filters": {"radio_type": "WIFI", "has_gps": "1"},
+                    "updated_at": "2026-12-16T05:00:00+00:00",
+                }
+            ],
+            "limit": 50,
+        },
+    )
+    assert created_sent == {"name": "Strong", "filters": {"min_rssi": "-60"}}
+    assert created[0] == 201 and created[1]["name"] == "Strong" and "owner" not in created[1]
+    assert replaced == (
+        200,
+        {"id": SEARCH, "name": "Renamed", "filters": {}, "updated_at": "2026-12-16T05:00:00+00:00"},
+    )
+    assert deleted == (200, {"id": SEARCH, "deleted": True})
+
+
+def test_a_saved_search_is_refused_before_it_crosses():
+    async def body(client, fake):
+        answers = []
+        for method, path, payload in (
+            ("POST", "/app/api/data/searches", {"name": "x"}),
+            ("POST", "/app/api/data/searches", {"name": "x", "filters": {}, "more": 1}),
+            ("POST", "/app/api/data/searches", {"name": " ", "filters": {}}),
+            ("POST", "/app/api/data/searches", {"name": "n" * 65, "filters": {}}),
+            ("POST", "/app/api/data/searches", {"name": 1, "filters": {}}),
+            ("POST", "/app/api/data/searches", {"name": "x", "filters": {"page": "1"}}),
+            ("POST", "/app/api/data/searches", {"name": "x", "filters": {"min_rssi": -5}}),
+            ("POST", "/app/api/data/searches", {"name": "x", "filters": ["WIFI"]}),
+            ("POST", "/app/api/data/searches", {"name": "x", "filters": {"since": "later"}}),
+            ("PUT", "/app/api/data/searches/" + "C" * 32, {"name": "x", "filters": {}}),
+            ("PUT", "/app/api/data/searches/..%2f..%2fv1%2fsources", {"name": "x", "filters": {}}),
+            ("DELETE", "/app/api/data/searches/short", None),
+        ):
+            async with client.request(method, path, json=payload, headers=WRITE) as resp:
+                answers.append(await _json(resp))
+        return answers, fake.calls
+
+    answers, calls = _serve(body)
+    assert [answer[1]["error"] for answer in answers] == [
+        "missing_field",
+        "unknown_field",
+        "invalid_name",
+        "invalid_name",
+        "invalid_name",
+        "invalid_filters",
+        "invalid_filters",
+        "invalid_filters",
+        "invalid_since",
+        "search_not_found",
+        "search_not_found",
+        "search_not_found",
+    ]
+    assert calls == []
+
+
+def test_a_malformed_saved_search_from_the_receiver_is_not_passed_on():
+    async def body(client, fake):
+        answers = []
+        for broken in (
+            {"id": "x", "name": "n", "filters": {}},
+            {"id": SEARCH, "name": "", "filters": {}},
+            {"id": SEARCH, "name": "n", "filters": {"radio_type": "wifi"}},
+            {"id": SEARCH, "name": "n", "filters": {"secret": "1"}},
+            "not an object",
+        ):
+            fake.search = broken
+            async with client.get("/app/api/data/searches") as resp:
+                answers.append(await _json(resp))
+        fake.override = lambda _r: web.json_response({"items": "nope"})
+        async with client.get("/app/api/data/searches") as resp:
+            answers.append(await _json(resp))
+        return answers
+
+    assert _serve(body) == [(503, {"error": "receiver_bad_response"})] * 6
+
+
+def test_receiver_refusals_of_a_search_arrive_as_their_codes():
+    async def body(client, fake):
+        answers = []
+        for status, code in (
+            (409, "search_name_taken"),
+            (409, "search_limit"),
+            (500, "searches_unreadable"),
+        ):
+            fake.override = lambda _r, s=status, c=code: web.json_response({"error": c}, status=s)
+            async with client.post(
+                "/app/api/data/searches", json={"name": "x", "filters": {}}, headers=WRITE
+            ) as resp:
+                answers.append(await _json(resp))
+        return answers
+
+    assert _serve(body) == [
+        (409, {"error": "search_name_taken"}),
+        (409, {"error": "search_limit"}),
+        (502, {"error": "searches_unreadable"}),
+    ]
+
+
+def test_every_code_the_bridge_passes_on_has_a_message_in_the_page():
+    import re
+
+    import biscuit_bridge.webui_app as webui_app
+
+    source = (Path(webui_app.__file__).parent / "static" / "ui.js").read_text(encoding="utf-8")
+    table = source.split("export const ERRORS = {", 1)[1].split("\n};", 1)[0]
+    messages = set(re.findall(r"^\s+([a-z_]+):", table, re.MULTILINE))
+    own = {"receiver_not_enabled", "receiver_unavailable", "receiver_bad_response"}
+    missing = (receiver_admin._KNOWN_ERRORS | own) - messages
+    assert not missing, sorted(missing)

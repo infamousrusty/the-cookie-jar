@@ -30,10 +30,14 @@ from aiohttp import web
 
 from ..database import ALLOWED_REVIEW_STATES
 from .receiver import AdminError, Receiver
+from .searches import MAX_SAVED_SEARCHES, SavedSearches
+from .searches import valid_id as valid_search_id
 
 # The receiver behind the admin application. Defined here, where the most
 # handlers use it; ``admin`` imports it.
 RECEIVER: web.AppKey[Receiver] = web.AppKey("receiver", Receiver)
+
+SEARCHES: web.AppKey[SavedSearches] = web.AppKey("saved_searches", SavedSearches)
 
 ACTOR_HEADER = "X-Cookie-Jar-Actor"
 
@@ -58,6 +62,21 @@ MAX_RSSI = 50.0
 PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
 MAX_PAGE = 1_000_000
 MAX_SESSIONS = 500
+# The map draws at most this many points; narrower filters show the rest.
+MAX_MAP_POINTS = 5000
+# What a map point carries: where, what, when, and enough to name it.
+MAP_FIELDS = (
+    "id",
+    "timestamp",
+    "radio_type",
+    "detection_category",
+    "mac",
+    "ssid",
+    "rssi",
+    "latitude",
+    "longitude",
+    "review_status",
+)
 # Integrity results are one line per problem; a badly damaged file can have
 # thousands. The first few say enough.
 MAX_INTEGRITY_LINES = 20
@@ -95,6 +114,9 @@ _FILTERS_OBSERVATIONS = frozenset(
         "until",
     }
 )
+# The filters a saved search may hold: those of the observations view, less paging.
+SAVED_FILTER_KEYS = _FILTERS_OBSERVATIONS - {"page", "page_size"}
+_FILTERS_MAP = (_FILTERS_OBSERVATIONS - {"page", "page_size", "has_gps"}) | {"limit"}
 _FILTERS_DEVICES = frozenset(
     {"page", "page_size", "query", "technology", "detection_category", "since", "until"}
 )
@@ -330,29 +352,86 @@ async def delete_upload(request: web.Request) -> web.Response:
     return _no_store({"upload_id": upload_id, "deleted": True})
 
 
-async def list_observations(request: web.Request) -> web.Response:
-    receiver = _receiver(request)
-    params = _only(request, _FILTERS_OBSERVATIONS)
+def observation_filter_args(params: dict[str, str]) -> dict[str, Any]:
+    """The filters shared by the observation list, the map and saved searches."""
     min_rssi = parse_rssi(params, "min_rssi")
     max_rssi = parse_rssi(params, "max_rssi")
     if min_rssi is not None and max_rssi is not None and min_rssi > max_rssi:
         raise AdminError(400, "invalid_rssi")
+    return {
+        "query": parse_text(params, "query"),
+        "radio_type": parse_label(params, "radio_type"),
+        "detection_category": parse_label(params, "detection_category"),
+        "upload_id": parse_upload_filter(params),
+        "min_rssi": min_rssi,
+        "max_rssi": max_rssi,
+        "review_status": parse_review(params),
+        "since": parse_when(params, "since"),
+        "until": parse_when(params, "until"),
+    }
+
+
+def canonical_filters(raw: dict[str, str]) -> dict[str, str]:
+    """A saved search's filters, checked as a live request and kept as text.
+
+    Only the keys the observations and map views share, each value as the
+    views send it, empty values left out. Anything else is refused.
+    """
+    if not isinstance(raw, dict) or set(raw) - SAVED_FILTER_KEYS:
+        raise AdminError(400, "invalid_filters")
+    if not all(isinstance(value, str) for value in raw.values()):
+        raise AdminError(400, "invalid_filters")
+    args = observation_filter_args(raw)
+    has_gps = parse_bool(raw, "has_gps")
+    out: dict[str, str] = {}
+    for key in ("query", "radio_type", "detection_category", "upload_id", "since", "until"):
+        if args[key]:
+            out[key] = args[key]
+    for key in ("min_rssi", "max_rssi"):
+        if args[key] is not None:
+            out[key] = format(args[key], "g")
+    if args["review_status"] != "all":
+        out["review_status"] = args["review_status"]
+    if has_gps:
+        out["has_gps"] = "1"
+    return out
+
+
+async def list_observations(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    params = _only(request, _FILTERS_OBSERVATIONS)
     result = await receiver.read(
         receiver.database.list_observations_sync,
         page=parse_int(params, "page", 1, 1, MAX_PAGE),
         page_size=parse_int(params, "page_size", 50, 1, PAGE_SIZE["observations"]),
-        query=parse_text(params, "query"),
-        radio_type=parse_label(params, "radio_type"),
-        detection_category=parse_label(params, "detection_category"),
-        upload_id=parse_upload_filter(params),
-        min_rssi=min_rssi,
-        max_rssi=max_rssi,
         has_gps=parse_bool(params, "has_gps"),
-        review_status=parse_review(params),
-        since=parse_when(params, "since"),
-        until=parse_when(params, "until"),
+        **observation_filter_args(params),
     )
     return _no_store(result)
+
+
+async def map_points(request: web.Request) -> web.Response:
+    """Positioned observations for the map: the fields it draws, nothing else.
+
+    At most ``MAX_MAP_POINTS``, newest first, and the total that matched, so
+    the view can say when it shows only part. Observations marked "exclude
+    from map" and those without a position are left out by the index.
+    """
+    receiver = _receiver(request)
+    params = _only(request, _FILTERS_MAP)
+    result = await receiver.read(
+        receiver.database.map_points_sync,
+        limit=parse_int(params, "limit", MAX_MAP_POINTS, 1, MAX_MAP_POINTS),
+        **observation_filter_args(params),
+    )
+    return _no_store(
+        {
+            "items": [{key: item.get(key) for key in MAP_FIELDS} for item in result["items"]],
+            "total": result["total"],
+            "limit": result["limit"],
+            "truncated": result["truncated"],
+        }
+    )
 
 
 async def get_observation(request: web.Request) -> web.Response:
@@ -506,8 +585,65 @@ async def run_reindex(request: web.Request) -> web.Response:
     return _no_store(await receiver.reindex(actor=_actor(request)))
 
 
+def _searches(request: web.Request) -> SavedSearches:
+    return request.app[SEARCHES]
+
+
+def _search_id(request: web.Request) -> str:
+    value = request.match_info["search_id"]
+    if not valid_search_id(value):
+        raise AdminError(404, "search_not_found")
+    return value
+
+
+def _search_body(data: dict[str, Any]) -> tuple[object, dict[str, str]]:
+    if set(data) != {"name", "filters"}:
+        raise AdminError(400, "missing_field")
+    filters = data["filters"]
+    if not isinstance(filters, dict):
+        raise AdminError(400, "invalid_filters")
+    return data["name"], filters
+
+
+async def list_searches(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    _only(request, frozenset())
+    items = await receiver.read(_searches(request).list_sync)
+    return _no_store({"items": items, "limit": MAX_SAVED_SEARCHES})
+
+
+async def create_search(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    name, filters = _search_body(await _json_body(request, frozenset({"name", "filters"})))
+    item = await receiver.read(_searches(request).save_sync, name=name, filters=filters)
+    return _no_store(item, status=201)
+
+
+async def update_search(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    search_id = _search_id(request)
+    name, filters = _search_body(await _json_body(request, frozenset({"name", "filters"})))
+    item = await receiver.read(
+        _searches(request).save_sync, name=name, filters=filters, search_id=search_id
+    )
+    return _no_store(item)
+
+
+async def delete_search(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    search_id = _search_id(request)
+    if not await receiver.read(_searches(request).delete_sync, search_id=search_id):
+        raise AdminError(404, "search_not_found")
+    return _no_store({"id": search_id, "deleted": True})
+
+
 def add_data_routes(app: web.Application) -> None:
-    """Register the data routes on the admin application."""
+    """Register the data routes on the admin application.
+
+    The receiver must already be set on ``app`` (``RECEIVER``): the saved
+    searches live in its data directory.
+    """
+    app[SEARCHES] = SavedSearches(app[RECEIVER].saved_searches_path, canonical_filters)
     app.router.add_get("/v1/data/stats", get_stats)
     app.router.add_get("/v1/data/health", get_health)
     app.router.add_post("/v1/data/reindex", run_reindex)
@@ -522,3 +658,8 @@ def add_data_routes(app: web.Application) -> None:
     app.router.add_get("/v1/data/devices/profile", get_device)
     app.router.add_get("/v1/data/sessions", list_sessions)
     app.router.add_get("/v1/data/audit", list_audit)
+    app.router.add_get("/v1/data/map/points", map_points)
+    app.router.add_get("/v1/data/searches", list_searches)
+    app.router.add_post("/v1/data/searches", create_search)
+    app.router.add_put("/v1/data/searches/{search_id}", update_search)
+    app.router.add_delete("/v1/data/searches/{search_id}", delete_search)

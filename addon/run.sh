@@ -99,6 +99,8 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "host = \("0.0.0.0" | str)",
   "port = 8099",
   "allowed_peers = [\($ingress_gateway | str)]",
+  (.map_tile_url | opt | "map_tile_url = \(.)"),
+  (.map_tile_attribution | opt | "map_tile_attribution = \(.)"),
   "",
   "[homeassistant]",
   "devices = true",

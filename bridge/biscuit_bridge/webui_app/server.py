@@ -54,6 +54,7 @@ from ..access import (
 from ..catalogue import CATALOGUE
 from ..commands import CONN_COMMANDS, CommandError, plan
 from ..ha_devices import HaDevices, HaDevicesError
+from ..map_tiles import MapSettings
 from ..receiver_admin import (
     MAX_ORIGINAL_BYTES,
     ReceiverAdmin,
@@ -61,6 +62,7 @@ from ..receiver_admin import (
     ReceiverUnavailable,
     read_limited,
 )
+from ..receiver_data import MAX_MAP_POINTS
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
@@ -71,57 +73,67 @@ log = logging.getLogger("biscuit_bridge.webui_app")
 
 _STATIC_DIR = Path(__file__).parent / "static"
 
+
 # A single, locked-down policy. Kept as an ordered list of directives so it is
-# auditable and diff-friendly. ``img-src`` is intentionally ``'self'`` only in
-# Stage 1; the map stage widens it from configured, self-hostable tile origins
-# (never a hard-coded third party), so an unconsented tile fetch stays
-# impossible by default.
-_CSP = "; ".join(
-    [
-        "default-src 'self'",
-        "base-uri 'none'",
-        "object-src 'none'",
-        "frame-ancestors 'self'",
-        "form-action 'self'",
-        "script-src 'self'",
-        "style-src 'self'",
-        "img-src 'self'",
-        "font-src 'self'",
-        "connect-src 'self'",
-        "manifest-src 'self'",
-        "require-trusted-types-for 'script'",
-    ]
-)
-
-_SECURITY_HEADERS = {
-    "Content-Security-Policy": _CSP,
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
-    "X-Frame-Options": "SAMEORIGIN",
-    "Cross-Origin-Opener-Policy": "same-origin",
-    "Cross-Origin-Resource-Policy": "same-origin",
-}
+# auditable and diff-friendly. ``img-src`` is ``'self'`` unless the operator
+# names a tile server for the map (map_tiles.py); then that one origin is added
+# and nothing else, so an unconsented tile fetch stays impossible by default.
+def content_security_policy(tile_origin: str | None = None) -> str:
+    images = "img-src 'self'" + (f" {tile_origin}" if tile_origin else "")
+    return "; ".join(
+        [
+            "default-src 'self'",
+            "base-uri 'none'",
+            "object-src 'none'",
+            "frame-ancestors 'self'",
+            "form-action 'self'",
+            "script-src 'self'",
+            "style-src 'self'",
+            images,
+            "font-src 'self'",
+            "connect-src 'self'",
+            "manifest-src 'self'",
+            "require-trusted-types-for 'script'",
+        ]
+    )
 
 
-@web.middleware
-async def _security_headers(
-    request: web.Request,
-    handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
-) -> web.StreamResponse:
-    """Attach the strict security headers to every response from this sub-app.
+def security_headers(tile_origin: str | None = None) -> dict[str, str]:
+    return {
+        "Content-Security-Policy": content_security_policy(tile_origin),
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "X-Frame-Options": "SAMEORIGIN",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Resource-Policy": "same-origin",
+    }
 
-    Applied even on error responses raised as ``HTTPException`` so a 404 or 500
-    cannot be served without the policy.
-    """
-    try:
-        response = await handler(request)
-    except web.HTTPException as exc:
-        for key, value in _SECURITY_HEADERS.items():
-            exc.headers.setdefault(key, value)
-        raise
-    for key, value in _SECURITY_HEADERS.items():
-        response.headers.setdefault(key, value)
-    return response
+
+_SECURITY_HEADERS = security_headers()
+
+
+def _security_middleware(headers: dict[str, str]) -> Callable[..., Awaitable[web.StreamResponse]]:
+    @web.middleware
+    async def _security_headers(
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> web.StreamResponse:
+        """Attach the strict security headers to every response from this sub-app.
+
+        Applied even on error responses raised as ``HTTPException`` so a 404 or
+        500 cannot be served without the policy.
+        """
+        try:
+            response = await handler(request)
+        except web.HTTPException as exc:
+            for key, value in headers.items():
+                exc.headers.setdefault(key, value)
+            raise
+        for key, value in headers.items():
+            response.headers.setdefault(key, value)
+        return response
+
+    return _security_headers
 
 
 # The support diagnostics download: what the file says it is, and its name.
@@ -625,6 +637,23 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
     async def audit(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.audit(request.rel_url.query))
 
+    async def map_points(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.map_points(request.rel_url.query))
+
+    async def searches(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.searches())
+
+    async def create_search(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"name", "filters"}))
+        return answer(await admin_.save_search(body), 201)
+
+    async def update_search(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"name", "filters"}))
+        return answer(await admin_.save_search(body, request.match_info["search_id"]))
+
+    async def delete_search(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.delete_search(request.match_info["search_id"]))
+
     return [
         web.get("/api/data/stats", guarded(stats)),
         web.get("/api/data/health", guarded(health)),
@@ -640,6 +669,11 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
         web.get("/api/data/devices/profile", guarded(device)),
         web.get("/api/data/sessions", guarded(sessions)),
         web.get("/api/data/audit", guarded(audit)),
+        web.get("/api/data/map/points", guarded(map_points)),
+        web.get("/api/data/searches", guarded(searches)),
+        web.post("/api/data/searches", guarded(create_search)),
+        web.put("/api/data/searches/{search_id}", guarded(update_search)),
+        web.delete("/api/data/searches/{search_id}", guarded(delete_search)),
     ]
 
 
@@ -649,6 +683,20 @@ def _connection_view(connection: dict[str, Any]) -> dict[str, object]:
         "profile": str(connection.get("profile", "")),
         "tier": str(connection.get("tier", "")),
         "shared_account": connection.get("shared_account") is True,
+    }
+
+
+def _map_config(settings: MapSettings) -> dict[str, Any]:
+    """What the map view needs to know about tiles; nothing about the host."""
+    tiles = settings.tiles
+    return {
+        "tiles": (
+            {"url": tiles.template, "attribution": tiles.attribution, "origin": tiles.origin}
+            if tiles is not None
+            else None
+        ),
+        "refused": settings.refused,
+        "max_points": MAX_MAP_POINTS,
     }
 
 
@@ -691,6 +739,8 @@ def build_shell_app(
     runner: Runner,
     receiver_admin: ReceiverAdmin | None = None,
     ha_devices: HaDevices | None = None,
+    *,
+    map_settings: MapSettings | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -701,9 +751,15 @@ def build_shell_app(
     ``receiver_admin`` is the client for the wardrive receiver's admin socket,
     or ``None`` where no receiver runs beside the bridge. ``ha_devices`` is the
     client for the Biscuits Home Assistant reaches, or ``None`` outside a
-    Supervisor (ADR-0016).
+    Supervisor (ADR-0016). ``map_settings`` names the map's tile server, if
+    the operator configured one; its origin is the only one added to the
+    policy's ``img-src``.
     """
-    app = web.Application(middlewares=[_security_headers, same_origin_writes])
+    settings = map_settings or MapSettings()
+    tile_origin = settings.tiles.origin if settings.tiles is not None else None
+    app = web.Application(
+        middlewares=[_security_middleware(security_headers(tile_origin)), same_origin_writes]
+    )
 
     async def index(_req: web.Request) -> web.StreamResponse:
         return web.FileResponse(
@@ -714,10 +770,16 @@ def build_shell_app(
     async def overview(_req: web.Request) -> web.StreamResponse:
         return web.json_response(_overview_snapshot(runner))
 
+    async def map_config(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        return web.json_response(_map_config(settings), headers={"Cache-Control": "no-store"})
+
     app.add_routes(
         [
             web.get("/", index),
             web.get("/api/overview", overview),
+            web.get("/api/data/map/config", map_config),
             *_receiver_routes(
                 receiver_admin,
                 lambda: _connection_view(runner.state_snapshot().get("connection") or {}),

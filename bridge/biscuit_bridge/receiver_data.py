@@ -34,6 +34,9 @@ MIN_RSSI = -200.0
 MAX_RSSI = 50.0
 MAX_PAGE = 1_000_000
 MAX_SESSIONS = 500
+MAX_MAP_POINTS = 5000
+MAX_SAVED_SEARCHES = 50
+MAX_SEARCH_NAME = 64
 PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
 REVIEW_STATES = frozenset({"new", "reviewed", "interesting", "ignored"})
 # The payload formats the receiver archives, and the extension each is saved as.
@@ -50,6 +53,7 @@ _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 _LABEL = re.compile(r"[A-Z0-9_]{1,40}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ACTOR = re.compile(r"[0-9a-f]{32}")
+_SEARCH_ID = re.compile(r"[0-9a-f]{32}")
 
 UPLOAD_FIELDS = (
     "upload_id",
@@ -165,6 +169,20 @@ SESSION_FIELDS = (
     "first_observed",
     "last_observed",
     "mapped_observations",
+)
+
+# What a map point carries: where, what, when, and enough to name it.
+MAP_FIELDS = (
+    "id",
+    "timestamp",
+    "radio_type",
+    "detection_category",
+    "mac",
+    "ssid",
+    "rssi",
+    "latitude",
+    "longitude",
+    "review_status",
 )
 
 AUDIT_FIELDS = ("id", "created_at", "action", "target_type", "target_id")
@@ -302,52 +320,100 @@ def upload_filters(params: Mapping[str, str]) -> dict[str, str]:
     )
 
 
-def observation_filters(params: Mapping[str, str]) -> dict[str, str]:
-    checked = _single(
-        params,
-        frozenset(
-            {
-                "page",
-                "page_size",
-                "query",
-                "radio_type",
-                "detection_category",
-                "upload_id",
-                "min_rssi",
-                "max_rssi",
-                "has_gps",
-                "review_status",
-                "since",
-                "until",
-            }
-        ),
-    )
+_SHARED_FILTERS = frozenset(
+    {
+        "query",
+        "radio_type",
+        "detection_category",
+        "upload_id",
+        "min_rssi",
+        "max_rssi",
+        "review_status",
+        "since",
+        "until",
+    }
+)
+# The filters a saved search may hold: those of the observations view, less paging.
+SAVED_FILTER_KEYS = _SHARED_FILTERS | {"has_gps"}
+
+
+def _shared(checked: dict[str, str]) -> dict[str, str | None]:
+    """The filters the observations list, the map and saved searches share."""
     upload = checked.get("upload_id", "")
     if upload and not _UPLOAD_ID.fullmatch(upload):
         raise _refuse("invalid_upload_id")
     review = checked.get("review_status", "") or "all"
     if review != "all" and review not in REVIEW_STATES:
         raise _refuse("invalid_review_status")
-    gps = checked.get("has_gps", "")
-    if gps not in ("", "0", "1", "true", "false"):
-        raise _refuse("invalid_has_gps")
     low, high = _rssi(checked, "min_rssi"), _rssi(checked, "max_rssi")
     if low is not None and high is not None and float(low) > float(high):
         raise _refuse("invalid_rssi")
+    return {
+        "query": _text(checked, "query"),
+        "radio_type": _label(checked, "radio_type"),
+        "detection_category": _label(checked, "detection_category"),
+        "upload_id": upload or None,
+        "min_rssi": low,
+        "max_rssi": high,
+        "review_status": review if review != "all" else None,
+        "since": _when(checked, "since"),
+        "until": _when(checked, "until"),
+    }
+
+
+def _gps(checked: dict[str, str]) -> str | None:
+    gps = checked.get("has_gps", "")
+    if gps not in ("", "0", "1", "true", "false"):
+        raise _refuse("invalid_has_gps")
+    return "1" if gps in ("1", "true") else None
+
+
+def observation_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(params, SAVED_FILTER_KEYS | {"page", "page_size"})
     return _keep(
         page=_int(checked, "page", 1, MAX_PAGE),
         page_size=_int(checked, "page_size", 1, PAGE_SIZE["observations"]),
-        query=_text(checked, "query"),
-        radio_type=_label(checked, "radio_type"),
-        detection_category=_label(checked, "detection_category"),
-        upload_id=upload or None,
-        min_rssi=low,
-        max_rssi=high,
-        has_gps="1" if gps in ("1", "true") else None,
-        review_status=review if review != "all" else None,
-        since=_when(checked, "since"),
-        until=_when(checked, "until"),
+        has_gps=_gps(checked),
+        **_shared(checked),
     )
+
+
+def map_filters(params: Mapping[str, str]) -> dict[str, str]:
+    """The map's filters: the shared ones and a point limit (positions are implied)."""
+    checked = _single(params, _SHARED_FILTERS | {"limit"})
+    return _keep(limit=_int(checked, "limit", 1, MAX_MAP_POINTS), **_shared(checked))
+
+
+def saved_filters(raw: object) -> dict[str, str]:
+    """A saved search's filters: text values under known keys, checked as a live request."""
+    if not isinstance(raw, Mapping) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in raw.items()
+    ):
+        raise _refuse("invalid_filters")
+    if set(raw) - SAVED_FILTER_KEYS:
+        raise _refuse("invalid_filters")
+    checked = dict(raw)
+    return _keep(has_gps=_gps(checked), **_shared(checked))
+
+
+def valid_search_id(value: object) -> str:
+    """Return ``value`` if it is a saved search id, else refuse (keeps the URL space closed)."""
+    if not isinstance(value, str) or not _SEARCH_ID.fullmatch(value):
+        raise ReceiverError(404, "search_not_found")
+    return value
+
+
+def clean_search(body: Mapping[str, Any]) -> dict[str, Any]:
+    """A saved search as the receiver takes it: a name and checked filters."""
+    if set(body) != {"name", "filters"}:
+        raise _refuse("missing_field")
+    name = body["name"]
+    if not isinstance(name, str):
+        raise _refuse("invalid_name")
+    name = name.strip()
+    if not 1 <= len(name) <= MAX_SEARCH_NAME or not name.isprintable():
+        raise _refuse("invalid_name")
+    return {"name": name, "filters": saved_filters(body["filters"])}
 
 
 def device_filters(params: Mapping[str, str]) -> dict[str, str]:
@@ -530,6 +596,65 @@ def project_sessions(raw: Mapping[str, Any]) -> dict[str, Any]:
         raise ReceiverUnavailable("receiver_bad_response")
     rows = [project_row(entry, SESSION_FIELDS) for entry in items[:MAX_SESSIONS]]
     return {"items": rows, "total": len(rows)}
+
+
+def _position(point: Mapping[str, Any]) -> bool:
+    lat, lon = point.get("latitude"), point.get("longitude")
+    return (
+        isinstance(lat, (int, float))
+        and isinstance(lon, (int, float))
+        and not isinstance(lat, bool)
+        and not isinstance(lon, bool)
+        and math.isfinite(lat)
+        and math.isfinite(lon)
+        and -90 <= lat <= 90
+        and -180 <= lon <= 180
+    )
+
+
+def project_map(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Map points: the drawn fields only, and only points with a real position."""
+    items = raw.get("items")
+    if not isinstance(items, list) or not isinstance(raw.get("truncated"), bool):
+        raise ReceiverUnavailable("receiver_bad_response")
+    points = [project_row(entry, MAP_FIELDS) for entry in items[:MAX_MAP_POINTS]]
+    return {
+        "items": [point for point in points if _position(point)],
+        "total": _whole(raw.get("total")),
+        "limit": _whole(raw.get("limit")),
+        "truncated": raw["truncated"],
+    }
+
+
+def project_search(raw: object) -> dict[str, Any]:
+    """One saved search. A malformed one means the receiver is not answering as it should."""
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    search_id, name, updated = raw.get("id"), raw.get("name"), raw.get("updated_at")
+    if not isinstance(search_id, str) or not _SEARCH_ID.fullmatch(search_id):
+        raise ReceiverUnavailable("receiver_bad_response")
+    if not isinstance(name, str) or not 1 <= len(name) <= MAX_SEARCH_NAME:
+        raise ReceiverUnavailable("receiver_bad_response")
+    try:
+        filters = saved_filters(raw.get("filters"))
+    except ReceiverError:
+        raise ReceiverUnavailable("receiver_bad_response") from None
+    return {
+        "id": search_id,
+        "name": name,
+        "filters": filters,
+        "updated_at": scalar(updated, 40),
+    }
+
+
+def project_searches(raw: Mapping[str, Any]) -> dict[str, Any]:
+    items = raw.get("items")
+    if not isinstance(items, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "items": [project_search(entry) for entry in items[:MAX_SAVED_SEARCHES]],
+        "limit": MAX_SAVED_SEARCHES,
+    }
 
 
 def project_audit_entry(raw: object) -> dict[str, Any]:

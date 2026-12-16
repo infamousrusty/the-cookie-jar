@@ -11,6 +11,7 @@ repo. They come from the environment or from files referenced by path.
 
 from __future__ import annotations
 
+import logging
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -19,6 +20,9 @@ from pathlib import Path
 from .access import IpNetwork, check_listener, parse_peers
 from .identity import MIN_KEY_BYTES, MacMode
 from .legal import normalise_region
+from .map_tiles import MapSettings, map_settings
+
+log = logging.getLogger("biscuit_bridge.config")
 
 MQTT_CONNECTIONS = frozenset({"ask", "homeassistant", "tls"})
 
@@ -56,6 +60,8 @@ class WebUiConfig:
     # means no restriction, which is accepted on a loopback bind only: off
     # loopback, validate() refuses an empty list. See access.py.
     allowed_peers: tuple[IpNetwork, ...] = ()
+    # The map's tile server: none unless the operator names one (map_tiles.py).
+    map: MapSettings = field(default_factory=MapSettings)
 
 
 @dataclass
@@ -248,7 +254,11 @@ def load(path: str | None = None) -> BridgeConfig:
         host=str(w.get("host", cfg.webui.host)),
         port=int(os.environ.get("WEBUI_PORT", w.get("port", cfg.webui.port))),
         allowed_peers=parse_peers(w.get("allowed_peers", [])),
+        map=map_settings(w.get("map_tile_url"), w.get("map_tile_attribution", "")),
     )
+    if cfg.webui.map.refused:
+        # A display setting does not stop the bridge: the map says why too.
+        log.warning("webui.map_tile_url not used (%s); the map has no tiles", cfg.webui.map.refused)
 
     r = data.get("receiver", {})
     admin_socket = r.get("admin_socket")

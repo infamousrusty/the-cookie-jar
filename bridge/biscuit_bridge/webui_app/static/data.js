@@ -1,7 +1,8 @@
 // Unified admin UI — wardrive data views (data/*).
 //
-// Dashboard, observations (with inspection and analyst annotation), device
-// profiles, uploads (with the original file and deletion) and the audit log.
+// Dashboard, observations (with inspection and analyst annotation), the map,
+// saved searches, device profiles, uploads (with the original file and
+// deletion) and the audit log.
 // Everything comes from the receiver's index through api/data/*; the server
 // checks every filter and projects every answer, and this module only ever
 // sets what it receives as text. The security rules are those of ui.js.
@@ -27,6 +28,7 @@ import {
   table,
   viewHeader,
 } from "./ui.js";
+import { PointMap, RADIO_COLOURS, colourFor } from "./map.js";
 
 const REVIEW_STATES = [
   ["new", "New"],
@@ -50,6 +52,10 @@ const OBSERVATION_FILTERS = [
   "page",
 ];
 const DEVICE_FILTERS = ["query", "technology", "detection_category", "since", "until", "page"];
+// What a saved search keeps: the observation filters, less paging.
+const SAVED_FILTERS = OBSERVATION_FILTERS.filter((name) => name !== "page");
+// The map shows positioned observations only, all on one canvas.
+const MAP_FILTERS = SAVED_FILTERS.filter((name) => name !== "has_gps");
 
 /** Keep only the named, non-empty parameters. */
 function pick(params, names) {
@@ -220,7 +226,7 @@ async function dashboardView(main) {
 // Observations
 // ---------------------------------------------------------------------------
 
-function observationForm(params, facets) {
+function observationForm(params, facets, routeId = "data/observations", withGps = true) {
   const query = h("input", { attrs: { type: "search", maxlength: "100", autocomplete: "off" } });
   query.value = params.get("query") || "";
   const tech = select(labelOptions(facets.radio_types, "Any technology"), params.get("radio_type") || "");
@@ -247,10 +253,12 @@ function observationForm(params, facets) {
     field("Max RSSI (dBm)", maxRssi),
     field("From", since),
     field("To", until),
-    h("div", { class: "field checkbox" }, [gps, h("label", { attrs: { for: (gps.id = "f-gps") }, text: "With a position only" })]),
+    withGps
+      ? h("div", { class: "field checkbox" }, [gps, h("label", { attrs: { for: (gps.id = "f-gps") }, text: "With a position only" })])
+      : null,
     h("div", { class: "row" }, [
       h("button", { class: "btn", text: "Apply", attrs: { type: "submit" } }),
-      button("Clear", () => go("data/observations"), "secondary"),
+      button("Clear", () => go(routeId), "secondary"),
     ]),
     upload ? h("p", { class: "muted" }, ["Showing one upload: ", h("span", { class: "mono", text: upload })]) : null,
   ]);
@@ -267,8 +275,8 @@ function observationForm(params, facets) {
     set("since", since.value);
     set("until", until.value);
     set("upload_id", upload);
-    if (gps.checked) next.set("has_gps", "1");
-    go("data/observations", next);
+    if (withGps && gps.checked) next.set("has_gps", "1");
+    go(routeId, next);
   });
   return h("div", { class: "card" }, [form]);
 }
@@ -363,6 +371,7 @@ async function observationsView(main, params) {
   render(main, [
     ...viewHeader("Observations", "Every indexed sighting, with its evidence and your review."),
     observationForm(filters, facets),
+    await savedSearches("data/observations", filters),
     inspect,
     results,
   ]);
@@ -403,6 +412,320 @@ async function observationsView(main, params) {
   await load();
   const direct = params.get("id");
   if (direct && /^[1-9]\d{0,18}$/.test(direct)) await observationPanel(inspect, direct, load);
+}
+
+// ---------------------------------------------------------------------------
+// Saved searches
+// ---------------------------------------------------------------------------
+
+const FILTER_NAMES = {
+  query: "search",
+  radio_type: "technology",
+  detection_category: "detection",
+  upload_id: "upload",
+  min_rssi: "min dBm",
+  max_rssi: "max dBm",
+  has_gps: "with a position",
+  review_status: "review",
+  since: "from",
+  until: "to",
+};
+
+/** The applied filters a saved search keeps, as a plain object. */
+function savedFilters(params) {
+  return Object.fromEntries(pick(params, SAVED_FILTERS));
+}
+
+function sameFilters(a, b) {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) if ((a[key] || "") !== (b[key] || "")) return false;
+  return true;
+}
+
+function filterSummary(filters) {
+  const parts = [];
+  for (const name of SAVED_FILTERS) {
+    const value = filters[name];
+    if (value === undefined || value === "") continue;
+    if (name === "has_gps") parts.push(FILTER_NAMES[name]);
+    else if (name === "radio_type" || name === "detection_category" || name === "review_status")
+      parts.push(FILTER_NAMES[name] + ": " + label(value));
+    else if (name === "upload_id") parts.push(FILTER_NAMES[name] + ": " + shortHash(value));
+    else parts.push(FILTER_NAMES[name] + ": " + value);
+  }
+  return parts.length ? parts.join(" · ") : "everything";
+}
+
+/**
+ * Named filter sets kept by the receiver (at most 50), for the observations
+ * view and the map. A saved search keeps filters, never results.
+ */
+async function savedSearches(routeId, params) {
+  const card = h("section", { class: "card", attrs: { "aria-labelledby": "saved-h" } });
+  const current = savedFilters(params);
+
+  async function draw(note) {
+    const r = await api("GET", "api/data/searches");
+    const heading = h("h2", { id: "saved-h", text: "Saved searches" });
+    if (!r.ok) {
+      render(card, [heading, placeholder(r.error)]);
+      return;
+    }
+    const msg = message();
+    if (note) msg.textContent = note;
+    const items = r.data.items;
+    const rows = items.map((item) => {
+      const active = sameFilters(item.filters, current);
+      return [
+        h("span", {}, [item.name, active ? " " : null, active ? pill("Shown", "ok") : null]),
+        filterSummary(item.filters),
+        h("div", { class: "row" }, [
+          button("Apply", () => go(routeId, new URLSearchParams(item.filters)), "secondary"),
+          active
+            ? null
+            : confirmButton("Replace with current filters", "Confirm replace", async () => {
+                const u = await api("PUT", "api/data/searches/" + item.id, { name: item.name, filters: current });
+                await draw(u.ok ? "Saved “" + item.name + "” with the filters shown now." : u.error);
+              }),
+          confirmButton("Delete", "Confirm delete", async () => {
+            const d = await api("DELETE", "api/data/searches/" + item.id);
+            await draw(d.ok ? "Deleted “" + item.name + "”." : d.error);
+          }),
+        ]),
+      ];
+    });
+    const name = h("input", { attrs: { type: "text", maxlength: "64", autocomplete: "off", required: true } });
+    const form = h("form", { class: "row" }, [
+      field("Save the filters shown now as", name),
+      h("button", { class: "btn", text: "Save", attrs: { type: "submit" } }),
+    ]);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const c = await api("POST", "api/data/searches", { name: name.value, filters: current });
+      await draw(c.ok ? "Saved “" + c.data.name + "”." : c.error);
+    });
+    render(card, [
+      heading,
+      items.length
+        ? table(["Name", "Filters", ""], rows, "Saved searches")
+        : placeholder("None yet. Apply some filters, then save them here under a name."),
+      items.length < r.data.limit ? form : h("p", { class: "muted", text: "The limit of " + r.data.limit + " is reached. Delete one to save another." }),
+      msg,
+    ]);
+  }
+
+  await draw();
+  return card;
+}
+
+// ---------------------------------------------------------------------------
+// Map
+// ---------------------------------------------------------------------------
+
+// Why a configured tile server is not used, in the operator's terms.
+const TILE_REFUSALS = {
+  tile_url_length: "the address is empty or longer than 512 characters",
+  tile_url_characters: "the address has spaces, control or non-ASCII characters",
+  tile_url_placeholders: "it needs {z}, {x} and {y} once each, in the path or query, and no other braces",
+  tile_url_invalid: "the address could not be read",
+  tile_url_credentials: "it contains a user name or password",
+  tile_url_fragment: "it contains a # fragment",
+  tile_url_host: "the host name is not valid",
+  tile_url_plain_http: "plain http is accepted only to a private or loopback IP address; use https",
+  tile_url_scheme: "it must start with https:// (or http:// to a private address)",
+  tile_attribution: "the attribution must be printable text of at most 200 characters",
+};
+
+const TECH_NAMES = { WIFI: "Wi-Fi", BLE: "Bluetooth LE", BLUETOOTH: "Bluetooth", CELLULAR: "Cellular" };
+
+function tileNotice(config) {
+  if (config.tiles) {
+    return h("p", { class: "muted map-note" }, [
+      "Map tiles come from ",
+      h("span", { class: "mono", text: config.tiles.origin }),
+      ", which learns which area you look at. ",
+      config.tiles.attribution ? "Tiles: " + config.tiles.attribution : null,
+    ]);
+  }
+  const reason = config.refused ? TILE_REFUSALS[config.refused] : null;
+  return h("div", { class: "notice" }, [
+    config.refused
+      ? h("strong", { text: "The configured tile server is not used: " + (reason || "it was not accepted") + ". " })
+      : h("strong", { text: "Map tiles are off. " }),
+    "Points are drawn on a latitude and longitude grid, and nothing is fetched from outside Home Assistant. " +
+      "To show streets, set the app option map_tile_url to a tile server you run or trust.",
+  ]);
+}
+
+function legend() {
+  const items = Object.entries(RADIO_COLOURS).map(([key, colour]) =>
+    h("li", {}, [h("span", { class: "swatch", attrs: { "data-colour": colour } }), TECH_NAMES[key] || label(key)]),
+  );
+  items.push(h("li", {}, [h("span", { class: "swatch", attrs: { "data-colour": colourFor("") } }), "Other"]));
+  items.push(h("li", {}, [h("span", { class: "swatch cluster" }), "Group (number of points)"]));
+  const list = h("ul", { class: "legend", attrs: { "aria-label": "Legend" } }, items);
+  // Swatch colours are set through the CSSOM, never a style attribute.
+  for (const swatch of list.querySelectorAll(".swatch[data-colour]")) swatch.style.backgroundColor = swatch.dataset.colour;
+  return list;
+}
+
+function groupRows(group) {
+  return group.slice(0, 100).map((p) => [
+    formatTime(p.timestamp),
+    pill(TECH_NAMES[p.radio_type] || label(p.radio_type)),
+    pill(label(p.detection_category)),
+    p.ssid || "(unnamed)",
+    h("span", { class: "mono", text: p.mac || "—" }),
+    rssiText(p.rssi),
+    h("a", { href: route("data/observations", new URLSearchParams({ id: String(p.id) })), text: "Inspect" }),
+  ]);
+}
+
+function selectionCard(slot, group) {
+  const more = group.length > 100 ? group.length - 100 : 0;
+  render(slot, [
+    h("section", { class: "card", attrs: { "aria-live": "polite" } }, [
+      h("h2", { text: group.length === 1 ? "One observation here" : group.length + " observations here" }),
+      table(["Observed", "Technology", "Detection", "Name / SSID", "Address", "Signal", ""], groupRows(group), "Observations at the selected point"),
+      more ? h("p", { class: "muted", text: "And " + more + " more. Zoom in to separate them." }) : null,
+    ]),
+  ]);
+}
+
+/** A card that folds away under a one-line summary. */
+function collapsible(summary, content, open) {
+  return h("details", { class: "card collapsible", attrs: { open: open || null } }, [h("summary", { text: summary }), content]);
+}
+
+async function mapView(main, params) {
+  const filters = pick(params, MAP_FILTERS);
+  const upload = filters.get("upload_id") || "";
+  const facets = await loadFacets();
+  const [config, sessions] = await Promise.all([
+    api("GET", "api/data/map/config"),
+    api("GET", "api/data/sessions?limit=200"),
+  ]);
+  if (!config.ok) {
+    render(main, [...viewHeader("Map", "Where each observation was made."), problemCard(config.error)]);
+    return;
+  }
+
+  const sessionChoice = select(
+    [
+      ["", "All sessions"],
+      ...(sessions.ok ? sessions.data.items : [])
+        .filter((s) => (s.mapped_observations || 0) > 0)
+        .map((s) => [s.upload_id, formatTime(s.received_at) + " · " + label(s.format) + " · " + formatNumber(s.mapped_observations) + " positioned"]),
+    ],
+    upload,
+  );
+  sessionChoice.addEventListener("change", () => {
+    const next = new URLSearchParams(filters);
+    if (sessionChoice.value) next.set("upload_id", sessionChoice.value);
+    else next.delete("upload_id");
+    go("data/map", next);
+  });
+  const modeChoice = select([["markers", "Markers and groups"], ["heatmap", "Heatmap"]], "markers");
+  const track = h("input", { attrs: { type: "checkbox" } });
+  track.checked = Boolean(upload);
+  track.disabled = !upload;
+
+  const canvas = h("canvas", {
+    class: "map-canvas",
+    attrs: {
+      tabindex: "0",
+      role: "application",
+      "aria-roledescription": "map",
+      "aria-label": "Map of observations",
+      "aria-describedby": "map-help",
+    },
+  });
+  const status = h("p", { id: "map-status", class: "muted", attrs: { role: "status", "aria-live": "polite" } });
+  const selection = h("div");
+  const inView = h("div");
+  const notices = h("div");
+  let map = null;
+
+  const zoomIn = button("+", () => map && map.zoomBy(1), "secondary map-zoom");
+  zoomIn.setAttribute("aria-label", "Zoom in");
+  const zoomOut = button("−", () => map && map.zoomBy(-1), "secondary map-zoom");
+  zoomOut.setAttribute("aria-label", "Zoom out");
+  const fit = button("Fit", () => map && map.fit(), "secondary");
+
+  const active = filterSummary(Object.fromEntries(filters));
+  const saved = await savedSearches("data/map", filters);
+  render(main, [
+    ...viewHeader("Map", "Where each observation was made. Observations marked “exclude from map” are left out."),
+    // Folded away so the map comes first on a small screen; open when filters apply.
+    collapsible("Filters: " + active, observationForm(filters, facets, "data/map", false), filters.toString() !== ""),
+    collapsible("Saved searches", saved, false),
+    h("section", { class: "card" }, [
+      h("div", { class: "filters" }, [
+        field("Session", sessionChoice),
+        field("Show as", modeChoice),
+        h("div", { class: "field checkbox" }, [track, h("label", { attrs: { for: (track.id = "f-track") }, text: "Draw the session as a track" })]),
+      ]),
+      notices,
+      h("div", { class: "map-frame" }, [canvas, h("div", { class: "map-controls" }, [zoomIn, zoomOut, fit])]),
+      h("p", {
+        id: "map-help",
+        class: "muted",
+        text: "Drag or use the arrow keys to move; the wheel, double-click or + and − to zoom; 0 to fit. Select a marker to list what was seen there. The groups in view are listed below the map too.",
+      }),
+      legend(),
+      tileNotice(config.data),
+      status,
+    ]),
+    selection,
+    inView,
+  ]);
+
+  const query = new URLSearchParams(filters);
+  const r = await api("GET", "api/data/map/points?" + query.toString());
+  if (!r.ok) {
+    render(notices, placeholder(r.error));
+    return;
+  }
+  const points = r.data.items;
+  if (r.data.truncated) {
+    render(notices, h("div", { class: "notice", text: "Showing the newest " + formatNumber(points.length) + " of " + formatNumber(r.data.total) + " positioned observations. Narrow the filters or choose a session to see the rest." }));
+  } else if (!points.length) {
+    render(notices, placeholder("No positioned observations match these filters."));
+  }
+
+  let listTimer = 0;
+  map = new PointMap(canvas, {
+    tiles: config.data.tiles,
+    onSelect: (group) => selectionCard(selection, group),
+    onView: (view) => {
+      status.textContent = formatNumber(view.visible) + " of " + formatNumber(points.length) + " points in view, zoom " + view.zoom + ".";
+      canvas.setAttribute("aria-label", "Map of observations: " + view.visible + " points in view in " + view.groups.length + " groups, zoom " + view.zoom);
+      clearTimeout(listTimer);
+      listTimer = setTimeout(() => {
+        const groups = [...view.groups].sort((a, b) => b.length - a.length).slice(0, 20);
+        if (!groups.length) {
+          render(inView, null);
+          return;
+        }
+        render(inView, h("section", { class: "card" }, [
+          h("h2", { text: "Largest groups in view" }),
+          table(
+            ["Points", "First seen here", "Example", ""],
+            groups.map((group) => [
+              formatNumber(group.length),
+              formatTime(group.map((p) => p.timestamp).filter(Boolean).sort()[0]),
+              group[0].ssid || group[0].mac || "(unnamed)",
+              button("List", () => selectionCard(selection, group), "secondary"),
+            ]),
+            "Groups of points in view",
+          ),
+        ]));
+      }, 250);
+    },
+  });
+  map.setPoints(points, { track: track.checked });
+  modeChoice.addEventListener("change", () => map.setMode(modeChoice.value));
+  track.addEventListener("change", () => map.setTrack(track.checked));
 }
 
 // ---------------------------------------------------------------------------
@@ -726,6 +1049,7 @@ async function auditView(main, params) {
 export const DATA_VIEWS = {
   dashboard: dashboardView,
   observations: observationsView,
+  map: mapView,
   devices: devicesView,
   uploads: uploadsView,
   audit: auditView,
