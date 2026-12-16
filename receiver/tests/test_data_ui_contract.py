@@ -1,0 +1,225 @@
+"""The admin UI's wardrive data views, against the real receiver.
+
+``bridge/tests/test_receiver_data.py`` drives the UI in front of a stand-in.
+This file removes the stand-in: the real service on a real Unix socket, the
+real UI application in front of it, a real upload through the real ingest
+listener, and every data view's request made the way the browser makes it. It
+also pins the values the two packages must agree on, which neither can import
+from the other at run time.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import replace
+from pathlib import Path
+
+from aiohttp.test_utils import TestClient, TestServer
+from service_helpers import (
+    CSV_UPLOAD,
+    INGEST_PATH,
+    bearer,
+    cleanup,
+    make_config,
+    run,
+    short_directory,
+)
+
+from biscuit_bridge import receiver_admin, receiver_data
+from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEADER, WRITE_HEADER
+from biscuit_bridge.receiver_admin import ReceiverAdmin
+from biscuit_bridge.webui import build_app
+from wardrive_receiver.database import ALLOWED_REVIEW_STATES
+from wardrive_receiver.service import archive, data_api
+from wardrive_receiver.service.server import Service
+from wardrive_receiver.service.settings import AdminConfig
+
+WRITE = {WRITE_HEADER: "1"}
+ADMIN = {REMOTE_USER_GROUPS_HEADER: "system-users,system-admin"}
+ACTOR = "5f1e" * 8
+SERVICE_SOURCES = Path(data_api.__file__).resolve().parent
+
+
+class StubRunner:
+    def state_snapshot(self) -> dict:
+        return {"name": "Node", "transport": "ble", "counts": {}}
+
+
+def _with_ui(tmp_path, body):
+    root = short_directory()
+    config = replace(make_config(tmp_path), admin=AdminConfig(socket=root / "run" / "admin.sock"))
+
+    async def scenario():
+        service = Service(config)
+        await service.start()
+        ui = TestClient(
+            TestServer(build_app(StubRunner(), (), ReceiverAdmin(str(config.admin.socket))))
+        )
+        await ui.start_server()
+        issued = await ReceiverAdmin(str(config.admin.socket)).add("North gate")
+        url = f"http://127.0.0.1:{service.ingest_port}{INGEST_PATH}"
+        headers = {**bearer(issued["token"]), "Content-Type": "text/csv"}
+        async with ui.session.post(url, data=CSV_UPLOAD, headers=headers) as response:
+            assert response.status == 200
+        try:
+            return await body(ui, service)
+        finally:
+            await ui.close()
+            await service.stop()
+
+    try:
+        return run(scenario())
+    finally:
+        cleanup(root)
+
+
+async def _get(ui, path: str, **headers: str):
+    async with ui.get(path, headers={**ADMIN, **headers}) as resp:
+        assert resp.status == 200, (path, await resp.text())
+        return await resp.json()
+
+
+def test_every_data_view_works_end_to_end(tmp_path):
+    async def body(ui, service):
+        stats = await _get(ui, "/app/api/data/stats")
+        assert (stats["uploads"], stats["observations"], stats["mapped_observations"]) == (1, 2, 1)
+
+        uploads = await _get(ui, "/app/api/data/uploads?query=North")
+        (upload,) = uploads["items"]
+        upload_id = upload["upload_id"]
+        assert upload["source_name"] == "North gate"
+        detail = await _get(ui, f"/app/api/data/uploads/{upload_id}")
+        assert detail["sha256"] == upload["sha256"]
+
+        mapped = await _get(ui, "/app/api/data/observations?has_gps=1&page_size=10")
+        (observation,) = mapped["items"]
+        assert observation["mac"] == "AA:BB:CC:DD:EE:FF"
+        # Every field the UI may show is one the receiver really sends.
+        assert set(receiver_data.OBSERVATION_FIELDS) <= set((await _raw_observations(service))[0])
+        inspected = await _get(ui, f"/app/api/data/observations/{observation['id']}")
+        assert inspected["raw"]
+
+        async with ui.patch(
+            f"/app/api/data/observations/{observation['id']}",
+            json={"note": "check later", "review_status": "interesting", "map_excluded": True},
+            headers={**WRITE, **ADMIN, REMOTE_USER_ID_HEADER: ACTOR},
+        ) as resp:
+            assert resp.status == 200
+        after = await _get(ui, "/app/api/data/observations?review_status=interesting")
+        assert after["total"] == 1 and after["items"][0]["note"] == "check later"
+        assert (await _get(ui, "/app/api/data/stats"))["mapped_observations"] == 0
+
+        devices = await _get(ui, "/app/api/data/devices")
+        assert devices["total"] == 2
+        device = devices["items"][0]
+        profile = await _get(
+            ui,
+            "/app/api/data/devices/profile?"
+            f"technology={device['technology']}&address={device['mac'].replace(':', '%3A')}",
+        )
+        assert profile["summary"]["observations"] == 1
+
+        sessions = await _get(ui, "/app/api/data/sessions")
+        assert sessions["items"][0]["upload_id"] == upload_id
+        health = await _get(ui, "/app/api/data/health")
+        assert health["integrity"]["ok"] is True
+
+        async with ui.post(
+            f"/app/api/data/uploads/{upload_id}/original",
+            headers={**WRITE, **ADMIN, REMOTE_USER_ID_HEADER: ACTOR},
+        ) as resp:
+            assert resp.status == 200
+            assert await resp.read() == CSV_UPLOAD
+            assert resp.headers["Content-Disposition"] == (
+                f'attachment; filename="wardrive-upload-{upload_id}.csv"'
+            )
+            assert resp.headers["X-Upload-Sha256"] == upload["sha256"]
+
+        async with ui.post(
+            "/app/api/data/reindex", headers={**WRITE, **ADMIN, REMOTE_USER_ID_HEADER: ACTOR}
+        ) as resp:
+            assert await resp.json() == {
+                "indexed": 0,
+                "missing": 0,
+                "quarantined": 0,
+                "deferred": 0,
+            }
+
+        async with ui.delete(
+            f"/app/api/data/uploads/{upload_id}",
+            json={"confirm": upload_id},
+            headers={**WRITE, **ADMIN, REMOTE_USER_ID_HEADER: ACTOR},
+        ) as resp:
+            assert await resp.json() == {"upload_id": upload_id, "deleted": True}
+        assert (await _get(ui, "/app/api/data/stats"))["observations"] == 0
+
+        audit = await _get(ui, "/app/api/data/audit")
+        actions = [entry["action"] for entry in audit["items"]]
+        assert actions[:4] == [
+            "delete_upload",
+            "reindex",
+            "upload_downloaded",
+            "update_observation",
+        ]
+        assert all(entry["details"].get("actor") == ACTOR for entry in audit["items"][:4])
+
+        async with ui.get(
+            "/app/api/data/stats", headers={REMOTE_USER_GROUPS_HEADER: "system-users"}
+        ) as resp:
+            assert resp.status == 403
+
+    _with_ui(tmp_path, body)
+
+
+async def _raw_observations(service: Service) -> list[dict]:
+    receiver = service.receiver
+    page = await receiver.read(receiver.database.list_observations_sync, page_size=5)
+    return page["items"]
+
+
+def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
+    for name in (
+        "MAX_QUERY_LENGTH",
+        "MAX_NOTE_LENGTH",
+        "MAX_ADDRESS_LENGTH",
+        "MAX_OBSERVATION_ID",
+        "MIN_RSSI",
+        "MAX_RSSI",
+        "MAX_PAGE",
+        "MAX_SESSIONS",
+        "PAGE_SIZE",
+        "UPLOAD_FIELDS",
+    ):
+        assert getattr(receiver_data, name) == getattr(data_api, name), name
+    assert receiver_data.REVIEW_STATES == ALLOWED_REVIEW_STATES
+    assert receiver_data.PAYLOAD_EXTENSIONS == archive.PAYLOAD_EXTENSIONS
+    assert receiver_admin.ACTOR_HEADER == data_api.ACTOR_HEADER
+    assert receiver_data._ACTOR.pattern == data_api._ACTOR.pattern
+    assert receiver_data._UPLOAD_ID.pattern == data_api._UPLOAD_ID.pattern
+    assert receiver_data._LABEL.pattern == data_api._LABEL.pattern
+    # A note the UI lets through fits the admin socket's body limit.
+    from wardrive_receiver.service import admin
+
+    assert receiver_data.MAX_NOTE_LENGTH * 4 * 2 + 256 < admin._MAX_BODY_BYTES
+
+
+def test_the_ui_knows_every_refusal_the_data_routes_can_send():
+    source = "".join(
+        (SERVICE_SOURCES / name).read_text(encoding="utf-8")
+        for name in ("data_api.py", "receiver.py", "admin.py")
+    )
+    sent = set(re.findall(r'(?:AdminError|_fail)\(\s*\d+,\s*"([a-z_]+)"', source))
+    # Codes built from the parameter name: invalid_<parameter>.
+    templated = set(re.findall(r'f"invalid_\{key\}"', source))
+    assert templated, "the templated codes moved: update this test"
+    parameters = set(
+        re.findall(r'parse_(?:int|text|label|when|bool)\(\s*params,\s*"([a-z_]+)"', source)
+    )
+    assert {"page", "page_size", "query", "since", "until", "limit"} <= parameters
+    sent |= {f"invalid_{name}" for name in parameters}
+    # The UI's own checks make these unreachable: it sends a well-formed actor
+    # id or none.
+    unreachable = {"invalid_actor"}
+    assert sent - unreachable <= receiver_admin._KNOWN_ERRORS, sorted(
+        sent - unreachable - receiver_admin._KNOWN_ERRORS
+    )

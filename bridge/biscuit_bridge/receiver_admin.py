@@ -23,10 +23,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
 
+from . import receiver_data as data
 from . import receiver_diagnostics
 from .receiver_errors import ReceiverError, ReceiverUnavailable
 
@@ -44,6 +48,17 @@ _TOKEN = re.compile(r"[A-Za-z0-9_\-]{32,256}")
 
 _TIMEOUT_SECONDS = 15.0
 _MAX_RESPONSE_BYTES = 256 * 1024
+# A page of observations (100 rows with long advertising data) or one with its
+# original row fields. Far above a real page; a bound, not a target.
+_MAX_DATA_RESPONSE_BYTES = 2 * 1024 * 1024
+# An original upload is streamed, never held. The receiver's own cap on an
+# upload is 10 MiB by default and configurable; this is the bridge's ceiling.
+MAX_ORIGINAL_BYTES = 256 * 1024 * 1024
+# Streaming an original may legitimately take longer than an API answer.
+_ORIGINAL_TIMEOUT_SECONDS = 300.0
+
+# Header the receiver records in its audit trail as the acting operator.
+ACTOR_HEADER = "X-Cookie-Jar-Actor"
 
 # Receiver error codes that are safe and useful to show an operator.
 _KNOWN_ERRORS = frozenset(
@@ -55,6 +70,37 @@ _KNOWN_ERRORS = frozenset(
         "source_not_found",
         "maximum_sources",
         "state_not_written",
+        # The indexed data (receiver_data / the receiver's data_api).
+        "invalid_filter",
+        "unknown_filter",
+        "invalid_page",
+        "invalid_page_size",
+        "invalid_query",
+        "invalid_radio_type",
+        "invalid_detection_category",
+        "invalid_technology",
+        "invalid_upload_id",
+        "invalid_rssi",
+        "invalid_has_gps",
+        "invalid_review_status",
+        "invalid_since",
+        "invalid_until",
+        "invalid_limit",
+        "invalid_address",
+        "invalid_note",
+        "invalid_map_excluded",
+        "missing_field",
+        "unknown_field",
+        "invalid_json",
+        "confirmation_required",
+        "upload_not_found",
+        "observation_not_found",
+        "device_not_found",
+        "archive_missing",
+        "archive_not_removed",
+        "index_not_updated",
+        "audit_not_written",
+        "index_error",
     }
 )
 
@@ -192,13 +238,33 @@ def _issued(raw: dict[str, Any], source_id: str | None) -> dict[str, str]:
     return {"source_id": returned_id, "token": token}
 
 
-def _known_error(data: dict[str, Any], fallback: str) -> str:
+def _known_error(answer: dict[str, Any], fallback: str) -> str:
     """The receiver's error code if it is one the UI knows, else ``fallback``.
 
     The answer comes from another process: its code is compared, never echoed.
     """
-    code = data.get("error")
+    code = answer.get("error")
     return code if isinstance(code, str) and code in _KNOWN_ERRORS else fallback
+
+
+def _refusal(status: int, data: dict[str, Any]) -> ReceiverError:
+    """The error to raise for a receiver answer of ``status`` (4xx or 5xx)."""
+    if status >= 500:
+        return ReceiverError(502, _known_error(data, "receiver_error"))
+    return ReceiverError(
+        status if status in (400, 404, 409, 410) else 400,
+        _known_error(data, "request_refused"),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class OriginalStream:
+    """An original upload on its way from the receiver: checked headers, a body to copy."""
+
+    filename: str
+    sha256: str
+    size: int | None
+    content: aiohttp.StreamReader
 
 
 class ReceiverAdmin:
@@ -207,6 +273,11 @@ class ReceiverAdmin:
     def __init__(self, socket_path: str) -> None:
         self._socket_path = socket_path
 
+    @staticmethod
+    def _headers(actor: str | None) -> dict[str, str]:
+        checked = data.actor_from(actor)
+        return {ACTOR_HEADER: checked} if checked else {}
+
     async def _call(
         self,
         method: str,
@@ -214,6 +285,9 @@ class ReceiverAdmin:
         body: dict[str, Any] | None = None,
         *,
         quiet: bool = False,
+        params: Mapping[str, str] | None = None,
+        actor: str | None = None,
+        limit: int = _MAX_RESPONSE_BYTES,
     ) -> dict[str, Any]:
         timeout = aiohttp.ClientTimeout(total=_TIMEOUT_SECONDS)
         try:
@@ -222,11 +296,16 @@ class ReceiverAdmin:
                 aiohttp.ClientSession(connector=connector, timeout=timeout) as session,
                 # The host is a placeholder: the connector decides where this goes.
                 session.request(
-                    method, f"http://receiver{path}", json=body, allow_redirects=False
+                    method,
+                    f"http://receiver{path}",
+                    json=body,
+                    params=dict(params) if params else None,
+                    headers=self._headers(actor),
+                    allow_redirects=False,
                 ) as response,
             ):
                 status = response.status
-                raw = await read_limited(response.content, _MAX_RESPONSE_BYTES)
+                raw = await read_limited(response.content, limit)
         except (TimeoutError, aiohttp.ClientError, OSError) as err:
             # The cause (no socket yet, receiver stopped) belongs in the log,
             # not in the browser. A caller that polls passes ``quiet`` and
@@ -242,25 +321,23 @@ class ReceiverAdmin:
                 cause,
             )
             raise ReceiverUnavailable(cause=cause) from None
-        if len(raw) > _MAX_RESPONSE_BYTES:
+        if len(raw) > limit:
             raise ReceiverUnavailable("receiver_bad_response")
         try:
-            data = json.loads(raw) if raw else {}
+            answer = json.loads(raw) if raw else {}
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise ReceiverUnavailable("receiver_bad_response") from None
-        if not isinstance(data, dict):
+        if not isinstance(answer, dict):
             raise ReceiverUnavailable("receiver_bad_response")
-        if status >= 500:
-            raise ReceiverError(502, _known_error(data, "receiver_error"))
         if status >= 400:
-            raise ReceiverError(
-                status if status in (400, 404, 409) else 400,
-                _known_error(data, "request_refused"),
-            )
+            raise _refusal(status, answer)
         if not 200 <= status < 300:
             # A redirect or an interim answer is not something the admin API sends.
             raise ReceiverUnavailable("receiver_bad_response")
-        return data
+        return answer
+
+    async def _read(self, path: str, params: Mapping[str, str] | None = None) -> dict[str, Any]:
+        return await self._call("GET", path, params=params, limit=_MAX_DATA_RESPONSE_BYTES)
 
     async def overview(self) -> dict[str, Any]:
         """Status and node list in one answer, for the UI's nodes view."""
@@ -327,3 +404,123 @@ class ReceiverAdmin:
         document = receiver_diagnostics.project(await self._call("GET", "/v1/diagnostics"))
         log.info("receiver support diagnostics made for the admin UI")
         return document
+
+    # -- the indexed data -------------------------------------------------------
+
+    async def stats(self) -> dict[str, Any]:
+        """The data dashboard: counts by technology and category, storage, integrity."""
+        return data.project_stats(await self._read("/v1/data/stats"))
+
+    async def health(self) -> dict[str, Any]:
+        """A quick integrity check of the index, its schema and its migrations."""
+        return data.project_health(await self._read("/v1/data/health"))
+
+    async def reindex(self, *, actor: str | None = None) -> dict[str, int]:
+        result = data.project_reindex(await self._call("POST", "/v1/data/reindex", actor=actor))
+        log.info("receiver reindex run from the admin UI")
+        return result
+
+    async def uploads(self, params: Mapping[str, str]) -> dict[str, Any]:
+        raw = await self._read("/v1/data/uploads", data.upload_filters(params))
+        return data.project_page(raw, lambda row: data.project_row(row, data.UPLOAD_FIELDS))
+
+    async def upload(self, upload_id: object) -> dict[str, Any]:
+        checked = data.valid_upload_id(upload_id)
+        return data.project_upload_detail(await self._read(f"/v1/data/uploads/{checked}"))
+
+    async def delete_upload(
+        self, upload_id: object, confirm: object, *, actor: str | None = None
+    ) -> dict[str, Any]:
+        checked = data.valid_upload_id(upload_id)
+        # The confirmation is the id itself, typed or echoed by the operator.
+        if confirm != checked:
+            raise ReceiverError(400, "confirmation_required")
+        await self._call("DELETE", f"/v1/data/uploads/{checked}", {"confirm": checked}, actor=actor)
+        log.info("upload %s deleted from the admin UI", checked)
+        return {"upload_id": checked, "deleted": True}
+
+    async def observations(self, params: Mapping[str, str]) -> dict[str, Any]:
+        raw = await self._read("/v1/data/observations", data.observation_filters(params))
+        return data.project_page(raw, lambda row: data.project_row(row, data.OBSERVATION_FIELDS))
+
+    async def observation(self, observation_id: object) -> dict[str, Any]:
+        checked = data.valid_observation_id(observation_id)
+        return data.project_observation(await self._read(f"/v1/data/observations/{checked}"))
+
+    async def annotate(
+        self, observation_id: object, body: Mapping[str, Any], *, actor: str | None = None
+    ) -> dict[str, Any]:
+        checked = data.valid_observation_id(observation_id)
+        await self._call(
+            "PATCH", f"/v1/data/observations/{checked}", data.clean_annotation(body), actor=actor
+        )
+        return {"id": checked, "updated": True}
+
+    async def devices(self, params: Mapping[str, str]) -> dict[str, Any]:
+        raw = await self._read("/v1/data/devices", data.device_filters(params))
+        return data.project_page(raw, lambda row: data.project_row(row, data.DEVICE_FIELDS))
+
+    async def device(self, params: Mapping[str, str]) -> dict[str, Any]:
+        return data.project_device(
+            await self._read("/v1/data/devices/profile", data.device_key(params))
+        )
+
+    async def sessions(self, params: Mapping[str, str]) -> dict[str, Any]:
+        return data.project_sessions(
+            await self._read("/v1/data/sessions", data.session_filters(params))
+        )
+
+    async def audit(self, params: Mapping[str, str]) -> dict[str, Any]:
+        raw = await self._read("/v1/data/audit", data.page_filters(params, "audit"))
+        return data.project_page(raw, data.project_audit_entry)
+
+    @asynccontextmanager
+    async def original(
+        self, upload_id: object, *, actor: str | None = None
+    ) -> AsyncIterator[OriginalStream]:
+        """Open an upload's original bytes as a stream. The receiver audits it.
+
+        The body is never held in memory here: the caller copies
+        ``content`` onwards and must stop at :data:`MAX_ORIGINAL_BYTES`.
+        """
+        checked = data.valid_upload_id(upload_id)
+        timeout = aiohttp.ClientTimeout(total=_ORIGINAL_TIMEOUT_SECONDS)
+        try:
+            connector = aiohttp.UnixConnector(path=self._socket_path)
+            session = aiohttp.ClientSession(connector=connector, timeout=timeout)
+        except (aiohttp.ClientError, OSError) as err:  # pragma: no cover - construction only
+            raise ReceiverUnavailable(cause=type(err).__name__) from None
+        try:
+            try:
+                response = await session.post(
+                    f"http://receiver/v1/data/uploads/{checked}/original",
+                    headers=self._headers(actor),
+                    allow_redirects=False,
+                )
+            except (TimeoutError, aiohttp.ClientError, OSError) as err:
+                cause = type(getattr(err, "os_error", None) or err).__name__
+                log.warning("receiver admin socket: original download failed (%s)", cause)
+                raise ReceiverUnavailable(cause=cause) from None
+            try:
+                if response.status != 200:
+                    raw = await read_limited(response.content, _MAX_RESPONSE_BYTES)
+                    try:
+                        answer = json.loads(raw) if raw else {}
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        answer = {}
+                    if not isinstance(answer, dict) or response.status < 400:
+                        raise ReceiverUnavailable("receiver_bad_response")
+                    raise _refusal(response.status, answer)
+                sha256 = response.headers.get("X-Upload-Sha256", "")
+                if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+                    raise ReceiverUnavailable("receiver_bad_response")
+                filename = data.download_name(checked, response.headers.get("X-Upload-Format", ""))
+                size = response.content_length
+                if size is not None and size > MAX_ORIGINAL_BYTES:
+                    raise ReceiverUnavailable("receiver_bad_response")
+                log.info("upload %s original downloaded from the admin UI", checked)
+                yield OriginalStream(filename, sha256, size, response.content)
+            finally:
+                response.release()
+        finally:
+            await session.close()

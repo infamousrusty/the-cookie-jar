@@ -15,6 +15,7 @@ The event loop only ever awaits. Two locks order the work:
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import logging
 import os
@@ -27,6 +28,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, TypeVar
 
 from ..database import WardriveDatabase
@@ -93,6 +95,16 @@ class AcceptResult:
     status: str  # "accepted" or "duplicate"
     upload_id: str
     records: int
+    payload_format: str
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class OriginalPayload:
+    """Where an archived upload's exact bytes are, and what the index says of them."""
+
+    path: Path
+    size: int
     payload_format: str
     sha256: str
 
@@ -234,6 +246,11 @@ class Receiver:
         executor, self._executor = self._executor, None
         if executor is not None:
             await asyncio.get_running_loop().run_in_executor(None, executor.shutdown, True)
+
+    @property
+    def archive_bytes(self) -> int:
+        """Bytes the archive holds now (a running total, measured at start)."""
+        return self._archive_bytes
 
     @property
     def database(self) -> WardriveDatabase:
@@ -688,3 +705,123 @@ class Receiver:
             )
             document["audited"] = False
         return document
+
+    # -- the indexed data, for the administration UI --------------------------
+
+    async def read(self, function: Callable[..., _T], /, **kwargs: Any) -> _T:
+        """Run one read of the index on the worker pool, never on the event loop."""
+        return await self._run(functools.partial(function, **kwargs))
+
+    async def _audit(
+        self, action: str, target_type: str, target_id: str, details: dict[str, Any]
+    ) -> bool:
+        """Write one audit row. Return whether it was written; log if not."""
+        try:
+            await self._run(
+                self.database.audit_action_sync, action, target_type, target_id, details
+            )
+        except sqlite3.Error as err:
+            _LOGGER.error(
+                "audit row not written: action=%s target=%s error=%s",
+                action,
+                target_id,
+                type(err).__name__,
+            )
+            return False
+        return True
+
+    async def delete_upload(self, upload_id: str, *, actor: str | None = None) -> bool:
+        """Delete one upload: its archived bytes, then its index rows. Audited.
+
+        Returns ``False`` if there is no such upload. Takes the accept lock,
+        like retention, so an upload is never deleted while it is being
+        replayed and the archive size counter has one writer at a time.
+        """
+        async with self._accept_lock:
+            return await self._run(self._delete_upload_sync, upload_id, actor)
+
+    def _delete_upload_sync(self, upload_id: str, actor: str | None) -> bool:
+        database = self.database
+        row = database.get_upload_sync(upload_id)
+        if row is None:
+            return False
+        # Archive first, then the row, for the reason retention does it in this
+        # order: a crash in between leaves a row with no archive, which a second
+        # delete removes, never an archive with no row that recovery would bring
+        # back.
+        try:
+            released = self._archive.remove_sync(str(row["archive_relative_path"]))
+        except ValueError:
+            released = 0
+            _LOGGER.warning("delete: no archive at the indexed path: upload_id=%s", upload_id)
+        except OSError as err:
+            _LOGGER.error(
+                "delete refused, archive not removed: upload_id=%s error=%s",
+                upload_id,
+                err.strerror,
+            )
+            raise AdminError(500, "archive_not_removed") from None
+        self._archive_bytes = max(0, self._archive_bytes - released)
+        try:
+            deleted = database.delete_upload_sync(upload_id, action="delete_upload", actor=actor)
+        except sqlite3.Error as err:
+            _LOGGER.error(
+                "delete incomplete, index row not removed: upload_id=%s error=%s",
+                upload_id,
+                type(err).__name__,
+            )
+            raise AdminError(500, "index_not_updated") from None
+        _LOGGER.info("upload deleted by an operator: upload_id=%s", upload_id)
+        return bool(deleted)
+
+    async def original(self, upload_id: str, *, actor: str | None = None) -> OriginalPayload:
+        """Locate an upload's archived bytes for the operator to download.
+
+        Each hand-out is audited before it is allowed: the payload carries
+        device addresses, network names and positions, and "who took what out,
+        and when" must be answerable. If the audit row cannot be written, the
+        download is refused rather than made unrecorded.
+        """
+        found = await self._run(self._original_sync, upload_id)
+        details: dict[str, Any] = {"sha256": found.sha256, "bytes": found.size}
+        if actor:
+            details["actor"] = actor
+        if not await self._audit("upload_downloaded", "upload", upload_id, details):
+            raise AdminError(500, "audit_not_written")
+        return found
+
+    def _original_sync(self, upload_id: str) -> OriginalPayload:
+        row = self.database.get_upload_sync(upload_id)
+        if row is None:
+            raise AdminError(404, "upload_not_found")
+        path = self._archive.payload_path_sync(str(row["archive_relative_path"]))
+        if path is None:
+            raise AdminError(410, "archive_missing")
+        return OriginalPayload(
+            path=path,
+            size=path.stat().st_size,
+            payload_format=str(row["format"]),
+            sha256=str(row["sha256"]),
+        )
+
+    async def reindex(self, *, actor: str | None = None) -> dict[str, int]:
+        """Index archived uploads the index lacks; set aside what never will index.
+
+        The same recovery the receiver runs at every start, on demand. Under the
+        accept lock, so no upload is half-written while it looks.
+        """
+        async with self._accept_lock:
+            recovery = await self._run(self._recover_sync, self.database)
+            self._archive_bytes = await self._run(self._archive.size_bytes_sync)
+        details: dict[str, Any] = dict(recovery)
+        if actor:
+            details["actor"] = actor
+        await self._audit("reindex", "service", "index", details)
+        _LOGGER.info(
+            "reindex: indexed=%d quarantined=%d left_for_retry=%d archive_missing=%d",
+            recovery["indexed"],
+            recovery["quarantined"],
+            recovery["deferred"],
+            recovery["missing"],
+        )
+        return recovery
