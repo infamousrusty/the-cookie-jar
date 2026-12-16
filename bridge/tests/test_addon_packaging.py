@@ -30,6 +30,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import Version
 
 from biscuit_bridge.access import INGRESS_GATEWAY, peer_allowed
 from biscuit_bridge.config import load
@@ -88,13 +91,157 @@ def test_dependencies_install_from_wheels_only_and_pip_is_removed():
     assert "pip uninstall --yes --root-user-action=ignore pip" in DOCKERFILE
 
 
-def test_both_programs_dependencies_are_resolved_together():
-    # Two pip runs could leave the second program's floor unmet or downgrade
-    # the first's packages; one run resolves both or fails the build.
+# -- the dependency lock ---------------------------------------------------------
+
+LOCK = ADDON / "requirements.txt"
+RANGE_FILES = (REPO / "bridge" / "requirements.txt", REPO / "receiver" / "requirements.txt")
+
+
+def _logical_lines(text: str) -> list[str]:
+    """Requirement lines with continuations joined and comments removed."""
+    lines = []
+    for line in text.replace("\\\n", " ").splitlines():
+        line = re.sub(r"(^|\s)#.*$", "", line).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _locked() -> dict[str, tuple[Version, list[str]]]:
+    """Every pin in the lock: canonical name -> (version, its hashes)."""
+    pins: dict[str, tuple[Version, list[str]]] = {}
+    for line in _logical_lines(LOCK.read_text(encoding="utf-8")):
+        requirement, *options = line.split()
+        name, separator, version = requirement.partition("==")
+        assert separator, f"not an exact pin: {line}"
+        assert all(option.startswith("--hash=") for option in options), line
+        key = canonicalize_name(name)
+        assert key not in pins, f"{name} is pinned twice"
+        pins[key] = (Version(version), [option.removeprefix("--hash=") for option in options])
+    return pins
+
+
+def _ranges() -> list[Requirement]:
+    return [
+        Requirement(line)
+        for path in RANGE_FILES
+        for line in _logical_lines(path.read_text(encoding="utf-8"))
+    ]
+
+
+def test_the_image_installs_the_lock_and_nothing_else():
+    # One pip run, from one file: both programs share one interpreter, and a
+    # second run could leave one program's floor unmet.
     installs = re.findall(r"pip3 install[^&]*", DOCKERFILE)
     assert len(installs) == 1
-    assert "-r requirements.txt" in installs[0]
-    assert "-r requirements-receiver.txt" in installs[0]
+    install = " ".join(installs[0].replace("\\", " ").split())
+    assert re.findall(r"-r (\S+)", install) == ["requirements.txt"]
+    assert "COPY requirements.txt ./" in DOCKERFILE
+    assert "rootfs/requirements" not in DOCKERFILE
+    # A file whose digest is not in the lock, or a package the lock does not
+    # name, stops the build.
+    assert "--require-hashes" in install
+    # PyPI and no other index: the base image points pip at a second one
+    # through its environment, which --isolated makes pip ignore.
+    assert "--isolated" in install
+    assert "--index-url https://pypi.org/simple" in install
+    # Nothing in the instructions (comments aside) widens where pip may look.
+    instructions = "\n".join(
+        line for line in DOCKERFILE.splitlines() if not line.lstrip().startswith("#")
+    )
+    for widening in ("--extra-index-url", "--find-links", "--trusted-host", "--pre", "PIP_"):
+        assert widening not in instructions, widening
+
+
+def test_every_locked_package_is_an_exact_version_with_a_sha256_for_each_file():
+    pins = _locked()
+    assert pins, "the lock is empty"
+    for name, (version, hashes) in pins.items():
+        assert not version.is_prerelease, f"{name} {version} is a pre-release"
+        assert hashes, f"{name} has no hash"
+        for digest in hashes:
+            assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest), f"{name}: {digest}"
+        assert len(set(hashes)) == len(hashes), f"{name} repeats a hash"
+
+
+def test_the_lock_names_no_index_no_path_and_no_url():
+    """Where packages come from is the Dockerfile's decision, in one place."""
+    for line in _logical_lines(LOCK.read_text(encoding="utf-8")):
+        assert not line.startswith("-"), line
+        assert "://" not in line and " @ " not in line, line
+
+
+def test_the_lock_satisfies_both_programs_version_ranges():
+    """A range raised in either requirements file must be followed by the lock.
+
+    This is what fails when a floor moves (for instance the receiver's aiohttp
+    floor, which is a security requirement) and the lock was not regenerated.
+    """
+    pins = _locked()
+    ranges = _ranges()
+    assert {canonicalize_name(r.name) for r in ranges} >= {"aiohttp", "bleak", "paho-mqtt"}
+    for requirement in ranges:
+        key = canonicalize_name(requirement.name)
+        assert key in pins, f"{requirement.name} is required but not locked"
+        version = pins[key][0]
+        assert requirement.specifier.contains(version), (
+            f"the lock has {requirement.name} {version}, outside {requirement.specifier}: "
+            "run scripts/lock_addon.sh"
+        )
+    # Both floors for the one package the two programs share are met at once.
+    shared = [r for r in ranges if canonicalize_name(r.name) == "aiohttp"]
+    assert len(shared) == 2 and all(r.specifier.contains(pins["aiohttp"][0]) for r in shared)
+
+
+def test_the_lock_was_compiled_for_the_images_python():
+    """Which packages are needed depends on the interpreter version."""
+    base = re.search(r"^FROM ghcr\.io/home-assistant/base-python:(\d+\.\d+)-", DOCKERFILE, re.M)
+    header = re.search(
+        r"autogenerated by pip-compile with Python (\d+\.\d+)", LOCK.read_text(encoding="utf-8")
+    )
+    assert base is not None and header is not None
+    assert header.group(1) == base.group(1), "recompile the lock: scripts/lock_addon.sh"
+
+
+def test_the_lock_is_compiled_from_the_two_range_files_and_nothing_else():
+    source = _logical_lines((ADDON / "requirements.in").read_text(encoding="utf-8"))
+    assert source == ["-r ../bridge/requirements.txt", "-r ../receiver/requirements.txt"]
+
+
+def test_the_lock_script_keeps_to_pypi_a_cooldown_and_the_pinned_tool():
+    script = (REPO / "scripts" / "lock_addon.sh").read_text(encoding="utf-8")
+    assert "--generate-hashes" in script
+    assert "--index-url https://pypi.org/simple" in script
+    assert "--uploaded-prior-to P7D" in script
+    assert "-u PIP_EXTRA_INDEX_URL" in script
+    assert "--allow-unsafe" not in script
+    pinned = re.search(
+        r"^pip-tools==(\S+)",
+        (REPO / "requirements-lock-tool.txt").read_text(encoding="utf-8"),
+        re.M,
+    )
+    assert pinned is not None, "pip-tools must be pinned in requirements-lock-tool.txt"
+    assert "requirements-lock-tool.txt" in script
+    # CI never regenerates the lock, so its toolchain does not carry the resolver.
+    assert "pip-tools" not in (REPO / "requirements-dev.txt").read_text(encoding="utf-8")
+
+
+def test_the_lock_script_refuses_another_python_version(tmp_path):
+    """A lock compiled on the wrong interpreter can miss or add packages."""
+    fake = tmp_path / "python3"
+    fake.write_text('#!/bin/sh\necho "2.7"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    before = LOCK.read_bytes()
+    result = subprocess.run(
+        ["bash", str(REPO / "scripts" / "lock_addon.sh")],
+        env={**os.environ, "PYTHON": str(fake)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "the image runs Python" in result.stderr and "2.7" in result.stderr
+    assert LOCK.read_bytes() == before
 
 
 def test_the_bridge_stays_the_main_program_and_the_receiver_is_a_service():
@@ -283,16 +430,9 @@ def launch(tmp_path, monkeypatch):
     )
     stub.chmod(0o755)
 
-    # The launcher refuses to start without the broker's CA certificate. The
-    # options keep naming it under /ssl; only the check looks under this root.
-    root = tmp_path / "root"
-    (root / "ssl").mkdir(parents=True)
-    (root / "ssl" / "mqtt-ca.crt").write_text("stand-in\n", encoding="utf-8")
-
     env = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "COOKIE_JAR_DATA_DIR": str(data),
-        "COOKIE_JAR_ROOT": str(root),
         "RECORD": str(record),
     }
     # The loader reads these from the environment too; keep the host's out.
@@ -310,7 +450,6 @@ def launch(tmp_path, monkeypatch):
         return proc, started
 
     run.data = data
-    run.ssl = root / "ssl"
     return run
 
 
@@ -333,6 +472,8 @@ def test_default_options_start_the_bridge_with_a_valid_configuration(launch, mon
 
     cfg = _load(launch, started, monkeypatch)
     assert cfg.node.node_id == "node-01"
+    # No profile is chosen for the operator: a new install asks.
+    assert cfg.mqtt.connection == "ask" and cfg.mqtt.service_provider is None
     assert cfg.mqtt.host == "core-mosquitto"
     assert cfg.mqtt.port == 8883
     assert cfg.mqtt.tls is True
@@ -412,8 +553,6 @@ def test_legal_region_option_selects_the_terms_variant(launch, monkeypatch, opti
 
 
 def test_mutual_tls_paths_are_passed_through(launch, monkeypatch):
-    for name in ("node-01.crt", "node-01.key"):
-        (launch.ssl / name).write_text("stand-in\n", encoding="utf-8")
     _, started = launch(
         _options(mqtt_client_cert="/ssl/node-01.crt", mqtt_client_key="/ssl/node-01.key")
     )
@@ -422,53 +561,95 @@ def test_mutual_tls_paths_are_passed_through(launch, monkeypatch):
     assert cfg.mqtt.client_key == "/ssl/node-01.key"
 
 
-def _refused_in_one_line(proc, started, *expected: str) -> str:
-    assert proc.returncode == 1
-    assert started is None, "the bridge must not be started"
-    lines = proc.stderr.splitlines()
-    assert len(lines) == 1, proc.stderr
-    assert lines[0].startswith("run.sh: error: ")
-    for text in expected:
-        assert text in lines[0], lines[0]
-    return lines[0]
+@pytest.mark.parametrize("profile", ["ask", "homeassistant", "tls"])
+def test_the_connection_profile_is_passed_on_as_chosen(launch, monkeypatch, profile):
+    _, started = launch(_options(mqtt_connection=profile))
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.mqtt.connection == profile
+    # Whatever the profile, the rendered file never says "no TLS": plain MQTT
+    # is derived by the bridge from the Supervisor's entry, never configured.
+    assert cfg.mqtt.tls is True
 
 
-def test_a_missing_ca_certificate_is_refused_naming_the_option_and_the_path(launch):
-    # What the first install on a real Home Assistant hit: the default path,
-    # with nothing there yet. The TLS library reports it without the file name.
-    (launch.ssl / "mqtt-ca.crt").unlink()
-    line = _refused_in_one_line(*launch(_options()), "mqtt_ca_cert", "/ssl/mqtt-ca.crt")
-    assert "does not exist or cannot be read" in line and "TLS only" in line
+def test_an_install_made_before_the_profile_option_existed_asks(launch, monkeypatch):
+    # An upgrade leaves options.json without the new key. That must read as
+    # "nothing chosen", never as a profile picked on the operator's behalf.
+    options = _options()
+    del options["mqtt_connection"]
+    proc, started = launch(options)
+    assert proc.returncode == 0, proc.stderr
+    assert _load(launch, started, monkeypatch).mqtt.connection == "ask"
 
 
-def test_a_directory_is_not_taken_for_the_ca_certificate(launch):
-    _refused_in_one_line(*launch(_options(mqtt_ca_cert="/ssl")), "mqtt_ca_cert is /ssl,")
+def test_another_broker_app_is_accepted_only_when_named(launch, monkeypatch):
+    _, started = launch(_options(mqtt_service_provider="a0d7b954_emqx"))
+    assert _load(launch, started, monkeypatch).mqtt.service_provider == "a0d7b954_emqx"
+    _, started = launch(_options(mqtt_service_provider=""))
+    assert _load(launch, started, monkeypatch).mqtt.service_provider is None
 
 
-@pytest.mark.parametrize("missing", ["mqtt_client_cert", "mqtt_client_key"])
-def test_a_missing_client_certificate_or_key_is_refused_in_words(launch, missing):
-    present = {"mqtt_client_cert": "/ssl/node-01.crt", "mqtt_client_key": "/ssl/node-01.key"}
-    del present[missing]
-    for path in present.values():
-        (launch.ssl / Path(path).name).write_text("stand-in\n", encoding="utf-8")
-    options = _options(**present, **{missing: "/ssl/not-there.pem"})
-    _refused_in_one_line(*launch(options), missing, "/ssl/not-there.pem", "clear both options")
+def test_a_profile_the_bridge_does_not_know_stops_at_its_loader(launch, monkeypatch):
+    # The Supervisor's schema refuses this first. If it ever did not, the
+    # bridge must not start on a profile it would have to guess at.
+    _, started = launch(_options(mqtt_connection="plain"))
+    with pytest.raises(ValueError, match=r"mqtt\.connection must be one of"):
+        _load(launch, started, monkeypatch)
 
 
-@pytest.mark.parametrize("only", ["mqtt_client_cert", "mqtt_client_key"])
-def test_half_a_client_certificate_pair_is_refused_not_ignored(launch, only):
-    (launch.ssl / "node-01.pem").write_text("stand-in\n", encoding="utf-8")
-    _refused_in_one_line(
-        *launch(_options(**{only: "/ssl/node-01.pem"})),
-        "mqtt_client_cert and mqtt_client_key must be set together",
-    )
+def test_the_manifest_offers_three_profiles_and_no_other_way_to_weaken_the_link():
+    assert MANIFEST["options"]["mqtt_connection"] == "ask"
+    assert MANIFEST["schema"]["mqtt_connection"] == "list(ask|homeassistant|tls)"
+    assert MANIFEST["schema"]["mqtt_service_provider"].endswith("?")  # optional, no default
+    assert "mqtt_service_provider" not in MANIFEST["options"]
+    # Reading the announced broker needs the service declared; "want" because
+    # a node whose broker is elsewhere does not need this host to have one.
+    assert MANIFEST["services"] == ["mqtt:want"]
+    # No switch for TLS or for verification: the profile is the only choice.
+    broker_options = {name for name in MANIFEST["schema"] if name.startswith("mqtt_")}
+    assert broker_options == {
+        "mqtt_connection",
+        "mqtt_service_provider",
+        "mqtt_host",
+        "mqtt_port",
+        "mqtt_username",
+        "mqtt_password",
+        "mqtt_ca_cert",
+        "mqtt_client_cert",
+        "mqtt_client_key",
+    }
 
 
-def test_the_certificate_check_never_changes_the_configured_path(launch, monkeypatch):
-    # COOKIE_JAR_ROOT is a test seam for the check alone.
+def test_the_bridge_is_told_it_runs_as_the_app(launch, monkeypatch):
+    # Set-up findings name the app's options (mqtt_ca_cert) and the /ssl
+    # folder only when the bridge knows it was started by this launcher.
     _, started = launch(_options())
-    assert str(launch.ssl.parent) not in (launch.data / "bridge.toml").read_text(encoding="utf-8")
-    assert _load(launch, started, monkeypatch).mqtt.ca_cert == "/ssl/mqtt-ca.crt"
+    assert _load(launch, started, monkeypatch).addon is True
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},  # the default CA path, with nothing there: the first install
+        {"mqtt_ca_cert": "/ssl"},
+        {"mqtt_client_cert": "/ssl/node-01.crt"},
+        {"mqtt_client_key": "/ssl/node-01.key"},
+        {"mqtt_client_cert": "/ssl/not-there.crt", "mqtt_client_key": "/ssl/not-there.key"},
+    ],
+)
+def test_the_launcher_leaves_the_broker_certificates_to_the_bridge(launch, monkeypatch, overrides):
+    # None of these files exists here. A certificate the bridge cannot use stops
+    # the broker connection and is reported as a set-up finding with the
+    # interface up (tests/test_startup_errors.py); a launcher that exits
+    # instead leaves the operator with a log line and no interface.
+    proc, started = launch(_options(**overrides))
+    assert proc.returncode == 0, proc.stderr
+    assert started is not None, "the bridge must be started"
+    assert "error" not in proc.stderr
+    cfg = _load(launch, started, monkeypatch)
+    assert cfg.mqtt.tls is True
+    assert cfg.mqtt.ca_cert == overrides.get("mqtt_ca_cert", "/ssl/mqtt-ca.crt")
+    assert cfg.mqtt.client_cert == overrides.get("mqtt_client_cert")
+    assert cfg.mqtt.client_key == overrides.get("mqtt_client_key")
 
 
 @pytest.mark.parametrize(
@@ -767,7 +948,7 @@ def test_the_staged_build_context_is_never_committed():
             "check-ignore",
             "--no-index",
             "-q",
-            "addon/rootfs/requirements.txt",
+            "addon/rootfs/biscuit_bridge/__init__.py",
         ],
         timeout=30,
     )
@@ -820,11 +1001,12 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "config.yaml",
         "Dockerfile",
         "run.sh",
-        "rootfs/requirements.txt",
+        "requirements.txt",
+        "icon.png",
+        "logo.png",
         "rootfs/biscuit_bridge/__main__.py",
         "rootfs/biscuit_bridge/webui_app/static/index.html",
         "receiver.sh",
-        "rootfs/requirements-receiver.txt",
         "rootfs/wardrive_receiver/__main__.py",
         "rootfs/wardrive_receiver/service/server.py",
         "s6-overlay/s6-rc.d/receiver/type",

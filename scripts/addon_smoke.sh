@@ -22,7 +22,15 @@
 #      log, survives a restart with the same hash key, and goes offline cleanly
 #      on stop. The upload receiver must stay off by default; switched on, it
 #      must issue a node token through the UI, accept an upload over TLS with
-#      it, come back after being killed, and shut down cleanly.
+#      it, come back after being killed, and shut down cleanly. Then the
+#      first install: the manifest's defaults with nothing in /ssl must leave
+#      the app running and asking how to reach the broker, not stopped. Last,
+#      the stock install (ADR-0014): the `homeassistant` profile against a
+#      broker with one plain listener and the two system accounts, announced
+#      by a stand-in for the Supervisor's service registry. The app must wait
+#      while no broker is announced, join it without a restart once one is,
+#      say which tier it is on, and keep the service password out of the log
+#      and off the disk.
 #
 # Needs: docker, openssl, jq, python3 with PyYAML.
 set -euo pipefail
@@ -46,6 +54,8 @@ net="${id}-net"
 broker="${id}-broker"
 app="${id}-app"
 ingress="${id}-ingress"
+stock="${id}-stock"
+registry="${id}-supervisor"
 # The Supervisor's internal network: ingress requests always come from its
 # gateway address, and apps get theirs from the upper half of the subnet.
 hassio_subnet="172.30.32.0/23"
@@ -67,8 +77,12 @@ cleanup() {
     docker logs "${app}" >&2 2>&1 || true
     echo "---- broker log ----" >&2
     docker logs "${broker}" >&2 2>&1 || true
+    echo "---- stock broker log ----" >&2
+    docker logs "${stock}" >&2 2>&1 || true
+    echo "---- stand-in Supervisor log ----" >&2
+    docker logs "${registry}" >&2 2>&1 || true
   fi
-  docker rm -f "${app}" "${broker}" "${ingress}" >/dev/null 2>&1 || true
+  docker rm -f "${app}" "${broker}" "${ingress}" "${stock}" "${registry}" >/dev/null 2>&1 || true
   docker network rm "${net}" >/dev/null 2>&1 || true
   rm -rf "${work}" 2>/dev/null || true
   exit "${status}"
@@ -107,6 +121,32 @@ in_image python3 -c '
 import aiohttp, wardrive_receiver.service.server
 assert tuple(int(p) for p in aiohttp.__version__.split(".")[:3]) >= (3, 14, 4), aiohttp.__version__'
 pass "the receiver imports, on an aiohttp new enough for it"
+
+# The image holds the versions in the lock (addon/requirements.txt), on this
+# architecture. pip's --require-hashes already refuses a package the lock does
+# not name, so this checks the other direction: every pin was installed, at
+# that version. Names are compared in their normalised form.
+locked="$(python3 - "${repo}/addon/requirements.txt" <<'PY'
+import re
+import sys
+
+pins = set()
+for line in open(sys.argv[1], encoding="utf-8"):
+    match = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s\\]+)", line)
+    if match:
+        pins.add(re.sub(r"[-_.]+", "-", match.group(1)).lower() + "==" + match.group(2))
+print("\n".join(sorted(pins)))
+PY
+)"
+[ -n "${locked}" ] || fail "no pins found in addon/requirements.txt"
+installed="$(in_image python3 -c '
+import re
+from importlib.metadata import distributions
+print("\n".join(sorted({re.sub(r"[-_.]+", "-", d.metadata["Name"]).lower() + "==" + d.version for d in distributions()})))')"
+not_as_locked="$(LC_ALL=C comm -23 <(printf '%s\n' "${locked}") <(printf '%s\n' "${installed}"))"
+[ -z "${not_as_locked}" ] ||
+  fail "locked but not installed at that version: $(tr '\n' ' ' <<<"${not_as_locked}")"
+pass "every package in the lock is installed at the locked version ($(wc -l <<<"${locked}") packages)"
 
 # shellcheck disable=SC2016 # expanded by the shell inside the image
 in_image sh -c 'for t in bash jq od head curl; do command -v "$t" >/dev/null || { echo "missing $t" >&2; exit 1; }; done
@@ -242,7 +282,11 @@ wait_for "the broker" broker_up
 pass "broker accepts a mutual-TLS client"
 
 # Options exactly as the Supervisor would write them: the manifest's defaults
-# plus what an operator must supply (password, client certificate).
+# plus what an operator must supply (password, client certificate). That
+# leaves `mqtt_connection` at `ask`, which is also what an install from before
+# the option existed gets on upgrade: with its CA certificate in place it must
+# keep its verified TLS connection, and say that the choice should be made
+# explicit.
 python3 - "${repo}/addon/config.yaml" "${node_pw}" "biscuit-${node}" >"${work}/data/options.json" <<'PY'
 import json
 import sys
@@ -278,12 +322,16 @@ pass "s6-overlay is PID 1"
 discovery="$(as_ha mosquitto_sub -t "homeassistant/+/biscuit_${node}/+/config" -v -W 5 2>/dev/null || true)"
 grep -q "^homeassistant/sensor/biscuit_${node}/bt/config " <<<"${discovery}" ||
   fail "no Home Assistant discovery message for the node"
-pass "MQTT discovery published ($(wc -l <<<"${discovery}") entities)"
+if grep -q "/receiver_" <<<"${discovery}"; then
+  fail "upload receiver entities are announced although the receiver is off"
+fi
+pass "MQTT discovery published ($(wc -l <<<"${discovery}") entities, none for the receiver while it is off)"
 
 # A stand-in for the Supervisor's ingress proxy: the same image (for its curl
 # and jq), idle, holding the gateway's address.
 docker run -d --name "${ingress}" --platform "${platform}" --network "${net}" \
   --ip "${ingress_ip}" --entrypoint sleep "${image}" 3600 >/dev/null
+as_ingress() { docker exec -i "${ingress}" "$@"; }
 ui_ok() { docker exec "${ingress}" curl -fsS -D /tmp/ui.headers -o /tmp/ui.json "http://${app}:8099/app/api/overview" 2>/dev/null; }
 wait_for "the web UI" ui_ok
 # The overview is an allow-listed projection: it carries the node's display
@@ -294,6 +342,14 @@ docker exec "${ingress}" jq -e --arg name "$(jq -r '.name' "${work}/data/options
 docker exec "${ingress}" grep -qi "^content-security-policy:.*default-src 'self'" /tmp/ui.headers ||
   fail "the unified UI is served without its Content-Security-Policy"
 pass "unified UI answers the ingress gateway (${ingress_ip}) on 8099 with its Content-Security-Policy"
+
+link_is() { [ "$(as_ingress curl -fsS "http://${app}:8099/app/api/overview" 2>/dev/null | jq -c '.connection')" = "$1" ]; }
+link_is '{"profile":"tls","tier":"tls-mutual","shared_account":false}' ||
+  fail "the UI does not report a mutual-TLS connection on the node's own account"
+docker logs "${app}" >"${work}/upgrade.log" 2>&1
+grep -q -F "mqtt_connection is ask and mqtt_ca_cert names a certificate, so the tls profile is used." "${work}/upgrade.log" ||
+  fail "an install that has not chosen a profile is not told that tls was used for it"
+pass "an install with its CA certificate in place keeps verified TLS while mqtt_connection is ask, and is told so"
 
 # The UI has no login of its own, so every other peer must be refused: another
 # container on the same network (any other app on a real host), whatever it
@@ -333,7 +389,6 @@ pass "a command a cross-site page could send is refused (403)"
 # said so, and stopped; nothing listens on its port; the UI offers nothing.
 ingest_url="https://${app}:8443/api/biscuit_wardrive/v1/ingest"
 docker cp "${certs}/ca.crt" "${ingress}:/tmp/fleet-ca.crt"
-as_ingress() { docker exec -i "${ingress}" "$@"; }
 receiver_view() { as_ingress curl -fsS "http://${app}:8099/app/api/receiver" 2>/dev/null; }
 docker logs "${app}" >"${work}/default.log" 2>&1
 grep -q "the upload receiver is off" "${work}/default.log" ||
@@ -385,17 +440,39 @@ echo "== 4. integration: the upload receiver, switched on"
 # ---------------------------------------------------------------------------
 docker stop -t 30 "${app}" >/dev/null
 docker rm "${app}" >/dev/null
-jq '.receiver_enabled = true | .receiver_tls_cert = "/ssl/receiver.crt" | .receiver_tls_key = "/ssl/receiver.key"' \
+# The operator also makes the connection profile explicit, as the log asked.
+jq '.receiver_enabled = true | .receiver_tls_cert = "/ssl/receiver.crt" | .receiver_tls_key = "/ssl/receiver.key"
+    | .mqtt_connection = "tls"' \
   "${work}/data/options.json" >"${work}/options.next"
 cat "${work}/options.next" >"${work}/data/options.json"
 start_app
 wait_for "the node to report online beside the receiver" status_is online
+link_is '{"profile":"tls","tier":"tls-mutual","shared_account":false}' ||
+  fail "the tls profile does not report a mutual-TLS connection"
+docker logs "${app}" >"${work}/explicit.log" 2>&1
+if grep -q -F "mqtt_connection is ask" "${work}/explicit.log"; then
+  fail "an install that chose the tls profile is still told to choose"
+fi
+pass "the tls profile, chosen explicitly, connects the same way without the reminder"
 
 receiver_ready() { [ "$(receiver_view | jq -r '.reachable')" = "true" ]; }
 wait_for "the receiver to answer the admin UI" receiver_ready
 [ "$(receiver_view | jq -c '[.status.sources, (.sources | length)]')" = "[0,0]" ] ||
   fail "a new receiver does not start empty"
 pass "the receiver runs as a second service and the admin UI reaches it"
+
+# The bridge reads the receiver's counters and publishes them for Home
+# Assistant: through the same per-node broker rules as everything else, so
+# this also shows that those rules cover the receiver's topics.
+receiver_topic() { as_ha mosquitto_sub -t "biscuit/${node}/receiver/$1" -C 1 -W 3 2>/dev/null; }
+receiver_reported() { [ "$(receiver_topic status)" = "$1" ]; }
+receiver_counts() { [ "$(receiver_topic state | jq -c '[.nodes, .uploads]' 2>/dev/null)" = "$1" ]; }
+wait_for "the receiver to be reported to Home Assistant" receiver_reported online
+wait_for "the receiver's counters to reach the broker" receiver_counts "[0,0]"
+discovery="$(as_ha mosquitto_sub -t "homeassistant/+/biscuit_${node}/+/config" -v -W 5 2>/dev/null || true)"
+[ "$(grep -c "/biscuit_${node}/receiver_" <<<"${discovery}")" = "10" ] ||
+  fail "the receiver's ten entities are not announced to Home Assistant"
+pass "the receiver is announced to Home Assistant and its counters are on the broker"
 
 upload() { # TOKEN IDEMPOTENCY-KEY -> HTTP status of one small capture
   printf '%s\n' 'WigleWifi-1.6,appRelease=1.0,model=Biscuit' \
@@ -444,6 +521,15 @@ wait_for "the receiver to come back" receiver_ready
 status_is online || fail "the bridge went offline when the receiver was killed"
 pass "a killed receiver is restarted by s6 with its nodes intact; the bridge stays online"
 
+# The counters follow (the bridge asks once a minute): one node, two uploads.
+# Counts only: the node's name and token are not in what is published.
+wait_for "the new counts to reach the broker" receiver_counts "[1,2]"
+receiver_topic state >"${work}/receiver-state.json"
+if grep -q -F -e "smoke node" -e "${token}" "${work}/receiver-state.json"; then
+  fail "the receiver's published state carries a node name or token"
+fi
+pass "Home Assistant sees the receiver's counts change, and only counts"
+
 docker stop -t 30 "${app}" >/dev/null
 docker logs "${app}" >"${work}/receiver.log" 2>&1
 grep -q "wardrive_receiver.service.server: shutting down" "${work}/receiver.log" ||
@@ -455,5 +541,216 @@ if grep -q -F -e "${token}" -e "${node_pw}" "${work}/receiver.log"; then
 fi
 wait_for "the node to report offline" status_is offline
 pass "clean shutdown of both programs; no token in the log"
+
+# ---------------------------------------------------------------------------
+echo "== 5. first install: the manifest's defaults and nothing in /ssl"
+# ---------------------------------------------------------------------------
+# What an install from the app store has before the operator has done
+# anything: no connection profile chosen and no CA certificate. The app must
+# stay up under s6, connect to nothing, and ask in its log and in its own
+# interface which of the two profiles to use (set-up findings, ADR-0014). No
+# install is put on the plain-text profile without that choice.
+docker rm "${app}" >/dev/null
+mkdir "${work}/first-data" "${work}/first-ssl"
+python3 - "${repo}/addon/config.yaml" >"${work}/first-data/options.json" <<'PY'
+import json
+import sys
+
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    json.dump(yaml.safe_load(fh)["options"], sys.stdout)
+PY
+chmod a+rx "${work}/first-ssl"
+# The token the Supervisor gives every app, present from the first start as it
+# is on a real host.
+supervisor_token="$(openssl rand -hex 32)"
+start_first() {
+  docker run -d --name "${app}" --platform "${platform}" --network "${net}" \
+    -e "SUPERVISOR_TOKEN=${supervisor_token}" \
+    -v "${work}/first-data:/data" -v "${work}/first-ssl:/ssl:ro" "${image}" >/dev/null
+}
+start_first
+
+setup_view() { as_ingress curl -fsS "http://${app}:8099/app/api/overview" 2>/dev/null; }
+setup_is() { [ "$(setup_view | jq -c '[.mqtt_connected, [.setup[] | [.code, .rechecked]]]')" = "$1" ]; }
+wait_for "the app to ask for a connection profile" setup_is '[false,[["MQTT-02",false]]]'
+[ "$(setup_view | jq -r '.setup[0].problem')" = "mqtt_connection is ask: how to reach the MQTT broker has not been chosen yet" ] ||
+  fail "the finding does not name the option: $(setup_view | jq -c '.setup')"
+setup_view | jq -e '.setup[0].fix | contains("mqtt_connection to homeassistant") and contains("to tls")' >/dev/null ||
+  fail "the finding's fix does not name both profiles"
+link_is '{"profile":"ask","tier":"","shared_account":false}' ||
+  fail "an install that has not chosen a profile reports a connection tier"
+pass "with no profile chosen the UI answers and names the option and both choices (MQTT-02)"
+
+finding_logged() { # to a file first, as above: `grep -q` and pipefail
+  docker logs "${app}" >"${work}/first.log" 2>&1
+  grep -q -F "not connecting to the MQTT broker until that is resolved" "${work}/first.log"
+}
+wait_for "the set-up finding in the log" finding_logged
+[ "$(grep -c -F "set-up needed [MQTT-02] mqtt_connection is ask: how to reach the MQTT broker has not been chosen yet." "${work}/first.log")" = "1" ] ||
+  fail "the set-up finding is not in the log exactly once"
+if grep -q -e "Traceback" -e "connecting to the MQTT broker at" -e "connecting to the MQTT broker the" "${work}/first.log"; then
+  fail "the bridge raised, or tried a broker, with a set-up finding outstanding"
+fi
+[ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "${app}")" = "true 0" ] ||
+  fail "the app did not stay up with a set-up finding outstanding"
+status_is offline || fail "the node's status changed although nothing may connect"
+pass "the app stays up under s6, logs the finding once and opens no broker connection"
+
+docker stop -t 30 "${app}" >/dev/null
+docker logs "${app}" >"${work}/first.log" 2>&1
+grep -q "shutting down" "${work}/first.log" ||
+  fail "the bridge was killed instead of shutting down on SIGTERM"
+pass "clean shutdown without a broker connection"
+
+# ---------------------------------------------------------------------------
+echo "== 6. stock install: the homeassistant profile and the announced broker"
+# ---------------------------------------------------------------------------
+# The layout a Home Assistant OS host has with the Mosquitto broker app and no
+# certificates: one plain listener on 1883, the `addons` and `homeassistant`
+# system accounts, no ACL, and a service entry in the Supervisor that names the
+# broker and carries the `addons` password. The mutual-TLS broker goes first,
+# so the name core-mosquitto can only mean the stock one.
+docker rm -f "${broker}" >/dev/null
+docker rm "${app}" >/dev/null
+mkdir "${work}/stock" "${work}/registry"
+addons_pw="$(openssl rand -hex 32)"
+core_pw="$(openssl rand -hex 32)"
+printf '%s\n' 'listener 1883' 'allow_anonymous false' \
+  'password_file /mosquitto/config/passwd' 'persistence false' >"${work}/stock/mosquitto.conf"
+docker run --rm --user "$(id -u):$(id -g)" -v "${work}/stock:/mosquitto/config" \
+  --entrypoint sh "${broker_image}" -c "
+    mosquitto_passwd -b -c /mosquitto/config/passwd addons ${addons_pw} &&
+    mosquitto_passwd -b /mosquitto/config/passwd homeassistant ${core_pw}"
+chmod -R a+rX "${work}/stock"
+
+# The Supervisor's service registry, as far as an app can see it: GET
+# /services/mqtt with the app's token. "Service not enabled" (HTTP 400) until
+# the entry file exists, which is what the Supervisor answers while no broker
+# app is running; the entry once it does. Its log records what it was asked.
+cat >"${work}/registry/supervisor.py" <<'PY'
+import http.server
+import json
+import os
+import pathlib
+import sys
+
+TOKEN = os.environ["SUPERVISOR_TOKEN"]
+ENTRY = pathlib.Path(sys.argv[1])
+
+
+class Registry(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+            status, body = 401, {"result": "error", "message": "Unauthorized"}
+        elif self.path != "/services/mqtt":
+            status, body = 404, {"result": "error", "message": "Not found"}
+        elif not ENTRY.exists():
+            status, body = 400, {"result": "error", "message": "Service not enabled"}
+        else:
+            status, body = 200, {"result": "ok", "data": json.loads(ENTRY.read_text())}
+        payload = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+http.server.ThreadingHTTPServer(("0.0.0.0", 80), Registry).serve_forever()
+PY
+chmod -R a+rX "${work}/registry"
+docker run -d --name "${registry}" --platform "${platform}" --network "${net}" \
+  --network-alias supervisor -e "SUPERVISOR_TOKEN=${supervisor_token}" -e PYTHONUNBUFFERED=1 \
+  -v "${work}/registry:/registry:ro" --entrypoint python3 "${image}" \
+  /registry/supervisor.py /registry/mqtt.json >/dev/null
+
+# The operator's one action: choose the profile. Everything else stays at the
+# manifest's defaults, including a host, port and user name that do not apply.
+jq '.mqtt_connection = "homeassistant"' "${work}/first-data/options.json" >"${work}/options.next"
+cat "${work}/options.next" >"${work}/first-data/options.json"
+start_first
+
+wait_for "the app to report that no broker is announced" setup_is '[false,[["MQTT-01",true]]]'
+setup_view | jq -e '.setup[0].fix | contains("Mosquitto broker app") and contains("checked again")' >/dev/null ||
+  fail "the finding does not say to start the broker app, or that it is checked again"
+[ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "${app}")" = "true 0" ] ||
+  fail "the app did not stay up while no broker is announced"
+pass "with no broker announced the app waits and says so (MQTT-01, checked again by itself)"
+
+# The broker app starts and registers itself. Nothing restarts the bridge.
+docker run -d --name "${stock}" --network "${net}" --network-alias core-mosquitto \
+  -v "${work}/stock:/mosquitto/config:ro" "${broker_image}" >/dev/null
+as_core() { # mosquitto client inside the stock broker, as Home Assistant Core's account
+  docker exec "${stock}" "$1" -h localhost -p 1883 -u homeassistant -P "${core_pw}" "${@:2}"
+}
+stock_up() { as_core mosquitto_pub -t "biscuit/smoke/ready" -m 1 2>/dev/null; }
+wait_for "the stock broker" stock_up
+if docker exec "${stock}" mosquitto_pub -h localhost -p 1883 -t "biscuit/smoke/ready" -m 1 2>/dev/null; then
+  fail "the stock broker accepts a client without an account"
+fi
+# Written beside the entry and renamed, so the registry never reads half of it.
+jq -n --arg password "${addons_pw}" '{addon: "core_mosquitto", host: "core-mosquitto", port: 1883,
+  ssl: false, protocol: "3.1.1", username: "addons", password: $password}' >"${work}/registry/mqtt.next"
+chmod a+r "${work}/registry/mqtt.next"
+mv "${work}/registry/mqtt.next" "${work}/registry/mqtt.json"
+
+stock_status_is() { [ "$(as_core mosquitto_sub -t "biscuit/${node}/status" -C 1 -W 3 2>/dev/null)" = "$1" ]; }
+wait_for "the node to join the announced broker" stock_status_is online
+wait_for "the finding to clear once the broker is joined" setup_is '[true,[]]'
+[ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "${app}")" = "true 0" ] ||
+  fail "the app was restarted to join the announced broker"
+pass "the node joins the broker the Supervisor announces, without a restart"
+
+# The tier is never left for the operator to work out.
+link_is '{"profile":"homeassistant","tier":"local","shared_account":true}' ||
+  fail "the UI does not report the local tier on the shared service account"
+[ "$(as_core mosquitto_sub -t "biscuit/${node}/connection" -C 1 -W 5 2>/dev/null)" = "local" ] ||
+  fail "the connection tier is not published for Home Assistant"
+as_core mosquitto_sub -t "homeassistant/sensor/biscuit_${node}/broker_connection/config" -C 1 -W 5 >/dev/null 2>&1 ||
+  fail "no Home Assistant entity for the connection tier"
+docker logs "${app}" >"${work}/stock.log" 2>&1
+grep -q -F "mqtt_connection is homeassistant: plain MQTT to core-mosquitto:1883 (core_mosquitto) inside this host, with the Supervisor's shared service account." "${work}/stock.log" ||
+  fail "the log does not say which broker, transport and account are in use"
+grep -q -F "This connection is not protected from other apps on this host" "${work}/stock.log" ||
+  fail "the log does not state the limit of the local tier"
+pass "the tier is visible: UI, log (with its limit), a retained topic and an entity"
+
+# The service password lives in the bridge's memory only. (s6 keeps the
+# container's environment, the token included, under /run; that is the
+# Supervisor's own hand-over and the password is not part of it.)
+if grep -q -F -e "${addons_pw}" -e "${supervisor_token}" "${work}/stock.log"; then
+  fail "the service password or the Supervisor token appears in the log"
+fi
+# Regular files only: /run holds s6's FIFOs and sockets, and reading a FIFO
+# nobody writes to never returns.
+held_in() { # NEEDLE DIRECTORY... -> true when a regular file there holds NEEDLE
+  [ -n "$(docker exec "${app}" find "${@:2}" -type f -exec grep -l -F -e "$1" {} + 2>/dev/null)" ]
+}
+if held_in "${addons_pw}" /data /tmp /run; then
+  fail "the service password is written to disk"
+fi
+if held_in "${supervisor_token}" /data /tmp; then
+  fail "the Supervisor token is written to the app's own files"
+fi
+# The check itself must be able to find something: the token is in s6's copy
+# of the container environment.
+held_in "${supervisor_token}" /run ||
+  fail "the search for secrets on disk finds nothing even where one is known to be"
+docker logs "${registry}" >"${work}/registry.log" 2>&1
+grep -q -F '"GET /services/mqtt HTTP/1.1" 200' "${work}/registry.log" ||
+  fail "the stand-in Supervisor never served the MQTT service entry"
+if grep -q -v -F '"GET /services/mqtt HTTP/1.1"' "${work}/registry.log"; then
+  fail "the app asked the Supervisor for something other than the MQTT service entry"
+fi
+pass "the service password is neither logged nor written to disk; the Supervisor is asked for nothing else"
+
+docker stop -t 30 "${app}" >/dev/null
+docker logs "${app}" >"${work}/stock.log" 2>&1
+grep -q "shutting down" "${work}/stock.log" ||
+  fail "the bridge was killed instead of shutting down on SIGTERM"
+wait_for "the node to report offline on the announced broker" stock_status_is offline
+pass "clean shutdown: the node goes offline on the announced broker"
 
 echo "== all add-on smoke checks passed for ${platform}"

@@ -20,13 +20,7 @@ from .access import IpNetwork, check_listener, parse_peers
 from .identity import MIN_KEY_BYTES, MacMode
 from .legal import normalise_region
 
-
-class ConfigError(ValueError):
-    """The configuration cannot be used. The message is written for the operator.
-
-    The entry point prints it on one line and exits; it never reaches the
-    operator as a traceback.
-    """
+MQTT_CONNECTIONS = frozenset({"ask", "homeassistant", "tls"})
 
 
 @dataclass
@@ -100,10 +94,21 @@ class LegalConfig:
 
 @dataclass
 class MqttConfig:
+    # How the broker is found and reached (preflight.py):
+    #   "tls"            the settings below, over verified TLS. The default.
+    #   "homeassistant"  the broker the Home Assistant Supervisor announces, on
+    #                    the host's internal network. Add-on only.
+    #   "ask"            nothing has been chosen yet (the add-on's default).
+    connection: str = "tls"
+    # "homeassistant" accepts the official Mosquitto app as provider. Naming
+    # another app's slug here accepts that one instead.
+    service_provider: str | None = None
     host: str = "homeassistant.local"
     port: int = 8883
     username: str = "biscuit-node"
     password: str = ""  # from env MQTT_PASSWORD
+    # False is honoured for a broker on this machine only (a loopback
+    # address); for any other host it is a set-up finding and nothing connects.
     tls: bool = True
     # Path to the CA bundle that signed the broker cert. Required when tls=True.
     ca_cert: str | None = None
@@ -143,6 +148,11 @@ class BridgeConfig:
     # surface (observe + control); "uart" is the optional passive inter-MCU tap
     # (observe only). Default BLE.
     transport: str = "ble"
+    # True when the Home Assistant add-on's launcher rendered this file. It
+    # only changes how settings are named to the operator (the add-on's option
+    # is mqtt_ca_cert, this file's is mqtt.ca_cert) and where they are told to
+    # put certificates.
+    addon: bool = False
     serial: SerialConfig = field(default_factory=SerialConfig)
     ble: BleConfig = field(default_factory=BleConfig)
     mqtt: MqttConfig = field(default_factory=MqttConfig)
@@ -156,22 +166,14 @@ class BridgeConfig:
     def validate(self) -> None:
         if self.transport not in ("ble", "uart"):
             raise ValueError("transport must be 'ble' or 'uart'")
-        if self.mqtt.tls and not self.mqtt.ca_cert:
+        if self.mqtt.connection not in MQTT_CONNECTIONS:
             raise ValueError(
-                "mqtt.tls is enabled but no ca_cert was supplied; refusing to "
-                "connect without verifying the broker certificate"
+                "mqtt.connection must be one of: " + ", ".join(sorted(MQTT_CONNECTIONS))
             )
-        if self.mqtt.tls and self.mqtt.tls_insecure:
-            raise ValueError(
-                "mqtt.tls_insecure=True disables certificate verification; "
-                "this is not permitted. Supply a correct ca_cert instead"
-            )
-        if bool(self.mqtt.client_cert) != bool(self.mqtt.client_key):
-            # Half a pair used to be ignored, which left a node that was meant
-            # to present a certificate connecting without one.
-            raise ValueError(
-                "mqtt.client_cert and mqtt.client_key must be set together; only one of them is"
-            )
+        # The broker's settings are not checked here. One that cannot be used
+        # stops the broker connection, not the bridge, and is reported as a
+        # set-up finding (preflight.py): the interface has to be running to
+        # say what is missing.
         if (
             self.privacy.mac_mode == MacMode.HASHED
             and len(self.privacy.mac_hash_key) < MIN_KEY_BYTES
@@ -206,6 +208,10 @@ def load(path: str | None = None) -> BridgeConfig:
             data = tomllib.load(fh)
 
     cfg = BridgeConfig()
+    addon = data.get("addon", False)
+    if not isinstance(addon, bool):
+        raise ValueError("addon must be true or false")
+    cfg.addon = addon
     cfg.transport = (
         os.environ.get("TRANSPORT", data.get("transport", cfg.transport)).strip().lower()
     )
@@ -264,6 +270,8 @@ def load(path: str | None = None) -> BridgeConfig:
 
     m = data.get("mqtt", {})
     cfg.mqtt = MqttConfig(
+        connection=str(m.get("connection", cfg.mqtt.connection)),
+        service_provider=m.get("service_provider") or None,
         host=os.environ.get("MQTT_HOST", m.get("host", cfg.mqtt.host)),
         port=int(os.environ.get("MQTT_PORT", m.get("port", cfg.mqtt.port))),
         username=os.environ.get("MQTT_USERNAME", m.get("username", cfg.mqtt.username)),

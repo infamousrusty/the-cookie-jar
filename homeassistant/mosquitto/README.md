@@ -73,6 +73,10 @@ mosquitto_passwd    passwd biscuit-node-02
 - Home Assistant OS Mosquitto add-on: put the certs under `/ssl`, set the
   add-on's `certfile`/`keyfile`/`cafile` options, enable `require_certificate`,
   and add the ACL via the add-on's `customize` option pointing at `acl.conf`.
+- The Cookie Jar app: set `mqtt_connection` to `tls`, with the node's account
+  in `mqtt_username` and `mqtt_password` and the CA certificate at
+  `/ssl/mqtt-ca.crt`. (`homeassistant`, the other profile, is for a Mosquitto
+  app left as installed and uses none of this: see `addon/README.md`.)
 
 ## 4. Verify
 

@@ -149,10 +149,10 @@ owner must configure (cannot be set from a pull request):
       approval per release, first used for `v1.0.0-alpha.2`).
 - [ ] **GitHub Pages** — enable if the docs site is to be published
       (`docs.yml` builds it as an artefact until then).
-- [ ] **HACS listing prerequisites** — the repository is public and has a
-      description, topics and a published release. Still needed: brand assets,
-      either a `brand/` directory in the integration or a logo submitted to
-      `home-assistant/brands` (the `brands` check is currently ignored in CI).
+- [x] **HACS listing prerequisites** — the repository is public and has a
+      description, topics and a published release, and the integration ships
+      its brand images in `custom_components/biscuit_recon/brand/` (the HACS
+      `brands` check runs in CI).
 
 The unticked items are sequenced in the [roadmap](docs/ROADMAP.md) under the
 go-public entry.
