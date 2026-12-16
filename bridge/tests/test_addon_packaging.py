@@ -356,6 +356,25 @@ def test_the_repository_can_be_added_to_the_app_store():
     assert "@" not in listing.get("maintainer", "")  # no personal address in the listing
 
 
+def test_the_app_page_reads_the_one_changelog():
+    # The Supervisor shows CHANGELOG.md from the app's directory on the app's
+    # page and in its update dialog. It is a relative link to the root file
+    # that release-please writes, so there is one changelog to keep (ADR-0017).
+    # The Supervisor follows a link that stays inside the repository and
+    # refuses one that leaves it or enters .git.
+    link = ADDON / "CHANGELOG.md"
+    assert link.is_symlink()
+    assert os.readlink(link) == "../CHANGELOG.md"
+    assert link.resolve() == (REPO / "CHANGELOG.md").resolve()
+
+
+def test_the_image_build_stages_the_changelog_for_the_ui():
+    script = (REPO / "scripts" / "stage_addon.sh").read_text(encoding="utf-8")
+    assert 'cp "${src}/CHANGELOG.md" "${dest}/biscuit_bridge/CHANGELOG.md"' in script
+    # ...which the Dockerfile's copy of the package then carries to /app.
+    assert "COPY rootfs/biscuit_bridge/ ./biscuit_bridge/" in DOCKERFILE
+
+
 def test_manifest_requests_no_broad_privilege():
     for key in ("privileged", "full_access", "host_network", "host_pid", "docker_api"):
         assert key not in MANIFEST, key
@@ -1030,6 +1049,21 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "s6-overlay/user-bundles.d/user/contents.d/receiver",
     ):
         assert f"{slug}/{needed}" in names, needed
+    # The changelog travels as a file, never as the repository's link: outside
+    # the repository the link would point at nothing (ADR-0017).
+    changelog = subprocess.run(
+        ["git", "-C", str(REPO), "show", "HEAD:CHANGELOG.md"],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    ).stdout
+    with tarfile.open(tmp_path / "a" / "addon.tar.gz") as bundle:
+        for path in ("CHANGELOG.md", "rootfs/biscuit_bridge/CHANGELOG.md"):
+            member = bundle.getmember(f"{slug}/{path}")
+            assert member.isfile(), path
+            shipped = bundle.extractfile(member)
+            assert shipped is not None
+            assert shipped.read() == changelog, path
     # Scripts keep their execute bit through the archive.
     modes = {m.name: m.mode for m in members}
     for script in (

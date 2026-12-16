@@ -12,10 +12,12 @@
 //     requires: a cross-site page cannot send it.
 //
 // Scope so far: the shell (nav, router, settings skeleton), a live read-only
-// Overview, and management of the receiver's upload nodes. Other control/*
-// and data/* views arrive in later stages.
+// Overview, management of the receiver's upload nodes, and the release notes
+// (changes.js). Other control/* and data/* views arrive in later stages.
 
 "use strict";
+
+import { changesView } from "./changes.js";
 
 // ---------------------------------------------------------------------------
 // Safe DOM
@@ -84,7 +86,10 @@ const NAV = [
   },
   {
     label: "System",
-    items: [{ id: "settings", label: "Settings", view: settingsView }],
+    items: [
+      { id: "settings", label: "Settings", view: settingsView },
+      { id: "system/changes", label: "What's new", view: changesView({ h, render, viewHeader }) },
+    ],
   },
 ];
 

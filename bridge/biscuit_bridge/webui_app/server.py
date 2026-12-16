@@ -18,9 +18,11 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
   CORS preflight this app never answers, and must not be marked cross-site by
   the browser's Fetch Metadata. Ingress's own session cookie already stops a
   cross-site request; this holds if that ever changes.
-* **Narrow feature surface.** The shell, a read-only overview, and management
-  of the wardrive receiver's upload nodes (``api/receiver``), which reaches the
-  receiver through ``receiver_admin`` only. Other control and data views
+* **Narrow feature surface.** The shell, a read-only overview, the release
+  notes of the running version (``api/changes``, from the changelog shipped in
+  the image), and management of the wardrive receiver's upload nodes
+  (``api/receiver``), which reaches the receiver through ``receiver_admin``
+  only. Other control and data views
   arrive in later stages behind ``control/*`` and ``data/*``.
 """
 
@@ -36,6 +38,7 @@ from aiohttp import web
 from .. import __version__
 from ..access import WRITE_HEADER, write_refusal
 from ..receiver_admin import ReceiverAdmin, ReceiverError, ReceiverUnavailable, read_limited
+from .changes import Changelog
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
@@ -278,7 +281,24 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
     }
 
 
-def build_shell_app(runner: Runner, receiver_admin: ReceiverAdmin | None = None) -> web.Application:
+def _changes_document(changelog: Changelog) -> dict[str, object]:
+    """The release notes, with the release this app is running marked."""
+    releases = changelog.releases()
+    return {
+        "version": __version__,
+        "available": releases is not None,
+        "releases": [
+            {**release, "installed": release["version"] == __version__}
+            for release in releases or ()
+        ],
+    }
+
+
+def build_shell_app(
+    runner: Runner,
+    receiver_admin: ReceiverAdmin | None = None,
+    changelog: Changelog | None = None,
+) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
     Mount under the parent app, e.g.::
@@ -286,9 +306,11 @@ def build_shell_app(runner: Runner, receiver_admin: ReceiverAdmin | None = None)
         parent.add_subapp("/app/", build_shell_app(runner))
 
     ``receiver_admin`` is the client for the wardrive receiver's admin socket,
-    or ``None`` where no receiver runs beside the bridge.
+    or ``None`` where no receiver runs beside the bridge. ``changelog`` is the
+    release notes source; by default the copy staged into the image.
     """
     app = web.Application(middlewares=[_security_headers, same_origin_writes])
+    notes = changelog if changelog is not None else Changelog()
 
     async def index(_req: web.Request) -> web.StreamResponse:
         return web.FileResponse(
@@ -299,10 +321,14 @@ def build_shell_app(runner: Runner, receiver_admin: ReceiverAdmin | None = None)
     async def overview(_req: web.Request) -> web.StreamResponse:
         return web.json_response(_overview_snapshot(runner))
 
+    async def changes(_req: web.Request) -> web.StreamResponse:
+        return web.json_response(_changes_document(notes), headers={"Cache-Control": "no-cache"})
+
     app.add_routes(
         [
             web.get("/", index),
             web.get("/api/overview", overview),
+            web.get("/api/changes", changes),
             *_receiver_routes(
                 receiver_admin,
                 lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
