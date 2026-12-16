@@ -12,6 +12,32 @@ Commands are sent over the documented BLE grammar `CMD:<command>:<params>`
 {"command":"run","key":"<catalogue key>","args":"<optional params>"}
 ```
 
+### Argument syntax and validation
+
+`args` is a comma-separated list of `name=value` pairs. Each catalogue command
+declares exactly which parameters it accepts and the allowed shape of each
+value; the planner rejects any parameter a command does not declare and any
+value that fails its rule, and only composes a BLE frame from validated values.
+
+A command's *identity* parameters (e.g. `type=deauth,mode=basic` for
+`atk_deauth_basic`) are fixed and **cannot** be set through `args`, so no
+argument can turn one command into another. Value rules:
+
+| kind | accepts |
+|---|---|
+| enum | one of a fixed allow-list (e.g. `sniffbt` `type`) |
+| bool | `true` / `false` |
+| mac | `AA:BB:CC:DD:EE:FF` |
+| channel | a Wi-Fi channel 1–196 |
+| channels | up to 14 channels, e.g. `1,6,11` |
+| hex | even-length hex payload |
+| file | a bare filename (no path separators, no `..`) |
+| ssid / ssids | one SSID, or `;`-separated SSIDs (≤32 bytes each) |
+| targets | `;`-separated records of `,`-separated MAC/channel/SSID fields |
+
+Values may not contain control characters or exceed the per-value and per-frame
+length limits, so nothing an operator types can inject a second command.
+
 ## Safety controls (owner's handling rules)
 
 1. **Attacks are off the default surface.** Scanning/observability is the
@@ -60,8 +86,19 @@ Legend: **gated** = attack (master switch + confirm + audit); *audit* = logged;
 
 ### Bluetooth Scanning (default surface)
 
-`sniffbt_all` (`type=all`) · `sniffbt_airtag` · `sniffbt_flipper` ·
-`sniffbt_flock` · `sniffbt_axon` · `sniffbt_meshtastic` · `sniffskim`.
+`sniffbt` (`type=…`) · `sniffbt_all` (no-argument preset, used by the device
+button) · `sniffskim`.
+
+The `sniffbt` key takes a required `type` from the allow-list
+`{all, airtag, flipper, flock, axon, meshtastic}` (the single source of truth is
+`catalogue.BT_SCAN_TYPES`). Run it either way:
+
+```json
+{"command":"run","key":"sniffbt","args":"type=airtag"}
+```
+
+or, in Home Assistant, with the dedicated `biscuit_recon.start_bt_scan` action,
+which offers the same list as a dropdown. An undocumented type is refused.
 
 ### Wi-Fi Attacks — GATED
 

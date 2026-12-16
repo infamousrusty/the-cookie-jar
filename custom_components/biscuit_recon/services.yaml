@@ -14,15 +14,20 @@ run_command:
           integration: biscuit_recon
     key:
       name: Command key
-      description: Catalogue key (see docs/command-catalogue.md), e.g. scan_all.
+      description: >-
+        Catalogue key (see docs/command-catalogue.md), e.g. scan_all, sniffbt.
       required: true
-      example: scan_all
+      example: sniffbt
       selector:
         text:
     args:
       name: Arguments
-      description: Optional command arguments (targets, ssids, mac, file, ...).
-      example: "channels=1,6,11"
+      description: >-
+        Command parameters as name=value, comma-separated. Each command declares
+        the parameters it accepts and their allowed values; anything else is
+        refused. Examples: "type=airtag" (sniffbt), "channels=1,6,11", or
+        "targets=AA:BB:CC:DD:EE:FF,6".
+      example: "type=airtag"
       selector:
         text:
     confirm:
@@ -33,6 +38,34 @@ run_command:
       example: atk_rickroll
       selector:
         text:
+
+start_bt_scan:
+  name: Start Bluetooth scan
+  description: >-
+    Start a passive Bluetooth scan on a Biscuit, optionally narrowed to one
+    device family. Equivalent to run_command with key "sniffbt".
+  fields:
+    device_id:
+      name: Device
+      description: The Biscuit device to scan with.
+      required: true
+      selector:
+        device:
+          integration: biscuit_recon
+    type:
+      name: Scan type
+      description: Which Bluetooth devices to scan for.
+      default: all
+      selector:
+        select:
+          mode: dropdown
+          options:
+            - all
+            - airtag
+            - flipper
+            - flock
+            - axon
+            - meshtastic
 
 stop_scan:
   name: Stop scan
