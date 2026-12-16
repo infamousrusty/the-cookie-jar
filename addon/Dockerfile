@@ -9,7 +9,7 @@
 # pinned by tag AND digest so a rebuild is the same build. The Supervisor
 # stopped injecting BUILD_FROM in 2026.04.0 and no longer reads build.yaml, so
 # the base must be named here. Dependabot (docker ecosystem) proposes bumps.
-FROM ghcr.io/home-assistant/base-python:3.13-alpine3.24-2026.11.1@sha256:e14a9fedad75787271e3a782f7f8b041f7f198c3a768102d609163f8ce8018e4
+FROM ghcr.io/home-assistant/base-python:3.15-alpine3.24-2026.11.1@sha256:7257c9f4583decb5ebf0d233f2b9e3ebfbbda70feddac1a1cea2e244b290d5b5
 
 # Provided by the Supervisor (and by CI) at build time.
 ARG BUILD_VERSION=dev
