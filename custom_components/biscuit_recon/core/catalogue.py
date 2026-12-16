@@ -50,7 +50,7 @@ class ParamKind(Enum):
     FILE = "file"  # a bare filename (no path separators, no traversal)
     SSID = "ssid"  # a single SSID (printable, no frame delimiters)
     SSIDS = "ssids"  # semicolon list of SSIDs, e.g. A;B;C
-    SECRET = "secret"  # a password/token (printable, no frame delimiters)
+    CREDENTIAL = "credential"  # a password/token (printable, no frame delimiters)
     TARGETS = "targets"  # semicolon list of comma-separated target records
 
 
@@ -388,7 +388,7 @@ CATALOGUE: list[CommandSpec] = [
         "Fetch remote portal manifest",
         params=(
             _p("ssid", ParamKind.SSID, required=True),
-            _p("password", ParamKind.SECRET, required=True),
+            _p("password", ParamKind.CREDENTIAL, required=True),
         ),
         attack=True,
         active=True,
@@ -400,7 +400,7 @@ CATALOGUE: list[CommandSpec] = [
         "Download portal to device",
         params=(
             _p("ssid", ParamKind.SSID, required=True),
-            _p("password", ParamKind.SECRET, required=True),
+            _p("password", ParamKind.CREDENTIAL, required=True),
             _p("file", ParamKind.FILE, required=True),
         ),
         attack=True,

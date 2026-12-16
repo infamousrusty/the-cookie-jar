@@ -252,7 +252,7 @@ def _validate_value(kind: ParamKind, value: str, allowed: frozenset[str] | None)
     if kind is ParamKind.SSID:
         _validate_ssid(value)
         return
-    if kind is ParamKind.SECRET:
+    if kind is ParamKind.CREDENTIAL:
         # A password may be anything printable except the frame/param delimiters.
         if any(ch in _PARAM_DELIMS for ch in value):
             raise CommandError("bad_value")

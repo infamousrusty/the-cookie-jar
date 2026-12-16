@@ -12,7 +12,7 @@ Commands are sent over the documented BLE grammar `CMD:<command>:<params>`
 {"command":"run","key":"<catalogue key>","args":"<optional params>"}
 ```
 
-### Argument syntax and validation
+## Argument syntax and validation
 
 `args` is a comma-separated list of `name=value` pairs. Each catalogue command
 declares exactly which parameters it accepts and the allowed shape of each
