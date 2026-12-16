@@ -436,7 +436,8 @@ class ReceiverAdmin:
         if confirm != checked:
             raise ReceiverError(400, "confirmation_required")
         await self._call("DELETE", f"/v1/data/uploads/{checked}", {"confirm": checked}, actor=actor)
-        log.info("upload %s deleted from the admin UI", checked)
+        safe_checked = checked.replace("\r", "").replace("\n", "")
+        log.info("upload %s deleted from the admin UI", safe_checked)
         return {"upload_id": checked, "deleted": True}
 
     async def observations(self, params: Mapping[str, str]) -> dict[str, Any]:
