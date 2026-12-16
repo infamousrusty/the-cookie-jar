@@ -1,5 +1,7 @@
 # the-cookie-jar — HAOS-controlled Biscuit recon fleet
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/infamousrusty/the-cookie-jar/badge)](https://scorecard.dev/viewer/?uri=github.com/infamousrusty/the-cookie-jar)
+
 A buildable project for running a fleet of **Biscuit-family nodes** as remotely
 controlled recon satellites under a **Home Assistant OS (HAOS)** controller.
 Nodes observe their RF environment (BLE / Classic Bluetooth, Wi-Fi, GPS) and
