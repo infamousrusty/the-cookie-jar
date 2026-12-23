@@ -1,0 +1,50 @@
+# 10 — Regression and backward-compatibility plan
+
+## 1. Current contracts (frozen unless the owner approves a change)
+
+| Contract | Current definition (verified) | Programme rule |
+| --- | --- | --- |
+| Add-on options | `transport`, `node_id`, `name`, `mqtt_connection`, `mqtt_service_provider`, `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password`, `mqtt_ca_cert`, `mqtt_client_cert`, `mqtt_client_key`, `mac_mode`, `mac_hash_key`, `min_rssi`, `drop_randomised`, `ble_discover_interval`, `attacks_enabled`, `legal_region`, `receiver_enabled`, `receiver_tls_cert`, `receiver_tls_key`, `receiver_retention_days`, `receiver_trusted_proxies` (+ #83/#88 keys [B0]) | No rename, no meaning change. New: `persist_live_observations` (PR-04). `receiver_enabled` keeps meaning "upload listener on" |
+| Persisted data | `/data/options.json` (Supervisor), `bridge.toml`, `receiver.toml` (rendered), `mac_hash.key`, acceptance ledger, audit log, receiver state JSON, archive tree, SQLite v9 | Paths unchanged. New: `devices.json`. DB v10, v11 additive |
+| MQTT topics | `docs/mqtt-topics.md` tree under `biscuit/<node_id>/` | Unchanged; additive `dev/<device_id>/…` |
+| Entities | Bridge discovery unique ids; integration entity ids | Unchanged (snapshot test) |
+| Integration API | Services `run_command`, `stop_scan`, `start_bt_scan` [B0]; WS `biscuit_recon/devices`, `biscuit_recon/command` [B0] | Unchanged |
+| App browser API | `/api/state`, `/api/command` (legacy), `/app/api/*` | Legacy unchanged until retirement (separate roadmap item); additive routes |
+| Audit log format | JSON lines | Additive fields only |
+| UI behaviour | Overview, Devices [B0], data views [B0] | Additive sections |
+
+## 2. Potentially breaking changes in the programme
+
+| Change | Why necessary | Who is affected | Migration | Transitional behaviour | Backup | Rollback | Validation |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Runner split into sessions (PR-02) | Multi-device | Every install (internal) | None | Identical publishes (snapshot) | — | Revert PR; no data written | Compat snapshot, HIL |
+| DB v9→v10 (PR-04) | Live batches | Installs with receiver DB | Additive columns, idempotent; resumable | Old rows `kind='upload'` | Supervisor backup before upgrade (recommended in release notes) | Restore backup; newer-schema guard prevents silent misuse after PR-04 | Upgrade fixture, interrupted migration |
+| DB v10→v11 (PR-07) | Surveys | Same | Additive tables | — | Same | Same (guard now active) | Same |
+| Receiver service starts when persistence on and listener off (PR-04) | Persistence without exposure | Installs enabling the new option | None | Listener still governed by `receiver_enabled` | — | Turn option off | Packaging tests both flags |
+| Manifest `uart`/`udev` (PR-05) | Serial | Every install on update | Supervisor shows the changed access | No device touched until bound | — | Revert release | Smoke + rating review |
+| `cmd/result` gains `correlation_id` (PR-03) | Tracing | MQTT consumers | None | Field optional | — | — | Topic snapshot |
+| Audit lines gain `device_id`, `correlation_id` (PR-03) | Multi-device audit | Readers of the audit file | None | Readers tolerate extra keys (verify existing readers) | — | — | Ledger/audit tests |
+
+No programme PR removes functionality. Retiring the legacy `webui.py` stays a
+separate, already-roadmapped item and needs the owner's approval as today.
+
+## 3. Upgrade and downgrade
+
+- **Upgrade path tested:** alpha.6 `/data` fixture (rendered configs, ledger,
+  key, receiver state, DB v9 with ~10k rows) → each programme release image;
+  start must show no finding except those expected, and all rows remain.
+- **Downgrade:** not supported across a DB schema bump without restoring a
+  backup. Before PR-04 the receiver silently rewrites `schema_version`
+  (verified), so PR-04 adds a guard that refuses a newer schema (finding
+  `STO-05`) and makes every migration step idempotent. Release notes for the
+  first release containing PR-04 tell users to take a backup first.
+- **Registry downgrade:** an older app ignores `devices.json`; serial devices
+  simply are not managed.
+
+## 4. Destructive operations needing explicit owner approval
+
+- Any change that deletes rows outside retention (e.g. rebuilding the index).
+- Removing or renaming an option, topic, entity, service or WebSocket
+  command.
+- Changing a default that weakens privacy (e.g. persistence on by default).
+- Mapping intrusive verbs for any new adapter.
