@@ -102,7 +102,9 @@ Container images are pinned by tag **and digest**. Dependabot proposes bumps
 for the base images in `addon/Dockerfile` and `bridge/Dockerfile`. Four pins it
 cannot see are bumped by hand, tag and digest together:
 
-- the test broker in `scripts/addon_smoke.sh` (`broker_image`);
+- the test broker in `scripts/addon_smoke.sh` (`broker_image`; the registries
+  in `broker_mirrors` are tried by the same digest, so check that each still
+  serves it when you bump);
 - in `.github/actions/addon-image/action.yml`, which builds the image in CI and
   for a release:
   - the QEMU binfmt image, which runs privileged on the runner;
