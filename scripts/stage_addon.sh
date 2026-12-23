@@ -8,6 +8,8 @@
 #   rootfs/biscuit_bridge/             the bridge package (no bytecode caches)
 #   rootfs/wardrive_receiver/          the upload receiver package, which the
 #                                      image runs as a second service
+#   rootfs/biscuit_bridge/CHANGELOG.md the repository's changelog, which the
+#                                      app's "What's new" view reads
 #
 # The Python dependencies are not staged: the image installs
 # addon/requirements.txt, the hashed lock that is already in the build context
@@ -29,11 +31,17 @@
 #       The bundle is the build-from-source install: its manifest has no
 #       `image:` key, so the Supervisor builds the image on the host from the
 #       bundled Dockerfile instead of pulling the published one.
+#
+#       addon/CHANGELOG.md is a link to the root CHANGELOG.md, so that the
+#       Supervisor's app page and update dialog read the one changelog from
+#       the app repository (ADR-0017). Outside the repository that link would
+#       point at nothing, so the bundle carries the file itself in its place.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Copy the two packages from SRC_ROOT into DEST.
+# Copy the two packages, and the changelog the bridge's UI shows, from
+# SRC_ROOT into DEST.
 stage() {
   local src="$1" dest="$2"
   rm -rf "${dest}"
@@ -42,6 +50,7 @@ stage() {
   cp -R "${src}/receiver/wardrive_receiver" "${dest}/wardrive_receiver"
   find "${dest}" -type d -name '__pycache__' -prune -exec rm -rf {} +
   find "${dest}" -type f -name '*.py[cod]' -delete
+  cp "${src}/CHANGELOG.md" "${dest}/biscuit_bridge/CHANGELOG.md"
 }
 
 case "${1:-}" in
@@ -54,7 +63,7 @@ case "${1:-}" in
     tmp="$(mktemp -d)"
     trap 'rm -rf "${tmp}"' EXIT
     mkdir "${tmp}/src"
-    git -C "${repo}" archive HEAD addon bridge/biscuit_bridge receiver/wardrive_receiver |
+    git -C "${repo}" archive HEAD addon bridge/biscuit_bridge receiver/wardrive_receiver CHANGELOG.md |
       tar -x -C "${tmp}/src"
     slug="$(sed -n 's/^slug:[[:space:]]*//p' "${tmp}/src/addon/config.yaml" | tr -d '"')"
     if [[ ! "${slug}" =~ ^[a-z0-9_]+$ ]]; then
@@ -62,6 +71,9 @@ case "${1:-}" in
       exit 1
     fi
     mv "${tmp}/src/addon" "${tmp}/${slug}"
+    # The changelog link becomes the file it points at (see above).
+    rm -f "${tmp}/${slug}/CHANGELOG.md"
+    cp "${tmp}/src/CHANGELOG.md" "${tmp}/${slug}/CHANGELOG.md"
     # Drop the registry image, and the comment lines directly above it, so this
     # copy builds locally. Everything else in the manifest stays as committed.
     awk '

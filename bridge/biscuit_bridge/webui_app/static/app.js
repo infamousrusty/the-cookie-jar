@@ -5,7 +5,8 @@
 //     built with createElement + textContent + setAttribute via the `h` helper,
 //     so `require-trusted-types-for 'script'` never trips.
 //   * No eval / new Function / inline handlers. The only scripts are this
-//     module and the modules it imports (ui.js, data.js, map.js, settings.js),
+//     module and the modules it imports (ui.js, data.js, map.js, settings.js,
+//     changes.js),
 //     served same-origin.
 //   * External navigation is scheme-checked before any href is set.
 //
@@ -17,7 +18,8 @@
 // the live Overview, upload nodes and the Devices view (control/devices):
 // the Biscuits this app's Bluetooth reaches and those Home Assistant
 // reaches through its proxies, driven across the full catalogue through
-// the integration's gated path (ADR-0016). Settings are in settings.js.
+// the integration's gated path (ADR-0016). Settings are in settings.js, the
+// release notes ("What's new", ADR-0017) in changes.js.
 
 import {
   api,
@@ -33,6 +35,7 @@ import {
 } from "./ui.js";
 import { DATA_VIEWS } from "./data.js";
 import { settingsView } from "./settings.js";
+import { changesView } from "./changes.js";
 
 // ---------------------------------------------------------------------------
 // Information architecture (one nav; control/* + data/* + system)
@@ -67,7 +70,10 @@ const NAV = [
   },
   {
     label: "System",
-    items: [{ id: "settings", label: "Settings", view: settingsView }],
+    items: [
+      { id: "settings", label: "Settings", view: settingsView },
+      { id: "system/changes", label: "What's new", view: changesView },
+    ],
   },
 ];
 

@@ -23,7 +23,9 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
   Biscuit control (``api/receiver``, ``api/data``, ``api/control``) also refuse
   a signed-in user whom the Supervisor names as not an administrator
   (``access.admin_refusal``).
-* **Narrow feature surface.** The shell, a read-only overview, management of
+* **Narrow feature surface.** The shell, a read-only overview, the release
+  notes of the running version (``api/changes``, from the changelog shipped in
+  the image; public information, so not administrator-only), management of
   the wardrive receiver's upload nodes (``api/receiver``) and its indexed data
   (``api/data``), each reaching the receiver through ``receiver_admin`` only,
   and the Biscuits this app and Home Assistant reach
@@ -64,6 +66,7 @@ from ..receiver_admin import (
     read_limited,
 )
 from ..receiver_data import MAX_MAP_POINTS
+from .changes import Changelog
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
@@ -798,12 +801,26 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
     }
 
 
+def _changes_document(changelog: Changelog) -> dict[str, object]:
+    """The release notes, with the release this app is running marked."""
+    releases = changelog.releases()
+    return {
+        "version": __version__,
+        "available": releases is not None,
+        "releases": [
+            {**release, "installed": release["version"] == __version__}
+            for release in releases or ()
+        ],
+    }
+
+
 def build_shell_app(
     runner: Runner,
     receiver_admin: ReceiverAdmin | None = None,
     ha_devices: HaDevices | None = None,
     *,
     map_settings: MapSettings | None = None,
+    changelog: Changelog | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -816,9 +833,11 @@ def build_shell_app(
     client for the Biscuits Home Assistant reaches, or ``None`` outside a
     Supervisor (ADR-0016). ``map_settings`` names the map's tile server, if
     the operator configured one; its origin is the only one added to the
-    policy's ``img-src``.
+    policy's ``img-src``. ``changelog`` is the release notes source; by
+    default the copy staged into the image (ADR-0017).
     """
     settings = map_settings or MapSettings()
+    notes = changelog if changelog is not None else Changelog()
     tile_origin = settings.tiles.origin if settings.tiles is not None else None
     app = web.Application(
         middlewares=[_security_middleware(security_headers(tile_origin)), same_origin_writes]
@@ -833,6 +852,9 @@ def build_shell_app(
     async def overview(_req: web.Request) -> web.StreamResponse:
         return web.json_response(_overview_snapshot(runner))
 
+    async def changes(_req: web.Request) -> web.StreamResponse:
+        return web.json_response(_changes_document(notes), headers={"Cache-Control": "no-cache"})
+
     async def map_config(request: web.Request) -> web.StreamResponse:
         if (refused := _not_admin(request)) is not None:
             return refused
@@ -842,6 +864,7 @@ def build_shell_app(
         [
             web.get("/", index),
             web.get("/api/overview", overview),
+            web.get("/api/changes", changes),
             web.get("/api/data/map/config", map_config),
             *_receiver_routes(
                 receiver_admin,

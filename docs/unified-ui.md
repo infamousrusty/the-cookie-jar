@@ -164,6 +164,26 @@ is proven before any data touches the DOM:
 The legacy `webui.py` index keeps serving at `/` until Stage 5, so no existing
 functionality regresses.
 
+### What's new
+
+**System → What's new** (`#/system/changes`) shows the release notes of the
+running version, expanded and marked "running", and the earlier releases
+folded below it ([ADR-0017](architecture/decisions/0017-show-one-changelog-on-the-update-screens-and-in-the-app.md)).
+
+- **Source.** The repository's `CHANGELOG.md`, the file release-please writes.
+  The image build stages a copy beside the bridge package
+  (`scripts/stage_addon.sh`); the Supervisor's app page and update dialog read
+  the same file through the link `addon/CHANGELOG.md`.
+- **`GET api/changes`** answers `{"version", "available", "releases"}`; each
+  release is `{"version", "note", "url", "installed", "sections"}` and each
+  entry a `scope` and a list of text and link `parts`. The file is read once,
+  at most 1 MiB; without it (a source checkout, for instance) `available` is
+  false and the view says so.
+- **No markup.** The server reduces the Markdown to data and the page sets
+  every part as text. A link is kept only as a plain `https://github.com/`
+  address and opens in a new tab with `noopener noreferrer`; any other target
+  is shown as its label alone.
+
 ### Upload nodes
 
 The first `data/*` view, brought forward because the receiver is unusable in
