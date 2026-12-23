@@ -71,6 +71,7 @@ Listed in dependency order.
 | Choose the profile from the Set-up card: the bridge sets its own option through the Supervisor's `/addons/self/options` and restarts | The choice needs a visit to the Configuration tab | *next* (after the first three) |
 | Upload receiver without a certificate in `/ssl`: a per-install CA and server certificate kept in `/data`, with the CA's fingerprint and download in the admin UI for nodes to pin. Needs its own decision record first | The receiver has the same barrier: it stays off until the operator supplies a certificate | *next* (design) |
 | AppArmor profile for the app | A Supervisor best practice the app does not meet; it limits what a compromised bridge can reach | *next* |
+| Release notes where an operator updates: the app's Changelog tab and update dialog read `addon/CHANGELOG.md`, a link to the one changelog release-please writes; the app shows the running version's notes under System → What's new from a copy in the image ([ADR-0017](architecture/decisions/0017-show-one-changelog-on-the-update-screens-and-in-the-app.md)) | An operator updating from Home Assistant saw "No changelog found" and nothing in the app | *done* (alpha.7) |
 
 ## Next — wardrive fold-in
 
@@ -115,6 +116,7 @@ Independent of each other; slotted between the items above.
 | Hardware-in-the-loop validation (below) | Owner's independent hardware validation completes | *deferred* |
 | Transport integration tests (BLE / serial / MQTT against a peer), then fold the I/O layers into the coverage gate | A test peer or isolated runner exists | *deferred* |
 | Bluetooth library to bleak 3.x, then the app base image to the next Python: move `bridge/requirements.txt` from `bleak>=0.22,<1.0` to 3.x and re-lock (`scripts/lock_addon.sh`), then move the image to the next Python minor and re-lock on it. bleak 0.22.3 declares `requires-python <3.14`, so the image cannot leave Python 3.13 until this is done. Dependabot's grouped PRs for both (#59, #53) were closed on 16 December 2026 rather than merged untested | A claim, scan and command run against a real Biscuit with bleak 3.x, through the local adapter and a Bluetooth proxy (no test talks to a real radio today) | *deferred* |
+| Update dialog shows only the new release's notes, not the whole changelog. Home Assistant cuts the section out only when its heading is exactly `## <version>`; release-please writes `## [<version>](<compare link>) (<date>)` ([ADR-0017](architecture/decisions/0017-show-one-changelog-on-the-update-screens-and-in-the-app.md)) | release-please can write a plain version heading, or Home Assistant Core matches a linked one | *deferred* |
 | Second maintainer: required approvals 0 → 1, Code Owner review on every ruleset | A second maintainer exists | *deferred* |
 | Tamper-resistant (append-only) storage for the acceptance ledger and audit log | A high-assurance deployment needs it | *deferred* |
 | Offline or self-hosted basemap for the map view | After unified UI stage 2 | *deferred* |

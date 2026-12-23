@@ -181,7 +181,7 @@ def test_frontend_has_no_unsafe_sinks():
     document the banned sinks by name.
     """
     scripts = sorted(_STATIC.glob("*.js"))
-    assert {path.name for path in scripts} >= {"app.js", "ui.js", "data.js"}
+    assert {path.name for path in scripts} >= {"app.js", "ui.js", "data.js", "changes.js"}
     for path in scripts:
         code = []
         for line in path.read_text(encoding="utf-8").splitlines():
