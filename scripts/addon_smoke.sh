@@ -46,6 +46,12 @@ platform="${2:?usage: $0 IMAGE PLATFORM}"
 # not read image references in shell scripts). Pulled from the ECR mirror of the
 # Docker official image, which is not subject to Docker Hub's anonymous limits.
 broker_image="public.ecr.aws/docker/library/eclipse-mosquitto:2.0.23@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9"
+# ECR Public has an anonymous download quota of its own, counted per address,
+# and a shared runner can exhaust it ("Data limit exceeded"). These registries
+# serve the same official image and are tried in order, always by the digest
+# above: the digest fixes what runs, so a fallback changes only where it is
+# downloaded from, never what is tested.
+broker_mirrors=(mirror.gcr.io/library/eclipse-mosquitto docker.io/library/eclipse-mosquitto)
 # The Mosquitto app as the Home Assistant app store ships it (section 7), by
 # version and the digest of its multi-architecture index. Bump by hand, and read
 # section 7's measurement again when you do.
@@ -105,6 +111,25 @@ trap cleanup EXIT
 
 [ -n "${version}" ] || fail "no version in addon/config.yaml"
 python3 -c 'import yaml' 2>/dev/null || fail "python3 with PyYAML is required"
+
+# Pull the test broker by digest from the first registry that serves it, and use
+# that reference from here on. Each refusal is printed, so a quota or outage
+# stays visible in the log even when a mirror succeeds.
+pull_broker() {
+  local digest="${broker_image##*@}" tag ref out
+  tag="${broker_image%@*}"
+  tag="${tag##*:}"
+  for ref in "${broker_image}" "${broker_mirrors[@]/%/:${tag}@${digest}}"; do
+    if out="$(docker pull --quiet "${ref}" 2>&1)"; then
+      [ "${ref}" = "${broker_image}" ] || echo "note  test broker pulled from ${ref%%/*}, by the same digest"
+      broker_image="${ref}"
+      return 0
+    fi
+    echo "note  ${ref%%/*} refused the test broker: ${out##*$'\n'}" >&2
+  done
+  fail "cannot pull the test broker ${digest} from any registry"
+}
+pull_broker
 
 in_image() { docker run --rm --platform "${platform}" --entrypoint "$1" "${image}" "${@:2}"; }
 label() { docker image inspect -f "{{ index .Config.Labels \"$1\" }}" "${image}"; }
