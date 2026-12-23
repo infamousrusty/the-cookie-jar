@@ -175,7 +175,7 @@ a { color: var(--accent); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .form-message { color: var(--warn-text); min-height: 1.2em; margin: 6px 0 0; }
 
-input[type="text"], input[type="number"] {
+input[type="text"], input[type="number"], select {
   background: var(--panel-2);
   color: var(--text);
   border: 1px solid var(--border);
@@ -213,6 +213,83 @@ input[type="number"] { width: 110px; }
 .table tr:last-child td { border-bottom: 0; }
 .table .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
+/* Devices view: a per-Biscuit sub-panel and its catalogue controls. */
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.text-input { flex: 1; min-width: 180px; }
+.subcard {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 12px 14px;
+  margin-top: 12px;
+}
+.subcard .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.attack-controls {
+  border: 1px solid var(--danger);
+  border-radius: 9px;
+  padding: 10px 12px;
+  margin-top: 10px;
+}
+.attack-controls .muted { margin: 0 0 6px; }
+/* --- Wardrive data views (data.js) --- */
+input[type="search"], input[type="date"], input[type="url"], select, textarea {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 9px;
+  font: inherit;
+}
+textarea { width: 100%; resize: vertical; }
+input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-visible, a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+}
+.filters .row { grid-column: 1 / -1; margin: 0; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field label { font-size: 12px; color: var(--muted); }
+.field.checkbox { flex-direction: row; align-items: center; gap: 8px; }
+.field.checkbox label { font-size: 13px; color: var(--text); }
+.annotation { display: grid; gap: 10px; max-width: 640px; margin-top: 12px; }
+.annotation .row { margin: 0; }
+.table-wrap { overflow-x: auto; }
+/* Wide data tables scroll sideways on a narrow screen rather than breaking
+   addresses and dates into fragments. */
+.table-wrap > .table { min-width: 720px; }
+.table-wrap .btn, .table-wrap .pill, .table-wrap .mono { white-space: nowrap; }
+.field input, .field select { width: 100%; }
+.field.checkbox input { width: auto; }
+.card-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.card-pair > .card { margin-bottom: 0; }
+.card-pair + * { margin-top: 16px; }
+.card-subtitle { font-size: 14px; margin: 8px 0 0; }
+.row.spread { justify-content: space-between; }
+.pager { justify-content: space-between; }
+.details {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) 1fr;
+  gap: 4px 16px;
+  margin: 8px 0 12px;
+}
+.details dt { color: var(--muted); font-size: 13px; }
+.details dd { margin: 0; overflow-wrap: anywhere; }
+details > summary { cursor: pointer; color: var(--accent); margin: 8px 0; }
+a.btn { display: inline-block; text-decoration: none; }
+meter { width: 100%; min-width: 80px; }
+.small { font-size: 12px; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 /* What's new: release notes from the shipped changelog. */
 .change-section + .change-section { margin-top: 12px; }
 .change-section-title { font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
@@ -240,3 +317,78 @@ input[type="number"] { width: 110px; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* -- Map (data/map) -------------------------------------------------------- */
+.map-frame {
+  position: relative;
+  margin: 12px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+/* The canvas reads its background and ink from here: the grid and labels
+ * follow the theme without a colour in the script. */
+.map-canvas {
+  display: block;
+  width: 100%;
+  height: clamp(320px, 60vh, 680px);
+  background-color: #e8ecf1;
+  color: #1f2937;
+  touch-action: none;
+  cursor: grab;
+}
+.map-canvas:active { cursor: grabbing; }
+.map-controls {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.map-controls .btn { min-width: 40px; }
+.map-zoom { font-size: 18px; line-height: 1; }
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  color: var(--muted);
+}
+.legend li { display: inline-flex; align-items: center; gap: 6px; }
+.swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+}
+.swatch.cluster { background-color: #1f2937; width: 16px; height: 16px; }
+.map-note { margin-top: 4px; }
+details.collapsible > summary {
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+details.collapsible[open] > summary { margin-bottom: 8px; }
+/* The folded content is a card of its own; inside the fold it is not boxed twice. */
+details.collapsible > .card {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: none;
+}
+
+/* Export and Settings */
+/* The hidden attribute wins over a class that sets display (.field is flex). */
+[hidden] { display: none !important; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+fieldset.choices { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+fieldset.choices legend { font-size: 12px; color: var(--muted); padding: 0; margin-bottom: 4px; }
+fieldset.choices .field.checkbox { align-items: flex-start; }
+fieldset.choices .field.checkbox input { margin-top: 3px; }
+.block { display: block; margin-top: 2px; }
+details.list-actions summary { cursor: pointer; font-size: 13px; }
+details.list-actions input.mono { width: 34ch; max-width: 100%; }

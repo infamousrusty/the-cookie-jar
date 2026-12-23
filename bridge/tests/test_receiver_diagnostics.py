@@ -386,6 +386,7 @@ def test_the_page_asks_for_the_document_as_a_guarded_write_and_saves_it_as_a_fil
     assert '"GET", "api/receiver/diagnostics"' not in script
     # The name the page saves under is the name the server gives.
     assert f'saveAsFile("{ui_server.DIAGNOSTICS_FILENAME}"' in script
-    # Saved through a link the script builds, never written into the page.
-    assert 'link.setAttribute("download", filename)' in script
-    assert "URL.revokeObjectURL(url)" in script
+    # Saved through a link the shared helpers build, never written into the page.
+    helpers = (STATIC / "ui.js").read_text(encoding="utf-8")
+    assert 'link.setAttribute("download", filename)' in helpers
+    assert "URL.revokeObjectURL(url)" in helpers

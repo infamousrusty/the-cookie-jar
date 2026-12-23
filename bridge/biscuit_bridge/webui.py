@@ -36,6 +36,8 @@ from .stream import MinInterval
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from aiohttp.typedefs import Middleware
 
+    from .ha_devices import HaDevices
+    from .map_tiles import MapSettings
     from .receiver_admin import ReceiverAdmin
 
 log = logging.getLogger("biscuit_bridge.webui")
@@ -267,6 +269,9 @@ def build_app(
     runner,
     allowed_peers: tuple[IpNetwork, ...] = (),
     receiver_admin: ReceiverAdmin | None = None,
+    ha_devices: HaDevices | None = None,
+    *,
+    map_settings: MapSettings | None = None,
 ) -> web.Application:
     @web.middleware
     async def writes(request: web.Request, handler: _Handler) -> web.StreamResponse:
@@ -326,7 +331,10 @@ def build_app(
     # The unified admin UI is mounted as an isolated sub-app under /app/ so its
     # strict Content-Security-Policy applies only to it, leaving this legacy
     # index (which still uses inline handlers) untouched until it is retired.
-    app.add_subapp("/app/", webui_app.build_shell_app(runner, receiver_admin))
+    app.add_subapp(
+        "/app/",
+        webui_app.build_shell_app(runner, receiver_admin, ha_devices, map_settings=map_settings),
+    )
     return app
 
 
@@ -336,11 +344,14 @@ async def start(
     port: int,
     allowed_peers: tuple[IpNetwork, ...] = (),
     receiver_admin: ReceiverAdmin | None = None,
+    ha_devices: HaDevices | None = None,
+    *,
+    map_settings: MapSettings | None = None,
 ) -> web.AppRunner:
     # The configuration loader has checked this already; a listener is too
     # easy to start from other code to rely on that alone.
     check_listener(host, allowed_peers)
-    app = build_app(runner, allowed_peers, receiver_admin)
+    app = build_app(runner, allowed_peers, receiver_admin, ha_devices, map_settings=map_settings)
     # No per-request access log. Every legitimate request comes from the one
     # gateway address, so the log would identify nobody, and it would let a
     # refused peer write a line per request, which the guard's own report is

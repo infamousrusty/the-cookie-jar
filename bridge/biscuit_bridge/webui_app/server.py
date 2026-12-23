@@ -18,26 +18,54 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
   CORS preflight this app never answers, and must not be marked cross-site by
   the browser's Fetch Metadata. Ingress's own session cookie already stops a
   cross-site request; this holds if that ever changes.
+* **Administrators only, checked here too.** The ingress panel is
+  administrator-only; routes that reach node credentials, captured data or
+  Biscuit control (``api/receiver``, ``api/data``, ``api/control``) also refuse
+  a signed-in user whom the Supervisor names as not an administrator
+  (``access.admin_refusal``).
 * **Narrow feature surface.** The shell, a read-only overview, the release
   notes of the running version (``api/changes``, from the changelog shipped in
-  the image), and management of the wardrive receiver's upload nodes
-  (``api/receiver``), which reaches the receiver through ``receiver_admin``
-  only. Other control and data views
-  arrive in later stages behind ``control/*`` and ``data/*``.
+  the image; public information, so not administrator-only), management of
+  the wardrive receiver's upload nodes (``api/receiver``) and its indexed data
+  (``api/data``), each reaching the receiver through ``receiver_admin`` only,
+  and the Biscuits this app and Home Assistant reach
+  (``api/control/devices``). The control surface runs the full catalogue
+  through the integration's gated path (ADR-0016): the real interlocks (terms
+  accepted, master switch, per-command confirm) still hold, so the app is a
+  second administrator surface, not a weaker path.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
 from .. import __version__
-from ..access import WRITE_HEADER, write_refusal
-from ..receiver_admin import ReceiverAdmin, ReceiverError, ReceiverUnavailable, read_limited
+from ..access import (
+    REMOTE_USER_GROUPS_HEADER,
+    REMOTE_USER_ID_HEADER,
+    WRITE_HEADER,
+    admin_refusal,
+    write_refusal,
+)
+from ..catalogue import CATALOGUE
+from ..commands import CONN_COMMANDS, CommandError, plan
+from ..ha_devices import HaDevices, HaDevicesError
+from ..map_tiles import MapSettings
+from ..receiver_admin import (
+    MAX_EXPORT_BYTES,
+    MAX_ORIGINAL_BYTES,
+    ReceiverAdmin,
+    ReceiverError,
+    ReceiverUnavailable,
+    read_limited,
+)
+from ..receiver_data import MAX_MAP_POINTS
 from .changes import Changelog
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -49,65 +77,79 @@ log = logging.getLogger("biscuit_bridge.webui_app")
 
 _STATIC_DIR = Path(__file__).parent / "static"
 
+
 # A single, locked-down policy. Kept as an ordered list of directives so it is
-# auditable and diff-friendly. ``img-src`` is intentionally ``'self'`` only in
-# Stage 1; the map stage widens it from configured, self-hostable tile origins
-# (never a hard-coded third party), so an unconsented tile fetch stays
-# impossible by default.
-_CSP = "; ".join(
-    [
-        "default-src 'self'",
-        "base-uri 'none'",
-        "object-src 'none'",
-        "frame-ancestors 'self'",
-        "form-action 'self'",
-        "script-src 'self'",
-        "style-src 'self'",
-        "img-src 'self'",
-        "font-src 'self'",
-        "connect-src 'self'",
-        "manifest-src 'self'",
-        "require-trusted-types-for 'script'",
-    ]
-)
-
-_SECURITY_HEADERS = {
-    "Content-Security-Policy": _CSP,
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
-    "X-Frame-Options": "SAMEORIGIN",
-    "Cross-Origin-Opener-Policy": "same-origin",
-    "Cross-Origin-Resource-Policy": "same-origin",
-}
+# auditable and diff-friendly. ``img-src`` is ``'self'`` unless the operator
+# names a tile server for the map (map_tiles.py); then that one origin is added
+# and nothing else, so an unconsented tile fetch stays impossible by default.
+def content_security_policy(tile_origin: str | None = None) -> str:
+    images = "img-src 'self'" + (f" {tile_origin}" if tile_origin else "")
+    return "; ".join(
+        [
+            "default-src 'self'",
+            "base-uri 'none'",
+            "object-src 'none'",
+            "frame-ancestors 'self'",
+            "form-action 'self'",
+            "script-src 'self'",
+            "style-src 'self'",
+            images,
+            "font-src 'self'",
+            "connect-src 'self'",
+            "manifest-src 'self'",
+            "require-trusted-types-for 'script'",
+        ]
+    )
 
 
-@web.middleware
-async def _security_headers(
-    request: web.Request,
-    handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
-) -> web.StreamResponse:
-    """Attach the strict security headers to every response from this sub-app.
+def security_headers(tile_origin: str | None = None) -> dict[str, str]:
+    return {
+        "Content-Security-Policy": content_security_policy(tile_origin),
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "X-Frame-Options": "SAMEORIGIN",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Resource-Policy": "same-origin",
+    }
 
-    Applied even on error responses raised as ``HTTPException`` so a 404 or 500
-    cannot be served without the policy.
-    """
-    try:
-        response = await handler(request)
-    except web.HTTPException as exc:
-        for key, value in _SECURITY_HEADERS.items():
-            exc.headers.setdefault(key, value)
-        raise
-    for key, value in _SECURITY_HEADERS.items():
-        response.headers.setdefault(key, value)
-    return response
+
+_SECURITY_HEADERS = security_headers()
+
+
+def _security_middleware(headers: dict[str, str]) -> Callable[..., Awaitable[web.StreamResponse]]:
+    @web.middleware
+    async def _security_headers(
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> web.StreamResponse:
+        """Attach the strict security headers to every response from this sub-app.
+
+        Applied even on error responses raised as ``HTTPException`` so a 404 or
+        500 cannot be served without the policy.
+        """
+        try:
+            response = await handler(request)
+        except web.HTTPException as exc:
+            for key, value in headers.items():
+                exc.headers.setdefault(key, value)
+            raise
+        for key, value in headers.items():
+            response.headers.setdefault(key, value)
+        return response
+
+    return _security_headers
 
 
 # The support diagnostics download: what the file says it is, and its name.
 DIAGNOSTICS_KIND = "cookie-jar-receiver-support-diagnostics"
 DIAGNOSTICS_FILENAME = "cookie-jar-receiver-diagnostics.json"
 
-# The largest request body any route here accepts (a node name and a quota).
+# The largest request body a route here accepts: a node name and a quota, or
+# an upload id to confirm a deletion.
 _MAX_BODY_BYTES = 4096
+# The one larger body: an analyst note of 2,000 characters, each up to four
+# bytes in UTF-8 and escaped in JSON, with room.
+_MAX_NOTE_BODY_BYTES = 16 * 1024
 
 
 def _api_error(status: int, code: str) -> web.Response:
@@ -133,12 +175,29 @@ async def same_origin_writes(
     return await handler(request)
 
 
-async def _json_object(request: web.Request, allowed: frozenset[str]) -> dict[str, Any]:
+def _not_admin(request: web.Request) -> web.Response | None:
+    """A 403 for a signed-in user who is not an administrator, else ``None``.
+
+    Called first by every route that reaches node credentials or captured data
+    (``api/receiver``, ``api/data``); a test walks the routes to hold that.
+    """
+    refusal = admin_refusal(request.headers.get(REMOTE_USER_GROUPS_HEADER))
+    return None if refusal is None else _api_error(403, refusal)
+
+
+def _actor(request: web.Request) -> str | None:
+    """The signed-in user's Home Assistant id, for the receiver's audit trail."""
+    return request.headers.get(REMOTE_USER_ID_HEADER)
+
+
+async def _json_object(
+    request: web.Request, allowed: frozenset[str], limit: int = _MAX_BODY_BYTES
+) -> dict[str, Any]:
     """Read a small JSON object with only the expected keys, or refuse."""
     if request.content_type != "application/json":
         raise ReceiverError(415, "json_required")
-    raw = await read_limited(request.content, _MAX_BODY_BYTES)
-    if len(raw) > _MAX_BODY_BYTES:
+    raw = await read_limited(request.content, limit)
+    if len(raw) > limit:
         raise ReceiverError(413, "body_too_large")
     try:
         data = json.loads(raw) if raw else {}
@@ -169,6 +228,8 @@ def _receiver_routes(
         action: Callable[[ReceiverAdmin, web.Request], Awaitable[web.Response]],
     ) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
         async def handler(request: web.Request) -> web.StreamResponse:
+            if (refused := _not_admin(request)) is not None:
+                return refused
             if admin is None:
                 return answer({"error": "receiver_not_enabled"}, 404)
             try:
@@ -178,7 +239,9 @@ def _receiver_routes(
 
         return handler
 
-    async def overview(_request: web.Request) -> web.StreamResponse:
+    async def overview(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
         if admin is None:
             return answer({"enabled": False})
         try:
@@ -237,12 +300,469 @@ def _receiver_routes(
     ]
 
 
+_LOCAL_ERROR_TEXT = 160
+_MAX_ARGS = 480
+_MAX_CONFIRM = 64
+_KEY = re.compile(r"[a-z0-9_]{1,64}")
+# A CommandError token (``unknown_key``, ``terms_not_accepted`` …) is a fixed
+# snake_case literal from our own code, safe to show.
+_SAFE_REASON = re.compile(r"[a-z_]{1,48}")
+
+
+def _catalogue() -> list[dict[str, Any]]:
+    """The command catalogue the Devices view renders, from the shared core.
+
+    One list drives both paths: the same core is vendored into the integration,
+    and the server that runs a command (the integration for a proxied Biscuit,
+    the runner for a local one) is the authority, so an unknown key is refused
+    there. The view groups by category, offers the offensive keys only for a
+    Biscuit whose attack master switch is on, and hints the operator-settable
+    parameters of each command (``params``) so a scan can be varied, e.g.
+    ``sniffbt`` with ``type=airtag``. The core validates the arguments again.
+    """
+    return [
+        {
+            "key": s.key,
+            "category": s.category,
+            "summary": s.summary,
+            "attack": bool(s.attack),
+            "requires_args": bool(s.requires_args),
+            "fixed_params": s.fixed_params,
+            "params": [
+                {
+                    "name": p.name,
+                    "kind": p.kind.value,
+                    "required": bool(p.required),
+                    "allowed": sorted(p.allowed) if p.allowed else None,
+                }
+                for p in s.params
+            ],
+            "active": bool(s.active),
+            "capture": bool(s.capture),
+        }
+        for s in CATALOGUE
+    ]
+
+
+def _run_fields(body: dict[str, Any]) -> tuple[str, str, str] | None:
+    """``(key, args, confirm)`` from a run request body, or ``None`` if malformed."""
+    key = body.get("key")
+    args = body.get("args", "")
+    confirm = body.get("confirm", "")
+    if not isinstance(key, str) or not _KEY.fullmatch(key):
+        return None
+    if not isinstance(args, str) or len(args) > _MAX_ARGS:
+        return None
+    if not isinstance(confirm, str) or len(confirm) > _MAX_CONFIRM:
+        return None
+    return key, args, confirm
+
+
+def _local_devices(runner: Runner) -> dict[str, Any]:
+    """The Biscuits this app's own Bluetooth reaches, as the Devices view shows them."""
+    state = runner.state_snapshot()
+    counts = state.get("counts", {}) or {}
+    problem = str(state.get("last_error") or "")
+    return {
+        "transport": str(state.get("transport") or ""),
+        "connected": str(state.get("connected") or ""),
+        "scan_state": str(state.get("scan_state") or "idle"),
+        "counts": {kind: int(counts.get(kind, 0)) for kind in ("bt", "ap", "sta")},
+        # This bridge's own attack master switch and whether the terms are
+        # accepted, so the view offers the offensive controls the same way it
+        # does for a proxied Biscuit. The runner's planner is the authority.
+        "attacks_enabled": bool(state.get("attacks_enabled")),
+        "terms_accepted": bool(state.get("terms_accepted")),
+        "devices": [
+            {
+                "address": str(d.get("address", "")),
+                "name": str(d.get("name") or ""),
+                "rssi": d.get("rssi") if isinstance(d.get("rssi"), int) else None,
+            }
+            for d in state.get("devices") or ()
+            if isinstance(d, dict)
+        ],
+        # Why nothing is found, when that is the case: on a host without a
+        # Bluetooth adapter this says so. Shown as text.
+        "problem": "".join(ch for ch in problem if ch.isprintable())[:_LOCAL_ERROR_TEXT],
+    }
+
+
+# The HTTP status for each ha_devices error code.
+_HA_STATUS = {
+    "bad_request": 400,
+    "ha_device_not_found": 404,
+    "command_refused": 422,
+    "integration_missing": 503,
+    "ha_unauthorized": 503,
+    "ha_unavailable": 503,
+    "biscuit_unreachable": 504,
+}
+
+
+def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
+    """The Devices view: Biscuits on this app's Bluetooth and behind Home Assistant.
+
+    Full control on both paths, the same a Biscuit gets through the integration
+    (ADR-0016). A proxied Biscuit is driven through the integration's gated
+    ``run_command`` path (``ha_devices``); a local one goes through the runner's
+    queue and the shared planner. On both, an attack is refused unless the
+    terms are accepted, the master switch is on and a ``confirm`` echoes the
+    key, and it is audited. Attacks over MQTT stay refused (the runner checks
+    the command's source); this is the interface, not MQTT.
+    """
+
+    def answer(data: dict[str, Any], status: int = 200) -> web.Response:
+        return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
+
+    async def devices(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        remote: dict[str, Any] = {"enabled": ha is not None}
+        if ha is not None:
+            try:
+                remote["devices"] = await ha.devices()
+                remote["reachable"] = True
+            except HaDevicesError as err:
+                remote.update(reachable=False, error=err.code, devices=[])
+        return answer(
+            {
+                "local": _local_devices(runner),
+                "homeassistant": remote,
+                "catalogue": _catalogue(),
+            }
+        )
+
+    async def remote_command(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        if ha is None:
+            return answer({"error": "ha_not_enabled"}, 404)
+        try:
+            body = await _json_object(request, frozenset({"key", "args", "confirm"}))
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        fields = _run_fields(body)
+        if fields is None:
+            return answer({"error": "bad_request"}, 400)
+        key, args, confirm = fields
+        try:
+            sent = await ha.command(
+                request.match_info["device_id"], key, args=args, confirm=confirm
+            )
+        except HaDevicesError as err:
+            reply = {"error": err.code}
+            if err.reason and err.code == "command_refused":
+                reply["reason"] = err.reason
+            return answer(reply, _HA_STATUS.get(err.code, 502))
+        return answer({"sent": sent})
+
+    async def local_command(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        try:
+            body = await _json_object(
+                request, frozenset({"command", "key", "args", "confirm", "address"})
+            )
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        command = body.get("command")
+        if command == "run":
+            return await _local_run(runner, body, answer)
+        if command in CONN_COMMANDS - {"discover"}:
+            return await _local_conn(runner, command, body, answer)
+        return answer({"error": "bad_request"}, 400)
+
+    return [
+        web.get("/api/control/devices", devices),
+        web.post("/api/control/devices/ha/{device_id}/command", remote_command),
+        web.post("/api/control/devices/local/command", local_command),
+    ]
+
+
+async def _local_run(
+    runner: Runner, body: dict[str, Any], answer: Callable[..., web.Response]
+) -> web.Response:
+    """Run a catalogue command on this app's own Biscuit, through the planner."""
+    if set(body) - {"command", "key", "args", "confirm"}:
+        return answer({"error": "bad_request"}, 400)
+    fields = _run_fields(body)
+    if fields is None:
+        return answer({"error": "bad_request"}, 400)
+    key, args, confirm = fields
+    payload = {"command": "run", "key": key, "args": args, "confirm": confirm}
+    # Pre-check with the runner's own gating state, so a refusal (an unknown
+    # key, or an attack without the interlocks) is reported at once instead of
+    # vanishing into the queue. The runner re-plans and is the authority.
+    state = runner.state_snapshot()
+    try:
+        plan(
+            payload,
+            attacks_enabled=bool(state.get("attacks_enabled")),
+            terms_accepted=bool(state.get("terms_accepted")),
+        )
+    except CommandError as exc:
+        token = str(exc)
+        reason = token if _SAFE_REASON.fullmatch(token) else "refused"
+        return answer({"error": "command_refused", "reason": reason}, 422)
+    await runner.submit_command(payload)
+    return answer({"queued": key}, 202)
+
+
+async def _local_conn(
+    runner: Runner, command: str, body: dict[str, Any], answer: Callable[..., web.Response]
+) -> web.Response:
+    """Connect to a discovered Biscuit, or disconnect the current one."""
+    if command == "disconnect":
+        if set(body) - {"command"}:
+            return answer({"error": "bad_request"}, 400)
+        await runner.submit_command({"command": "disconnect"})
+        return answer({"queued": "disconnect"}, 202)
+    # connect: only to a Biscuit this app has found; the view offers no free text.
+    if set(body) - {"command", "address"}:
+        return answer({"error": "bad_request"}, 400)
+    address = body.get("address")
+    if not isinstance(address, str) or not address:
+        return answer({"error": "bad_request"}, 400)
+    if address not in {d.address for d in runner.devices}:
+        return answer({"error": "unknown_device"}, 404)
+    await runner.submit_command({"command": "connect", "address": address})
+    return answer({"queued": "connect"}, 202)
+
+
+# Headers on a streamed original. Set before the stream starts, since the
+# sub-app's header middleware runs only after the handler has returned, by
+# when a streamed response's headers have long gone. ``sandbox`` makes doubly
+# sure that a browser never treats node-written bytes as a page.
+_DOWNLOAD_CSP = "sandbox; default-src 'none'"
+_COPY_CHUNK = 64 * 1024
+
+
+def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
+    """The receiver's indexed data, proxied to its admin socket.
+
+    Every answer is ``no-store``: it carries device addresses, network names
+    and positions.
+    """
+
+    def answer(data: dict[str, Any], status: int = 200) -> web.Response:
+        return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
+
+    def guarded(
+        action: Callable[[ReceiverAdmin, web.Request], Awaitable[web.StreamResponse]],
+    ) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+        async def handler(request: web.Request) -> web.StreamResponse:
+            if (refused := _not_admin(request)) is not None:
+                return refused
+            if admin is None:
+                return answer({"error": "receiver_not_enabled"}, 404)
+            try:
+                return await action(admin, request)
+            except ReceiverError as err:
+                return answer({"error": err.code}, err.status)
+
+        return handler
+
+    async def stats(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.stats())
+
+    async def health(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.health())
+
+    async def reindex(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.reindex(actor=_actor(request)))
+
+    async def uploads(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.uploads(request.rel_url.query))
+
+    async def upload(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.upload(request.match_info["upload_id"]))
+
+    async def delete_upload(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"confirm"}))
+        return answer(
+            await admin_.delete_upload(
+                request.match_info["upload_id"], body.get("confirm"), actor=_actor(request)
+            )
+        )
+
+    async def original(admin_: ReceiverAdmin, request: web.Request) -> web.StreamResponse:
+        async with admin_.original(
+            request.match_info["upload_id"], actor=_actor(request)
+        ) as upstream:
+            response = web.StreamResponse(
+                headers={
+                    **_SECURITY_HEADERS,
+                    "Content-Security-Policy": _DOWNLOAD_CSP,
+                    "Content-Type": "application/octet-stream",
+                    "Content-Disposition": f'attachment; filename="{upstream.filename}"',
+                    "Cache-Control": "no-store",
+                    "X-Upload-Sha256": upstream.sha256,
+                }
+            )
+            if upstream.size is not None:
+                response.content_length = upstream.size
+            await response.prepare(request)
+            sent = 0
+            async for chunk in upstream.content.iter_chunked(_COPY_CHUNK):
+                sent += len(chunk)
+                if sent > MAX_ORIGINAL_BYTES:
+                    # Headers are gone; all that is left is to cut the
+                    # connection, which the browser reports as a failure.
+                    log.error("original download cut off: larger than the bridge's limit")
+                    raise ConnectionAbortedError("original larger than the bridge's limit")
+                await response.write(chunk)
+            await response.write_eof()
+            return response
+
+    async def export(admin_: ReceiverAdmin, request: web.Request) -> web.StreamResponse:
+        body = await _json_object(
+            request, frozenset({"format", "profile", "coordinate_decimals", "filters", "confirm"})
+        )
+        async with admin_.export(body, actor=_actor(request)) as upstream:
+            response = web.StreamResponse(
+                headers={
+                    **_SECURITY_HEADERS,
+                    "Content-Security-Policy": _DOWNLOAD_CSP,
+                    "Content-Type": upstream.content_type,
+                    "Content-Disposition": f'attachment; filename="{upstream.filename}"',
+                    "Cache-Control": "no-store",
+                    "X-Export-Sha256": upstream.sha256,
+                    "X-Export-Rows": str(upstream.rows),
+                    "X-Export-Matched": str(upstream.matched),
+                }
+            )
+            if upstream.size is not None:
+                response.content_length = upstream.size
+            await response.prepare(request)
+            sent = 0
+            async for chunk in upstream.content.iter_chunked(_COPY_CHUNK):
+                sent += len(chunk)
+                if sent > MAX_EXPORT_BYTES:
+                    log.error("export cut off: larger than the bridge's limit")
+                    raise ConnectionAbortedError("export larger than the bridge's limit")
+                await response.write(chunk)
+            await response.write_eof()
+            return response
+
+    async def lookups(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.lookups())
+
+    async def add_lookup(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"name", "kind", "url", "expected_sha256"}))
+        return answer(await admin_.add_lookup(body, actor=_actor(request)), 201)
+
+    async def update_lookup(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"expected_sha256"}))
+        return answer(
+            await admin_.update_lookup(
+                request.match_info["list_id"], body.get("expected_sha256"), actor=_actor(request)
+            )
+        )
+
+    async def remove_lookup(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"confirm"}))
+        return answer(
+            await admin_.remove_lookup(
+                request.match_info["list_id"], body.get("confirm"), actor=_actor(request)
+            )
+        )
+
+    async def signatures(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.signatures())
+
+    async def observations(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.observations(request.rel_url.query))
+
+    async def observation(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.observation(request.match_info["observation_id"]))
+
+    async def annotate(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(
+            request, frozenset({"note", "review_status", "map_excluded"}), _MAX_NOTE_BODY_BYTES
+        )
+        return answer(
+            await admin_.annotate(request.match_info["observation_id"], body, actor=_actor(request))
+        )
+
+    async def devices(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.devices(request.rel_url.query))
+
+    async def device(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.device(request.rel_url.query))
+
+    async def sessions(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.sessions(request.rel_url.query))
+
+    async def audit(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.audit(request.rel_url.query))
+
+    async def map_points(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.map_points(request.rel_url.query))
+
+    async def searches(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.searches())
+
+    async def create_search(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"name", "filters"}))
+        return answer(await admin_.save_search(body), 201)
+
+    async def update_search(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"name", "filters"}))
+        return answer(await admin_.save_search(body, request.match_info["search_id"]))
+
+    async def delete_search(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.delete_search(request.match_info["search_id"]))
+
+    return [
+        web.get("/api/data/stats", guarded(stats)),
+        web.get("/api/data/health", guarded(health)),
+        web.post("/api/data/reindex", guarded(reindex)),
+        web.get("/api/data/uploads", guarded(uploads)),
+        web.get("/api/data/uploads/{upload_id}", guarded(upload)),
+        web.post("/api/data/uploads/{upload_id}/original", guarded(original)),
+        web.delete("/api/data/uploads/{upload_id}", guarded(delete_upload)),
+        web.get("/api/data/observations", guarded(observations)),
+        web.get("/api/data/observations/{observation_id}", guarded(observation)),
+        web.patch("/api/data/observations/{observation_id}", guarded(annotate)),
+        web.get("/api/data/devices", guarded(devices)),
+        web.get("/api/data/devices/profile", guarded(device)),
+        web.get("/api/data/sessions", guarded(sessions)),
+        web.get("/api/data/audit", guarded(audit)),
+        web.get("/api/data/map/points", guarded(map_points)),
+        web.get("/api/data/searches", guarded(searches)),
+        web.post("/api/data/searches", guarded(create_search)),
+        web.put("/api/data/searches/{search_id}", guarded(update_search)),
+        web.delete("/api/data/searches/{search_id}", guarded(delete_search)),
+        web.post("/api/data/export", guarded(export)),
+        web.get("/api/data/lookups", guarded(lookups)),
+        web.post("/api/data/lookups", guarded(add_lookup)),
+        web.put("/api/data/lookups/{list_id}", guarded(update_lookup)),
+        web.delete("/api/data/lookups/{list_id}", guarded(remove_lookup)),
+        web.get("/api/data/signatures", guarded(signatures)),
+    ]
+
+
 def _connection_view(connection: dict[str, Any]) -> dict[str, object]:
     """The broker connection as the operator may see it: profile, tier, account kind."""
     return {
         "profile": str(connection.get("profile", "")),
         "tier": str(connection.get("tier", "")),
         "shared_account": connection.get("shared_account") is True,
+    }
+
+
+def _map_config(settings: MapSettings) -> dict[str, Any]:
+    """What the map view needs to know about tiles; nothing about the host."""
+    tiles = settings.tiles
+    return {
+        "tiles": (
+            {"url": tiles.template, "attribution": tiles.attribution, "origin": tiles.origin}
+            if tiles is not None
+            else None
+        ),
+        "refused": settings.refused,
+        "max_points": MAX_MAP_POINTS,
     }
 
 
@@ -297,6 +817,9 @@ def _changes_document(changelog: Changelog) -> dict[str, object]:
 def build_shell_app(
     runner: Runner,
     receiver_admin: ReceiverAdmin | None = None,
+    ha_devices: HaDevices | None = None,
+    *,
+    map_settings: MapSettings | None = None,
     changelog: Changelog | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
@@ -306,11 +829,19 @@ def build_shell_app(
         parent.add_subapp("/app/", build_shell_app(runner))
 
     ``receiver_admin`` is the client for the wardrive receiver's admin socket,
-    or ``None`` where no receiver runs beside the bridge. ``changelog`` is the
-    release notes source; by default the copy staged into the image.
+    or ``None`` where no receiver runs beside the bridge. ``ha_devices`` is the
+    client for the Biscuits Home Assistant reaches, or ``None`` outside a
+    Supervisor (ADR-0016). ``map_settings`` names the map's tile server, if
+    the operator configured one; its origin is the only one added to the
+    policy's ``img-src``. ``changelog`` is the release notes source; by
+    default the copy staged into the image (ADR-0017).
     """
-    app = web.Application(middlewares=[_security_headers, same_origin_writes])
+    settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
+    tile_origin = settings.tiles.origin if settings.tiles is not None else None
+    app = web.Application(
+        middlewares=[_security_middleware(security_headers(tile_origin)), same_origin_writes]
+    )
 
     async def index(_req: web.Request) -> web.StreamResponse:
         return web.FileResponse(
@@ -324,15 +855,23 @@ def build_shell_app(
     async def changes(_req: web.Request) -> web.StreamResponse:
         return web.json_response(_changes_document(notes), headers={"Cache-Control": "no-cache"})
 
+    async def map_config(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        return web.json_response(_map_config(settings), headers={"Cache-Control": "no-store"})
+
     app.add_routes(
         [
             web.get("/", index),
             web.get("/api/overview", overview),
             web.get("/api/changes", changes),
+            web.get("/api/data/map/config", map_config),
             *_receiver_routes(
                 receiver_admin,
                 lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
             ),
+            *_control_routes(runner, ha_devices),
+            *_data_routes(receiver_admin),
             # Static assets under a dedicated, non-root prefix so they never
             # shadow the explicit routes above. index.html references them as
             # ``assets/app.css`` / ``assets/app.js`` (relative to /app/).

@@ -508,7 +508,8 @@ def test_a_same_origin_write_and_every_read_pass_the_guard():
 
 
 def test_the_front_end_sends_the_header_the_server_requires():
-    script = (Path(webui_app.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    # The request helpers every view uses live in ui.js.
+    script = (Path(webui_app.__file__).parent / "static" / "ui.js").read_text(encoding="utf-8")
     assert f'headers["{WRITE_HEADER}"] = "1"' in script
     assert WRITE_HEADER == "X-Cookie-Jar-Request"
 

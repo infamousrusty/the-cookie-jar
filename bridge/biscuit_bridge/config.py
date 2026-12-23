@@ -11,6 +11,7 @@ repo. They come from the environment or from files referenced by path.
 
 from __future__ import annotations
 
+import logging
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -19,6 +20,9 @@ from pathlib import Path
 from .access import IpNetwork, check_listener, parse_peers
 from .identity import MIN_KEY_BYTES, MacMode
 from .legal import normalise_region
+from .map_tiles import MapSettings, map_settings
+
+log = logging.getLogger("biscuit_bridge.config")
 
 MQTT_CONNECTIONS = frozenset({"ask", "homeassistant", "tls"})
 
@@ -56,6 +60,8 @@ class WebUiConfig:
     # means no restriction, which is accepted on a loopback bind only: off
     # loopback, validate() refuses an empty list. See access.py.
     allowed_peers: tuple[IpNetwork, ...] = ()
+    # The map's tile server: none unless the operator names one (map_tiles.py).
+    map: MapSettings = field(default_factory=MapSettings)
 
 
 @dataclass
@@ -65,6 +71,14 @@ class ReceiverConfig:
     # admin UI can register upload nodes and issue their tokens. Unset, the UI
     # says the receiver is not enabled and offers nothing.
     admin_socket: str | None = None
+
+
+@dataclass
+class HomeAssistantConfig:
+    # Show and drive the Biscuits Home Assistant reaches through its Bluetooth
+    # proxies (ADR-0016). Needs a Supervisor: the add-on turns it on, and its
+    # manifest grants the Core API access it uses.
+    devices: bool = False
 
 
 @dataclass
@@ -162,6 +176,7 @@ class BridgeConfig:
     node: NodeConfig = field(default_factory=NodeConfig)
     webui: WebUiConfig = field(default_factory=WebUiConfig)
     receiver: ReceiverConfig = field(default_factory=ReceiverConfig)
+    homeassistant: HomeAssistantConfig = field(default_factory=HomeAssistantConfig)
     attacks: AttacksConfig = field(default_factory=AttacksConfig)
     legal: LegalConfig = field(default_factory=LegalConfig)
 
@@ -239,13 +254,23 @@ def load(path: str | None = None) -> BridgeConfig:
         host=str(w.get("host", cfg.webui.host)),
         port=int(os.environ.get("WEBUI_PORT", w.get("port", cfg.webui.port))),
         allowed_peers=parse_peers(w.get("allowed_peers", [])),
+        map=map_settings(w.get("map_tile_url"), w.get("map_tile_attribution", "")),
     )
+    if cfg.webui.map.refused:
+        # A display setting does not stop the bridge: the map says why too.
+        log.warning("webui.map_tile_url not used (%s); the map has no tiles", cfg.webui.map.refused)
 
     r = data.get("receiver", {})
     admin_socket = r.get("admin_socket")
     if admin_socket is not None and (not isinstance(admin_socket, str) or not admin_socket):
         raise ValueError("receiver.admin_socket must be a non-empty path")
     cfg.receiver = ReceiverConfig(admin_socket=admin_socket)
+
+    ha = data.get("homeassistant", {})
+    ha_devices = ha.get("devices", False)
+    if not isinstance(ha_devices, bool):
+        raise ValueError("homeassistant.devices must be true or false")
+    cfg.homeassistant = HomeAssistantConfig(devices=ha_devices)
 
     a = data.get("attacks", {})
     # Env override is explicit and uppercase so enabling attacks is deliberate.
