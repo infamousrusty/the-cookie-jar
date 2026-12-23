@@ -45,7 +45,8 @@ This refines ADR-0004; it does not supersede it.
   integration, with its sync step and drift test.
 - Bad / trade-off: how the add-on's UI drives a Biscuit that is reachable only
   through the integration is not designed yet. It belongs to the control-views
-  stage of the unified UI and needs its own decision there.
+  stage of the unified UI and needs its own decision there. Decided in
+  [ADR-0016](0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md).
 - Security impact: the offensive-command interlocks
   ([ADR-0005](0005-attack-command-gating.md)) are enforced in the shared core,
   so they hold on the integration path as they do in the add-on.
