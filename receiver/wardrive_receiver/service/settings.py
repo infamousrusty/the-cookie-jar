@@ -80,10 +80,21 @@ class AdminConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class EventsConfig:
+    """First-seen device events for Home Assistant (``first_seen.py``)."""
+
+    # Off by default: once published, Home Assistant's recorder keeps the
+    # events for its own retention, outside this service's.
+    first_seen: bool = False
+    max_per_upload: int = 20
+
+
+@dataclass(frozen=True, slots=True)
 class ServiceConfig:
     ingest: IngestConfig = field(default_factory=IngestConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
     admin: AdminConfig = field(default_factory=AdminConfig)
+    events: EventsConfig = field(default_factory=EventsConfig)
 
 
 def _table(raw: dict[str, Any], name: str, allowed: set[str]) -> dict[str, Any]:
@@ -169,7 +180,7 @@ def _networks(table: dict[str, Any], section: str, key: str) -> tuple[IpNetwork,
 
 def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
     """Build a validated configuration from parsed TOML."""
-    unknown = sorted(set(raw) - {"ingest", "storage", "admin"})
+    unknown = sorted(set(raw) - {"ingest", "storage", "admin", "events"})
     if unknown:
         raise ConfigError(f"unknown section(s): {', '.join(unknown)}")
 
@@ -239,8 +250,20 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
     if len(str(socket_path).encode()) > MAX_SOCKET_PATH_BYTES:
         raise ConfigError(f"admin.socket path is longer than {MAX_SOCKET_PATH_BYTES} bytes")
 
+    events = _table(raw, "events", {"first_seen", "max_per_upload"})
+    events_defaults = EventsConfig()
+    events_config = EventsConfig(
+        first_seen=_bool(events, "events", "first_seen", events_defaults.first_seen),
+        max_per_upload=_int(
+            events, "events", "max_per_upload", events_defaults.max_per_upload, 1, 100
+        ),
+    )
+
     return ServiceConfig(
-        ingest=ingest_config, storage=storage_config, admin=AdminConfig(socket=socket_path)
+        ingest=ingest_config,
+        storage=storage_config,
+        admin=AdminConfig(socket=socket_path),
+        events=events_config,
     )
 
 

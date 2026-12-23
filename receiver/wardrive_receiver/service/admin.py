@@ -109,6 +109,11 @@ async def get_diagnostics(request: web.Request) -> web.Response:
     return web.json_response(await request.app[RECEIVER].diagnostics())
 
 
+async def take_first_seen(request: web.Request) -> web.Response:
+    # POST: taking removes what is handed over.
+    return web.json_response(request.app[RECEIVER].take_first_seen())
+
+
 async def run_retention(request: web.Request) -> web.Response:
     return web.json_response(await request.app[RECEIVER].purge_expired())
 
@@ -157,6 +162,7 @@ def build_admin_app(receiver: Receiver) -> web.Application:
     app.router.add_get("/v1/status", get_status)
     app.router.add_get("/v1/diagnostics", get_diagnostics)
     app.router.add_post("/v1/retention/run", run_retention)
+    app.router.add_post("/v1/events/first-seen/take", take_first_seen)
     app.router.add_get("/v1/sources", list_sources)
     app.router.add_post("/v1/sources", add_source)
     app.router.add_post("/v1/sources/{source_id}/rotate", rotate_source)

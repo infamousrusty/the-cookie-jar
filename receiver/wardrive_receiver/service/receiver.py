@@ -46,6 +46,7 @@ from ..security import (
 from . import diagnostics
 from .archive import ArchiveStore
 from .errors import AdminError
+from .first_seen import FirstSeenEvents, load_or_create_key
 from .lookups import Fetch, LookupLists
 from .settings import ServiceConfig
 from .state import StateError, read_json, write_json_atomic
@@ -173,6 +174,9 @@ class Receiver:
         self._archive = ArchiveStore(self._data_dir / "archive")
         self._registry = SourceTokenRegistry()
         self._lookups = LookupLists(self._data_dir / "lookup_lists.json", fetch)
+        # Set at start when ``[events] first_seen`` is on and the key could be
+        # read or made; ``None`` means no events are produced.
+        self._first_seen: FirstSeenEvents | None = None
         self._db: WardriveDatabase | None = None
         self._archive_bytes = 0
         self._executor: ThreadPoolExecutor | None = None
@@ -261,6 +265,7 @@ class Receiver:
                 raise StateError("sources.json is not an object; move it aside to start afresh")
             self._registry = SourceTokenRegistry(saved)
             self._archive.prepare_sync()
+            self._first_seen = self._first_seen_sync()
             # Constructed here, on a worker thread: the constructor loads the
             # offline registries from disk and refuses to run on an event loop.
             database = WardriveDatabase(
@@ -273,6 +278,24 @@ class Receiver:
             return recovery
         finally:
             os.umask(previous_umask)
+
+    def _first_seen_sync(self) -> FirstSeenEvents | None:
+        """First-seen events, if switched on and the device key is usable.
+
+        A key file that cannot be read or is not a key turns the events off
+        (and says so) rather than stopping the receiver or replacing the key:
+        uploads matter more than notifications about them.
+        """
+        events = self.config.events
+        if not events.first_seen:
+            return None
+        try:
+            key = load_or_create_key(self._data_dir)
+        except StateError as err:
+            _LOGGER.error("first-seen events are off: %s", err)
+            return None
+        _LOGGER.info("first-seen events are on: at most %d per upload", events.max_per_upload)
+        return FirstSeenEvents(key, max_per_upload=events.max_per_upload)
 
     async def stop(self) -> None:
         executor, self._executor = self._executor, None
@@ -414,7 +437,11 @@ class Receiver:
             raise IngestRejected(500, "storage_error") from None
         try:
             indexed = database.ingest_upload_sync(
-                payload, metadata, relative, records=parsed.records
+                payload,
+                metadata,
+                relative,
+                records=parsed.records,
+                include_new_devices=self._first_seen is not None,
             )
         except Exception as err:
             # Deliberately broad. Whatever went wrong, nothing was acknowledged,
@@ -438,6 +465,9 @@ class Receiver:
             )
             raise IngestRejected(500, "storage_error") from None
         self._archive_bytes += written
+        if self._first_seen is not None and not isinstance(indexed, int):
+            # After the commit: an event never names an upload that was not kept.
+            self._first_seen.add(indexed[1])
         return AcceptResult(
             "accepted",
             upload_id,
@@ -672,7 +702,16 @@ class Receiver:
             "quarantined": quarantined,
             "quarantine_bytes": quarantine_bytes,
             "last_retention_run": self._last_purge,
+            # 1 while first-seen events are produced; the bridge offers the
+            # Home Assistant event entity only then.
+            "first_seen_events": 1 if self._first_seen is not None else 0,
         }
+
+    def take_first_seen(self) -> dict[str, Any]:
+        """Events waiting for the bridge (``first_seen.py``); empty when off."""
+        if self._first_seen is None:
+            return {"events": [], "omitted": 0, "pending": 0}
+        return self._first_seen.take()
 
     async def diagnostics(self) -> dict[str, Any]:
         """A support document: settings, versions, counts and sizes only.
