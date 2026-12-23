@@ -279,3 +279,71 @@ async def test_a_start_without_earlier_entities_is_harmless(hass, receiver):
     await _feed(hass, _published(receiver=receiver))
     present = _entity_id(hass, "sensor", "biscuit_node-01_receiver_uploads") is not None
     assert present is receiver
+
+
+def _event_entity_published() -> list[tuple[str, str]]:
+    """What the bridge sends when the receiver reports first-seen events on."""
+    cfg = BridgeConfig()
+    cfg.node.node_id = "node-01"
+    cfg.node.name = "Attic node"
+    cfg.mqtt.tls = False
+    cfg.mqtt.host = "127.0.0.1"
+    cfg.receiver.admin_socket = "/run/wardrive-receiver/admin.sock"
+    publisher = MqttPublisher(cfg)
+    sent: list[tuple[str, str]] = []
+
+    def record(topic: str, payload: str, qos: int = 0, retain: bool = False) -> bool:
+        sent.append((topic, payload))
+        return True
+
+    publisher._publish = record  # type: ignore[method-assign]
+    publisher.publish_receiver_events_entity(True)
+    publisher.publish_receiver_event(EVENT)
+    publisher.publish_receiver_event({"event_type": "devices_omitted", "count": 4})
+    publisher.publish_receiver_events_entity(False)
+    return sent
+
+
+EVENT = {
+    "event_type": "device_detected",
+    "device_key": "ab" * 10,
+    "technology": "WIFI",
+    "radio_type": "WIFI",
+    "detection_category": "WIFI_ACCESS_POINT",
+    "vendor_name": "Example Vendor",
+    "rssi": -58,
+    "observed_at": "2026-10-12T00:01:00",
+}
+
+
+async def test_first_seen_events_become_events_of_one_entity(hass):
+    announce, device_event, omitted, withdraw = _event_entity_published()
+    await _feed(hass, [announce])
+    entity = _entity_id(hass, "event", "biscuit_node-01_receiver_first_seen")
+    assert entity is not None
+    assert hass.states.get(entity).state == STATE_UNAVAILABLE
+
+    await _feed(hass, [(BRIDGE_STATUS, "online"), (RECEIVER_STATUS, "online")])
+    assert hass.states.get(entity).state == "unknown"  # no event yet
+    shown = hass.states.get(entity)
+    assert shown.attributes["event_types"] == ["device_detected", "devices_omitted"]
+    assert shown.attributes["friendly_name"] == "Attic node upload receiver New device seen"
+
+    await _feed(hass, [device_event])
+    shown = hass.states.get(entity)
+    assert shown.state not in ("unknown", STATE_UNAVAILABLE)  # the time of the event
+    assert shown.attributes["event_type"] == "device_detected"
+    assert shown.attributes["device_key"] == EVENT["device_key"]
+    assert shown.attributes["rssi"] == -58
+    assert "mac" not in shown.attributes and "ssid" not in shown.attributes
+
+    await _feed(hass, [omitted])
+    shown = hass.states.get(entity)
+    assert shown.attributes["event_type"] == "devices_omitted"
+    assert shown.attributes["count"] == 4
+    assert "device_key" not in shown.attributes
+
+    # Switched off: the empty retained config removes the entity.
+    assert withdraw[1] == ""
+    await _feed(hass, [withdraw])
+    assert _entity_id(hass, "event", "biscuit_node-01_receiver_first_seen") is None
