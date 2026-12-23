@@ -92,6 +92,7 @@ In the add-on image it runs as an optional second service beside the bridge
 | `admin.py` | Node administration over a Unix socket |
 | `data_api.py` | The data routes on the same socket: read, review, download, delete, re-index, the map |
 | `searches.py` | Saved searches for the data views, in an owner-only JSON file |
+| `first_seen.py` | Opt-in first-seen device events: the install's HMAC key, the bounded queue the bridge takes them from |
 | `lookups.py` | Administrator-added lookup lists: fixed hosts, SHA-256 pinned, bounded fetch, owner-only JSON file |
 | `errors.py` | The `AdminError` refusal shared by the socket's routes |
 | `diagnostics.py` | The support diagnostics document: every value in it is named there |
@@ -228,6 +229,7 @@ on the assumption that it will be published.
 | `versions` | Python, aiohttp, SQLite, the index schema, the processor type |
 | `listener` | Port, whether TLS is configured, request limits, how many proxies are trusted, and the *kind* of bind address (`loopback`, `all_interfaces`, `one_address`, `named_host`) |
 | `storage` | The archive limit and the two retention periods |
+| `events` | Whether first-seen events are on, and the per-upload cap |
 | `process` | Uptime, uploads accepted and replayed since start, archive size |
 | `nodes` | How many are registered and how many may upload |
 | `retention` | The last run: when, its cut-off, whether it finished, what it removed |
@@ -315,7 +317,23 @@ quarantine_days = 14          # 1 to 365; unreadable archives are deleted after 
 
 [admin]
 socket = "/run/wardrive-receiver/admin.sock"
+
+[events]
+first_seen = false            # default; first-seen device events for Home Assistant
+max_per_upload = 20           # 1 to 100; the rest are counted, not kept
 ```
+
+`[events] first_seen` makes each accepted upload ask the index which of its
+devices are new (`first_seen.py`) and keep a pseudonymous event for each, in
+memory, for the bridge to take (`POST /v1/events/first-seen/take`, at most 50
+at a time; taking removes them). An event names the device by an HMAC of its
+address under a key the receiver creates once in `first_seen_key.json`
+(mode 0600); it never holds the address, network name, position or node. A
+key file that cannot be read turns the events off and is never replaced. At
+most 500 events wait; more are counted and reported as omitted. The status
+answer's `first_seen_events` (1 or 0) says whether they are produced.
+Published, they sit in Home Assistant's recorder outside this retention
+(`../docs/mqtt-topics.md`), which is why the switch is off by default.
 
 With `require_https` on, the service will not start unless it has a
 certificate or a trusted proxy: a listener that could never accept an upload is
@@ -362,9 +380,10 @@ are Home Assistant entities, published by the bridge over MQTT discovery
 (`../docs/mqtt-topics.md`). Support diagnostics are done (above), and so is the data API the add-on's
 data views use (above), with the evidence export that diagnostics were split
 from (S3) and the pinned lookup-list fetcher (S8). The indexed first-seen
-lookup (S2) is done in the core (above). First-seen events will be published to Home
-Assistant only when the owner switches them on (off by default), because
-such events sit in the recorder outside this service's retention.
+lookup (S2) is done in the core (above), and first-seen events are published to Home
+Assistant through the bridge when the owner switches them on (off by default,
+`[events]` above), because such events sit in the recorder outside this
+service's retention.
 
 ## Coverage
 

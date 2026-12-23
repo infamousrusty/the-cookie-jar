@@ -151,6 +151,8 @@ _STATUS_FIELDS = (
     "retention_days",
     "quarantine_days",
     "quarantined",
+    # 1 while the receiver produces first-seen events, else 0.
+    "first_seen_events",
 )
 
 
@@ -406,6 +408,14 @@ class ReceiverAdmin:
         reports the outage (see :class:`ReceiverUnavailable`).
         """
         return project_status(await self._call("GET", "/v1/status", quiet=True))
+
+    async def take_first_seen(self) -> dict[str, Any]:
+        """First-seen device events waiting in the receiver, taken (removed there).
+
+        The raw answer: :func:`receiver_entities.project_first_seen` rebuilds
+        it. Polled, so quiet like :meth:`status`.
+        """
+        return await self._call("POST", "/v1/events/first-seen/take", quiet=True)
 
     async def add(self, name: object, quota_per_hour: object = None) -> dict[str, str]:
         body: dict[str, Any] = {"name": clean_name(name)}
