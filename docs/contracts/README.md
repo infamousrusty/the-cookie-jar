@@ -13,6 +13,7 @@ from that code by `scripts/export_schemas.py` and drift-tested in CI
 | Event envelope | `platform/envelope.py` | `envelope.v1.schema.json` |
 | Live observation | `platform/observation.py` | `live-observation.v1.schema.json` |
 | Live batch | (receiver, PR-04) | `live-batch.v1.schema.json` |
+| Device registry (`devices.json`) | `platform/registry.py` | `devices.v1.schema.json` |
 | Error codes | `platform/errors.py` | `error-codes.v1.txt` |
 
 ## Versioning rules (ADR-0024)

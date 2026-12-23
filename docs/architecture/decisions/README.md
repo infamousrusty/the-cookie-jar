@@ -33,3 +33,4 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0023 | [Live observation data model](0023-live-observation-data-model.md) | accepted | 2026-12-23 |
 | 0024 | [Contract versioning and backward compatibility](0024-contract-versioning.md) | accepted | 2026-12-23 |
 | 0025 | [Bluetooth Classic observation is a distinct capability](0025-bt-classic-capability.md) | accepted | 2026-12-23 |
+| 0026 | [Transport abstraction and session supervision](0026-transport-abstraction-and-session-supervision.md) | accepted | 2026-12-23 |

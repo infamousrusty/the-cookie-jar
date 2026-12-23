@@ -1,0 +1,78 @@
+{
+  "$id": "https://the-cookie-jar/contracts/devices.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "On-disk shape of /data/devices.json (managed devices).",
+  "properties": {
+    "devices": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "device_id": {
+            "pattern": "^d_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "endpoint": {
+            "additionalProperties": false,
+            "properties": {
+              "locator": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "transport": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "usb": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "transport",
+              "locator"
+            ],
+            "type": "object"
+          },
+          "label": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "label",
+          "adapter",
+          "endpoint",
+          "created_at",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "version": {
+      "const": 1
+    }
+  },
+  "required": [
+    "version",
+    "devices"
+  ],
+  "title": "Device registry v1",
+  "type": "object"
+}
