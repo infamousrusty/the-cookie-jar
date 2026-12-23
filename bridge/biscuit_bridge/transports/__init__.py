@@ -13,5 +13,6 @@ register in ``docs/architecture/unified-recon-integration/08-interface-contracts
 from __future__ import annotations
 
 from .base import Transport, TransportHealth
+from .serial import SerialTransport, TransportClosed
 
-__all__ = ["Transport", "TransportHealth"]
+__all__ = ["SerialTransport", "Transport", "TransportClosed", "TransportHealth"]

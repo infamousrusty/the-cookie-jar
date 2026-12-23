@@ -6,11 +6,12 @@ one framed command line at a time, yields received lines as an async iterator
 for serial), and reports its link health. It performs no decoding and keeps no
 device state beyond the link itself.
 
-The protocol is marked provisional in this slice and frozen once the serial
-transport implements it (after PR-05); methods are additive with defaults
-thereafter. It intentionally mirrors the shape of the existing BLE path so the
-Biscuit path can later become a ``ble/biscuit`` session type with identical
-behaviour.
+The protocol is implemented by :class:`~biscuit_bridge.transports.serial.SerialTransport`
+(workplan PR-05); methods are additive with defaults from here on. It
+intentionally mirrors the shape of the existing BLE path so the Biscuit path
+can later become a ``ble`` transport of the same shape with identical
+behaviour (that migration of ``runner.py`` is a later slice; the shipped BLE
+path is untouched for now).
 """
 
 from __future__ import annotations
