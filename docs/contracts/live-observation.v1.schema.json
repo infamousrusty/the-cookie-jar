@@ -1,0 +1,163 @@
+{
+  "$id": "https://the-cookie-jar/contracts/live-observation.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "accuracy_m": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "adapter": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "alt_m": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "ble_type": {
+      "maxLength": 64,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "channel": {
+      "maximum": 233,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "dev_ts": {
+      "oneOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "device_id": {
+      "pattern": "^d_[0-9A-HJKMNP-TV-Z]{26}$",
+      "type": "string"
+    },
+    "firmware": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "frequency_mhz": {
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "id": {
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string"
+    },
+    "id_mode": {
+      "enum": [
+        "hashed",
+        "raw",
+        "truncated"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "ble",
+        "bt_classic",
+        "wifi_ap",
+        "wifi_sta"
+      ]
+    },
+    "lat": {
+      "maximum": 90,
+      "minimum": -90,
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "location_source": {
+      "enum": [
+        "device_gnss",
+        "none",
+        "survey_fixed"
+      ]
+    },
+    "lon": {
+      "maximum": 180,
+      "minimum": -180,
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "name": {
+      "maxLength": 64,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "raw": {
+      "maxLength": 512,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rssi": {
+      "maximum": 20,
+      "minimum": -127,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "rx_ts": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "security": {
+      "maxLength": 64,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ssid": {
+      "maxLength": 64,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "v": {
+      "const": 1
+    }
+  },
+  "required": [
+    "v",
+    "kind",
+    "rx_ts",
+    "device_id",
+    "adapter",
+    "id",
+    "id_mode"
+  ],
+  "title": "Live observation v1",
+  "type": "object"
+}

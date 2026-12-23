@@ -1,0 +1,60 @@
+{
+  "$id": "https://the-cookie-jar/contracts/envelope.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "adapter": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "correlation_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "device_id": {
+      "pattern": "^d_[0-9A-HJKMNP-TV-Z]{26}$",
+      "type": "string"
+    },
+    "event_id": {
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+      "type": "string"
+    },
+    "payload": {
+      "type": "object"
+    },
+    "transport": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "ts": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "type": {
+      "enum": [
+        "command_ack",
+        "error",
+        "observation",
+        "position",
+        "status",
+        "telemetry"
+      ]
+    },
+    "v": {
+      "const": 1
+    }
+  },
+  "required": [
+    "v",
+    "event_id",
+    "type",
+    "ts",
+    "device_id",
+    "adapter",
+    "transport"
+  ],
+  "title": "Event envelope v1",
+  "type": "object"
+}
