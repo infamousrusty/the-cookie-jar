@@ -290,6 +290,14 @@ meter { width: 100%; min-width: 80px; }
   clip-path: inset(50%);
   white-space: nowrap;
 }
+/* What's new: release notes from the shipped changelog. */
+.change-section + .change-section { margin-top: 12px; }
+.change-section-title { font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
+.change-list { margin: 0; padding-left: 18px; }
+.change { margin: 4px 0; line-height: 1.5; }
+.change .pill { margin-right: 6px; }
+.change-earlier > summary { cursor: pointer; font-weight: 600; }
+.change-earlier[open] > summary { margin-bottom: 6px; }
 
 @media (max-width: 720px) {
   .app-body { flex-direction: column; }

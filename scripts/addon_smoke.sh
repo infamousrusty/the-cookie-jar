@@ -7,9 +7,10 @@
 #
 # Three layers, cheapest first:
 #
-#   1. Static: labels, architecture, version, tools the launchers need, and the
+#   1. Static: labels, architecture, version, tools the launchers need, the
 #      shipped packages being byte-identical to bridge/biscuit_bridge and
-#      receiver/wardrive_receiver.
+#      receiver/wardrive_receiver, and the shipped changelog being the
+#      repository's CHANGELOG.md.
 #   2. Unit: the bridge and receiver test suites on the image's own interpreter
 #      and installed dependencies (CI's test job runs an older Python on glibc;
 #      the image is a newer Python on musl).
@@ -182,13 +183,20 @@ leftovers="$(in_image sh -c 'for t in tempio pip pip3; do command -v "$t"; done
 [ -z "${leftovers}" ] || fail "removed tooling is present in the image: ${leftovers}"
 pass "no tempio and no pip in the runtime filesystem"
 
-manifest="find biscuit_bridge -type f ! -name '*.py[cod]' | LC_ALL=C sort | xargs sha256sum"
+# The changelog is staged into the package for the What's new view; it is
+# compared with its own source below.
+manifest="find biscuit_bridge -type f ! -name '*.py[cod]' ! -path biscuit_bridge/CHANGELOG.md | LC_ALL=C sort | xargs sha256sum"
 shipped="$(in_image sh -c "cd /app && ${manifest}")"
 source_tree="$(cd "${repo}/bridge" && sh -c "${manifest}")"
 if [ -z "${shipped}" ] || [ "${shipped}" != "${source_tree}" ]; then
   fail "the shipped package differs from bridge/biscuit_bridge"
 fi
 pass "shipped package is byte-identical to bridge/biscuit_bridge ($(wc -l <<<"${shipped}") files)"
+
+shipped="$(in_image sha256sum /app/biscuit_bridge/CHANGELOG.md | cut -d' ' -f1)"
+[ "${shipped}" = "$(sha256sum "${repo}/CHANGELOG.md" | cut -d' ' -f1)" ] ||
+  fail "the shipped changelog is not the repository's CHANGELOG.md"
+pass "shipped changelog is the repository's CHANGELOG.md"
 
 manifest="find wardrive_receiver -type f ! -name '*.py[cod]' | LC_ALL=C sort | xargs sha256sum"
 shipped="$(in_image sh -c "cd /app && ${manifest}")"
@@ -355,6 +363,14 @@ docker exec "${ingress}" jq -e --arg name "$(jq -r '.name' "${work}/data/options
 docker exec "${ingress}" grep -qi "^content-security-policy:.*default-src 'self'" /tmp/ui.headers ||
   fail "the unified UI is served without its Content-Security-Policy"
 pass "unified UI answers the ingress gateway (${ingress_ip}) on 8099 with its Content-Security-Policy"
+
+# What's new: the running version's notes come from the shipped changelog.
+as_ingress curl -fsS "http://${app}:8099/app/api/changes" 2>/dev/null |
+  jq -e --arg v "${version}" \
+    '.available and .version == $v and ([.releases[] | select(.installed)] | length == 1)
+     and (.releases[] | select(.installed) | .version == $v and (.sections | length > 0))' >/dev/null ||
+  fail "the UI does not show the release notes of ${version}"
+pass "the UI shows the release notes of ${version} from the shipped changelog"
 
 link_is() { [ "$(as_ingress curl -fsS "http://${app}:8099/app/api/overview" 2>/dev/null | jq -c '.connection')" = "$1" ]; }
 link_is '{"profile":"tls","tier":"tls-mutual","shared_account":false}' ||
