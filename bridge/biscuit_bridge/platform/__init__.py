@@ -18,6 +18,7 @@ from . import (
     adapter,
     bus,
     capabilities,
+    dispatcher,
     envelope,
     errors,
     ids,
@@ -36,6 +37,7 @@ from .capabilities import (
     capability_class,
     is_capability_id,
 )
+from .dispatcher import Dispatcher, Interlocks, Source
 from .envelope import ENVELOPE_VERSION, EVENT_TYPES, Envelope, EventType
 from .errors import CODE_RE, ERROR_CODES, CommandError, is_error_code
 from .ids import (
@@ -88,17 +90,20 @@ __all__ = [
     "CommandError",
     "DecodeContext",
     "Device",
+    "Dispatcher",
     "Endpoint",
     "Envelope",
     "EventBus",
     "EventType",
     "FirmwareInfo",
     "HealthBudget",
+    "Interlocks",
     "LiveObservation",
     "Registry",
     "Session",
     "SessionHealth",
     "SessionStats",
+    "Source",
     "Subscription",
     "TokenBucket",
     "adapter",
@@ -106,6 +111,7 @@ __all__ = [
     "capabilities",
     "capability",
     "capability_class",
+    "dispatcher",
     "envelope",
     "errors",
     "ids",
