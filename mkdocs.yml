@@ -56,6 +56,8 @@ nav:
   - Legal interlock: legal-interlock.md
   - Testing: testing.md
   - Platform contracts: contracts/README.md
+  - Devices:
+      - ESP32 Marauder (DEV-01 design): devices/marauder.md
   - Roadmap: ROADMAP.md
   - Decisions:
       - Index: architecture/decisions/README.md
