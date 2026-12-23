@@ -23,6 +23,7 @@ from . import (
     ids,
     observation,
     registry,
+    session,
 )
 from .adapter import Adapter, DecodeContext, FirmwareInfo
 from .bus import DEFAULT_MAXSIZE, EventBus, Subscription
@@ -56,6 +57,14 @@ from .registry import (
     Endpoint,
     Registry,
 )
+from .session import (
+    LINE_BUDGET_PER_S,
+    HealthBudget,
+    Session,
+    SessionHealth,
+    SessionStats,
+    TokenBucket,
+)
 
 __all__ = [
     "CAPABILITIES",
@@ -69,6 +78,7 @@ __all__ = [
     "FINDING_CORRUPT",
     "FINDING_NEWER_SCHEMA",
     "LABEL_MAX_CHARS",
+    "LINE_BUDGET_PER_S",
     "OBSERVATION_VERSION",
     "REGISTRY_VERSION",
     "ULID_RE",
@@ -83,9 +93,14 @@ __all__ = [
     "EventBus",
     "EventType",
     "FirmwareInfo",
+    "HealthBudget",
     "LiveObservation",
     "Registry",
+    "Session",
+    "SessionHealth",
+    "SessionStats",
     "Subscription",
+    "TokenBucket",
     "adapter",
     "bus",
     "capabilities",
@@ -102,5 +117,6 @@ __all__ = [
     "new_ulid",
     "observation",
     "registry",
+    "session",
     "ulid_timestamp_ms",
 ]

@@ -1,0 +1,59 @@
+"""Transport protocol (contract v1, provisional until PR-05; ADR-0026).
+
+A transport owns one link to one device. It opens and closes the link, writes
+one framed command line at a time, yields received lines as an async iterator
+(bounded framing is the transport's responsibility, e.g. ``stream.LineAssembler``
+for serial), and reports its link health. It performs no decoding and keeps no
+device state beyond the link itself.
+
+The protocol is marked provisional in this slice and frozen once the serial
+transport implements it (after PR-05); methods are additive with defaults
+thereafter. It intentionally mirrors the shape of the existing BLE path so the
+Biscuit path can later become a ``ble/biscuit`` session type with identical
+behaviour.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
+
+
+@dataclass(frozen=True, slots=True)
+class TransportHealth:
+    """Link-level health, distinct from the session's decode health.
+
+    ``open`` is whether the link is currently usable; ``detail`` is a short,
+    non-sensitive reason when it is not (never a device address or payload).
+    """
+
+    open: bool
+    detail: str = ""
+
+
+@runtime_checkable
+class Transport(Protocol):
+    """Move framed lines to and from one device over one link."""
+
+    name: str
+
+    async def open(self) -> None:
+        """Open the link. Idempotent; raises on an unusable link."""
+        ...
+
+    async def close(self) -> None:
+        """Close the link and release its resources. Idempotent."""
+        ...
+
+    async def write_line(self, data: bytes, timeout: float) -> None:
+        """Write one already-encoded command line, bounded by ``timeout`` seconds."""
+        ...
+
+    def lines(self) -> AsyncIterator[str]:
+        """Yield received lines as they arrive, one framed line at a time."""
+        ...
+
+    def health(self) -> TransportHealth:
+        """The current link health."""
+        ...
