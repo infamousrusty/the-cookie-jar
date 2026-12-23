@@ -1,0 +1,932 @@
+"""Checks and projections for the admin UI's wardrive data views.
+
+The UI reaches the receiver's indexed data through the receiver's admin
+socket (``wardrive_receiver.service.data_api``). This module is the bridge's
+half of that boundary and follows the rules of :mod:`receiver_admin`:
+
+* **Browser input is rebuilt, never forwarded.** Every query parameter and
+  body field is checked against a fixed type and range here, and only the
+  checked values are sent on. The receiver checks them again; it is the
+  authority, this is the first line.
+* **Answers are projected through allow-lists.** A field the receiver starts
+  returning does not reach a browser until it is named here. Values must be
+  plain JSON scalars of bounded size; anything else is dropped.
+
+The limits mirror the receiver's. A contract test
+(``receiver/tests/test_admin_ui_contract.py``) keeps the two equal.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable, Mapping
+from datetime import datetime
+from typing import Any
+
+from .receiver_errors import ReceiverError, ReceiverUnavailable
+
+MAX_QUERY_LENGTH = 100
+MAX_NOTE_LENGTH = 2000
+MAX_ADDRESS_LENGTH = 64
+MAX_OBSERVATION_ID = 2**63 - 1
+MIN_RSSI = -200.0
+MAX_RSSI = 50.0
+MAX_PAGE = 1_000_000
+MAX_SESSIONS = 500
+MAX_MAP_POINTS = 5000
+MAX_SAVED_SEARCHES = 50
+MAX_SEARCH_NAME = 64
+PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
+REVIEW_STATES = frozenset({"new", "reviewed", "interesting", "ignored"})
+# The payload formats the receiver archives, and the extension each is saved as.
+PAYLOAD_EXTENSIONS = {"json": "json", "csv": "csv", "biscuit_stream": "txt"}
+
+# Longest text value passed to a browser from one field. Advertising and
+# manufacturer data are hex and can be long; nothing legitimate is longer.
+_MAX_TEXT = 4096
+# Bounds on the "original row fields" of one observation.
+_MAX_RAW_FIELDS = 200
+_MAX_RAW_KEY = 128
+
+_UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
+_LABEL = re.compile(r"[A-Z0-9_]{1,40}")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ACTOR = re.compile(r"[0-9a-f]{32}")
+_SEARCH_ID = re.compile(r"[0-9a-f]{32}")
+_LOOKUP_ID = re.compile(r"[0-9a-f]{32}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+# Export: formats, profiles, and the decimal places a share-safe export may
+# keep (two is about 1.1 km of latitude). The receiver enforces the same.
+EXPORT_FORMATS = ("csv", "json", "kml")
+EXPORT_PROFILES = ("share_safe", "evidence")
+SHARE_SAFE_DECIMALS = (0, 1, 2)
+MAX_EXPORT_ROWS = 10_000
+EXPORT_TYPES = {
+    "csv": "text/csv; charset=utf-8",
+    "json": "application/json",
+    "kml": "application/vnd.google-earth.kml+xml",
+}
+
+# Lookup lists: what the receiver accepts, mirrored so a bad value is refused
+# before it crosses the socket.
+LOOKUP_KINDS = (
+    "ieee_oui",
+    "bluetooth_company_ids",
+    "bluetooth_service_uuids",
+    "classification_rules",
+)
+MAX_LOOKUP_LISTS = 16
+MAX_LOOKUP_NAME = 64
+MAX_LOOKUP_URL = 2048
+MAX_SIGNATURES_SHOWN = 500
+RULE_OPERATORS = frozenset({"equals", "contains", "prefix", "present"})
+
+UPLOAD_FIELDS = (
+    "upload_id",
+    "received_at",
+    "format",
+    "content_type",
+    "sha256",
+    "integrity_status",
+    "payload_bytes",
+    "record_count",
+    "indexed_at",
+    "source_id",
+    "source_name",
+)
+
+OBSERVATION_FIELDS = (
+    "id",
+    "upload_id",
+    "source_row",
+    "timestamp",
+    "radio_type",
+    "detection_category",
+    "mac",
+    "ssid",
+    "auth_mode",
+    "channel",
+    "frequency",
+    "rssi",
+    "latitude",
+    "longitude",
+    "altitude",
+    "accuracy",
+    "rcois",
+    "manufacturer_id",
+    "service_uuids",
+    "manufacturer_data",
+    "service_data",
+    "advertising_data",
+    "address_type",
+    "source_collection",
+    "node_mac",
+    "serial",
+    "method",
+    "signature_code",
+    "signature_profile",
+    "sf_flags",
+    "spam_hint",
+    "record_type",
+    "technology",
+    "classification_confidence",
+    "classification_rule_id",
+    "classification_evidence",
+    "vendor_name",
+    "vendor_prefix",
+    "vendor_registry",
+    "bluetooth_company_id",
+    "bluetooth_company_name",
+    "service_uuid_names",
+    "mcc",
+    "mnc",
+    "lac",
+    "tac",
+    "cell_id",
+    "enodeb_id",
+    "nci",
+    "pci",
+    "band",
+    "network_generation",
+    "rsrp",
+    "rsrq",
+    "sinr",
+    "review_status",
+    "note",
+    "map_excluded",
+)
+
+DEVICE_FIELDS = (
+    "technology",
+    "mac",
+    "vendor_name",
+    "detection_categories",
+    "observations",
+    "first_seen",
+    "last_seen",
+    "average_rssi",
+    "min_rssi",
+    "max_rssi",
+    "first_rssi",
+    "latest_rssi",
+    "rssi_trend",
+    "sessions",
+)
+
+DEVICE_HISTORY_FIELDS = (
+    "id",
+    "upload_id",
+    "timestamp",
+    "radio_type",
+    "detection_category",
+    "ssid",
+    "rssi",
+    "latitude",
+    "longitude",
+    "vendor_name",
+    "review_status",
+)
+
+SESSION_FIELDS = (
+    "upload_id",
+    "received_at",
+    "format",
+    "record_count",
+    "first_observed",
+    "last_observed",
+    "mapped_observations",
+)
+
+# What a map point carries: where, what, when, and enough to name it.
+MAP_FIELDS = (
+    "id",
+    "timestamp",
+    "radio_type",
+    "detection_category",
+    "mac",
+    "ssid",
+    "rssi",
+    "latitude",
+    "longitude",
+    "review_status",
+)
+
+AUDIT_FIELDS = ("id", "created_at", "action", "target_type", "target_id")
+
+MIGRATION_FIELDS = (
+    "migration_key",
+    "state",
+    "rows_processed",
+    "started_at",
+    "updated_at",
+    "completed_at",
+)
+
+REINDEX_FIELDS = ("indexed", "missing", "quarantined", "deferred")
+
+LOOKUP_FIELDS = (
+    "id",
+    "name",
+    "kind",
+    "origin",
+    "enabled",
+    "url",
+    "expected_sha256",
+    "pinned",
+    "sha256",
+    "refreshed_at",
+    "entry_count",
+    "status",
+)
+LOOKUP_COUNT_KEYS = ("oui", "company_ids", "service_uuids", "rules")
+
+
+# -- checking browser input ----------------------------------------------------
+
+
+def _refuse(code: str) -> ReceiverError:
+    return ReceiverError(400, code)
+
+
+def valid_upload_id(value: object) -> str:
+    """Return ``value`` if it is an upload id, else refuse.
+
+    What keeps browser input out of the admin socket's URL space.
+    """
+    if not isinstance(value, str) or not _UPLOAD_ID.fullmatch(value):
+        raise ReceiverError(404, "upload_not_found")
+    return value
+
+
+def valid_observation_id(value: object) -> int:
+    if (
+        not isinstance(value, str)
+        or not re.fullmatch(r"[1-9]\d{0,18}", value)
+        or int(value) > MAX_OBSERVATION_ID
+    ):
+        raise ReceiverError(404, "observation_not_found")
+    return int(value)
+
+
+def actor_from(value: str | None) -> str | None:
+    """The operator's Home Assistant account id, as ingress names it, or ``None``.
+
+    The Supervisor sets ``X-Remote-User-Id`` itself, after discarding any copy
+    the browser sent, and only ingress can reach the UI; so the id is the
+    authenticated user's. Anything not shaped like an id is ignored, not
+    forwarded.
+    """
+    if value is not None and _ACTOR.fullmatch(value):
+        return value
+    return None
+
+
+def _single(params: Mapping[str, str], allowed: frozenset[str]) -> dict[str, str]:
+    keys = [key for key, _value in params.items()]
+    if len(keys) != len(set(keys)):
+        raise _refuse("invalid_filter")
+    if set(keys) - allowed:
+        raise _refuse("unknown_filter")
+    return {key: params[key] for key in keys}
+
+
+def _int(params: dict[str, str], key: str, low: int, high: int) -> str | None:
+    raw = params.get(key)
+    if raw is None or raw == "":
+        return None
+    if not re.fullmatch(r"\d{1,19}", raw) or not low <= int(raw) <= high:
+        raise _refuse(f"invalid_{key}")
+    return str(int(raw))
+
+
+def _rssi(params: dict[str, str], key: str) -> str | None:
+    raw = params.get(key)
+    if raw is None or raw == "":
+        return None
+    if not re.fullmatch(r"-?\d{1,3}(\.\d{1,2})?", raw) or not MIN_RSSI <= float(raw) <= MAX_RSSI:
+        raise _refuse("invalid_rssi")
+    return raw
+
+
+def _text(params: dict[str, str], key: str) -> str | None:
+    value = params.get(key, "")
+    if len(value) > MAX_QUERY_LENGTH or not value.isprintable():
+        raise _refuse(f"invalid_{key}")
+    return value.strip() or None
+
+
+def _label(params: dict[str, str], key: str, extra: frozenset[str] = frozenset()) -> str | None:
+    value = params.get(key, "")
+    if value in ("", "all"):
+        return None
+    if value in extra or _LABEL.fullmatch(value):
+        return value
+    raise _refuse(f"invalid_{key}")
+
+
+def _when(params: dict[str, str], key: str) -> str | None:
+    value = params.get(key, "")
+    if value == "":
+        return None
+    if len(value) > 40:
+        raise _refuse(f"invalid_{key}")
+    try:
+        if _DATE.fullmatch(value):
+            datetime.strptime(value, "%Y-%m-%d")
+        else:
+            datetime.fromisoformat(value)
+    except ValueError:
+        raise _refuse(f"invalid_{key}") from None
+    return value
+
+
+def _keep(**values: str | None) -> dict[str, str]:
+    return {key: value for key, value in values.items() if value is not None}
+
+
+def page_filters(params: Mapping[str, str], kind: str) -> dict[str, str]:
+    """Paging alone (uploads take a search too; see :func:`upload_filters`)."""
+    checked = _single(params, frozenset({"page", "page_size"}))
+    return _keep(
+        page=_int(checked, "page", 1, MAX_PAGE),
+        page_size=_int(checked, "page_size", 1, PAGE_SIZE[kind]),
+    )
+
+
+def upload_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(params, frozenset({"page", "page_size", "query"}))
+    return _keep(
+        page=_int(checked, "page", 1, MAX_PAGE),
+        page_size=_int(checked, "page_size", 1, PAGE_SIZE["uploads"]),
+        query=_text(checked, "query"),
+    )
+
+
+_SHARED_FILTERS = frozenset(
+    {
+        "query",
+        "radio_type",
+        "detection_category",
+        "upload_id",
+        "min_rssi",
+        "max_rssi",
+        "review_status",
+        "since",
+        "until",
+    }
+)
+# The filters a saved search may hold: those of the observations view, less paging.
+SAVED_FILTER_KEYS = _SHARED_FILTERS | {"has_gps"}
+
+
+def _shared(checked: dict[str, str]) -> dict[str, str | None]:
+    """The filters the observations list, the map and saved searches share."""
+    upload = checked.get("upload_id", "")
+    if upload and not _UPLOAD_ID.fullmatch(upload):
+        raise _refuse("invalid_upload_id")
+    review = checked.get("review_status", "") or "all"
+    if review != "all" and review not in REVIEW_STATES:
+        raise _refuse("invalid_review_status")
+    low, high = _rssi(checked, "min_rssi"), _rssi(checked, "max_rssi")
+    if low is not None and high is not None and float(low) > float(high):
+        raise _refuse("invalid_rssi")
+    return {
+        "query": _text(checked, "query"),
+        "radio_type": _label(checked, "radio_type"),
+        "detection_category": _label(checked, "detection_category"),
+        "upload_id": upload or None,
+        "min_rssi": low,
+        "max_rssi": high,
+        "review_status": review if review != "all" else None,
+        "since": _when(checked, "since"),
+        "until": _when(checked, "until"),
+    }
+
+
+def _gps(checked: dict[str, str]) -> str | None:
+    gps = checked.get("has_gps", "")
+    if gps not in ("", "0", "1", "true", "false"):
+        raise _refuse("invalid_has_gps")
+    return "1" if gps in ("1", "true") else None
+
+
+def observation_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(params, SAVED_FILTER_KEYS | {"page", "page_size"})
+    return _keep(
+        page=_int(checked, "page", 1, MAX_PAGE),
+        page_size=_int(checked, "page_size", 1, PAGE_SIZE["observations"]),
+        has_gps=_gps(checked),
+        **_shared(checked),
+    )
+
+
+def map_filters(params: Mapping[str, str]) -> dict[str, str]:
+    """The map's filters: the shared ones and a point limit (positions are implied)."""
+    checked = _single(params, _SHARED_FILTERS | {"limit"})
+    return _keep(limit=_int(checked, "limit", 1, MAX_MAP_POINTS), **_shared(checked))
+
+
+def saved_filters(raw: object) -> dict[str, str]:
+    """A saved search's filters: text values under known keys, checked as a live request."""
+    if not isinstance(raw, Mapping) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in raw.items()
+    ):
+        raise _refuse("invalid_filters")
+    if set(raw) - SAVED_FILTER_KEYS:
+        raise _refuse("invalid_filters")
+    checked = dict(raw)
+    return _keep(has_gps=_gps(checked), **_shared(checked))
+
+
+def valid_search_id(value: object) -> str:
+    """Return ``value`` if it is a saved search id, else refuse (keeps the URL space closed)."""
+    if not isinstance(value, str) or not _SEARCH_ID.fullmatch(value):
+        raise ReceiverError(404, "search_not_found")
+    return value
+
+
+def clean_search(body: Mapping[str, Any]) -> dict[str, Any]:
+    """A saved search as the receiver takes it: a name and checked filters."""
+    if set(body) != {"name", "filters"}:
+        raise _refuse("missing_field")
+    name = body["name"]
+    if not isinstance(name, str):
+        raise _refuse("invalid_name")
+    name = name.strip()
+    if not 1 <= len(name) <= MAX_SEARCH_NAME or not name.isprintable():
+        raise _refuse("invalid_name")
+    return {"name": name, "filters": saved_filters(body["filters"])}
+
+
+def device_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(
+        params,
+        frozenset(
+            {"page", "page_size", "query", "technology", "detection_category", "since", "until"}
+        ),
+    )
+    return _keep(
+        page=_int(checked, "page", 1, MAX_PAGE),
+        page_size=_int(checked, "page_size", 1, PAGE_SIZE["devices"]),
+        query=_text(checked, "query"),
+        technology=_label(checked, "technology"),
+        detection_category=_label(checked, "detection_category", extra=frozenset({"FLOCK_FAMILY"})),
+        since=_when(checked, "since"),
+        until=_when(checked, "until"),
+    )
+
+
+def device_key(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(params, frozenset({"technology", "address"}))
+    technology = _label(checked, "technology")
+    if technology is None:
+        raise _refuse("invalid_technology")
+    address = checked.get("address", "")
+    if not 1 <= len(address) <= MAX_ADDRESS_LENGTH or not address.isprintable():
+        raise _refuse("invalid_address")
+    return {"technology": technology, "address": address}
+
+
+def session_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(params, frozenset({"limit"}))
+    return _keep(limit=_int(checked, "limit", 1, MAX_SESSIONS))
+
+
+def clean_annotation(body: Mapping[str, Any]) -> dict[str, Any]:
+    """An annotation as the receiver takes it: all three fields, checked."""
+    if set(body) != {"note", "review_status", "map_excluded"}:
+        raise _refuse("missing_field")
+    note = body["note"]
+    if (
+        not isinstance(note, str)
+        or len(note) > MAX_NOTE_LENGTH
+        or not all(char.isprintable() or char in "\n\t" for char in note)
+    ):
+        raise _refuse("invalid_note")
+    review = body["review_status"]
+    if not isinstance(review, str) or review not in REVIEW_STATES:
+        raise _refuse("invalid_review_status")
+    excluded = body["map_excluded"]
+    if not isinstance(excluded, bool):
+        raise _refuse("invalid_map_excluded")
+    return {"note": note, "review_status": review, "map_excluded": excluded}
+
+
+# -- projecting answers --------------------------------------------------------
+
+
+def scalar(value: object, limit: int = _MAX_TEXT) -> str | int | float | bool | None:
+    """A plain JSON scalar of bounded size, or ``None``.
+
+    Text is cut at ``limit`` characters; a number must be finite; anything
+    else (a list, an object) is dropped rather than passed on.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        return value[:limit]
+    return None
+
+
+def project_row(raw: object, fields: tuple[str, ...]) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {field: scalar(raw.get(field)) for field in fields}
+
+
+def project_mapping(raw: object, *, keys: int = _MAX_RAW_FIELDS) -> dict[str, Any]:
+    """A flat mapping of text keys to scalars: original row fields, metadata."""
+    if not isinstance(raw, Mapping):
+        return {}
+    projected: dict[str, Any] = {}
+    for key, value in raw.items():
+        if len(projected) >= keys:
+            break
+        if not isinstance(key, str) or not 1 <= len(key) <= _MAX_RAW_KEY:
+            continue
+        if not key.isprintable():
+            continue
+        projected[key] = scalar(value)
+    return projected
+
+
+def _whole(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ReceiverUnavailable("receiver_bad_response")
+    return value
+
+
+def project_page(
+    raw: Mapping[str, Any], item: Callable[[object], dict[str, Any]]
+) -> dict[str, Any]:
+    items = raw.get("items")
+    if not isinstance(items, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "items": [item(entry) for entry in items],
+        "page": _whole(raw.get("page")),
+        "page_size": _whole(raw.get("page_size")),
+        "total": _whole(raw.get("total")),
+        "pages": _whole(raw.get("pages")),
+    }
+
+
+def _counts(raw: object) -> dict[str, int]:
+    """A label -> count mapping (technologies, categories)."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        str(key)[:40]: value
+        for key, value in list(raw.items())[:100]
+        if isinstance(value, int) and not isinstance(value, bool)
+    }
+
+
+def project_stats(raw: Mapping[str, Any]) -> dict[str, Any]:
+    latest = raw.get("latest_upload")
+    return {
+        **{
+            key: _whole(raw.get(key))
+            for key in (
+                "uploads",
+                "observations",
+                "mapped_observations",
+                "archive_bytes",
+                "max_archive_bytes",
+                "integrity_warnings",
+                "retention_days",
+            )
+        },
+        "latest_upload": (
+            project_row(latest, ("upload_id", "received_at", "record_count", "format"))
+            if isinstance(latest, Mapping)
+            else None
+        ),
+        "radio_types": _counts(raw.get("radio_types")),
+        "detection_categories": _counts(raw.get("detection_categories")),
+    }
+
+
+def project_upload_detail(raw: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        **project_row(raw, UPLOAD_FIELDS),
+        "source_metadata": project_mapping(raw.get("source_metadata"), keys=50),
+    }
+
+
+def project_observation(raw: Mapping[str, Any]) -> dict[str, Any]:
+    return {**project_row(raw, OBSERVATION_FIELDS), "raw": project_mapping(raw.get("raw"))}
+
+
+def project_device(raw: Mapping[str, Any]) -> dict[str, Any]:
+    history = raw.get("history")
+    if not isinstance(history, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "summary": project_row(raw.get("summary"), DEVICE_FIELDS),
+        "history": [project_row(entry, DEVICE_HISTORY_FIELDS) for entry in history[:250]],
+    }
+
+
+def project_sessions(raw: Mapping[str, Any]) -> dict[str, Any]:
+    items = raw.get("items")
+    if not isinstance(items, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    rows = [project_row(entry, SESSION_FIELDS) for entry in items[:MAX_SESSIONS]]
+    return {"items": rows, "total": len(rows)}
+
+
+def _position(point: Mapping[str, Any]) -> bool:
+    lat, lon = point.get("latitude"), point.get("longitude")
+    return (
+        isinstance(lat, (int, float))
+        and isinstance(lon, (int, float))
+        and not isinstance(lat, bool)
+        and not isinstance(lon, bool)
+        and math.isfinite(lat)
+        and math.isfinite(lon)
+        and -90 <= lat <= 90
+        and -180 <= lon <= 180
+    )
+
+
+def project_map(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Map points: the drawn fields only, and only points with a real position."""
+    items = raw.get("items")
+    if not isinstance(items, list) or not isinstance(raw.get("truncated"), bool):
+        raise ReceiverUnavailable("receiver_bad_response")
+    points = [project_row(entry, MAP_FIELDS) for entry in items[:MAX_MAP_POINTS]]
+    return {
+        "items": [point for point in points if _position(point)],
+        "total": _whole(raw.get("total")),
+        "limit": _whole(raw.get("limit")),
+        "truncated": raw["truncated"],
+    }
+
+
+def project_search(raw: object) -> dict[str, Any]:
+    """One saved search. A malformed one means the receiver is not answering as it should."""
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    search_id, name, updated = raw.get("id"), raw.get("name"), raw.get("updated_at")
+    if not isinstance(search_id, str) or not _SEARCH_ID.fullmatch(search_id):
+        raise ReceiverUnavailable("receiver_bad_response")
+    if not isinstance(name, str) or not 1 <= len(name) <= MAX_SEARCH_NAME:
+        raise ReceiverUnavailable("receiver_bad_response")
+    try:
+        filters = saved_filters(raw.get("filters"))
+    except ReceiverError:
+        raise ReceiverUnavailable("receiver_bad_response") from None
+    return {
+        "id": search_id,
+        "name": name,
+        "filters": filters,
+        "updated_at": scalar(updated, 40),
+    }
+
+
+def project_searches(raw: Mapping[str, Any]) -> dict[str, Any]:
+    items = raw.get("items")
+    if not isinstance(items, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "items": [project_search(entry) for entry in items[:MAX_SAVED_SEARCHES]],
+        "limit": MAX_SAVED_SEARCHES,
+    }
+
+
+def project_audit_entry(raw: object) -> dict[str, Any]:
+    row = project_row(raw, AUDIT_FIELDS)
+    row["details"] = project_mapping(
+        raw.get("details") if isinstance(raw, Mapping) else None, keys=20
+    )
+    return row
+
+
+def project_health(raw: Mapping[str, Any]) -> dict[str, Any]:
+    integrity = raw.get("integrity")
+    migrations = raw.get("migrations")
+    if not isinstance(integrity, Mapping) or not isinstance(migrations, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    results = integrity.get("results")
+    return {
+        "integrity": {
+            "ok": integrity.get("ok") is True,
+            "check": scalar(integrity.get("check"), 20),
+            "results": [str(line)[:200] for line in results[:20]]
+            if isinstance(results, list)
+            else [],
+            "foreign_key_violations": scalar(integrity.get("foreign_key_violations")),
+            "schema_version": scalar(integrity.get("schema_version")),
+        },
+        "migrations": [project_row(entry, MIGRATION_FIELDS) for entry in migrations[:50]],
+    }
+
+
+def project_reindex(raw: Mapping[str, Any]) -> dict[str, int]:
+    return {key: _whole(raw.get(key)) for key in REINDEX_FIELDS}
+
+
+def download_name(upload_id: str, payload_format: str) -> str:
+    """The file name an original is offered under. Built from checked values only."""
+    extension = PAYLOAD_EXTENSIONS.get(payload_format)
+    if extension is None:
+        raise ReceiverUnavailable("receiver_bad_response")
+    return f"wardrive-upload-{valid_upload_id(upload_id)}.{extension}"
+
+
+# -- export --------------------------------------------------------------------
+
+
+def clean_export(body: Mapping[str, Any]) -> dict[str, Any]:
+    """An export request as the receiver takes it, rebuilt from checked values.
+
+    The evidence profile (the data as indexed) must be named twice: as the
+    profile and as ``"confirm": "evidence"``. A share-safe export keeps 0 to 2
+    decimal places of position and never carries a confirmation.
+    """
+    if set(body) - {"format", "profile", "coordinate_decimals", "filters", "confirm"}:
+        raise _refuse("unknown_field")
+    fmt, profile = body.get("format"), body.get("profile")
+    if fmt not in EXPORT_FORMATS:
+        raise _refuse("invalid_format")
+    if profile not in EXPORT_PROFILES:
+        raise _refuse("invalid_profile")
+    clean: dict[str, Any] = {
+        "format": fmt,
+        "profile": profile,
+        "filters": saved_filters(body.get("filters", {})),
+    }
+    if profile == "evidence":
+        if body.get("confirm") != "evidence":
+            raise _refuse("confirmation_required")
+        if "coordinate_decimals" in body:
+            raise _refuse("invalid_coordinate_decimals")
+        clean["confirm"] = "evidence"
+    else:
+        if "confirm" in body:
+            raise _refuse("unknown_field")
+        decimals = body.get("coordinate_decimals", 2)
+        if isinstance(decimals, bool) or decimals not in SHARE_SAFE_DECIMALS:
+            raise _refuse("invalid_coordinate_decimals")
+        clean["coordinate_decimals"] = decimals
+    return clean
+
+
+def export_name(fmt: str, profile: str, when: datetime) -> str:
+    """The file name an export is offered under. Built from checked values only."""
+    if fmt not in EXPORT_FORMATS or profile not in EXPORT_PROFILES:
+        raise ReceiverUnavailable("receiver_bad_response")
+    label = "evidence" if profile == "evidence" else "share-safe"
+    return f"cookie-jar-{label}-{when.strftime('%Y%m%dT%H%M%SZ')}.{fmt}"
+
+
+# -- lookup lists and detection signatures -----------------------------------------
+
+
+def valid_lookup_id(value: object) -> str:
+    """Return ``value`` if it is a remote list id, else refuse (keeps the URL space closed)."""
+    if not isinstance(value, str) or not _LOOKUP_ID.fullmatch(value):
+        raise ReceiverError(404, "lookup_not_found")
+    return value
+
+
+def clean_pin(value: object) -> str:
+    if not isinstance(value, str):
+        raise _refuse("invalid_lookup_sha256")
+    pin = value.strip().lower()
+    if not pin:
+        raise _refuse("lookup_pin_required")
+    if not _SHA256.fullmatch(pin):
+        raise _refuse("invalid_lookup_sha256")
+    return pin
+
+
+def clean_lookup(body: Mapping[str, Any]) -> dict[str, str]:
+    """A new remote list: name, kind, HTTPS address and the document's SHA-256.
+
+    The receiver holds the address to its fixed hosts; this refuses what is
+    plainly not an HTTPS address so it never crosses the socket.
+    """
+    if set(body) != {"name", "kind", "url", "expected_sha256"}:
+        raise _refuse("missing_field")
+    name, kind, url = body["name"], body["kind"], body["url"]
+    if not isinstance(name, str):
+        raise _refuse("invalid_name")
+    name = name.strip()
+    if not 1 <= len(name) <= MAX_LOOKUP_NAME or not name.isprintable():
+        raise _refuse("invalid_name")
+    if kind not in LOOKUP_KINDS:
+        raise _refuse("invalid_lookup_kind")
+    if not isinstance(url, str):
+        raise _refuse("invalid_lookup_url")
+    url = url.strip()
+    if (
+        not url.startswith("https://")
+        or len(url) > MAX_LOOKUP_URL
+        or not url.isprintable()
+        or any(char.isspace() for char in url)
+    ):
+        raise _refuse("invalid_lookup_url")
+    return {
+        "name": name,
+        "kind": kind,
+        "url": url,
+        "expected_sha256": clean_pin(body["expected_sha256"]),
+    }
+
+
+def project_lookup(raw: object) -> dict[str, Any]:
+    row = project_row(raw, LOOKUP_FIELDS)
+    origin = row["origin"]
+    if row["kind"] not in LOOKUP_KINDS or origin not in ("built_in", "remote"):
+        raise ReceiverUnavailable("receiver_bad_response")
+    if origin == "remote" and not (isinstance(row["id"], str) and _LOOKUP_ID.fullmatch(row["id"])):
+        raise ReceiverUnavailable("receiver_bad_response")
+    if not isinstance(row["id"], str) or not isinstance(row["name"], str):
+        raise ReceiverUnavailable("receiver_bad_response")
+    row["name"] = row["name"][:MAX_LOOKUP_NAME]
+    for key in ("sha256", "expected_sha256"):
+        value = row[key]
+        row[key] = value if isinstance(value, str) and _SHA256.fullmatch(value) else ""
+    return row
+
+
+def project_lookups(raw: Mapping[str, Any]) -> dict[str, Any]:
+    items = raw.get("items")
+    if not isinstance(items, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    # Four built-in lists and at most sixteen remote ones.
+    return {
+        "items": [project_lookup(entry) for entry in items[: MAX_LOOKUP_LISTS + 4]],
+        "limit": MAX_LOOKUP_LISTS,
+    }
+
+
+def _lookup_counts(raw: object) -> dict[str, int]:
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {key: _whole(raw.get(key)) for key in LOOKUP_COUNT_KEYS}
+
+
+def _rule(raw: object) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    matches = raw.get("match")
+    if not isinstance(matches, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    conditions = []
+    for match in matches[:20]:
+        if not isinstance(match, Mapping) or match.get("operator") not in RULE_OPERATORS:
+            raise ReceiverUnavailable("receiver_bad_response")
+        condition = {"field": scalar(match.get("field"), 80), "operator": match["operator"]}
+        if "value" in match:
+            condition["value"] = scalar(match.get("value"), 256)
+        conditions.append(condition)
+    confidence = scalar(raw.get("confidence"))
+    return {
+        "id": scalar(raw.get("id"), 80),
+        "technology": scalar(raw.get("technology"), 40),
+        "category": scalar(raw.get("category"), 80),
+        "confidence": confidence if isinstance(confidence, (int, float)) else None,
+        "match": conditions,
+        "origin": scalar(raw.get("origin"), MAX_LOOKUP_NAME),
+    }
+
+
+def _lookup_set(raw: object) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    digest = raw.get("sha256")
+    if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "id": _whole(raw.get("id")),
+        "sha256": digest,
+        "first_used_at": scalar(raw.get("first_used_at"), 40),
+        "entries": _lookup_counts(raw.get("entries")),
+        "current": raw.get("current") is True,
+    }
+
+
+def project_signatures(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The detection rules in effect and the record of lookup data used."""
+    digest, rules, sets = raw.get("lookup_sha256"), raw.get("rules"), raw.get("lookup_sets")
+    if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+        raise ReceiverUnavailable("receiver_bad_response")
+    if not isinstance(rules, list) or not isinstance(sets, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "lookup_sha256": digest,
+        "entries": _lookup_counts(raw.get("entries")),
+        "rules": [_rule(entry) for entry in rules[:MAX_SIGNATURES_SHOWN]],
+        "rules_total": _whole(raw.get("rules_total")),
+        # Newest last, as the receiver lists them; a long history is cut from the front.
+        "lookup_sets": [_lookup_set(entry) for entry in sets[-200:]],
+    }

@@ -23,3 +23,4 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0013 | [Install the add-on from the published image](0013-install-the-add-on-from-the-published-image.md) | accepted | 2026-12-14 |
 | 0014 | [Tiered broker connection for a standard install](0014-tiered-broker-connection-for-a-standard-install.md) | accepted | 2026-12-15 |
 | 0015 | [Passive scan buttons on the biscuit_recon device](0015-passive-scan-buttons-on-the-biscuit-recon-device.md) | accepted | 2026-12-15 |
+| 0016 | [Reach Biscuits behind Bluetooth proxies from the app through Home Assistant's WebSocket API](0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md) | accepted | 2026-12-16 |

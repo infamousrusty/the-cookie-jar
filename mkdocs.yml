@@ -69,3 +69,4 @@ nav:
       - 0013 Install from the published image: architecture/decisions/0013-install-the-add-on-from-the-published-image.md
       - 0014 Tiered broker connection: architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md
       - 0015 Passive scan buttons on the device: architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md
+      - 0016 Proxied Biscuits in the app: architecture/decisions/0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md
