@@ -10,6 +10,14 @@ All node↔controller traffic runs over an **authenticated, encrypted transport*
 (MQTT over TLS, or ESPHome's encrypted native API) — never over the Biscuit
 ESP-NOW mesh's shared static key.
 
+> **Future direction.** The planned extension into a multi-firmware platform
+> (serial transports, further firmware adapters, live persistence, static
+> surveys and interchange formats) is specified in the unified recon
+> integration workplan at `docs/architecture/unified-recon-integration/`
+> (browse it on GitHub — it uses Mermaid diagrams): its PRs, ADRs (P01–P16) and
+> tasks. Each programme PR lands separately under the normal review and CI
+> gates.
+
 ```text
                          ┌───────────────────────────────┐
                          │        Home Assistant OS        │

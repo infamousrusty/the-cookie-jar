@@ -1,0 +1,72 @@
+# OpenSSF Scorecard: scores the repository's supply-chain practices (pinned
+# dependencies, token permissions, branch protection, signed releases, ...).
+# Results go to GitHub code scanning and are published to api.scorecard.dev,
+# which serves the README badge and the public viewer.
+#
+# Publishing (`publish_results: true`) makes the Scorecard API check this
+# workflow before accepting the results
+# (https://github.com/ossf/scorecard-action#workflow-restrictions):
+#   - no workflow-level `env`, `defaults` or write permissions;
+#   - only the Scorecard job may hold `id-token: write`;
+#   - that job has no `env`, `defaults`, containers or services, runs on a
+#     GitHub-hosted Ubuntu runner, and uses only actions/checkout,
+#     actions/upload-artifact, github/codeql-action/upload-sarif,
+#     ossf/scorecard-action and step-security/harden-runner.
+# Keep it that way: a rejected publication leaves the badge stale without
+# failing the run (`fail_on_publish_error` is left at false so a Scorecard API
+# outage does not turn `main` red).
+#
+# Scorecard only supports the default branch (`main`). `main` moves only by
+# fast-forward promotion, so this runs once per promotion, weekly (for the
+# Maintained check) and when a branch protection rule changes.
+#
+# Not set: `cache-mode: none` from the upstream example. No step here uses the
+# Actions cache, and actionlint 1.7.12 (the pinned, newest release) rejects the
+# key. Add it when actionlint accepts it.
+name: Scorecard
+
+on:
+  branch_protection_rule:
+  schedule:
+    - cron: "33 5 * * 2"
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    if: ${{ github.event.repository.default_branch == github.ref_name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      security-events: write   # upload SARIF to code scanning
+      id-token: write          # sign the results published to api.scorecard.dev
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run Scorecard
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          # Public repository: publish, so the badge and viewer show the
+          # result. The read-only job token is enough for every check except
+          # Branch-Protection's ruleset detail, which needs an admin token;
+          # none is given (least privilege), so that check scores what a
+          # read-only token can see.
+          publish_results: true
+
+      - name: Upload to code scanning
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: results.sarif
+          category: scorecard

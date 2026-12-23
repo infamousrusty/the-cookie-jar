@@ -27,6 +27,16 @@ offered by the Supervisor. For a short while after a release the new version
 is listed before its image has been pushed: an update that fails on the pull
 works when retried.
 
+### Release notes
+
+What changed in each version is in the app's **Changelog** tab and in the
+update dialog before you update, and in the app itself under **System → What's
+new** after. All three show the repository's [CHANGELOG.md](../CHANGELOG.md):
+`CHANGELOG.md` in this folder is a link to it, and the image carries a copy.
+The update dialog shows the whole changelog, newest release first (see
+[ADR-0017](../docs/architecture/decisions/0017-show-one-changelog-on-the-update-screens-and-in-the-app.md)).
+This is an alpha series: read the notes before each update.
+
 ### Build from source instead
 
 Each release also carries a bundle whose manifest names no registry image, so
@@ -192,6 +202,7 @@ update moves an install to plain MQTT.
 | `receiver_tls_cert` / `receiver_tls_key` | The certificate (full chain) and key the upload port serves, under `/ssl`. Defaults `/ssl/fullchain.pem` and `/ssl/privkey.pem`, where the Let's Encrypt app writes them |
 | `receiver_retention_days` | Uploads and what was indexed from them are deleted after this many days (1 to 365, default 14) |
 | `receiver_trusted_proxies` | Addresses or CIDR ranges of reverse proxies in front of the upload port. Only their `X-Forwarded-For` is believed. Empty by default |
+| `receiver_first_seen_events` | Off by default. When on, each upload's devices the receiver has not seen before become events of a "New device seen" entity in Home Assistant, at most 20 per upload. An event carries a pseudonymous device key (an HMAC under a key kept in the app's data), the radio, detection category, vendor, signal and time: never the address, network name, position or uploading node. **Home Assistant's recorder keeps these events for its own history period, outside the receiver's retention**: the receiver deleting an upload does not delete the events it caused |
 | `map_tile_url` | The map's tile server, as a template with `{z}`, `{x}` and `{y}`. Unset by default: the map draws its points on a plain grid and fetches nothing, because every tile request tells the tile server which area you are looking at. `https`, or `http` to a private or loopback IP address only. A template the app does not accept is not used, and the map says why |
 | `map_tile_attribution` | The credit line the tile provider asks for, shown under the map |
 

@@ -356,6 +356,25 @@ def test_the_repository_can_be_added_to_the_app_store():
     assert "@" not in listing.get("maintainer", "")  # no personal address in the listing
 
 
+def test_the_app_page_reads_the_one_changelog():
+    # The Supervisor shows CHANGELOG.md from the app's directory on the app's
+    # page and in its update dialog. It is a relative link to the root file
+    # that release-please writes, so there is one changelog to keep (ADR-0017).
+    # The Supervisor follows a link that stays inside the repository and
+    # refuses one that leaves it or enters .git.
+    link = ADDON / "CHANGELOG.md"
+    assert link.is_symlink()
+    assert os.readlink(link) == "../CHANGELOG.md"
+    assert link.resolve() == (REPO / "CHANGELOG.md").resolve()
+
+
+def test_the_image_build_stages_the_changelog_for_the_ui():
+    script = (REPO / "scripts" / "stage_addon.sh").read_text(encoding="utf-8")
+    assert 'cp "${src}/CHANGELOG.md" "${dest}/biscuit_bridge/CHANGELOG.md"' in script
+    # ...which the Dockerfile's copy of the package then carries to /app.
+    assert "COPY rootfs/biscuit_bridge/ ./biscuit_bridge/" in DOCKERFILE
+
+
 def test_manifest_requests_no_broad_privilege():
     for key in ("privileged", "full_access", "host_network", "host_pid", "docker_api"):
         assert key not in MANIFEST, key
@@ -386,7 +405,12 @@ def test_the_receiver_is_off_by_default_and_has_no_plain_http_option():
         "receiver_tls_key",
         "receiver_retention_days",
         "receiver_trusted_proxies",
+        "receiver_first_seen_events",
     }
+    # Opt-in: once published, events sit in Home Assistant's recorder,
+    # outside the receiver's retention (decided 2026-12-15).
+    assert MANIFEST["options"]["receiver_first_seen_events"] is False
+    assert MANIFEST["schema"]["receiver_first_seen_events"] == "bool"
     translated = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
     assert set(MANIFEST["schema"]) <= set(translated["configuration"])
 
@@ -896,6 +920,26 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
     assert str(cfg.admin.socket) == RECEIVER_SOCKET
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [({}, False), ({"receiver_first_seen_events": True}, True)],
+)
+def test_first_seen_events_are_rendered_off_unless_switched_on(receiver, options, expected):
+    proc, started = receiver(_receiver_options(receiver, **options))
+    assert proc.returncode == 0 and started is not None, proc.stderr
+    cfg = receiver_settings.load(receiver.data / "receiver.toml")
+    assert cfg.events.first_seen is expected
+    assert cfg.events.max_per_upload == 20
+
+
+def test_an_options_file_from_before_first_seen_events_renders_them_off(receiver):
+    options = _receiver_options(receiver)
+    del options["receiver_first_seen_events"]
+    proc, started = receiver(options)
+    assert proc.returncode == 0 and started is not None, proc.stderr
+    assert receiver_settings.load(receiver.data / "receiver.toml").events.first_seen is False
+
+
 def test_the_two_launchers_agree_on_the_admin_socket():
     for script in (RUN_SH, RECEIVER_SH):
         assert f'"{RECEIVER_SOCKET}"' in script.read_text(encoding="utf-8"), script.name
@@ -932,6 +976,9 @@ def test_a_missing_certificate_is_refused_in_words(receiver, missing):
         ("receiver_tls_cert", 5),
         ("receiver_tls_cert", "relative/fullchain.pem"),
         ("receiver_tls_key", ""),
+        ("receiver_first_seen_events", "true"),
+        ("receiver_first_seen_events", 1),
+        ("receiver_first_seen_events", None),
     ],
 )
 def test_a_receiver_option_of_the_wrong_type_stops_the_start(receiver, option, value):
@@ -1081,6 +1128,21 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "s6-overlay/user-bundles.d/user/contents.d/receiver",
     ):
         assert f"{slug}/{needed}" in names, needed
+    # The changelog travels as a file, never as the repository's link: outside
+    # the repository the link would point at nothing (ADR-0017).
+    changelog = subprocess.run(
+        ["git", "-C", str(REPO), "show", "HEAD:CHANGELOG.md"],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    ).stdout
+    with tarfile.open(tmp_path / "a" / "addon.tar.gz") as bundle:
+        for path in ("CHANGELOG.md", "rootfs/biscuit_bridge/CHANGELOG.md"):
+            member = bundle.getmember(f"{slug}/{path}")
+            assert member.isfile(), path
+            shipped = bundle.extractfile(member)
+            assert shipped is not None
+            assert shipped.read() == changelog, path
     # Scripts keep their execute bit through the archive.
     modes = {m.name: m.mode for m in members}
     for script in (

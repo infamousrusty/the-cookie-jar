@@ -87,6 +87,7 @@ _SECTIONS: dict[str, dict[str, Check]] = {
         "retention_days": _count,
         "quarantine_days": _count,
     },
+    "events": {"first_seen": _flag, "max_per_upload": _count},
     "process": {
         "uptime_seconds": _count,
         "accepted_since_start": _count,

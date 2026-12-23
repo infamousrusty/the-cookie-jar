@@ -58,6 +58,7 @@ DOCUMENT = {
         "body_timeout_seconds": 120.0,
     },
     "storage": {"max_archive_bytes": 2147483648, "retention_days": 14, "quarantine_days": 14},
+    "events": {"first_seen": False, "max_per_upload": 20},
     "process": {
         "uptime_seconds": 3600,
         "accepted_since_start": 7,

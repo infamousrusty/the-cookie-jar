@@ -1,0 +1,14 @@
+PR,Title,PR-01,PR-02,PR-03,PR-04,PR-05,PR-06,PR-07,PR-08,PR-09,PR-10,PR-11,PR-12,PR-13,Hard prerequisites,Soft prerequisites,External / spike prerequisites,Downstream (hard)
+PR-01,Platform contracts v1 and programme ADRs,—,,,,,,,,,,,,,none,none,GitHub #82 merged (ParamSpec),PR-02;PR-04
+PR-02,Device registry and session supervisor,H,—,,,,,,,,,,,,PR-01,none,B0,PR-03;PR-07;PR-10
+PR-03,"Capability registry, dispatcher and Biscuit reference adapter",,H,—,,,,,,,,,,,PR-02,none,B0,PR-05;PR-10;PR-11
+PR-04,Live observation persistence through the receiver,H,,,—,,,,,,,,,,PR-01,none,B0,PR-07;PR-12
+PR-05,Serial transport and ESP32 Marauder adapter,,,H,,—,,,,,,,,,PR-03,none,"S1, S2; owner D3",PR-06;PR-09;PR-11;PR-12
+PR-06,GhostESP serial adapter (conditional),,,,,H,—,,,,,,,,PR-05,none,S3,none
+PR-07,Static survey engine,,H,,H,,,—,S,,,,,,PR-02;PR-04,PR-08,none,PR-09;PR-11;PR-12
+PR-08,"WiGLE 1.6 and GeoJSON export, import provenance",,,,,,,,—,,,,,,none,none,B0 (#87 export UI),none
+PR-09,Location sources: HA home zone and device GNSS,,,,,H,,H,,—,,,,,PR-05;PR-07,none,#84 (homeassistant_api),none
+PR-10,Home Assistant entities for managed devices,,H,H,,,,S,,,—,,,,PR-02;PR-03,PR-07,none,none
+PR-11,App control views for managed devices and surveys,,,H,,H,,H,,S,,—,,,PR-03;PR-05;PR-07,PR-09,#84/#85 UI lanes,none
+PR-12,"Resilience, backup consistency and hardening",,,,H,H,,H,,,,,—,,PR-04;PR-05;PR-07,none,AppArmor lane,none
+PR-13,"Further firmware adapters (Bruce, Evil-M5, Piglet, M5PORKCHOP) - spike-gated",,,H,,H,,,S,,,,,—,PR-03;PR-05,PR-08,S4 per firmware; licence review (Bruce); owner waiver (M5PORKCHOP); owner D6,none
