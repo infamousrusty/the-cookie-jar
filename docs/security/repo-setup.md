@@ -124,6 +124,7 @@ hacs/action@*
 hadolint/hadolint-action@*
 home-assistant/actions@*
 lycheeverse/lychee-action@*
+ossf/scorecard-action@*
 ```
 
 ### 1c. Settings → Code security (flip these *when you make the repo public*)

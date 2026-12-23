@@ -106,6 +106,18 @@ Independent of each other; slotted between the items above.
 | Tests for the adapter layers: a Home Assistant harness for `biscuit_recon` (coordinator, config flow, diagnostics), handler tests for `webui_app`, receiver coverage floor 72% → 85% | *in progress*: the harness, the connection, set-up, entities, services and diagnostics are done (`tests/ha_integration/`); the claim steps of the config flow and the onboarding probe followed with the connection-failure fix, then the options flow with its terms step, the acceptance record and a 95% coverage floor for the integration; `webui_app` handlers and the receiver floor remain |
 | `biscuit_recon`: reconnect by itself after the link drops (today the drop is shown and the next command reconnects), and re-evaluate the stale window on a timer and decide whether an idle Biscuit should count as stale | *next* (first hardware answer, 2026-12-15: an idle Biscuit on firmware `v1.7.52` stayed shown as connected through a proxy for more than five minutes, so it is heard from inside the stale window; how often it speaks when idle is not measured yet) |
 | Shared DPIA, privacy notice and Wireless Telegraphy Act 2006 s48 statement covering both halves of the platform | *next* (owner sign-off required) |
+| OpenSSF Scorecard: `scorecard.yml` on every promotion to `main`, weekly and on branch-protection changes; SHA-pinned, job-scoped permissions, results to code scanning and published for the README badge | *in progress* |
+| Image and release verification for users: exact `gh attestation verify` and `cosign verify` commands pinned to the release workflow's certificate identity (`release-please.yml` on `refs/heads/main`) and the GitHub Actions OIDC issuer, in `SECURITY.md` and [image publishing](security/image-publishing.md#verifying-an-image). Keep them in every future install or release document, and update them in the same pull request if the release workflow's path, its branch or the signing method changes | *in progress* |
+
+## Before launch — owner review
+
+Owner decisions, held until closer to launch (owner, 16 December 2026). No
+pull request changes these before then.
+
+| Item | Trigger | Status |
+| --- | --- | --- |
+| Review the `staging`, `main` and `v*` rulesets: bypass actors, required checks, the `required_deployments` rule ([governance §2](security/governance.md)). The Admin bypass stays on `dev` by owner decision | Before launch | *deferred* (owner) |
+| Legal review with the owner's legal representation: DPIA, privacy notice, and notification to the device vendor about the firmware analysis this repository publishes | Before any public preview | *deferred* (owner) |
 
 ## Later — deferred behind a trigger
 
@@ -120,7 +132,7 @@ Independent of each other; slotted between the items above.
 | Second maintainer: required approvals 0 → 1, Code Owner review on every ruleset | A second maintainer exists | *deferred* |
 | Tamper-resistant (append-only) storage for the acceptance ledger and audit log | A high-assurance deployment needs it | *deferred* |
 | Offline or self-hosted basemap for the map view | After unified UI stage 2 | *deferred* |
-| OpenSSF Scorecard, complexity metrics, DAST against the ingest listener, Atheris fuzzing on an isolated runner | After the adapter re-platform; Scorecard needs a public repository | *deferred* |
+| Complexity metrics, DAST against the ingest listener, Atheris fuzzing on an isolated runner | After the adapter re-platform | *deferred* |
 | Firmware capability outside the documented BLE surface (GPS/GPX logging, 802.15.4 scanning, foxhunt) | A documented, confirmed command for each ([protocol](biscuit-ble-protocol.md)) | *speculative* |
 | Platform-side forwarding of captures to external sinks | After the adapter re-platform; needs its own privacy assessment | *speculative* |
 | Encryption at rest for the wardrive database | The DPIA concludes host and backup encryption are insufficient | *speculative* |

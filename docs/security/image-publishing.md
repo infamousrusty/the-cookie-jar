@@ -184,7 +184,7 @@ login is needed.
 
 ```sh
 IMAGE=ghcr.io/infamousrusty/the-cookie-jar-addon
-VERSION=1.0.0-alpha.2
+VERSION=1.0.0-alpha.6   # the release to check
 
 # 1. Resolve the tag to a digest once; use the digest from here on.
 DIGEST="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" \
@@ -205,17 +205,32 @@ git rev-parse "v${VERSION}^{commit}"
 docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{json .Provenance}}'
 docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{json .SBOM}}'
 
-# 5. The GitHub build provenance attestation.
-gh attestation verify "oci://${IMAGE}@${DIGEST}" -R infamousrusty/the-cookie-jar
+# 5. The GitHub build provenance attestation, pinned to the same identity as
+#    step 2, on a GitHub-hosted runner.
+gh attestation verify "oci://${IMAGE}@${DIGEST}" \
+  --repo infamousrusty/the-cookie-jar \
+  --cert-identity "https://github.com/infamousrusty/the-cookie-jar/.github/workflows/release-please.yml@refs/heads/main" \
+  --cert-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
-Step 2 must name the identity exactly. A signature made by any other workflow,
+Steps 2 and 5 must name the identity exactly: the release workflow
+(`.github/workflows/release-please.yml`) of this repository, running on
+`refs/heads/main`, with the GitHub Actions OIDC issuer. This is the
+`SIGNER_IDENTITY` the release workflow itself verifies against before it
+finishes, and the subject of the certificate in every published attestation
+(checked on `1.0.0-alpha.6`). `-R` alone is not enough: it accepts an
+attestation from any workflow or branch of the repository. A signature made by any other workflow,
 repository or ref does not verify. The signature covers the index digest, and
 the index pins every platform image, provenance statement and SBOM by digest,
 so steps 3 and 4 read data the signature protects.
 
 The Docker Hub copy has the same digest and its own signature: run step 2 with
 the `docker.io/...` name and the same `DIGEST`.
+
+The release assets carry the same build-provenance attestation and a GitHub
+release attestation; the commands are in
+`SECURITY.md`, section "Verifying a release".
 
 The Supervisor does not verify signatures. Verification is for the maintainer
 after each release and for anyone deciding whether to trust an image.
