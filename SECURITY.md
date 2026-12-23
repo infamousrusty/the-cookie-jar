@@ -52,6 +52,9 @@ gates check (see `docs/security/governance.md` §1a and §4):
   dependency with a high-severity advisory (`dependency-audit.yml`).
 - **Static analysis / typing** — Ruff + mypy (`ci.yml`).
 - **Workflow security** — actionlint + zizmor (`quality.yml`).
+- **Supply-chain posture** — OpenSSF Scorecard on every promotion to `main`
+  and weekly (`scorecard.yml`); results go to code scanning and to the public
+  [Scorecard viewer](https://scorecard.dev/viewer/?uri=github.com/infamousrusty/the-cookie-jar).
 - **Supply chain** — all third-party Actions pinned to full-length commit SHAs;
   Dependabot proposes updates with a cooldown (`.github/dependabot.yml`).
 - **Least privilege** — workflows default to `permissions: contents: read`.
@@ -68,6 +71,64 @@ gates check (see `docs/security/governance.md` §1a and §4):
 
 See `docs/security/quality-gates.md` for the vulnerability-severity thresholds
 that block a merge or release.
+
+## Verifying a release
+
+Releases from `v1.0.0-alpha.2` on are signed without long-lived keys: the
+release workflow, running on `main`, signs with a short-lived Sigstore
+certificate and records a GitHub build-provenance attestation. Accept only
+that identity:
+
+| | |
+| --- | --- |
+| Certificate identity | `https://github.com/infamousrusty/the-cookie-jar/.github/workflows/release-please.yml@refs/heads/main` |
+| OIDC issuer | `https://token.actions.githubusercontent.com` |
+
+**App image** (tested with `gh` 2.89 and needs `cosign` 3.x; no login):
+
+```sh
+IMAGE=ghcr.io/infamousrusty/the-cookie-jar-addon
+VERSION=1.0.0-alpha.6   # the version you are installing
+SIGNER=https://github.com/infamousrusty/the-cookie-jar/.github/workflows/release-please.yml@refs/heads/main
+ISSUER=https://token.actions.githubusercontent.com
+
+# 1. Provenance: built by the release workflow on main, on a GitHub-hosted
+#    runner. Prints the verified image index digest; empty if it fails.
+DIGEST="sha256:$(gh attestation verify "oci://${IMAGE}:${VERSION}" \
+  --repo infamousrusty/the-cookie-jar \
+  --cert-identity "${SIGNER}" --cert-oidc-issuer "${ISSUER}" \
+  --source-ref refs/heads/main --deny-self-hosted-runners \
+  --format json --jq '.[0].verificationResult.statement.subject[0].digest.sha256')"
+echo "${DIGEST}"
+
+# 2. Signature, over that digest (never a tag, which can be moved).
+cosign verify \
+  --certificate-identity "${SIGNER}" --certificate-oidc-issuer "${ISSUER}" \
+  "${IMAGE}@${DIGEST}"
+```
+
+If step 1 fails, `DIGEST` is left as a bare `sha256:` and step 2 fails too.
+
+**Release assets** (the integration zip, bridge and app bundles; same
+`SIGNER` and `ISSUER`):
+
+```sh
+TAG=v1.0.0-alpha.6
+gh release download "${TAG}" --repo infamousrusty/the-cookie-jar
+sha256sum -c SHA256SUMS
+for f in the-cookie-jar-integration-*.zip the-cookie-jar-bridge-*.tar.gz the-cookie-jar-addon-*.tar.gz; do
+  gh attestation verify "${f}" --repo infamousrusty/the-cookie-jar \
+    --cert-identity "${SIGNER}" --cert-oidc-issuer "${ISSUER}" \
+    --source-ref refs/heads/main --deny-self-hosted-runners
+  gh release verify-asset "${TAG}" "${f}" --repo infamousrusty/the-cookie-jar
+done
+```
+
+A check against any other workflow, repository or branch must fail. The full
+procedure, including the source commit, SBOM and in-image provenance checks,
+is in [image publishing](docs/security/image-publishing.md#verifying-an-image).
+Home Assistant does not verify signatures when it installs an app, so these
+checks are for the operator.
 
 ## Residual risks (acknowledged)
 
