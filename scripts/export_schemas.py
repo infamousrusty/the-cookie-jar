@@ -27,6 +27,7 @@ if str(BRIDGE) not in sys.path:
 from biscuit_bridge.platform import capabilities as caps  # noqa: E402
 from biscuit_bridge.platform import envelope as env  # noqa: E402
 from biscuit_bridge.platform import observation as obs  # noqa: E402
+from biscuit_bridge.platform import registry as reg  # noqa: E402
 
 CONTRACTS_DIR = REPO / "docs" / "contracts"
 
@@ -129,6 +130,60 @@ def batch_schema() -> dict:
     }
 
 
+def devices_schema() -> dict:
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://the-cookie-jar/contracts/devices.v1.schema.json",
+        "title": "Device registry v1",
+        "description": "On-disk shape of /data/devices.json (managed devices).",
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["version", "devices"],
+        "properties": {
+            "version": {"const": reg.REGISTRY_VERSION},
+            "devices": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": [
+                        "device_id",
+                        "label",
+                        "adapter",
+                        "endpoint",
+                        "created_at",
+                        "enabled",
+                    ],
+                    "properties": {
+                        "device_id": {
+                            "type": "string",
+                            "pattern": "^d_[0-9A-HJKMNP-TV-Z]{26}$",
+                        },
+                        "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": reg.LABEL_MAX_CHARS,
+                        },
+                        "adapter": {"type": "string", "minLength": 1},
+                        "endpoint": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["transport", "locator"],
+                            "properties": {
+                                "transport": {"type": "string", "minLength": 1},
+                                "locator": {"type": "string", "minLength": 1},
+                                "usb": {"type": ["string", "null"]},
+                            },
+                        },
+                        "created_at": _ISO_TS,
+                        "enabled": {"type": "boolean"},
+                    },
+                },
+            },
+        },
+    }
+
+
 def capabilities_export() -> dict:
     return {
         "version": 1,
@@ -148,6 +203,7 @@ ARTEFACTS = {
     "envelope.v1.schema.json": envelope_schema,
     "live-observation.v1.schema.json": observation_schema,
     "live-batch.v1.schema.json": batch_schema,
+    "devices.v1.schema.json": devices_schema,
     "capabilities.v1.json": capabilities_export,
 }
 

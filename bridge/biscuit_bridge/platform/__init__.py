@@ -1,9 +1,12 @@
 """Recon platform contracts v1.
 
-Frozen, pure interface definitions shared by the device registry, session
-supervisor, capability dispatcher, firmware adapters, the live sink and the
-MQTT/UI projections. This package imports nothing from the runtime modules it
-serves, so it can be reviewed as design and reused without side effects.
+Frozen interface definitions, plus the two small dependency-free mechanisms
+built directly on them — the device :class:`~.registry.Registry` and the
+in-process :class:`~.bus.EventBus` — shared by the session supervisor,
+capability dispatcher, firmware adapters, the live sink and the MQTT/UI
+projections. This package imports nothing from the runtime modules it serves
+(``runner``, ``mqtt_publisher``, the web UI), so it can be reviewed as design
+and reused without side effects.
 
 See ``docs/architecture/unified-recon-integration/08-interface-contracts.md``
 for the freeze strategy and the contract register.
@@ -11,8 +14,18 @@ for the freeze strategy and the contract register.
 
 from __future__ import annotations
 
-from . import adapter, capabilities, envelope, errors, ids, observation
+from . import (
+    adapter,
+    bus,
+    capabilities,
+    envelope,
+    errors,
+    ids,
+    observation,
+    registry,
+)
 from .adapter import Adapter, DecodeContext, FirmwareInfo
+from .bus import DEFAULT_MAXSIZE, EventBus, Subscription
 from .capabilities import (
     CAPABILITIES,
     CAPABILITY_IDS,
@@ -34,27 +47,47 @@ from .ids import (
     ulid_timestamp_ms,
 )
 from .observation import OBSERVATION_VERSION, LiveObservation
+from .registry import (
+    FINDING_CORRUPT,
+    FINDING_NEWER_SCHEMA,
+    LABEL_MAX_CHARS,
+    REGISTRY_VERSION,
+    Device,
+    Endpoint,
+    Registry,
+)
 
 __all__ = [
     "CAPABILITIES",
     "CAPABILITY_IDS",
     "CODE_RE",
+    "DEFAULT_MAXSIZE",
     "DEVICE_ID_RE",
     "ENVELOPE_VERSION",
     "ERROR_CODES",
     "EVENT_TYPES",
+    "FINDING_CORRUPT",
+    "FINDING_NEWER_SCHEMA",
+    "LABEL_MAX_CHARS",
     "OBSERVATION_VERSION",
+    "REGISTRY_VERSION",
     "ULID_RE",
     "Adapter",
     "CapabilityClass",
     "CapabilitySpec",
     "CommandError",
     "DecodeContext",
+    "Device",
+    "Endpoint",
     "Envelope",
+    "EventBus",
     "EventType",
     "FirmwareInfo",
     "LiveObservation",
+    "Registry",
+    "Subscription",
     "adapter",
+    "bus",
     "capabilities",
     "capability",
     "capability_class",
@@ -68,5 +101,6 @@ __all__ = [
     "new_device_id",
     "new_ulid",
     "observation",
+    "registry",
     "ulid_timestamp_ms",
 ]
