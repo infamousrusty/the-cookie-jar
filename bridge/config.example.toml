@@ -44,6 +44,11 @@ enabled = true              # the device list / select / manage page
 host = "127.0.0.1"
 port = 8099
 # allowed_peers = ["192.0.2.10", "198.51.100.0/28"]
+# The map fetches no tiles unless you name a tile server you trust: every tile
+# request tells that server where you are looking. https, or http to a private
+# or loopback address only; {z}, {x} and {y} once each.
+# map_tile_url = "https://tiles.example.org/{z}/{x}/{y}.png"
+# map_tile_attribution = "© OpenStreetMap contributors"
 
 # [receiver]
 # Where a wardrive receiver runs beside the bridge: the path of its

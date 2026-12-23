@@ -158,6 +158,30 @@ class ArchiveStore:
             raise ValueError("not an archived upload")
         return target
 
+    def payload_path_sync(self, relative: str) -> Path | None:
+        """The archived payload file of one upload, or ``None``.
+
+        ``relative`` is the path ``write_sync`` returned. ``None`` means there
+        is no intact payload to hand out: the entry is gone, is not a
+        directory, holds no payload or more than one, or the payload is not a
+        regular file. Symbolic links are never followed, so nothing outside the
+        archive can be served on the index's word.
+        """
+        try:
+            target = self._confined(relative)
+        except ValueError:
+            return None
+        unresolved = self.root / relative
+        if unresolved.is_symlink() or not target.is_dir():
+            return None
+        payloads = sorted(target.glob("payload.*"))
+        if len(payloads) != 1:
+            return None
+        payload = payloads[0]
+        if payload.is_symlink() or not payload.is_file():
+            return None
+        return payload
+
     def remove_sync(self, relative: str) -> int:
         """Delete one archived upload. Return the bytes it occupied.
 
