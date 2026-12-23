@@ -25,3 +25,11 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0015 | [Passive scan buttons on the biscuit_recon device](0015-passive-scan-buttons-on-the-biscuit-recon-device.md) | accepted | 2026-12-15 |
 | 0016 | [Reach Biscuits behind Bluetooth proxies from the app through Home Assistant's WebSocket API](0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md) | accepted | 2026-12-16 |
 | 0017 | [Show one changelog on the update screens and in the app](0017-show-one-changelog-on-the-update-screens-and-in-the-app.md) | accepted | 2026-12-16 |
+| 0018 | [Platform contracts own the multi-firmware device model](0018-platform-contracts-own-the-multi-firmware-model.md) | accepted | 2026-12-23 |
+| 0019 | [Device identity is an opaque 128-bit id](0019-device-identity-contract.md) | accepted | 2026-12-23 |
+| 0020 | [Capabilities are dotted ids in three risk classes](0020-capability-model.md) | accepted | 2026-12-23 |
+| 0021 | [Adapter architecture and offensive-capability policy](0021-adapter-architecture-and-offensive-policy.md) | accepted | 2026-12-23 |
+| 0022 | [Normalise events; never publish raw envelopes over MQTT](0022-normalise-events-no-raw-mqtt.md) | accepted | 2026-12-23 |
+| 0023 | [Live observation data model](0023-live-observation-data-model.md) | accepted | 2026-12-23 |
+| 0024 | [Contract versioning and backward compatibility](0024-contract-versioning.md) | accepted | 2026-12-23 |
+| 0025 | [Bluetooth Classic observation is a distinct capability](0025-bt-classic-capability.md) | accepted | 2026-12-23 |

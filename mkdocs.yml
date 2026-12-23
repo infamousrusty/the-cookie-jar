@@ -55,6 +55,7 @@ nav:
   - Legal & compliance: legal-compliance.md
   - Legal interlock: legal-interlock.md
   - Testing: testing.md
+  - Platform contracts: contracts/README.md
   - Roadmap: ROADMAP.md
   - Decisions:
       - Index: architecture/decisions/README.md
@@ -74,3 +75,12 @@ nav:
       - 0014 Tiered broker connection: architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md
       - 0015 Passive scan buttons on the device: architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md
       - 0016 Proxied Biscuits in the app: architecture/decisions/0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md
+      - 0017 Changelog on update screens: architecture/decisions/0017-show-one-changelog-on-the-update-screens-and-in-the-app.md
+      - 0018 Platform contracts own the device model: architecture/decisions/0018-platform-contracts-own-the-multi-firmware-model.md
+      - 0019 Device identity contract: architecture/decisions/0019-device-identity-contract.md
+      - 0020 Capability model: architecture/decisions/0020-capability-model.md
+      - 0021 Adapter architecture and offensive policy: architecture/decisions/0021-adapter-architecture-and-offensive-policy.md
+      - 0022 Normalise events, no raw MQTT: architecture/decisions/0022-normalise-events-no-raw-mqtt.md
+      - 0023 Live observation data model: architecture/decisions/0023-live-observation-data-model.md
+      - 0024 Contract versioning: architecture/decisions/0024-contract-versioning.md
+      - 0025 Bluetooth Classic capability: architecture/decisions/0025-bt-classic-capability.md

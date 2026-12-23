@@ -1,0 +1,86 @@
+{
+  "capabilities": [
+    {
+      "class": "passive",
+      "description": "Scan for Bluetooth Low Energy devices",
+      "id": "ble.scan",
+      "params": [
+        "type"
+      ]
+    },
+    {
+      "class": "passive",
+      "description": "Scan for Bluetooth Classic (BR/EDR) devices",
+      "id": "bt.classic.scan",
+      "params": [
+        "type"
+      ]
+    },
+    {
+      "class": "passive",
+      "description": "Read firmware and device identity (read-only)",
+      "id": "device.info",
+      "params": []
+    },
+    {
+      "class": "passive",
+      "description": "Read the device's GNSS fix",
+      "id": "gnss.read",
+      "params": []
+    },
+    {
+      "class": "active",
+      "description": "Scan ports on a declared-owned host",
+      "id": "net.port.scan",
+      "params": [
+        "target",
+        "ports"
+      ]
+    },
+    {
+      "class": "passive",
+      "description": "Scan for drone Remote ID broadcasts",
+      "id": "remoteid.scan",
+      "params": []
+    },
+    {
+      "class": "intrusive",
+      "description": "Transmit Wi-Fi deauthentication frames",
+      "id": "wifi.attack.deauth",
+      "params": [
+        "target"
+      ]
+    },
+    {
+      "class": "passive",
+      "description": "Scan for access points and stations together",
+      "id": "wifi.scan.all",
+      "params": []
+    },
+    {
+      "class": "passive",
+      "description": "Scan for Wi-Fi access points",
+      "id": "wifi.scan.ap",
+      "params": []
+    },
+    {
+      "class": "passive",
+      "description": "Scan for Wi-Fi stations",
+      "id": "wifi.scan.sta",
+      "params": []
+    },
+    {
+      "class": "passive",
+      "description": "Sniff Wi-Fi beacon frames",
+      "id": "wifi.sniff.beacon",
+      "params": []
+    },
+    {
+      "class": "passive",
+      "description": "Sniff Wi-Fi probe requests",
+      "id": "wifi.sniff.probe",
+      "params": []
+    }
+  ],
+  "version": 1
+}
