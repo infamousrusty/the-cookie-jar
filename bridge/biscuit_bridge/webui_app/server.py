@@ -61,7 +61,7 @@ from ..capture.biscuit import SCANS, BiscuitCapture
 from ..capture.service import MAX_LINES, MAX_SECONDS
 from ..catalogue import CATALOGUE
 from ..commands import CONN_COMMANDS, CommandError, plan
-from ..ha_devices import MAX_ARGS, HaDevices, HaDevicesError
+from ..ha_devices import HEARD_LIMIT, MAX_ARGS, HaDevices, HaDevicesError
 from ..map_tiles import MapSettings
 from ..receiver_admin import (
     MAX_EXPORT_BYTES,
@@ -252,7 +252,9 @@ async def _json_object(
         raise ReceiverError(413, "body_too_large")
     try:
         data = json.loads(raw) if raw else {}
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):
+        # Not JSON, or JSON made to be refused: a number of thousands of
+        # digits, or brackets nested past what the parser follows.
         raise ReceiverError(400, "invalid_json") from None
     if not isinstance(data, dict):
         raise ReceiverError(400, "invalid_json")
@@ -352,6 +354,11 @@ def _receiver_routes(
 
 
 _LOCAL_ERROR_TEXT = 160
+# An address a Biscuit may name in an error: ``mac_mode`` does not reach it there.
+# Its own lines are full of colons, so more pairs before or after belong to it.
+_HARDWARE_ADDRESS = re.compile(
+    r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5,}(?![0-9A-Fa-f])"
+)
 _MAX_CONFIRM = 64
 _KEY = re.compile(r"[a-z0-9_]{1,64}")
 # A CommandError token (``unknown_key``, ``terms_not_accepted`` …) is a fixed
@@ -410,16 +417,24 @@ def _run_fields(body: dict[str, Any]) -> tuple[str, str, str]:
     return key, args, confirm
 
 
+def _problem(text: object) -> str:
+    """The last thing that went wrong, as short address-free text the page may show."""
+    shown = "".join(ch for ch in str(text or "") if ch.isprintable())
+    return _HARDWARE_ADDRESS.sub("(address)", shown)[:_LOCAL_ERROR_TEXT]
+
+
 def _local_devices(runner: Runner) -> dict[str, Any]:
     """The Biscuits this app's own Bluetooth reaches, as the Devices view shows them."""
     state = runner.state_snapshot()
     counts = state.get("counts", {}) or {}
-    problem = str(state.get("last_error") or "")
     return {
         "transport": str(state.get("transport") or ""),
         "connected": str(state.get("connected") or ""),
         "scan_state": str(state.get("scan_state") or "idle"),
         "counts": {kind: int(counts.get(kind, 0)) for kind in ("bt", "ap", "sta")},
+        # The Biscuit the live list is about, while there is anything in it: it
+        # can still be read after that Biscuit has gone.
+        "heard_from": runner.heard_from if len(runner.heard) else "",
         # This bridge's own attack master switch and whether the terms are
         # accepted, so the view offers the offensive controls the same way it
         # does for a proxied Biscuit. The runner's planner is the authority.
@@ -436,7 +451,7 @@ def _local_devices(runner: Runner) -> dict[str, Any]:
         ],
         # Why nothing is found, when that is the case: on a host without a
         # Bluetooth adapter this says so. Shown as text.
-        "problem": "".join(ch for ch in problem if ch.isprintable())[:_LOCAL_ERROR_TEXT],
+        "problem": _problem(state.get("last_error")),
     }
 
 
@@ -447,6 +462,7 @@ _HA_STATUS = {
     "capture_busy": 409,
     "command_refused": 422,
     "integration_missing": 503,
+    "integration_outdated": 503,
     "ha_unauthorized": 503,
     "ha_unavailable": 503,
     "biscuit_unreachable": 504,
@@ -463,6 +479,10 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
     terms are accepted, the master switch is on and a ``confirm`` echoes the
     key, and it is audited. Attacks over MQTT stay refused (the runner checks
     the command's source); this is the interface, not MQTT.
+
+    ``heard`` is what a Biscuit has heard lately, one entry for each device,
+    for the live list (ADR-0028). It is personal data: administrators only,
+    never cached, and held in memory at its source.
     """
 
     def answer(data: dict[str, Any], status: int = 200) -> web.Response:
@@ -529,10 +549,62 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
             return await _local_conn(runner, command, body, answer)
         return answer({"error": "bad_request"}, 400)
 
+    async def remote_heard(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        if ha is None:
+            return answer({"error": "ha_not_enabled"}, 404)
+        try:
+            return answer(await ha.heard(request.match_info["device_id"]))
+        except HaDevicesError as err:
+            return answer({"error": err.code}, _HA_STATUS.get(err.code, 502))
+
+    async def remote_heard_clear(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        if ha is None:
+            return answer({"error": "ha_not_enabled"}, 404)
+        try:
+            await _json_object(request, frozenset())
+            await ha.heard_clear(request.match_info["device_id"])
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        except HaDevicesError as err:
+            return answer({"error": err.code}, _HA_STATUS.get(err.code, 502))
+        return answer({"cleared": True})
+
+    async def local_heard(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        return answer(
+            {
+                **runner.heard.snapshot(HEARD_LIMIT),
+                "connected": bool(runner.connected),
+                "scan_state": runner.scan_state,
+                # A command to this transport is only queued, so why it failed
+                # is known after its answer: said here, next to the list.
+                "problem": _problem(runner.last_error),
+            }
+        )
+
+    async def local_heard_clear(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        try:
+            await _json_object(request, frozenset())
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        runner.heard.clear()
+        return answer({"cleared": True})
+
     return [
         web.get("/api/control/devices", devices),
         web.post("/api/control/devices/ha/{device_id}/command", remote_command),
+        web.get("/api/control/devices/ha/{device_id}/heard", remote_heard),
+        web.post("/api/control/devices/ha/{device_id}/heard/clear", remote_heard_clear),
         web.post("/api/control/devices/local/command", local_command),
+        web.get("/api/control/devices/local/heard", local_heard),
+        web.post("/api/control/devices/local/heard/clear", local_heard_clear),
     ]
 
 

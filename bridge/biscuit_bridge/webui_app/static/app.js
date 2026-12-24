@@ -5,8 +5,8 @@
 //     built with createElement + textContent + setAttribute via the `h` helper,
 //     so `require-trusted-types-for 'script'` never trips.
 //   * No eval / new Function / inline handlers. The only scripts are this
-//     module and the modules it imports (ui.js, data.js, map.js, settings.js,
-//     changes.js, capture.js), served same-origin.
+//     module and the modules it imports (ui.js, biscuits.js, live.js, data.js,
+//     map.js, settings.js, changes.js, capture.js), served same-origin.
 //   * External navigation is scheme-checked before any href is set.
 //
 //   * Every write carries a custom header (see `api`), which the server
@@ -18,9 +18,10 @@
 // state of this node), upload nodes and the Devices view (control/devices):
 // the Biscuits this app's Bluetooth reaches and those Home Assistant
 // reaches through its proxies, driven across the full catalogue through
-// the integration's gated path (ADR-0016). Settings are in settings.js, the
-// release notes ("What's new", ADR-0017) in changes.js, and recording a
-// Biscuit's lines for decoder development (ADR-0027) in capture.js.
+// the integration's gated path (ADR-0016). What they hear (control/live,
+// ADR-0028) is in live.js. Settings are in settings.js, the release notes
+// ("What's new", ADR-0017) in changes.js, and recording a Biscuit's lines for
+// decoder development (ADR-0027) in capture.js.
 
 import {
   api,
@@ -36,7 +37,17 @@ import {
   stat,
   viewHeader,
 } from "./ui.js";
+import {
+  DEVICES_ROUTE,
+  linkState,
+  liveRoute,
+  localProblem,
+  refusalText,
+  scanLabel,
+  signalText,
+} from "./biscuits.js";
 import { DATA_VIEWS } from "./data.js";
+import { liveView } from "./live.js";
 import { settingsView } from "./settings.js";
 import { changesView } from "./changes.js";
 import { captureView } from "./capture.js";
@@ -56,6 +67,7 @@ const NAV = [
       // Only views that work are listed: a menu item never leads to a page
       // that says it is not built yet.
       { id: "control/devices", label: "Devices", view: devicesView },
+      { id: "control/live", label: "Live results", view: liveView },
     ],
   },
   {
@@ -160,7 +172,6 @@ function linkLabel(connection) {
 }
 
 const OVERVIEW_REFRESH_MS = 5000;
-const DEVICES_ROUTE = "#/control/devices";
 
 /** One line for one Biscuit: its name, how it is reached and what it is doing (`link` and `scanState` are null when unknown). */
 function biscuitRow(name, where, link, scanState, counts) {
@@ -182,16 +193,17 @@ function biscuitRow(name, where, link, scanState, counts) {
  * what an operator sees first, so when there is none it says why and what to
  * do, for each of the two ways a Biscuit is reached.
  *
- * The link is built once and the lines above it are redrawn around it, so a
- * refresh never takes keyboard focus off it.
+ * The links are built once, the lines above them are redrawn around them, and a
+ * link that has been shown stays: a refresh never takes keyboard focus off one.
  */
 function biscuitsCard() {
   const body = h("div", {}, [h("p", { class: "placeholder", text: "Loading…" })]);
   const open = h("a", { class: "btn", href: DEVICES_ROUTE, text: "Open Devices" });
+  const live = h("a", { class: "btn secondary", href: "#/control/live", text: "Live results", attrs: { hidden: true } });
   const el = h("div", { class: "card" }, [
     h("h2", { class: "card-title", text: "Your Biscuits" }),
     body,
-    h("div", { class: "row" }, [open]),
+    h("div", { class: "row" }, [open, live]),
   ]);
 
   function update(control, version) {
@@ -237,6 +249,7 @@ function biscuitsCard() {
 
     render(body, [rows.length ? h("ul", { class: "biscuit-list" }, rows) : null, ...notes]);
     open.textContent = rows.length ? "Scan and control" : "Open Devices";
+    if (rows.length) live.hidden = false;
   }
 
   return { el, update };
@@ -262,7 +275,7 @@ function nodeCard(s) {
       stat("Scan", s.scan_state || "idle", s.scan_state && s.scan_state !== "idle" ? "ok" : ""),
       stat("Bluetooth", String(s.counts ? s.counts.bt : 0)),
       stat("Access points", String(s.counts ? s.counts.ap : 0)),
-      stat("Stations", String(s.counts ? s.counts.sta : 0)),
+      stat("Wi-Fi clients", String(s.counts ? s.counts.sta : 0)),
       // Weaker sightings are dropped before they are counted.
       stat("Signal floor", signalText(typeof s.min_rssi === "number" ? s.min_rssi : null)),
       stat("Attacks", s.attacks_enabled ? "armed" : "disabled", s.attacks_enabled ? "warn" : ""),
@@ -547,57 +560,9 @@ const QUICK_SCANS = [
   ["scan_all", "Wi-Fi all"],
   ["wardrive", "Wardrive"],
 ];
-// Friendly text for the shared core's refusal tokens (api() passes `reason`).
-const REFUSALS = {
-  terms_not_accepted: "The usage terms have not been accepted for this Biscuit.",
-  attacks_disabled: "Attacks are switched off for this Biscuit. Turn the master switch on first.",
-  attack_requires_confirm: "Confirm the attack to run it.",
-  unknown_key: "That command is not in the catalogue.",
-  args_required: "That command needs arguments.",
-  bad_value: "One of the arguments is not valid.",
-  value_too_long: "An argument is too long.",
-  empty_value: "An argument is empty.",
-  duplicate_param: "An argument is given twice.",
-  unknown_param: "That command does not take one of those arguments.",
-  malformed_args: "The arguments are malformed.",
-  not_connected: "Connect to the Biscuit first.",
-  refused: "The command was refused.",
-};
-
-// What the bridge's own Bluetooth reports, as short codes (ble_transport.py).
-const LOCAL_PROBLEMS = {
-  no_bluetooth_adapter: "This machine has no Bluetooth adapter the app can use.",
-  bluetooth_unavailable: "Bluetooth on this machine cannot be used. Its adapter may be off, or its Bluetooth service not running.",
-  device_not_found: "The Biscuit was not found. It may be out of range, or connected to something else: it accepts one connection at a time.",
-  connect_timeout: "The Biscuit did not answer in time. It may be out of range, or connected to something else: it accepts one connection at a time.",
-  bluetooth_failed: "The Bluetooth adapter refused. Try again, and check the app log if it keeps happening.",
-  internal_error: "The app hit an error. The app log has the details.",
-};
-
-/** The last thing that went wrong on this app's own Bluetooth, in words; "" for none. */
-function localProblem(problem) {
-  if (!problem) return "";
-  const search = problem.startsWith("discover: ");
-  const code = search ? problem.slice("discover: ".length) : problem;
-  const words = Object.hasOwn(LOCAL_PROBLEMS, code) ? LOCAL_PROBLEMS[code] : "";
-  if (search) return "The last search failed. " + (words || "Reported: " + code);
-  // Anything else is what the connected Biscuit itself reported.
-  return words || "The Biscuit reported an error: " + code;
-}
-
-function scanLabel(state) {
-  return state && state !== "idle" ? "running " + state : "idle";
-}
-
-/** How a Biscuit behind Home Assistant is doing, as [words, pill class]. */
-function linkState(d) {
-  if (d.available) return ["online", "ok"];
-  return d.connected ? ["connected, quiet", "warn"] : ["not connected", "warn"];
-}
-
 function countsText(counts) {
   const c = counts || {};
-  return (c.bt || 0) + " Bluetooth · " + (c.ap || 0) + " access points · " + (c.sta || 0) + " stations";
+  return (c.bt || 0) + " Bluetooth · " + (c.ap || 0) + " access points · " + (c.sta || 0) + " Wi-Fi clients";
 }
 
 /** What a Biscuit has seen since its scan started, one figure per kind. */
@@ -606,14 +571,8 @@ function countStats(counts) {
   return [
     stat("Bluetooth", String(c.bt || 0)),
     stat("Access points", String(c.ap || 0)),
-    stat("Stations", String(c.sta || 0)),
+    stat("Wi-Fi clients", String(c.sta || 0)),
   ];
-}
-
-/** The message a refused run shows: the specific interlock when we have it. */
-function refusalText(r) {
-  if (r.code === "command_refused" && r.reason) return REFUSALS[r.reason] || r.error;
-  return r.error;
 }
 
 function byCategory(catalogue, attack) {
@@ -800,6 +759,13 @@ function noteLine(notes, id) {
   return notes.get(id);
 }
 
+/** The way from one Biscuit's controls to what it hears. */
+function liveLink(target) {
+  return h("div", { class: "row" }, [
+    keyed(h("a", { class: "btn", href: liveRoute(target), text: "Live results" }), target + ":live"),
+  ]);
+}
+
 /** A card's title, which takes focus when the control that had it is gone after a rebuild. */
 function cardTitle(text) {
   return h("h2", { class: "card-title", text, attrs: { tabindex: "-1" } });
@@ -834,7 +800,7 @@ function remoteFigures(d) {
 /** The Home Assistant card: `el`, and `update(remote)` for a refresh that leaves its shape unchanged. */
 function remoteCard(remote, catalogue, refresh, version, notes, kept) {
   const title = cardTitle("Through Home Assistant");
-  const lead = h("p", { class: "muted", text: "Biscuits that Home Assistant reaches through its Bluetooth proxies (the Biscuit Recon integration). Full control, the same the integration gives; an attack still passes the integration's own safeguards. The figures count what a scan reports; the last device and access point seen are on the Biscuit's device page in Home Assistant." });
+  const lead = h("p", { class: "muted", text: "Biscuits that Home Assistant reaches through its Bluetooth proxies (the Biscuit Recon integration). Full control, the same the integration gives; an attack still passes the integration's own safeguards. The figures count what a scan reports; Live results lists the devices themselves." });
   const fixed = (children) => ({ el: h("div", { class: "card" }, children), update() {} });
   if (!remote.enabled) {
     return fixed([title, h("p", { class: "placeholder", text: ERRORS.ha_not_enabled })]);
@@ -859,7 +825,7 @@ function remoteCard(remote, catalogue, refresh, version, notes, kept) {
     };
     const live = h("div", {}, remoteFigures(d));
     figures.set(d.device_id, live);
-    return h("div", { class: "subcard" }, [live, note.el, ...deviceControls(d, catalogue, run, note.say, id, kept)]);
+    return h("div", { class: "subcard" }, [live, liveLink(id), note.el, ...deviceControls(d, catalogue, run, note.say, id, kept)]);
   });
   return {
     el: h("div", { class: "card" }, [title, lead, ...cards]),
@@ -882,10 +848,6 @@ function localShape(local, catalogue) {
     Boolean(local.attacks_enabled),
     catalogue.map((c) => c.key),
   ]);
-}
-
-function signalText(rssi) {
-  return rssi === null ? "—" : rssi + " dBm";
 }
 
 /**
@@ -950,7 +912,7 @@ function localCard(local, catalogue, refresh, notes, kept) {
   const run = (key, args, confirm) => post({ command: "run", key, args, confirm });
   const children = [
     cardTitle("This app's Bluetooth"),
-    h("p", { class: "muted", text: "Biscuits in range of the Bluetooth adapter of the machine this app runs on. The figures count what a scan reports; what it reports is published to your MQTT broker." }),
+    h("p", { class: "muted", text: "Biscuits in range of the Bluetooth adapter of the machine this app runs on. The figures count what a scan reports; Live results lists the devices themselves, and each report is published to your MQTT broker." }),
     note.el,
   ];
   if (local.transport !== "ble") {
@@ -960,8 +922,9 @@ function localCard(local, catalogue, refresh, notes, kept) {
     return {
       el: h("div", { class: "card" }, [
         cardTitle("On a serial cable"),
-        h("p", { class: "muted", text: "This app listens to a Biscuit on a serial cable: it counts and publishes what the Biscuit reports. A cable carries no commands, so start scans on the Biscuit itself, or reach it over Bluetooth." }),
+        h("p", { class: "muted", text: "This app listens to a Biscuit on a serial cable: it lists, counts and publishes what the Biscuit reports. A cable carries no commands, so start scans on the Biscuit itself, or reach it over Bluetooth." }),
         serial,
+        liveLink("local"),
       ]),
       update: updateSerial,
     };
@@ -985,7 +948,7 @@ function localCard(local, catalogue, refresh, notes, kept) {
     setTimeout(() => { if (note.text() === searching) say(""); }, SEARCH_NOTE_MS);
   }), "secondary"), id + ":discover");
   if (local.connected) {
-    children.push(live);
+    children.push(live, liveLink("local"));
     children.push(h("div", { class: "row" }, [
       keyed(button("Disconnect", (event) => once(event.currentTarget, async () => {
         say("");

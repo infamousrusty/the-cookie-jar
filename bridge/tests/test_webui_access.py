@@ -33,6 +33,7 @@ from biscuit_bridge.access import (  # noqa: E402
     write_refusal,
 )
 from biscuit_bridge.config import load  # noqa: E402
+from biscuit_bridge.heard import HeardTable  # noqa: E402
 
 INGRESS_ONLY = parse_peers([INGRESS_GATEWAY])
 LOOPBACK_ONLY = parse_peers(["127.0.0.1"])
@@ -57,6 +58,8 @@ COMMAND = {"command": "disconnect"}
 class StubRunner:
     def __init__(self) -> None:
         self.submitted: list[dict] = []
+        self.heard = HeardTable()
+        self.heard_from = ""
 
     def state_snapshot(self) -> dict:
         return {

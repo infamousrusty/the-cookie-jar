@@ -17,10 +17,16 @@ The Supervisor pulls a pre-built image,
 signs it; see [image publishing](../docs/security/image-publishing.md) for how
 to verify one.
 
-1. In Home Assistant open **Settings**, then **App store**, and choose
-   **Repositories** from the three-dot menu.
-2. Add `https://github.com/infamousrusty/the-cookie-jar` and close the dialog.
-3. Install **The Cookie Jar** from the new repository's section.
+1. [Add this repository to your app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar).
+   By hand: **Settings**, **App store**, **Repositories** in the three-dot menu,
+   `https://github.com/infamousrusty/the-cookie-jar`.
+2. Install **The Cookie Jar** from the new repository's section and start it.
+
+The first time it runs it adds itself to Home Assistant's sidebar, for
+administrators, and it starts with the host from then on. Both are switches on
+the app's page: **Show in sidebar** and **Start on boot**. The app sets the
+first one once and never again, so what you choose there stays. An install from
+before 1.0.0-alpha.8 gets the entry too, once, when it is updated.
 
 The host needs outbound access to `github.com` and `ghcr.io`. Updates are
 offered by the Supervisor. For a short while after a release the new version
@@ -194,7 +200,7 @@ update moves an install to plain MQTT.
 | `mac_mode` | `raw` / `hashed` (default) / `truncated` data-minimisation mode |
 | `mac_hash_key` | Optional. See below. Masked in the UI |
 | `min_rssi` | RSSI floor (dBm) |
-| `drop_randomised` | Drop randomised (locally administered) MAC addresses |
+| `drop_randomised` | Drop randomised (locally administered) MAC addresses. For a Biscuit on this app's own Bluetooth or cable; the integration has no such option |
 | `ble_discover_interval` | Seconds between device re-scans |
 | `legal_region` | Terms variant for this node: `uk_eu`, `us` or `international` (default). A country code or locale is accepted |
 | `attacks_enabled` | Master switch for offensive commands. Off by default; each use still needs the recorded terms acceptance and a per-invocation confirmation |
@@ -311,9 +317,9 @@ internet-facing port, put a reverse proxy in front and list it in
   never written into the rendered `/data/bridge.toml` and never logged.
 - With `homeassistant`, the bridge reads the broker's registration, including
   the service account's password, from the Supervisor before each connection
-  attempt, using the token every app is started with. It asks the Supervisor
-  for nothing else, keeps the password in memory only, and the app holds no
-  Supervisor API role.
+  attempt, using the token every app is started with. It keeps the password in
+  memory only. The one other thing it asks of the Supervisor itself, once, is to
+  show this app in the sidebar. The app holds no Supervisor API role.
 - **MAC hash key.** In `hashed` mode the bridge replaces each MAC address with a
   keyed hash. Leave `mac_hash_key` empty and the app generates a random 256-bit
   key on first start and keeps it in `/data/mac_hash.key` (mode 600). Pseudonyms
@@ -327,9 +333,11 @@ internet-facing port, put a reverse proxy in front and list it in
   backups accordingly.
 - The web UI opens from the app's page (**Open Web UI**) or its sidebar entry
   through ingress, which is what authenticates you. It opens on the Overview:
-  your Biscuits first, then this node. The UI has no port on the host, and it refuses
-  connections from anything but Home Assistant's ingress gateway, so another
-  app on the same host cannot reach it.
+  your Biscuits first, then this node. **Live results** lists what a Biscuit
+  hears while it scans, from memory: nothing there is saved, and a device is
+  forgotten half an hour after it was last heard. The UI has no port on the
+  host, and it refuses connections from anything but Home Assistant's ingress
+  gateway, so another app on the same host cannot reach it.
 
 ## How CI covers this folder
 

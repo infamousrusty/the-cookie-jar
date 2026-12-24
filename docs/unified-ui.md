@@ -141,8 +141,8 @@ is proven before any data touches the DOM:
    Saved searches, Export and Review behind `data/*`.
 3. **Control views** — Devices, Scan and Catalogue behind `control/*`, with the
    command allow-list. *(Devices is done and carries the whole catalogue,
-   offensive commands included behind their interlocks; the live scan results
-   and catalogue reference views are next.)*
+   offensive commands included behind their interlocks. Live results lists what
+   a scan hears. The catalogue reference view is next.)*
 4. **Attack area** — the gated section wired to the server-side interlocks and
    audit log.
 5. **Accessibility and map-fallback pass**, then retire the HA integration
@@ -154,8 +154,9 @@ pages: a menu item never leads to a page that says it is not built yet
 
 ### Opening the interface
 
-Home Assistant opens the app at `/` (**Open Web UI**, or the sidebar entry when
-"Show in sidebar" is on). The listener answers `/` with `302` and the
+Home Assistant opens the app at `/` (**Open Web UI**, or the sidebar entry, which
+the app switches on by itself the first time it runs and never again:
+`supervisor.offer_sidebar_entry`). The listener answers `/` with `302` and the
 *relative* location `app/`, so the browser arrives at the interface with
 nothing to type. Relative matters: under ingress the app is served below
 `/api/hassio_ingress/<token>/`, a prefix the app is never told, and a browser
@@ -172,8 +173,8 @@ nothing.
 **What opens first** is the Overview: the Biscuits this app can drive (those
 Home Assistant reaches through the `biscuit_recon` integration and its
 Bluetooth proxies, and the one on this app's own Bluetooth or serial cable),
-each with its link and scan state and what it has seen, and one button to
-Devices, where a scan is one press. A Biscuit on a serial cable is listened to
+each with its link and scan state and what it has seen, and a button each to
+Devices and to Live results, where a scan is one press. A Biscuit on a serial cable is listened to
 only, so it has a line with its counts and no link state. Below it, this
 node's own state, with the signal floor (`min_rssi`) beside the counts, since
 weaker sightings are dropped before they are counted. The page
@@ -210,6 +211,38 @@ which the integration is released with.
 - The shell: header (node name, transport and the app's version), unified
   navigation (`control/*`, `data/*`, settings), hash router and the live
   Overview.
+
+### Live results
+
+**Control → Live results** (`#/control/live`) lists what one Biscuit has heard
+in the last half hour, a row for each access point, Bluetooth device and Wi-Fi
+client ([ADR-0028](architecture/decisions/0028-list-what-a-biscuit-hears-in-the-app.md)).
+It works for a Biscuit behind Home Assistant, on this app's own Bluetooth and on
+a serial cable, and has the two everyday scans and Stop at the top.
+
+- **From memory.** The list is held where the Biscuit is connected, 500 devices
+  at most, and is neither written nor published. A device is dropped half an hour
+  after it was last heard, and **Clear list** drops all of them.
+- **The privacy options hold**, those of whatever holds the connection. Bluetooth
+  devices and Wi-Fi clients are listed under the identifier `mac_mode` gives them,
+  and `min_rssi` leaves out here what it leaves out elsewhere. For a Biscuit
+  behind Home Assistant both are options of its integration entry; for one on
+  this app's own Bluetooth or cable they are the app's, and `drop_randomised`
+  counts there too. An access point is listed with its BSSID.
+- **It says what went wrong.** A scan is sent and answered later. When the
+  Biscuit then reports an error, or the app's own Bluetooth failed, the reason
+  stands under the buttons until the next command. When Home Assistant does not
+  answer, the list stays, marked as possibly out of date.
+- **It keeps still when you need it to.** Rows change in place every two seconds.
+  **Pause** freezes them, and they do not move while text in the list is
+  selected. The page asks for nothing while its tab is in the background.
+- `#/control/live?device=` names the Biscuit: `local`, or `ha:` and its Home
+  Assistant device id.
+
+| Route | Answer |
+| --- | --- |
+| `GET api/control/devices/local/heard`, `GET api/control/devices/ha/{id}/heard` | `{"items", "total", "crowded_out", "keep_seconds", "connected", "scan_state", "problem"}`, the 300 heard most recently, newest first. An item is `{"ref", "kind", "id", "name", "detail", "channel", "band", "rssi", "best", "seen", "first_age", "last_age"}`, its ages in seconds. `problem` is the last error reported, or empty. 503 `integration_outdated` when Home Assistant's integration is older than this app |
+| `POST …/heard/clear` | `{"cleared": true}` |
 
 ### What's new
 

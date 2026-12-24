@@ -230,3 +230,11 @@ def test_pseudonymise_hashed_is_stable_and_keyed():
 def test_pseudonymise_hashed_requires_key():
     with pytest.raises(ValueError):
         pseudonymise("AA:BB:CC:DD:EE:FF", MacMode.HASHED, b"short")
+
+
+@pytest.mark.parametrize("channel", ["-1", "256", "9" * 30, "six"])
+def test_ap_record_with_a_channel_that_cannot_be_is_unknown(channel):
+    """A Wi-Fi channel is one octet; a larger number would not even fit in JSON everywhere."""
+    r = parse_line(f"DATA:AP:Net,AA:BB:CC:00:00:01,{channel},-50,[WPA2_PSK]")
+    assert isinstance(r, Unknown)
+    assert r.reason == "bad_channel"

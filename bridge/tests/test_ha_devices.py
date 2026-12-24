@@ -32,6 +32,12 @@ from biscuit_bridge.ha_devices import (  # noqa: E402
     HaDevicesError,
     validate_command,
 )
+from biscuit_bridge.heard import HeardTable  # noqa: E402
+from biscuit_bridge.parser import (  # noqa: E402
+    APObservation,
+    BTObservation,
+    STAObservation,
+)
 from biscuit_bridge.webui import build_app  # noqa: E402
 
 TOKEN = "supervisor-token-" + "x" * 40
@@ -318,6 +324,15 @@ def test_an_answer_for_another_key_is_a_bad_response():
 # -- what comes back ------------------------------------------------------------
 
 
+def test_a_path_that_is_not_even_text_is_unknown():
+    async def scenario(fake, client, _server):
+        fake.devices = [biscuit(connection_path=["proxy"])]
+        [device] = await client.devices()
+        assert device["connection_path"] == "unknown"
+
+    run(scenario)
+
+
 def test_devices_are_reduced_to_known_fields_of_known_types():
     async def scenario(fake, client, _server):
         fake.devices = [
@@ -416,6 +431,220 @@ def test_errors_map_to_known_codes_and_never_echo(error, code, reason):
     run(scenario)
 
 
+# -- what a Biscuit has heard (ADR-0028) ------------------------------------------
+
+
+def heard_item(**overrides: Any) -> dict[str, Any]:
+    item = {
+        "ref": "0123456789abcdef",
+        "kind": "ap",
+        "id": "AA:BB:CC:00:00:01",
+        "name": "Net",
+        "detail": "[WPA2_PSK]",
+        "channel": 36,
+        "band": "5GHz",
+        "rssi": -50,
+        "best": -45,
+        "seen": 3,
+        "first_age": 10.0,
+        "last_age": 1.5,
+    }
+    item.update(overrides)
+    return item
+
+
+def heard_answer(*items: Any, **overrides: Any) -> dict[str, Any]:
+    result = {
+        "items": list(items),
+        "total": len(items),
+        "crowded_out": 0,
+        "keep_seconds": 1800,
+        "connected": True,
+        "scan_state": "scan_all",
+        "problem": "",
+        **overrides,
+    }
+    return {"type": "result", "success": True, "result": result}
+
+
+def test_what_a_biscuit_heard_is_asked_for_by_device():
+    async def scenario(fake, client, _server):
+        fake.answers["biscuit_recon/observations"] = heard_answer(heard_item(), total=400)
+        heard = await client.heard(DEVICE_ID)
+        [message] = fake.received
+        assert message == {
+            "id": message["id"],
+            "type": "biscuit_recon/observations",
+            "device_id": DEVICE_ID,
+            "limit": 300,
+        }
+        assert heard == {
+            "items": [heard_item()],
+            "total": 400,
+            "crowded_out": 0,
+            "keep_seconds": 1800,
+            "connected": True,
+            "scan_state": "scan_all",
+            "problem": "",
+        }
+
+    run(scenario)
+
+
+def test_the_list_as_the_shared_table_writes_it_arrives_whole():
+    """What the table says and what this client lets through are kept in step here."""
+    table = HeardTable()
+    table.access_point(APObservation("Home", "66:55:44:33:22:11", 36, -50, "[WPA2_PSK]"))
+    table.bluetooth(BTObservation("02:00:00:00:00:01", -60, "BLE", "Speaker"), "shown")
+    table.station(STAObservation(fields=(), mac="02:00:00:00:00:02"), "other")
+    answer = {
+        **table.snapshot(300),
+        "connected": True,
+        "scan_state": "scan_all",
+        "problem": "wifi_busy",
+    }
+
+    async def scenario(fake, client, _server):
+        fake.answers["biscuit_recon/observations"] = {
+            "type": "result",
+            "success": True,
+            "result": answer,
+        }
+        assert await client.heard(DEVICE_ID) == answer
+
+    run(scenario)
+
+
+def test_a_heard_device_is_reduced_to_known_fields_of_known_types():
+    async def scenario(fake, client, _server):
+        fake.answers["biscuit_recon/observations"] = heard_answer(
+            heard_item(
+                address="66:55:44:33:22:11",
+                name="Net\x1b[31m" + "x" * 100,
+                detail="y" * 100,
+                channel="six",
+                band=5,
+                rssi=-9999,
+                best=True,
+                seen=-4,
+            ),
+            heard_item(ref="../x"),
+            heard_item(kind="car"),
+            heard_item(kind=["bt"]),
+            heard_item(kind={}),
+            heard_item(first_age="long"),
+            heard_item(last_age=float("1e300")),
+            "not a device",
+            total="many",
+            connected="yes",
+            scan_state=None,
+            problem=["x"],
+            extra="secret",
+        )
+        heard = await client.heard(DEVICE_ID)
+        assert set(heard) == set(heard_answer()["result"])
+        [item] = heard["items"]
+        assert set(item) == set(heard_item())
+        assert item["name"] == ("Net[31m" + "x" * 100)[:64]
+        assert item["detail"] == "y" * 32
+        assert (item["channel"], item["band"]) == (None, "")
+        assert (item["rssi"], item["best"], item["seen"]) == (None, None, 0)
+        assert (heard["total"], heard["connected"], heard["scan_state"]) == (1, False, "idle")
+        assert heard["problem"] == ""
+
+    run(scenario)
+
+
+def test_no_more_heard_devices_are_taken_than_were_asked_for():
+    async def scenario(fake, client, _server):
+        fake.answers["biscuit_recon/observations"] = heard_answer(
+            *(heard_item(ref=f"{i:016x}") for i in range(301))
+        )
+        assert len((await client.heard(DEVICE_ID))["items"]) == 300
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("result", [None, [], {"items": "many"}, {}])
+def test_a_malformed_list_of_heard_devices_is_a_bad_response(result):
+    async def scenario(fake, client, _server):
+        fake.answers["biscuit_recon/observations"] = {
+            "type": "result",
+            "success": True,
+            "result": result,
+        }
+        with pytest.raises(HaDevicesError) as err:
+            await client.heard(DEVICE_ID)
+        assert err.value.code == "ha_bad_response"
+
+    run(scenario)
+
+
+def test_an_integration_that_does_not_know_the_command_is_called_outdated():
+    """It gave out the device, so it is there: the operator has to update it."""
+
+    async def scenario(fake, _runner, http):
+        refusal = {
+            "type": "result",
+            "success": False,
+            "error": {"code": "unknown_command", "message": "Unknown command."},
+        }
+        fake.answers["biscuit_recon/observations"] = refusal
+        fake.answers["biscuit_recon/observations/clear"] = refusal
+        path = f"/app/api/control/devices/ha/{DEVICE_ID}/heard"
+        for resp in (
+            await http.get(path),
+            await http.post(path + "/clear", json={}, headers=WRITE),
+        ):
+            assert resp.status == 503
+            assert await resp.json() == {"error": "integration_outdated"}
+
+    routes(scenario)
+
+
+def test_the_heard_routes_ask_home_assistant_and_pass_on_the_answer():
+    async def scenario(fake, _runner, http):
+        fake.answers["biscuit_recon/observations"] = heard_answer(heard_item())
+        fake.answers["biscuit_recon/observations/clear"] = {
+            "type": "result",
+            "success": True,
+            "result": {"cleared": True},
+        }
+        path = f"/app/api/control/devices/ha/{DEVICE_ID}/heard"
+        resp = await http.get(path)
+        assert resp.status == 200
+        assert resp.headers["Cache-Control"] == "no-store"
+        assert (await resp.json())["items"] == [heard_item()]
+        resp = await http.post(path + "/clear", json={}, headers=WRITE)
+        assert (resp.status, await resp.json()) == (200, {"cleared": True})
+        assert [m["type"] for m in fake.received] == [
+            "biscuit_recon/observations",
+            "biscuit_recon/observations/clear",
+        ]
+
+        fake.answers["biscuit_recon/observations"] = {
+            "type": "result",
+            "success": False,
+            "error": {"code": "not_found", "message": "unknown_device"},
+        }
+        resp = await http.get(path)
+        assert (resp.status, await resp.json()) == (404, {"error": "ha_device_not_found"})
+        for bad in ("nope", DEVICE_ID.upper()):
+            resp = await http.get(f"/app/api/control/devices/ha/{bad}/heard")
+            assert (resp.status, await resp.json()) == (400, {"error": "bad_request"})
+
+    routes(scenario)
+
+
+def test_without_a_supervisor_there_is_nothing_to_hear_through():
+    async def scenario(_fake, _runner, http):
+        path = f"/app/api/control/devices/ha/{DEVICE_ID}/heard"
+        assert (await http.get(path)).status == 404
+        assert (await http.post(path + "/clear", json={}, headers=WRITE)).status == 404
+
+    routes(scenario, with_ha=False)
+
+
 # -- the Devices view's routes --------------------------------------------------
 
 
@@ -425,6 +654,8 @@ class StubRunner:
         self.devices = [type("D", (), {"address": "11:22:33:44:55:66"})()]
         self._attacks_enabled = attacks_enabled
         self._terms_accepted = terms_accepted
+        self.heard = HeardTable()
+        self.heard_from = ""
 
     def state_snapshot(self) -> dict[str, Any]:
         return {

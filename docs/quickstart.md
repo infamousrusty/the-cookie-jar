@@ -71,9 +71,10 @@ flowchart LR
    (or any ESP32 Bluetooth Proxy) and adopt it in HA. Place it within BLE range
    of your Biscuits. Confirm HA's **Settings → Devices & services → Bluetooth**
    shows the proxy as a scanner.
-2. **Install the integration.** Copy `custom_components/biscuit_recon/` into your
-   HA `config/custom_components/` directory (or install via HACS as a custom
-   repository once published), then restart HA.
+2. **Install the integration.**
+   [Add this repository to HACS](https://my.home-assistant.io/redirect/marketplace_repository/?owner=infamousrusty&repository=the-cookie-jar&category=integration)
+   and download **Biscuit Recon**, or copy `custom_components/biscuit_recon/`
+   into your HA `config/custom_components/` directory. Then restart HA.
 3. Continue at [§4 Pair a Biscuit](#4-pair-claim-a-biscuit).
 
 ### Path B — Local adapter, custom integration
@@ -87,8 +88,8 @@ flowchart LR
 
 1. For the `ble` transport the HA host needs a working Bluetooth adapter.
    Without one the app runs and shows the `BLE-01` set-up finding.
-2. Install **The Cookie Jar** from the release's add-on bundle; the steps are
-   in `addon/README.md`.
+2. [Add this repository to the app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar)
+   and install **The Cookie Jar**. `addon/README.md` has the other ways.
 3. Choose how the app reaches its MQTT broker with the `mqtt_connection`
    option. Until you do, the app runs, connects to nothing and shows the
    choice on a **Set-up needed** card.
@@ -110,8 +111,10 @@ flowchart LR
    What each protects, and what `homeassistant` leaves open, is in
    `addon/README.md` and [security.md](security.md).
 4. Set `node_id`, the privacy mode and `legal_region`, and start the app.
-   **Open Web UI** on the app's page (or its sidebar entry) opens the
-   interface on the Overview, which lists your Biscuits.
+   Its sidebar entry, which it adds the first time it runs, or **Open Web UI**
+   on the app's page opens the interface on the Overview, which lists your
+   Biscuits. Once you have connected one (section 4 below), **Live results**
+   shows what it hears while it scans.
 5. Entities appear via MQTT discovery. See [mqtt-topics.md](mqtt-topics.md).
 
 ## 4. Pair (claim) a Biscuit

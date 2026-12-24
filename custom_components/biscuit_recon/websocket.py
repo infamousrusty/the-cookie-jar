@@ -6,8 +6,7 @@ Supervisor's Core proxy with the token issued to its container:
 ``biscuit_recon/devices``
     Each loaded Biscuit's identity, link health, scan state, observation counts
     and whether its attack master switch is on. Nothing the Biscuit observed is
-    included (no ``last_bt`` / ``last_ap``), and the proxy is named without its
-    hardware address.
+    included, and the proxy is named without its hardware address.
 
 ``biscuit_recon/command``
     Run one catalogue command on a Biscuit, by ``key``, with optional ``args``
@@ -19,6 +18,13 @@ Supervisor's Core proxy with the token issued to its container:
     echoes the key, and every attempt is audited (ADR-0005/0011/0015). The app
     is a second admin surface on the same machine, not a second, weaker path:
     full control, same gates.
+
+``biscuit_recon/observations``, ``biscuit_recon/observations/clear``
+    The devices one Biscuit has heard lately, for the app's live list, and
+    emptying that list (ADR-0028). They hold what the Biscuit observed: one
+    entry for each device, in memory only and dropped half an hour after the
+    device was last heard. Bluetooth devices and Wi-Fi clients are named as the
+    entry's MAC privacy option says, exactly as the entities are.
 
 ``biscuit_recon/capture/start``, ``status``, ``fetch``, ``stop``, ``clear``
     A short window on the raw lines between Home Assistant and one Biscuit, for
@@ -56,6 +62,8 @@ _LOGGER = logging.getLogger(__name__)
 
 TYPE_DEVICES = f"{DOMAIN}/devices"
 TYPE_COMMAND = f"{DOMAIN}/command"
+TYPE_OBSERVATIONS = f"{DOMAIN}/observations"
+TYPE_OBSERVATIONS_CLEAR = f"{DOMAIN}/observations/clear"
 TYPE_CAPTURE_START = f"{DOMAIN}/capture/start"
 TYPE_CAPTURE_STATUS = f"{DOMAIN}/capture/status"
 TYPE_CAPTURE_FETCH = f"{DOMAIN}/capture/fetch"
@@ -77,7 +85,7 @@ _SAFE_TOKEN = re.compile(r"[a-z_]{1,48}")
 # address identifies a device in the operator's home and the app has no use
 # for it.
 _HARDWARE_ADDRESS = re.compile(
-    r"\s*\(?(?<![0-9A-Fa-f:-])[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}(?![0-9A-Fa-f:-])\)?"
+    r"\s*\(?(?<![0-9A-Fa-f])[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5,}(?![0-9A-Fa-f])\)?"
 )
 _MAX_TEXT = 64
 # Bounds on what the app may send. The shared core validates again and is the
@@ -85,6 +93,9 @@ _MAX_TEXT = 64
 _MAX_KEY = 64
 _MAX_ARGS = 480
 _MAX_CONFIRM = 64
+# Devices in one answer. An entry is at most about 700 bytes of JSON, so an
+# answer this long always fits in the 256 KiB the app accepts.
+OBSERVATIONS_LIMIT = 300
 
 
 def _text(value: object) -> str:
@@ -204,6 +215,59 @@ async def ws_command(
         connection.send_error(msg["id"], code, reason)
         return
     connection.send_result(msg["id"], {"sent": msg["key"]})
+
+
+# -- what a Biscuit has heard lately (ADR-0028) ---------------------------------
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): TYPE_OBSERVATIONS,
+        vol.Required("device_id"): vol.All(str, vol.Length(min=1, max=64)),
+        vol.Optional("limit", default=OBSERVATIONS_LIMIT): vol.All(
+            int, vol.Range(min=1, max=OBSERVATIONS_LIMIT)
+        ),
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_observations(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    entry = _entry_for_device(hass, msg["device_id"])
+    if entry is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "unknown_device")
+        return
+    conn: BiscuitConnection = entry.runtime_data
+    connection.send_result(
+        msg["id"],
+        {
+            **conn.heard.snapshot(msg["limit"]),
+            "connected": bool(conn.connected),
+            "scan_state": _text(conn.scan_state) or "idle",
+            # Why the last command came to nothing, when the Biscuit said so.
+            "problem": _text(conn.last_error),
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): TYPE_OBSERVATIONS_CLEAR,
+        vol.Required("device_id"): vol.All(str, vol.Length(min=1, max=64)),
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_observations_clear(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    entry = _entry_for_device(hass, msg["device_id"])
+    if entry is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "unknown_device")
+        return
+    entry.runtime_data.heard.clear()
+    connection.send_result(msg["id"], {"cleared": True})
 
 
 # -- diagnostic line capture (ADR-0027) ---------------------------------------
@@ -390,6 +454,8 @@ def async_register(hass: HomeAssistant) -> None:
         return
     websocket_api.async_register_command(hass, ws_devices)
     websocket_api.async_register_command(hass, ws_command)
+    websocket_api.async_register_command(hass, ws_observations)
+    websocket_api.async_register_command(hass, ws_observations_clear)
     websocket_api.async_register_command(hass, ws_capture_start)
     websocket_api.async_register_command(hass, ws_capture_status)
     websocket_api.async_register_command(hass, ws_capture_fetch)

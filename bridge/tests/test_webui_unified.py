@@ -215,7 +215,13 @@ def test_frontend_has_no_unsafe_sinks():
     document the banned sinks by name.
     """
     scripts = sorted(_STATIC.glob("*.js"))
-    assert {path.name for path in scripts} >= {"app.js", "ui.js", "data.js", "changes.js"}
+    assert {path.name for path in scripts} >= {
+        "app.js",
+        "ui.js",
+        "live.js",
+        "data.js",
+        "changes.js",
+    }
     for path in scripts:
         code = []
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -288,7 +294,7 @@ def test_every_navigation_item_leads_to_a_view_that_is_built():
 def test_every_bluetooth_error_code_has_words_in_the_devices_view():
     """The bridge reports short codes; the page must not show one as it stands.
 
-    ``localProblem`` in app.js also relies on how the bridge marks a failed
+    ``localProblem`` in biscuits.js also relies on how the bridge marks a failed
     search (``DISCOVER_FAILED``), so that is checked here too.
     """
     from biscuit_bridge import ble_transport, runner
@@ -300,12 +306,27 @@ def test_every_bluetooth_error_code_has_words_in_the_devices_view():
         ble_transport.CONNECT_TIMEOUT,
         ble_transport.BLUETOOTH_FAILED,
         runner.INTERNAL_ERROR,
+        runner.LINK_LOST,
     }
-    source = (_STATIC / "app.js").read_text(encoding="utf-8")
+    source = (_STATIC / "biscuits.js").read_text(encoding="utf-8")
     start = source.index("const LOCAL_PROBLEMS = {")
     table = source[start : source.index("};", start)]
     assert set(re.findall(r"(?m)^  (\w+): \"", table)) == codes
     assert f'problem.startsWith("{runner.DISCOVER_FAILED}")' in source
+
+
+def test_the_live_results_buttons_run_passive_catalogue_commands():
+    """One press starts them, so none may be an attack or need an argument."""
+    from biscuit_bridge.catalogue import INDEX, STOP_COMMANDS
+
+    source = (_STATIC / "live.js").read_text(encoding="utf-8")
+    start = source.index("const SCANS = [")
+    scans = re.findall(r'(?m)^  \["(\w+)", "', source[start : source.index("];", start)])
+    [stop] = re.findall(r'(?m)^const STOP = "(\w+)";', source)
+    assert len(scans) == 2
+    for key in (*scans, stop):
+        assert not INDEX[key].attack and not INDEX[key].requires_args, key
+    assert INDEX[stop].command in STOP_COMMANDS
 
 
 def test_the_overview_shows_the_set_up_findings():

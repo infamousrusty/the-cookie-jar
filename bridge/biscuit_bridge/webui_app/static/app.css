@@ -341,6 +341,28 @@ meter { width: 100%; min-width: 80px; }
   .nav-group { margin-bottom: 8px; }
   .nav-link { padding: 10px; }
   .app-main { padding: 14px; }
+
+  /* Live results: each device is a block of its own instead of a row that
+     would have to be scrolled sideways. */
+  .live-table, .live-table tbody { display: block; }
+  .live-table thead { display: none; }
+  .live-table tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .live-table tr:last-child { border-bottom: 0; }
+  .live-table td { border: 0; padding: 0; }
+  .live-device { grid-area: 1 / 1; }
+  .live-kind { grid-area: 2 / 1; }
+  .live-channel { grid-area: 3 / 1; }
+  .live-signal { grid-area: 1 / 2; }
+  .live-heard { grid-area: 2 / 2 / span 2; }
+  .live-signal, .live-heard { text-align: right; }
+  .live-table meter { width: 110px; }
+  .live-kind, .live-channel { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -421,6 +443,26 @@ fieldset.choices .field.checkbox input { margin-top: 3px; }
 .block { display: block; margin-top: 2px; }
 details.list-actions summary { cursor: pointer; font-size: 13px; }
 details.list-actions input.mono { width: 34ch; max-width: 100%; }
+
+/* Live results: what a Biscuit hears. */
+.live-biscuit { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; margin-bottom: 8px; }
+.live-biscuit .field { flex: 0 1 280px; }
+.live-biscuit .pill { margin-bottom: 7px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border-radius: 999px; }
+.chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+.live-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 12px; margin: 12px 0; }
+.live-tools .field { flex: 1 1 160px; }
+.live-table td { vertical-align: top; }
+/* A name of stacked accents is tall: it stays inside its own line. */
+.live-table td > div { overflow: hidden; }
+.live-name { overflow-wrap: anywhere; font-weight: 600; }
+.live-name.muted { font-size: inherit; font-weight: 400; }
+.live-table .mono { overflow-wrap: anywhere; }
+.live-signal, .live-heard, .live-channel { white-space: nowrap; }
+.live-table meter { max-width: 140px; }
+/* As faint as the small muted text can be and still have a contrast of 4.5:1. */
+.live-quiet { opacity: 0.8; }
 
 /* Capture: the lines to look over before a download. */
 .capture-lines { list-style: none; margin: 16px 0 0; }
