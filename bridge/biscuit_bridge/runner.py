@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
 from datetime import UTC, datetime
 from pathlib import Path
@@ -144,6 +145,10 @@ class Runner:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ble: BiscuitBleClient | None = None
         self._stop = asyncio.Event()
+        # The search for Biscuits now running, and the one a command asked for
+        # (see _search and _search_on_request); None when there is none.
+        self._searching: asyncio.Task[None] | None = None
+        self._requested_search: asyncio.Task[None] | None = None
         # First-run legal interlock: the immutable acceptance ledger.
         self._legal = AcceptanceLedger(cfg.legal.acceptance_log)
 
@@ -246,8 +251,9 @@ class Runner:
                     ({"command": "connect", "address": self.cfg.ble.auto_connect}, FROM_INTERFACE)
                 )
         await self._stop.wait()
-        for t in tasks:
-            t.cancel()
+        for t in (*tasks, self._requested_search, self._searching):
+            if t is not None:
+                t.cancel()
         await self._teardown()
 
     def stop(self) -> None:
@@ -279,6 +285,38 @@ class Runner:
 
     # -- loops -----------------------------------------------------------
 
+    async def _search(self) -> None:
+        """Look for Biscuits in range once; raises what ``discover`` raises.
+
+        There is one search at a time: whoever asks while one is running
+        shares it and its outcome, so asking repeatedly costs nothing.
+        """
+        if self._searching is None or self._searching.done():
+            self._searching = asyncio.create_task(self._look())
+        # Shielded: one caller going away must not end it for the others.
+        await asyncio.shield(self._searching)
+
+    async def _look(self) -> None:
+        self.devices = await discover(self.cfg.ble.discover_timeout)
+        self._search_worked()
+        self.pub.publish_devices([d.as_dict() for d in self.devices])
+
+    def _search_on_request(self) -> None:
+        """Start the search a ``discover`` command asks for, beside the queue.
+
+        A search takes seconds. Run in the queue, it would hold up every
+        command behind it, and one of those can be a Stop. A second request
+        while the first is under way is answered by the first.
+        """
+        if self._requested_search is not None and not self._requested_search.done():
+            return
+
+        async def search() -> None:
+            await self._search()
+            self._reply({"command": "discover"}, ok=True, extra={"count": len(self.devices)})
+
+        self._requested_search = asyncio.create_task(self._attempt({"command": "discover"}, search))
+
     async def _discovery_loop(self) -> None:
         """Look for Biscuits in range, every ``discover_interval`` seconds.
 
@@ -291,7 +329,7 @@ class Runner:
         failing = ""  # the cause last logged; "" while discovery works
         while not self._stop.is_set():
             try:
-                devices = await discover(self.cfg.ble.discover_timeout)
+                await self._search()
             except Exception as exc:  # a BLE fault must not end the loop
                 if isinstance(exc, BluetoothError):
                     cause, detail = exc.code, exc.detail
@@ -315,31 +353,34 @@ class Runner:
                 if failing:
                     log.info("Bluetooth discovery works again")
                     failing = ""
-                self._search_worked()
                 delay = interval
-                self.devices = devices
-                self.pub.publish_devices([d.as_dict() for d in self.devices])
             await asyncio.sleep(delay)
 
     async def _command_loop(self) -> None:
         while not self._stop.is_set():
             payload, source = await self._queue.get()
-            try:
-                await self._execute(payload, source)
-            except CommandError as exc:
-                self._reply(payload, ok=False, error=str(exc))
-            except BluetoothError as exc:
-                # Expected on a host without (working) Bluetooth, or a device
-                # out of range: one line, no traceback. The reply carries the
-                # code only; the library's text can hold a device address.
-                self.last_error = exc.code
-                self._bluetooth_failed(exc)
-                self._reply(payload, ok=False, error=exc.code)
-                log.warning("%s command failed: %s", _command_name(payload), exc)
-            except Exception:
-                self.last_error = INTERNAL_ERROR
-                self._reply(payload, ok=False, error=INTERNAL_ERROR)
-                log.exception("%s command failed", _command_name(payload))
+            await self._attempt(payload, self._execute, payload, source)
+
+    async def _attempt(
+        self, payload: dict, work: Callable[..., Awaitable[None]], *args: object
+    ) -> None:
+        """Do the work of one command; a failure becomes its reply, never an exception."""
+        try:
+            await work(*args)
+        except CommandError as exc:
+            self._reply(payload, ok=False, error=str(exc))
+        except BluetoothError as exc:
+            # Expected on a host without (working) Bluetooth, or a device
+            # out of range: one line, no traceback. The reply carries the
+            # code only; the library's text can hold a device address.
+            self.last_error = exc.code
+            self._bluetooth_failed(exc)
+            self._reply(payload, ok=False, error=exc.code)
+            log.warning("%s command failed: %s", _command_name(payload), exc)
+        except Exception:
+            self.last_error = INTERNAL_ERROR
+            self._reply(payload, ok=False, error=INTERNAL_ERROR)
+            log.exception("%s command failed", _command_name(payload))
 
     # -- execution -------------------------------------------------------
 
@@ -412,11 +453,12 @@ class Runner:
 
     async def _execute_conn(self, p) -> None:
         if p.command == "discover":
-            self.devices = await discover(self.cfg.ble.discover_timeout)
-            self._search_worked()
-            self.pub.publish_devices([d.as_dict() for d in self.devices])
-            self._reply({"command": "discover"}, ok=True, extra={"count": len(self.devices)})
+            self._search_on_request()
         elif p.command == "connect":
+            # Not while the search just asked for still has the adapter. How it
+            # ended has been reported already.
+            if self._requested_search is not None:
+                await self._requested_search
             await self._connect(p.args["address"])
         elif p.command == "disconnect":
             await self._disconnect()

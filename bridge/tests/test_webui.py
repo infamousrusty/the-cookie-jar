@@ -15,10 +15,12 @@ from urllib.parse import urljoin
 import pytest
 
 aiohttp = pytest.importorskip("aiohttp")
+from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
 from biscuit_bridge.access import WRITE_HEADER  # noqa: E402
 from biscuit_bridge.webui import INTERFACE_PATH, build_app  # noqa: E402
+from biscuit_bridge.webui_app import security_headers, security_middleware  # noqa: E402
 
 WRITE = {WRITE_HEADER: "1"}
 
@@ -45,6 +47,14 @@ class StubRunner:
 
     async def submit_command(self, payload):
         self.submitted.append(payload)
+
+
+def _assert_security_headers(headers):
+    expected = security_headers()
+    assert "default-src 'self'" in expected["Content-Security-Policy"]
+    assert "unsafe-inline" not in expected["Content-Security-Policy"]
+    assert len(expected) == 6
+    assert {name: headers.get(name) for name in expected} == expected
 
 
 def _run(coro):
@@ -141,9 +151,49 @@ def test_what_the_listener_answers_itself_carries_the_security_headers(path):
         async with client.get(path, allow_redirects=False) as resp:
             return dict(resp.headers)
 
-    headers = _run(_with_client(body))
-    csp = headers["Content-Security-Policy"]
-    assert "default-src 'self'" in csp and "unsafe-inline" not in csp
-    assert headers["X-Content-Type-Options"] == "nosniff"
-    assert headers["Referrer-Policy"] == "no-referrer"
-    assert headers["X-Frame-Options"] == "SAMEORIGIN"
+    _assert_security_headers(_run(_with_client(body)))
+
+
+def test_a_fault_is_answered_with_the_security_headers_and_nothing_about_it(caplog):
+    # The web server's own answer to an exception would carry none of them.
+    async def body(client, runner):
+        def broken():
+            raise RuntimeError("the secret detail")
+
+        runner.state_snapshot = broken
+        async with client.get("/app/api/overview") as resp:
+            return resp.status, dict(resp.headers), await resp.text()
+
+    status, headers, text = _run(_with_client(body))
+    assert status == 500
+    _assert_security_headers(headers)
+    assert text == '{"error": "internal_error"}'
+    # The log has it, against the route.
+    (record,) = [r for r in caplog.records if "failed" in r.getMessage()]
+    assert record.getMessage() == "GET /app/api/overview failed"
+    assert record.exc_info is not None
+
+
+def test_a_fault_after_part_of_an_answer_was_sent_is_left_to_the_server():
+    # A second answer on the same connection would be read as part of the
+    # first. The connection ends instead, so the client sees it is incomplete.
+    async def broken_stream(request):
+        response = web.StreamResponse(headers={"Content-Length": "10"})
+        await response.prepare(request)
+        await response.write(b"half")
+        raise RuntimeError("the source went away")
+
+    async def body():
+        app = web.Application(middlewares=[security_middleware()])
+        app.add_routes([web.get("/", broken_stream)])
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            async with client.get("/") as resp:
+                assert resp.status == 200
+                with pytest.raises(aiohttp.ClientPayloadError):
+                    await resp.read()
+        finally:
+            await client.close()
+
+    _run(body())

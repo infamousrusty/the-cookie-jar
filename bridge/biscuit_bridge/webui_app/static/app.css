@@ -249,6 +249,10 @@ input[type="number"] { width: 110px; }
   margin-top: 10px;
 }
 .attack-controls .muted { margin: 0 0 6px; }
+.attack-lead { margin: 0 0 4px; font-weight: 600; color: var(--danger); }
+/* A long command name must not push the form past a phone's width. */
+.actions select { max-width: 100%; }
+
 /* --- Wardrive data views (data.js) --- */
 input[type="search"], input[type="date"], input[type="url"], select, textarea {
   background: var(--panel-2);

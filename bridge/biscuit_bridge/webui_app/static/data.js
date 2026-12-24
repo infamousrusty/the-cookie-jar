@@ -177,7 +177,6 @@ function healthCard() {
   }, "secondary");
   const reindex = confirmButton("Re-index archive", "Confirm: re-read the archive", async () => {
     const r = await api("POST", "api/data/reindex");
-    reindex.disabled = false;
     note.textContent = r.ok
       ? "Re-index finished: " + r.data.indexed + " indexed, " + r.data.quarantined + " set aside, " + r.data.deferred + " left for retry, " + r.data.missing + " missing."
       : r.error;
@@ -900,7 +899,6 @@ async function uploadPanel(slot, upload, reload) {
   const remove = confirmButton("Delete upload", "Confirm: delete for good", async () => {
     const d = await api("DELETE", "api/data/uploads/" + encodeURIComponent(u.upload_id), { confirm: u.upload_id });
     if (!d.ok) {
-      remove.disabled = false;
       status.textContent = d.error;
       return;
     }

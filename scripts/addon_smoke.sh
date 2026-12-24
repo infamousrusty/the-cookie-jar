@@ -391,7 +391,8 @@ pass "unified UI answers the ingress gateway (${ingress_ip}) on 8099 with its Co
 
 # What Home Assistant opens for the app is "/". It must lead to the interface,
 # by a relative address: ingress serves the app below a path it is not told.
-root_headers="$(as_ingress curl -fsS -o /dev/null -D - "http://${app}:8099/" 2>/dev/null | tr -d '\r')"
+# No -f: an error status must reach the check below, which says what is wrong.
+root_headers="$(as_ingress curl -sS -o /dev/null -D - "http://${app}:8099/" | tr -d '\r')"
 grep -q '^HTTP/[0-9.]* 302' <<<"${root_headers}" || fail "the UI's root does not redirect to the interface"
 grep -qi '^location: app/$' <<<"${root_headers}" ||
   fail "the UI's root does not redirect to the relative address app/"
@@ -399,6 +400,9 @@ grep -qi '^location: app/$' <<<"${root_headers}" ||
   fail "following the UI's root does not arrive at the interface"
 [ "$(as_ingress curl -s -o /dev/null -w '%{http_code}' "http://${app}:8099/api/state")" = "404" ] ||
   fail "the retired page's API is still served"
+script_headers="$(as_ingress curl -sS -o /dev/null -D - "http://${app}:8099/app/assets/app.js" | tr -d '\r')"
+grep -qi '^cache-control: no-cache$' <<<"${script_headers}" ||
+  fail "a browser may go on running the scripts of the version before an update"
 pass "the address Home Assistant opens (/) leads to the interface, and the retired page is gone"
 
 # What's new: the running version's notes come from the shipped changelog.

@@ -16,9 +16,10 @@ This module owns the listener around it:
   told (``/api/hassio_ingress/<token>/``), and a browser resolves a relative
   ``Location`` against the address it asked for, so the same answer is right
   with and without that prefix.
-* **The same response headers everywhere.** The interface's security headers
-  are also put on what this top-level application answers itself (the
-  redirect, a 404), so no response from the listener goes out without them.
+* **The same response headers.** The interface's security headers are also put
+  on what this top-level application answers itself: the redirect, a 404, a
+  fault. Only two answers go without: the refusal of a peer that may not
+  connect (above), and what the web server says to a request it cannot parse.
 
 There is no other page and no other API on this listener. The single-page
 view that used to be served at ``/``, with its ``api/state``, ``api/catalogue``

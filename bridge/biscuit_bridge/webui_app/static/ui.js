@@ -98,6 +98,8 @@ export const ERRORS = {
   cross_site_request: "The request was refused by the app's cross-site guard.",
   // Devices (control/devices): this app's Bluetooth and Home Assistant's proxies.
   bad_request: "That command is not offered here.",
+  args_too_long: "The arguments are too long for one Bluetooth command (480 characters at most). Name fewer targets at a time.",
+  internal_error: "The app hit an error. The app log has the details.",
   unknown_device: "That Biscuit is no longer in range.",
   ha_not_enabled: "This app is not running under Home Assistant.",
   ha_device_not_found: "Home Assistant no longer has that Biscuit.",
@@ -195,7 +197,9 @@ export async function api(method, path, body) {
   try {
     data = await resp.json();
   } catch {
-    /* an empty or non-JSON answer is reported by status below */
+    // Every answer is JSON, so this one was cut off, or is not from the app.
+    // An error is reported by its status below.
+    if (resp.ok) return { ok: false, error: "The app's answer could not be read." };
   }
   if (resp.ok) return { ok: true, data };
   const code = typeof data.error === "string" ? data.error : "";
@@ -256,29 +260,65 @@ export async function downloadFile(path, fallbackName, body) {
 export function button(label, onClick, cls) {
   const el = h("button", { class: "btn" + (cls ? " " + cls : ""), text: label, attrs: { type: "button" } });
   el.addEventListener("click", onClick);
+  // One press, one action: a browser clicks again and again while Enter is
+  // held, which would repeat a command, and arm and confirm in one gesture.
+  el.addEventListener("keydown", (event) => {
+    if (event.repeat && event.key === "Enter") event.preventDefault();
+  });
   return el;
 }
 
-/** A button that asks once more before it acts: first click arms, second runs. */
+/**
+ * Run `work` for a button, one run at a time. The button is marked busy, not
+ * disabled: a disabled button gives up keyboard focus, and the operator would
+ * have to find their place again after every command.
+ */
+export async function once(el, work) {
+  if (el.getAttribute("aria-disabled") === "true") return;
+  el.setAttribute("aria-disabled", "true");
+  try {
+    await work();
+  } finally {
+    el.removeAttribute("aria-disabled");
+  }
+}
+
+// How long a confirm button stays armed.
+const ARMED_MS = 5000;
+
+/**
+ * A button that asks once more before it acts: the first click arms it, the
+ * second runs `onConfirm`. Every run takes its own two clicks: the button is
+ * back to its first state before `onConfirm` starts, whatever comes of it.
+ *
+ * `confirmLabel` is the text while armed, or a function that gives it at the
+ * moment of arming, for a button whose action depends on a choice. Whoever
+ * owns that choice calls `el.disarm()` when it changes, so that a
+ * confirmation is never spent on something else than it was given for.
+ */
 export function confirmButton(label, confirmLabel, onConfirm, cls) {
   let armed = false;
   let timer = null;
-  const el = button(label, () => {
+  const el = button(label, (event) => {
+    if (el.getAttribute("aria-disabled") === "true") return;
+    // The second half of a double click is not an answer to the question.
+    if (armed && event.detail > 1) return;
     if (!armed) {
       armed = true;
-      el.textContent = confirmLabel;
+      el.textContent = typeof confirmLabel === "function" ? confirmLabel() : confirmLabel;
       el.classList.add("armed");
-      timer = setTimeout(() => {
-        armed = false;
-        el.textContent = label;
-        el.classList.remove("armed");
-      }, 5000);
+      timer = setTimeout(el.disarm, ARMED_MS);
       return;
     }
-    clearTimeout(timer);
-    el.disabled = true;
-    onConfirm();
+    el.disarm();
+    once(el, onConfirm);
   }, cls);
+  el.disarm = () => {
+    clearTimeout(timer);
+    armed = false;
+    el.textContent = label;
+    el.classList.remove("armed");
+  };
   return el;
 }
 

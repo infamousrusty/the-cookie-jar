@@ -56,9 +56,11 @@ _MAX_TEXT = 64
 _MAX_SECONDS = 10.0**9
 # Bounds on what the app may send. The shared core validates the key, the args
 # and the confirm again and is the authority; these only keep an oversize or
-# malformed message off the wire.
+# malformed message off the wire. A command goes to a Biscuit as one Bluetooth
+# write, which carries about 512 bytes: 480 characters is roughly what is left
+# for its arguments beside its name.
 _MAX_KEY = 64
-_MAX_ARGS = 480
+MAX_ARGS = 480
 _MAX_CONFIRM = 64
 # A catalogue key is lower-case snake/alnum (e.g. ``atk_bt_airtag``).
 _KEY = re.compile(rf"[a-z0-9_]{{1,{_MAX_KEY}}}")
@@ -195,7 +197,7 @@ def validate_command(
         raise HaDevicesError(BAD_REQUEST, "key")
     args = "" if args is None else args
     confirm = "" if confirm is None else confirm
-    if not isinstance(args, str) or len(args) > _MAX_ARGS:
+    if not isinstance(args, str) or len(args) > MAX_ARGS:
         raise HaDevicesError(BAD_REQUEST, "args")
     if not isinstance(confirm, str) or len(confirm) > _MAX_CONFIRM:
         raise HaDevicesError(BAD_REQUEST, "confirm")

@@ -121,6 +121,24 @@ def test_static_asset_served_with_csp():
     _run(_with_client(body))
 
 
+def test_a_browser_asks_before_it_reuses_a_script_it_has_kept():
+    """After an update the page must not go on running the old version's
+    scripts; an unchanged file costs an empty answer."""
+
+    async def body(client):
+        for path in ("app.js", "ui.js", "app.css"):
+            resp = await client.get(f"/app/assets/{path}")
+            assert resp.status == 200
+            assert resp.headers["Cache-Control"] == "no-cache", path
+            again = await client.get(
+                f"/app/assets/{path}", headers={"If-None-Match": resp.headers["ETag"]}
+            )
+            assert again.status == 304
+            assert again.headers["Cache-Control"] == "no-cache", path
+
+    _run(_with_client(body))
+
+
 def test_a_tile_origin_in_the_sub_app_policy_is_not_replaced_by_the_listener():
     """The listener repeats the default headers on what it answers itself; a
     policy the sub-app has set, with the map's tile origin, must survive it."""
@@ -155,6 +173,7 @@ def test_overview_projection_is_allowlisted():
             "transport",
             "connected",
             "scan_state",
+            "min_rssi",
             "mqtt_connected",
             "setup",
             "connection",
@@ -183,7 +202,8 @@ def test_overview_projection_is_allowlisted():
         # Internal fields are not leaked through the UI surface.
         assert "last_error" not in data
         assert "devices" not in data
-        assert "min_rssi" not in data
+        # Shown beside the counts, which mean little without it.
+        assert data["min_rssi"] == -95
 
     _run(_with_client(body))
 
@@ -246,12 +266,22 @@ def test_every_navigation_item_leads_to_a_view_that_is_built():
     items = re.findall(r'\{ id: "([^"]+)", label: "([^"]+)", view: ([^}]+?) \}', nav)
     assert len(items) == nav.count("{ id: "), "a NAV item is not in the expected one-line form"
     assert len(items) >= 10
+    # The other module's view table: each member names a function defined there.
+    data = (_STATIC / "data.js").read_text(encoding="utf-8")
+    table = data[data.index("export const DATA_VIEWS = {") :]
+    data_views = dict(re.findall(r"(?m)^  (\w+): (\w+),$", table[: table.index("};")]))
+    assert data_views
+    for name, function in data_views.items():
+        assert re.search(rf"(?m)^(async )?function {function}\(", data), (name, function)
     for route, _label, view in items:
         assert re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)?", view), (route, view)
         if "." not in view:
             assert re.search(rf"(?m)^(async )?function {view}\(", source) or re.search(
                 rf"(?m)^import \{{[^}}]*\b{view}\b[^}}]*\}} from ", source
             ), (route, view)
+        else:
+            assert view.startswith("DATA_VIEWS."), (route, view)
+            assert view.removeprefix("DATA_VIEWS.") in data_views, (route, view)
     assert "stageView" not in source and "later implementation stage" not in source
 
 
@@ -276,6 +306,14 @@ def test_every_bluetooth_error_code_has_words_in_the_devices_view():
     table = source[start : source.index("};", start)]
     assert set(re.findall(r"(?m)^  (\w+): \"", table)) == codes
     assert f'problem.startsWith("{runner.DISCOVER_FAILED}")' in source
+
+
+def test_the_overview_shows_the_set_up_findings():
+    """``addon/README.md`` sends an operator to this card on the first page."""
+    source = (_STATIC / "app.js").read_text(encoding="utf-8")
+    start = source.index("async function overviewView(main) {")
+    view = source[start : source.index("\n}\n", start)]
+    assert "status.data.setup" in view and "setupCard(findings)" in view
 
 
 def test_the_setup_card_names_what_each_kind_of_finding_stops():

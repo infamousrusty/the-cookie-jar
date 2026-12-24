@@ -36,7 +36,7 @@ Every statement below is about `f046082` unless marked **[B0]**, which means
 | Identity / privacy | `identity.py` | `raw`/`hashed` (keyed BLAKE2b)/`truncated` MAC modes, locally-administered detection |
 | Legal interlock | `legal.py`, `acceptance.py`, `accept_terms.py` | Region terms registry, hash-chained acceptance ledger |
 | MQTT | `mqtt_publisher.py`, `preflight.py`, `supervisor.py` | Topic tree `biscuit/<node_id>/…`, HA discovery, LWT, back-off 1–60 s, connection profiles `ask`/`homeassistant`/`tls` (ADR-0014), set-up findings `MQTT-01..11` |
-| Legacy UI | `webui.py` | aiohttp single page, device list/select/scan; to be retired (unified UI stage 5) |
+| UI listener | `webui.py` | Who may connect, and `/` redirecting to the unified UI. Its legacy single page was retired in 1.0.0-alpha.8 |
 | Unified UI | `webui_app/server.py`, `webui_app/static/*` | Ingress sub-app, strict CSP + Trusted Types, overview, upload-node admin, diagnostics; **[B0]** `/api/control/devices` (#84), `/api/data/*`, map, export, settings (#85–#87) |
 | UI access control | `access.py` | Ingress gateway (`172.30.32.2`) allow-list on the TCP peer; cross-site write guard (`X-Cookie-Jar-Request`) |
 | Receiver bridge-side | `receiver_admin.py`, `receiver_entities.py`, `receiver_diagnostics.py`, `receiver_errors.py` | Narrow client of the receiver's admin Unix socket; counters as MQTT entities; second allow-list on diagnostics |
@@ -95,7 +95,7 @@ flowchart LR
     end
     subgraph App["the_cookie_jar app container"]
       BR["bridge process<br/>runner · ble_transport · uart_reader<br/>parser · catalogue · commands<br/>mqtt_publisher · preflight"]
-      UI["ingress UI<br/>webui.py (legacy)<br/>webui_app (unified)"]
+      UI["ingress UI<br/>webui.py (listener)<br/>webui_app (unified)"]
       RX["receiver process (s6)<br/>ingest · archive · SQLite v9<br/>retention · admin.sock"]
     end
     MQ["Mosquitto / EMQX app"]

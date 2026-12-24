@@ -21,6 +21,6 @@ Public surface:
 
 from __future__ import annotations
 
-from .server import build_shell_app, same_origin_writes, security_middleware
+from .server import build_shell_app, same_origin_writes, security_headers, security_middleware
 
-__all__ = ["build_shell_app", "same_origin_writes", "security_middleware"]
+__all__ = ["build_shell_app", "same_origin_writes", "security_headers", "security_middleware"]

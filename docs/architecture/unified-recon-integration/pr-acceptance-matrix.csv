@@ -7,7 +7,7 @@ PR-01,AC-01e,No existing module imports platform/,Static check,grep/test,CI + re
 PR-02,AC-02a,Existing bridge suite passes unmodified except imports,Regression,pytest --cov,CI
 PR-02,AC-02b,MQTT publish snapshot identical for connect-scan-data-disconnect,Compat snapshot,test_runner_compat.py,CI
 PR-02,AC-02c,Faulty session degraded->lost within budget while BLE session keeps publishing,Unit,test_sessions.py,CI
-PR-02,AC-02d,10k lines/s fake peer keeps /api/state p95 < 100 ms,Timing test,test_sessions.py,CI
+PR-02,AC-02d,10k lines/s fake peer keeps /app/api/overview p95 < 100 ms,Timing test,test_sessions.py,CI
 PR-02,AC-02e,runner.py < 250 lines,Static,wc,Review
 PR-02,AC-02f,Owner HIL: BLE connect/scan/stop/disconnect/time sync on real Biscuit,Manual,PR record,Owner
 PR-03,AC-03a,100% catalogue keys produce byte-identical frames vs B0,Golden,test_command_golden.py,CI

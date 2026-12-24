@@ -74,8 +74,15 @@ principles. The controls below are enforced in code, not left to convention.
 - **The same headers on every answer.** The CSP and security headers are set
   by the UI sub-app, whose policy depends on the map's tile server, and
   repeated by the listener on what it answers itself (the redirect from `/`,
-  a 404), so no response goes out without them. A policy the sub-app has set
-  is never replaced.
+  a 404). A policy the sub-app has set is never replaced. A fault in a handler
+  is answered as a `500` that carries them too, with a code and nothing about
+  the fault, which goes to the log. Only two answers go without: the `403` to a
+  peer that may not connect, which is told nothing, and what the web server
+  says to a request it cannot parse.
+- **No outdated scripts.** Scripts and stylesheets are served with
+  `Cache-Control: no-cache` and an `ETag`: a browser asks before it reuses one,
+  so an update, a safety fix included, is what runs the next time the page is
+  opened.
 - **Safe DOM.** The frontend builds all DOM with `createElement` +
   `textContent` + `setAttribute`; it uses no HTML-string sinks, `eval`,
   `new Function` or inline handlers. A test (`test_webui_unified.py`) guards this
@@ -166,7 +173,10 @@ nothing.
 Home Assistant reaches through the `biscuit_recon` integration and its
 Bluetooth proxies, and the one on this app's own Bluetooth or serial cable),
 each with its link and scan state and what it has seen, and one button to
-Devices, where a scan is one press. Below it, this node's own state. The page
+Devices, where a scan is one press. A Biscuit on a serial cable is listened to
+only, so it has a line with its counts and no link state. Below it, this
+node's own state, with the signal floor (`min_rssi`) beside the counts, since
+weaker sightings are dropped before they are counted. The page
 keeps itself up to date while it is open. When Home Assistant does not know
 the integration's two commands (it is not installed, not set up, or older than
 the app), the card says so and names the version to install: the app's own,
@@ -271,7 +281,10 @@ paths, and runs the **full catalogue** on either, the same a Biscuit is driven
 through the integration ([ADR-0016](architecture/decisions/0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md)):
 everyday scans as one-tap buttons, a category-grouped picker with an arguments
 field for any command that needs one, and — behind the attack master switch —
-an offensive section.
+an offensive section. Each command is named by what it does, then by its
+catalogue key, and the line under the picker says whether the chosen one
+transmits, whether it can capture credential material and what arguments it
+takes.
 
 - **This app's Bluetooth.** The Biscuits the bridge's own discovery finds, the
   one it is connected to, its scan state and counts. Connect, disconnect, a
@@ -280,6 +293,8 @@ an offensive section.
   and `discover`, and connects only to an address the bridge has found. The
   bridge searches by itself every `ble_discover_interval` seconds; **Search
   now** (`discover`, on a Bluetooth bridge only) asks for a search at once. A
+  search runs beside the queue, one at a time and shared by whoever asks for
+  one meanwhile, so that a Stop never waits for it. A
   `run` is pre-checked by
   the planner with this bridge's own attack switch and terms state, so a
   refusal is reported at once instead of vanishing into the queue; the runner
@@ -294,8 +309,9 @@ an offensive section.
   where they are. The controls are rebuilt only when what they depend on
   changes (a Biscuit appears or goes, connects or disconnects, or its attack
   switch flips), never while the operator is typing, choosing or has an attack
-  armed, and focus is put back on the same control, or on the card's title
-  when that control no longer exists. A button that is working is marked busy
+  armed. A rebuild puts back the chosen commands and typed arguments, and focus
+  on the same control, or on the card's title when that control no longer
+  exists. A button that is working is marked busy
   (`aria-disabled`) instead of disabled, because a disabled button gives up
   focus. If a refresh fails, the view says once that what it shows may be out
   of date, and takes that back when a refresh works again.
@@ -315,7 +331,8 @@ an offensive section.
   The app is a second **admin** surface, not a weaker path: it adds no gate of
   its own and removes none. The view mirrors the gate — it shows the offensive
   controls only for a Biscuit whose switch is on, and asks for a two-step
-  confirmation that sends the echo — but the authority is the gated path,
+  confirmation that names the attack, sends the echo, serves one run and is
+  taken back when another attack is chosen — but the authority is the gated path,
   which checks all three interlocks again. Attacks are still refused over MQTT
   (owner decision 3); this is the WebSocket interface, not MQTT.
 - **What comes back.** Each Biscuit's device id, name, address, firmware,
@@ -332,6 +349,10 @@ an offensive section.
   and every command to it answers 404.
 
 ### Data views
+
+While the receiver is off, every page under **Wardrive data** shows one
+explanation of what these pages hold (files that wardrive nodes upload, not
+live scans), that scanning does not need them, and how to turn the receiver on.
 
 Stage 2, first part: the wardrive data that the receiver holds, read and
 reviewed from the app. The receiver serves it on its administration socket

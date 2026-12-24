@@ -374,3 +374,132 @@ def test_an_unexpected_fault_in_a_command_keeps_its_text_out_of_the_reply(
     # A defect keeps its traceback, in the local log.
     assert len(caplog.records) == 1 and caplog.records[0].exc_info is not None
     assert caplog.records[0].getMessage() == "discover command failed"
+
+
+# -- a search never holds up the queue -------------------------------------------
+
+
+class _SlowRadio:
+    """``discover`` that goes on until it is told to finish."""
+
+    def __init__(self) -> None:
+        self.searches = 0
+        self.finish = asyncio.Event()
+
+    async def __call__(self, _timeout) -> list:
+        self.searches += 1
+        await self.finish.wait()
+        return [ble_transport.DiscoveredDevice(ADDRESS, "Biscuit", -60)]
+
+
+class _ConnectedClient:
+    is_connected = True
+
+    def __init__(self, address=ADDRESS, on_line=None) -> None:
+        self.sent: list[str] = []
+
+    async def connect(self) -> None:
+        return None
+
+    async def disconnect(self) -> None:
+        return None
+
+    async def send(self, command: str) -> None:
+        self.sent.append(command)
+
+
+async def _settle() -> None:
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+def test_stop_does_not_wait_for_a_search(tmp_path, monkeypatch):
+    """A search takes seconds, and a Stop can be there to end an attack."""
+    runner, publisher = _runner(tmp_path)
+
+    async def go():
+        radio = _SlowRadio()
+        monkeypatch.setattr(runner_module, "discover", radio)
+        client = _ConnectedClient()
+        runner._ble = client  # type: ignore[assignment]
+        loop = asyncio.create_task(runner._command_loop())
+        for _ in range(5):
+            await runner.submit_command({"command": "discover"})
+        await runner.submit_command({"command": "run", "key": "stopscan"})
+        await _settle()
+        # Sent although the search is still going on.
+        assert not radio.finish.is_set()
+        assert client.sent == ["CMD:stopscan:"]
+        radio.finish.set()
+        await _settle()
+        loop.cancel()
+        # Five requests during one search are one search, with one reply.
+        assert radio.searches == 1
+        assert [r for r in publisher.results if r["command"] == "discover"] == [
+            {"ok": True, "command": "discover", "count": 1}
+        ]
+        assert [d.address for d in runner.devices] == [ADDRESS]
+
+    asyncio.run(go())
+
+
+def test_a_requested_search_shares_the_one_the_bridge_is_already_making(tmp_path, monkeypatch):
+    runner, publisher = _runner(tmp_path)
+
+    async def go():
+        radio = _SlowRadio()
+        monkeypatch.setattr(runner_module, "discover", radio)
+        tasks = [
+            asyncio.create_task(runner._discovery_loop()),
+            asyncio.create_task(runner._command_loop()),
+        ]
+        await _settle()
+        await runner.submit_command({"command": "discover"})
+        await _settle()
+        radio.finish.set()
+        await _settle()
+        for task in tasks:
+            task.cancel()
+        assert radio.searches == 1
+        assert publisher.results == [{"ok": True, "command": "discover", "count": 1}]
+
+    asyncio.run(go())
+
+
+def test_a_connect_waits_for_the_search_asked_for_before_it(tmp_path, monkeypatch):
+    """One adapter: the connect starts when that search has let go of it."""
+    runner, _ = _runner(tmp_path)
+
+    async def go():
+        radio = _SlowRadio()
+        monkeypatch.setattr(runner_module, "discover", radio)
+        monkeypatch.setattr(runner_module, "BiscuitBleClient", _ConnectedClient)
+        loop = asyncio.create_task(runner._command_loop())
+        await runner.submit_command({"command": "discover"})
+        await runner.submit_command({"command": "connect", "address": ADDRESS})
+        await _settle()
+        assert runner.connected == ""
+        radio.finish.set()
+        await _settle()
+        assert runner.connected == ADDRESS
+        loop.cancel()
+
+    asyncio.run(go())
+
+
+def test_the_bridge_stops_cleanly_in_the_middle_of_a_search(tmp_path, monkeypatch):
+    runner, _ = _runner(tmp_path)
+
+    async def go():
+        monkeypatch.setattr(runner_module, "discover", _SlowRadio())
+        running = asyncio.create_task(runner.run())
+        await _settle()
+        await runner.submit_command({"command": "discover"})
+        await _settle()
+        runner.stop()
+        await asyncio.wait_for(running, 5)
+        await _settle()
+        left = asyncio.all_tasks() - {asyncio.current_task()}
+        assert not left
+
+    asyncio.run(go())

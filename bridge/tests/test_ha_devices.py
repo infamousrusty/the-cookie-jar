@@ -26,7 +26,12 @@ aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
-from biscuit_bridge.ha_devices import HaDevices, HaDevicesError, validate_command  # noqa: E402
+from biscuit_bridge.ha_devices import (  # noqa: E402
+    MAX_ARGS,
+    HaDevices,
+    HaDevicesError,
+    validate_command,
+)
 from biscuit_bridge.webui import build_app  # noqa: E402
 
 TOKEN = "supervisor-token-" + "x" * 40
@@ -674,6 +679,9 @@ def test_a_local_attack_is_refused_when_the_master_switch_is_off():
         ({"command": "connect"}, 400),  # no address
         ({"command": "disconnect", "address": "x"}, 400),  # stray field
         ({"command": "discover", "address": "x"}, 400),  # stray field
+        ({"command": ["discover"]}, 400),  # not a name at all
+        ({"command": {}}, 400),
+        ({}, 400),
     ],
 )
 def test_a_local_malformed_or_unknown_target_is_refused(body, status):
@@ -681,6 +689,48 @@ def test_a_local_malformed_or_unknown_target_is_refused(body, status):
         resp = await http.post("/app/api/control/devices/local/command", json=body, headers=WRITE)
         assert resp.status == status
         assert runner.submitted == []
+
+    routes(scenario)
+
+
+@pytest.mark.parametrize(
+    ("sent", "status", "error"),
+    [
+        ({"data": "command=discover"}, 415, "json_required"),
+        ({"data": b"{not json", "headers": {"Content-Type": "application/json"}}, 400, None),
+        ({"data": b"[]", "headers": {"Content-Type": "application/json"}}, 400, None),
+    ],
+)
+def test_a_local_command_that_is_not_a_json_object_is_refused(sent, status, error):
+    async def scenario(_fake, runner, http):
+        resp = await http.post(
+            "/app/api/control/devices/local/command",
+            data=sent["data"],
+            headers={**WRITE, **sent.get("headers", {})},
+        )
+        assert resp.status == status
+        if error is not None:
+            assert await resp.json() == {"error": error}
+        assert runner.submitted == []
+
+    routes(scenario)
+
+
+@pytest.mark.parametrize(
+    ("path", "extra"),
+    [("local/command", {"command": "run"}), (f"ha/{DEVICE_ID}/command", {})],
+)
+def test_arguments_that_are_too_long_are_refused_by_that_name(path, extra):
+    async def scenario(fake, runner, http):
+        resp = await http.post(
+            f"/app/api/control/devices/{path}",
+            json={**extra, "key": "sniffbt", "args": "x" * (MAX_ARGS + 1)},
+            headers=WRITE,
+        )
+        assert resp.status == 400
+        assert await resp.json() == {"error": "args_too_long"}
+        assert runner.submitted == []
+        assert fake.received == []
 
     routes(scenario)
 

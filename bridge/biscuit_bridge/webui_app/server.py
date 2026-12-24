@@ -56,7 +56,7 @@ from ..access import (
 )
 from ..catalogue import CATALOGUE
 from ..commands import CONN_COMMANDS, CommandError, plan
-from ..ha_devices import HaDevices, HaDevicesError
+from ..ha_devices import MAX_ARGS, HaDevices, HaDevicesError
 from ..map_tiles import MapSettings
 from ..receiver_admin import (
     MAX_EXPORT_BYTES,
@@ -125,6 +125,12 @@ def security_middleware(
     A header a handler (or an inner application) has already set is kept, so
     the listener can install this around the sub-app without replacing the
     sub-app's own policy.
+
+    A fault in a handler is answered here, as a 500 with a code and nothing
+    about the fault, because the answer the web server would otherwise make by
+    itself carries none of these headers. What remains outside is what never
+    reaches a handler: a request the server cannot parse, and the listener's
+    refusal of a peer that may not connect.
     """
     headers = security_headers(tile_origin)
 
@@ -133,22 +139,49 @@ def security_middleware(
         request: web.Request,
         handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
     ) -> web.StreamResponse:
-        """Attach the strict security headers to every response from this sub-app.
-
-        Applied even on error responses raised as ``HTTPException`` so a 404 or
-        500 cannot be served without the policy.
-        """
         try:
             response = await handler(request)
         except web.HTTPException as exc:
             for key, value in headers.items():
                 exc.headers.setdefault(key, value)
             raise
+        except Exception:
+            if request.writer.output_size > 0:
+                # Part of an answer has gone out: only the web server can end
+                # this one, by closing the connection.
+                raise
+            log.exception("%s %s failed", request.method, _route_name(request))
+            response = _api_error(500, "internal_error")
         for key, value in headers.items():
             response.headers.setdefault(key, value)
         return response
 
     return _security_headers
+
+
+@web.middleware
+async def _revalidate_assets(
+    request: web.Request,
+    handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+) -> web.StreamResponse:
+    """Have the browser ask before it reuses a script or stylesheet it has kept.
+
+    Their names do not change between versions. Without this a browser may go on
+    running the scripts of the version before an update, a safety fix in them
+    included, for as long as it sees fit. Asking is cheap: each file has an
+    ``ETag``, and an unchanged one is answered with an empty 304.
+    """
+    response = await handler(request)
+    if isinstance(request.match_info.route.resource, web.StaticResource):
+        response.headers.setdefault("Cache-Control", "no-cache")
+    return response
+
+
+def _route_name(request: web.Request) -> str:
+    """The route a request matched, for the log: never the address asked for,
+    which is the caller's text and can hold a device address."""
+    resource = request.match_info.route.resource
+    return resource.canonical if resource is not None else "(no route)"
 
 
 # The support diagnostics download: what the file says it is, and its name.
@@ -312,7 +345,6 @@ def _receiver_routes(
 
 
 _LOCAL_ERROR_TEXT = 160
-_MAX_ARGS = 480
 _MAX_CONFIRM = 64
 _KEY = re.compile(r"[a-z0-9_]{1,64}")
 # A CommandError token (``unknown_key``, ``terms_not_accepted`` …) is a fixed
@@ -355,17 +387,19 @@ def _catalogue() -> list[dict[str, Any]]:
     ]
 
 
-def _run_fields(body: dict[str, Any]) -> tuple[str, str, str] | None:
-    """``(key, args, confirm)`` from a run request body, or ``None`` if malformed."""
+def _run_fields(body: dict[str, Any]) -> tuple[str, str, str]:
+    """``(key, args, confirm)`` from a run request body, or a refusal."""
     key = body.get("key")
     args = body.get("args", "")
     confirm = body.get("confirm", "")
     if not isinstance(key, str) or not _KEY.fullmatch(key):
-        return None
-    if not isinstance(args, str) or len(args) > _MAX_ARGS:
-        return None
+        raise ReceiverError(400, "bad_request")
+    if not isinstance(args, str):
+        raise ReceiverError(400, "bad_request")
+    if len(args) > MAX_ARGS:
+        raise ReceiverError(400, "args_too_long")
     if not isinstance(confirm, str) or len(confirm) > _MAX_CONFIRM:
-        return None
+        raise ReceiverError(400, "bad_request")
     return key, args, confirm
 
 
@@ -455,12 +489,9 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
             return answer({"error": "ha_not_enabled"}, 404)
         try:
             body = await _json_object(request, frozenset({"key", "args", "confirm"}))
+            key, args, confirm = _run_fields(body)
         except ReceiverError as err:
             return answer({"error": err.code}, err.status)
-        fields = _run_fields(body)
-        if fields is None:
-            return answer({"error": "bad_request"}, 400)
-        key, args, confirm = fields
         try:
             sent = await ha.command(
                 request.match_info["device_id"], key, args=args, confirm=confirm
@@ -482,6 +513,8 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
         except ReceiverError as err:
             return answer({"error": err.code}, err.status)
         command = body.get("command")
+        if not isinstance(command, str):
+            return answer({"error": "bad_request"}, 400)
         if command == "run":
             return await _local_run(runner, body, answer)
         if command in CONN_COMMANDS:
@@ -501,10 +534,10 @@ async def _local_run(
     """Run a catalogue command on this app's own Biscuit, through the planner."""
     if set(body) - {"command", "key", "args", "confirm"}:
         return answer({"error": "bad_request"}, 400)
-    fields = _run_fields(body)
-    if fields is None:
-        return answer({"error": "bad_request"}, 400)
-    key, args, confirm = fields
+    try:
+        key, args, confirm = _run_fields(body)
+    except ReceiverError as err:
+        return answer({"error": err.code}, err.status)
     payload = {"command": "run", "key": key, "args": args, "confirm": confirm}
     # Pre-check with the runner's own gating state, so a refusal (an unknown
     # key, or an attack without the interlocks) is reported at once instead of
@@ -801,6 +834,9 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
         "transport": state.get("transport"),
         "connected": state.get("connected"),
         "scan_state": state.get("scan_state"),
+        # Weaker sightings are dropped before they are counted, so the counts
+        # mean little without it. It can be changed over MQTT.
+        "min_rssi": state.get("min_rssi"),
         "mqtt_connected": bool(state.get("mqtt_connected")),
         # Set-up findings: code, what is wrong and the one fix. They name
         # settings and paths only, never a secret.
@@ -860,7 +896,9 @@ def build_shell_app(
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
     tile_origin = settings.tiles.origin if settings.tiles is not None else None
-    app = web.Application(middlewares=[security_middleware(tile_origin), same_origin_writes])
+    app = web.Application(
+        middlewares=[security_middleware(tile_origin), same_origin_writes, _revalidate_assets]
+    )
 
     async def index(_req: web.Request) -> web.StreamResponse:
         return web.FileResponse(
