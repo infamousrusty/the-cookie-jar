@@ -154,6 +154,31 @@ Wi-Fi scanner has **no AP-only / STA-only split** (unlike the Biscuit), so
 host. It is offered in WP-A but, like all active/intrusive work, is restricted
 to an operator-declared owned target and audited.
 
+### Implementation note (DEV-01 adapter, revises the rows above)
+
+Reading `CommandLine.cpp` at v1.22.0 while implementing the adapter refined the
+mapping. The WP-A adapter offers **`wifi.scan.all`, `wifi.sniff.beacon`,
+`wifi.sniff.probe`, `ble.scan`, `remoteid.scan`, `gnss.read`** and nothing else;
+three rows above do **not** map cleanly and are deliberately not offered:
+
+- **`net.port.scan`** — the Marauder `portscan` takes an *index* into the
+  device's own discovered host list (`-t <i> -a`) or a service name
+  (`-s <SSH|HTTP|…>`); it cannot accept an arbitrary `(target, ports)`, so it
+  cannot honour the capability contract. Deferred.
+- **`bt.classic.scan`** — `sniffbt` is BLE-oriented and exposes no distinct
+  BR/EDR classic scan; there is no separate command to offer. Deferred.
+- **`wifi.attack.deauth`** — WP-B (gated, a later PR) and additionally
+  *interactive*: Marauder deauth requires a prior `select` of a scanned target
+  (`attack -t deauth` errors without `filterActive()` unless a manual `-s`
+  source is given), which the one-shot `(target)` capability does not model. It
+  needs its own design before it is offered.
+
+`device.info` is not an encodable capability either: the Marauder has no
+side-effect-free identity query, so identity is read from the boot banner
+(§5), not requested. `ble.scan`'s `type` is validated against the firmware's
+own filter set (`airtag`, `ibeacon`, `flipper`, `flock`, `meta`); an absent
+type runs the general scan.
+
 **Marauder commands deliberately NOT mapped in DEV-01** (no frozen capability,
 or belong to another programme PR): `wardrive`/`wardrivepoi` (survey engine,
 PR-07), `evilportal`/`karma`/`blespam`/`findmy`/`spoofat` (further attack
