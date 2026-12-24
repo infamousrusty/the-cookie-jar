@@ -47,8 +47,10 @@ globalThis.document = { createElement: () => new FakeElement() };
 
 def _run(tmp_path: Path, script: str) -> None:
     if _NODE is None:
-        # GitHub's runners have Node; only a developer's machine may not.
-        assert not os.environ.get("CI"), "Node is missing, so this was not tested"
+        # The app's image and a developer's machine may have no Node. GitHub's
+        # runners do, and there this must never pass by being skipped.
+        # (``addon_smoke.sh`` sets CI, not GITHUB_ACTIONS, in the image.)
+        assert os.environ.get("GITHUB_ACTIONS") != "true", "Node is missing: not tested"
         pytest.skip("Node is not installed")
     # A module by its extension: the shipped file sits in no npm package.
     shutil.copyfile(_UI_JS, tmp_path / "ui.mjs")
