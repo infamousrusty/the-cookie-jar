@@ -26,6 +26,7 @@ from pathlib import Path
 
 from .acceptance import AcceptanceLedger
 from .ble_transport import (
+    HOST_CODES,
     NO_ADAPTER,
     BiscuitBleClient,
     BluetoothError,
@@ -65,6 +66,9 @@ ATTACK_NOT_OVER_MQTT = "attack_not_accepted_over_mqtt"
 # The error a command gets when the bridge itself is at fault. The exception's
 # text stays in the local log: it is not for whoever sent the command.
 INTERNAL_ERROR = "internal_error"
+# How ``last_error`` begins when it is about a search, not about a command or
+# the connected Biscuit. The Devices view reads it (``localProblem``).
+DISCOVER_FAILED = "discover: "
 
 # Set-up finding: this host has no Bluetooth the BLE transport can use.
 BLUETOOTH_NOT_USABLE = "BLE-01"
@@ -216,6 +220,12 @@ class Runner:
             self._bluetooth_finding = None
             log.info("Bluetooth is usable again; set-up finding %s cleared", BLUETOOTH_NOT_USABLE)
 
+    def _search_worked(self) -> None:
+        """Take back what an earlier failed search said: it no longer holds."""
+        self._bluetooth_works()
+        if self.last_error.startswith(DISCOVER_FAILED) or self.last_error in HOST_CODES:
+            self.last_error = ""
+
     # -- lifecycle -------------------------------------------------------
 
     async def run(self) -> None:
@@ -288,7 +298,7 @@ class Runner:
                     self._bluetooth_failed(exc)
                 else:
                     cause, detail = type(exc).__name__, str(exc)
-                self.last_error = f"discover: {cause}"
+                self.last_error = DISCOVER_FAILED + cause
                 delay = min(delay * 2, max(interval, DISCOVERY_BACKOFF_MAX))
                 if cause != failing:
                     failing = cause
@@ -305,7 +315,7 @@ class Runner:
                 if failing:
                     log.info("Bluetooth discovery works again")
                     failing = ""
-                self._bluetooth_works()
+                self._search_worked()
                 delay = interval
                 self.devices = devices
                 self.pub.publish_devices([d.as_dict() for d in self.devices])
@@ -403,6 +413,7 @@ class Runner:
     async def _execute_conn(self, p) -> None:
         if p.command == "discover":
             self.devices = await discover(self.cfg.ble.discover_timeout)
+            self._search_worked()
             self.pub.publish_devices([d.as_dict() for d in self.devices])
             self._reply({"command": "discover"}, ok=True, extra={"count": len(self.devices)})
         elif p.command == "connect":
@@ -465,6 +476,9 @@ class Runner:
             await self._ble.disconnect()
             self._ble = None
         self.connected = ""
+        # It was about the link that has just ended (or the attempt before the
+        # one now starting); kept, it would read as a problem with the next.
+        self.last_error = ""
         self._set_scan_state("idle")
         self.pub.publish_connected("")
 

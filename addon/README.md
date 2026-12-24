@@ -210,8 +210,8 @@ update moves an install to plain MQTT.
 
 A broker setting the app cannot use stops the broker connection, not the app.
 The app starts, opens no connection and sends no password, and says what is
-missing in three places: a **Set-up needed** card at the top of the page that
-opens first (**Open Web UI**, the Overview), the Log tab (a line beginning
+missing in three places: a **Set-up needed** card on the page that opens first
+(**Open Web UI**, the Overview), the Log tab (a line beginning
 `set-up needed`), and the `setup` list of the overview API. Each finding has a
 code, what was checked, and the one action that resolves it. Do that, then
 restart the app. Where a finding says it is checked again by itself (`MQTT-01`

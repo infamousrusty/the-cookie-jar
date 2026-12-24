@@ -88,32 +88,45 @@ const DEFAULT_ROUTE = "overview";
 // Views
 // ---------------------------------------------------------------------------
 
-// What stops the broker connection (MQTT-*) or the Bluetooth transport
-// (BLE-*), each with the one action that resolves it. The text comes from the
-// bridge and is set as text, never as markup. Nothing is shown when there is
-// nothing to do.
-function setupCard(findings) {
+// Which part of the app a set-up finding stops, by the start of its code.
+const FINDING_STOPS = [
+  ["MQTT-", "Stops: publishing to an MQTT broker"],
+  ["BLE-", "Stops: this app's own Bluetooth"],
+];
+
+/**
+ * What stops the broker connection (MQTT-*) or the app's own Bluetooth
+ * (BLE-*), each with the one action that resolves it and the part it affects,
+ * so that nobody configures a broker they do not need to get a scan running.
+ * The text comes from the bridge and is set as text, never as markup. Nothing
+ * is shown when there is nothing to do. `viaHomeAssistant` is whether Home
+ * Assistant is reaching a Biscuit, which needs none of it.
+ */
+function setupCard(findings, viaHomeAssistant) {
   if (!Array.isArray(findings) || findings.length === 0) return [];
   return [
     h("div", { class: "card setup-card", attrs: { role: "alert" } }, [
       h("h2", { class: "setup-title", text: "Set-up needed" }),
       h("p", {
         class: "setup-lead",
-        text: "The app is running, but what is listed here stops part of it until it is resolved.",
+        text: "The app is running. What is listed here stops only the part it names, until it is resolved."
+          + (viaHomeAssistant ? " Your Biscuit works through Home Assistant without it." : ""),
       }),
       h(
         "ul",
         { class: "setup-list" },
-        findings.map((f) =>
-          h("li", {}, [
+        findings.map((f) => {
+          const stops = FINDING_STOPS.find(([prefix]) => String(f.code).startsWith(prefix));
+          return h("li", {}, [
             h("span", { class: "pill warn", text: f.code }),
+            stops ? h("span", { class: "muted", text: " " + stops[1] }) : null,
             h("p", { class: "setup-problem", text: f.problem + "." }),
             h("p", {
               class: "setup-fix",
               text: f.fix + (f.rechecked ? "." : ", then restart the app."),
             }),
-          ]),
-        ),
+          ]);
+        }),
       ),
     ]),
   ];
@@ -208,7 +221,7 @@ function biscuitsCard() {
       } else if ((local.devices || []).length) {
         notes.push(h("p", { class: "muted", text: local.devices.length + " in range of this app's own Bluetooth, not connected. Connect to one under Devices." }));
       } else if (!rows.length && local.problem) {
-        notes.push(h("p", { class: "muted", text: "This app's own Bluetooth found none. The last search reported: " + local.problem }));
+        notes.push(h("p", { class: "muted", text: "This app's own Bluetooth found none. " + localProblem(local.problem) }));
       }
     } else if (local.connected) {
       rows.push(biscuitRow(local.connected, "on a serial cable", ["connected", "ok"], local.scan_state, local.counts));
@@ -253,11 +266,12 @@ async function overviewView(main) {
   const node = h("div", { class: "card" }, [h("p", { class: "placeholder", text: "Loading…" })]);
   render(main, [
     ...viewHeader("Overview", "Your Biscuits and this node, kept up to date while this page is open."),
-    setup,
     biscuits.el,
+    setup,
     node,
   ]);
   let timer = null;
+  let setupShown = "";
   async function load() {
     clearTimeout(timer);
     // Stop refreshing once the operator has moved to another view.
@@ -268,7 +282,14 @@ async function overviewView(main) {
     ]);
     if (!main.contains(node)) return;
     if (status.ok) {
-      render(setup, setupCard(status.data.setup));
+      const viaHomeAssistant = control.ok && ((control.data.homeassistant || {}).devices || []).length > 0;
+      // The card is an alert: redrawing it unchanged would announce it again
+      // to a screen reader on every refresh.
+      const showing = JSON.stringify([status.data.setup, viaHomeAssistant]);
+      if (showing !== setupShown) {
+        render(setup, setupCard(status.data.setup, viaHomeAssistant));
+        setupShown = showing;
+      }
       render(node, nodeCard(status.data));
     } else {
       render(node, h("p", { class: "placeholder", text: "Could not load this node's status. " + status.error }));
@@ -519,6 +540,27 @@ const REFUSALS = {
   not_connected: "Connect to the Biscuit first.",
   refused: "The command was refused.",
 };
+
+// What the bridge's own Bluetooth reports, as short codes (ble_transport.py).
+const LOCAL_PROBLEMS = {
+  no_bluetooth_adapter: "This machine has no Bluetooth adapter the app can use.",
+  bluetooth_unavailable: "Bluetooth on this machine cannot be used. Its adapter may be off, or its Bluetooth service not running.",
+  device_not_found: "The Biscuit was not found. It may be out of range, or connected to something else: it accepts one connection at a time.",
+  connect_timeout: "The Biscuit did not answer in time. It may be out of range, or connected to something else: it accepts one connection at a time.",
+  bluetooth_failed: "The Bluetooth adapter refused. Try again, and check the app log if it keeps happening.",
+  internal_error: "The app hit an error. The app log has the details.",
+};
+
+/** The last thing that went wrong on this app's own Bluetooth, in words; "" for none. */
+function localProblem(problem) {
+  if (!problem) return "";
+  const search = problem.startsWith("discover: ");
+  const code = search ? problem.slice("discover: ".length) : problem;
+  const words = Object.hasOwn(LOCAL_PROBLEMS, code) ? LOCAL_PROBLEMS[code] : "";
+  if (search) return "The last search failed. " + (words || "Reported: " + code);
+  // Anything else is what the connected Biscuit itself reported.
+  return words || "The Biscuit reported an error: " + code;
+}
 
 function scanLabel(state) {
   return state && state !== "idle" ? "running " + state : "idle";
@@ -824,6 +866,10 @@ function localCard(local, catalogue, refresh, notes) {
   const live = h("div");
   const signal = new Map();
   const none = h("p", { class: "placeholder" });
+  // A command is queued, so why it failed is known only later: a connect that
+  // timed out, an error the Biscuit sent back. It is shown here when it is.
+  const problem = h("p", { class: "notice", attrs: { role: "status", hidden: true } });
+  children.push(problem);
   // The app searches by itself every so often; this asks for a search now.
   const search = keyed(button("Search now", (event) => once(event.currentTarget, async () => {
     say("");
@@ -884,8 +930,14 @@ function localCard(local, catalogue, refresh, notes) {
       const cell = signal.get(d.address);
       if (cell) cell.textContent = signalText(d.rssi);
     }
+    const listed = next.connected || next.devices.length;
+    // While a Biscuit is connected a failed search does not matter.
+    const relevant = next.connected && next.problem.startsWith("discover: ") ? "" : next.problem;
+    const words = listed ? localProblem(relevant) : "";
+    if (problem.textContent !== words) problem.textContent = words;
+    problem.hidden = !words;
     none.textContent = next.problem
-      ? "None found. The last search reported: " + next.problem
+      ? "None found. " + localProblem(next.problem)
       : "None found yet. The app keeps searching by itself; Search now looks straight away.";
   }
   update(local);

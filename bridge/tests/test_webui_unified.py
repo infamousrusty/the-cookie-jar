@@ -253,3 +253,39 @@ def test_every_navigation_item_leads_to_a_view_that_is_built():
                 rf"(?m)^import \{{[^}}]*\b{view}\b[^}}]*\}} from ", source
             ), (route, view)
     assert "stageView" not in source and "later implementation stage" not in source
+
+
+def test_every_bluetooth_error_code_has_words_in_the_devices_view():
+    """The bridge reports short codes; the page must not show one as it stands.
+
+    ``localProblem`` in app.js also relies on how the bridge marks a failed
+    search (``DISCOVER_FAILED``), so that is checked here too.
+    """
+    from biscuit_bridge import ble_transport, runner
+
+    codes = {
+        ble_transport.NO_ADAPTER,
+        ble_transport.BLUETOOTH_UNAVAILABLE,
+        ble_transport.DEVICE_NOT_FOUND,
+        ble_transport.CONNECT_TIMEOUT,
+        ble_transport.BLUETOOTH_FAILED,
+        runner.INTERNAL_ERROR,
+    }
+    source = (_STATIC / "app.js").read_text(encoding="utf-8")
+    start = source.index("const LOCAL_PROBLEMS = {")
+    table = source[start : source.index("};", start)]
+    assert set(re.findall(r"(?m)^  (\w+): \"", table)) == codes
+    assert f'problem.startsWith("{runner.DISCOVER_FAILED}")' in source
+
+
+def test_the_setup_card_names_what_each_kind_of_finding_stops():
+    """Every finding code belongs to a part of the app the card can name."""
+    from biscuit_bridge import preflight, runner
+
+    codes = [v for v in vars(preflight).values() if isinstance(v, str) and v.startswith("MQTT-")]
+    assert len(codes) >= 12
+    source = (_STATIC / "app.js").read_text(encoding="utf-8")
+    start = source.index("const FINDING_STOPS = [")
+    prefixes = re.findall(r'\["([A-Z]+-)", "Stops: ', source[start : source.index("];", start)])
+    for code in [*codes, runner.BLUETOOTH_NOT_USABLE]:
+        assert sum(code.startswith(prefix) for prefix in prefixes) == 1, code

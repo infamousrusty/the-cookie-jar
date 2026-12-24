@@ -217,6 +217,8 @@ def test_discovery_that_works_again_clears_the_finding_and_the_back_off(
     assert sleeps == [60.0, 120.0, 30.0]
     assert runner.state_snapshot()["setup"] == []
     assert publisher.devices == [[found[0].as_dict()]]
+    # The failure is over, so it is not left standing as the last error.
+    assert runner.last_error == ""
     messages = [r.getMessage() for r in caplog.records]
     assert "Bluetooth discovery works again" in messages
     assert any("set-up finding BLE-01 cleared" in m for m in messages)
@@ -307,6 +309,54 @@ def test_a_connect_to_a_device_out_of_range_replies_a_code_and_keeps_no_client(
     assert runner._ble is None and runner.connected == ""
     # One device out of range says nothing about the host.
     assert runner.state_snapshot()["setup"] == []
+
+
+def test_a_search_that_works_takes_back_what_the_failed_one_said(tmp_path, monkeypatch):
+    runner, publisher = _runner(tmp_path)
+    outcomes: list = [_no_adapter(), [ble_transport.DiscoveredDevice(ADDRESS, "Biscuit", -60)]]
+
+    async def next_outcome(_timeout):
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(runner_module, "discover", next_outcome)
+    _run_command(runner, {"command": "discover"})
+    assert runner.last_error == NO_ADAPTER
+    assert [f["code"] for f in runner.state_snapshot()["setup"]] == ["BLE-01"]
+    publisher.results.clear()
+    _run_command(runner, {"command": "discover"})
+    assert publisher.results[0]["ok"] is True
+    assert runner.last_error == ""
+    assert runner.state_snapshot()["setup"] == []
+
+
+def test_a_search_that_works_does_not_hide_a_failed_connect(tmp_path, monkeypatch):
+    """The Devices view shows why a connect failed; the next round must not wipe it."""
+    runner, _ = _runner(tmp_path)
+    monkeypatch.setattr(runner_module, "BiscuitBleClient", _FailingClient)
+    _run_command(runner, {"command": "connect", "address": ADDRESS})
+    assert runner.last_error == DEVICE_NOT_FOUND
+    found = [ble_transport.DiscoveredDevice(ADDRESS, "Biscuit", -60)]
+    _discovery_rounds(monkeypatch, runner, [found])
+    assert runner.last_error == DEVICE_NOT_FOUND
+
+
+def test_a_connect_that_works_clears_the_last_failure(tmp_path, monkeypatch):
+    class Client(_FailingClient):
+        async def connect(self):
+            return None
+
+    runner, publisher = _runner(tmp_path)
+    monkeypatch.setattr(runner_module, "BiscuitBleClient", _FailingClient)
+    _run_command(runner, {"command": "connect", "address": ADDRESS})
+    assert runner.last_error == DEVICE_NOT_FOUND
+    publisher.results.clear()
+    monkeypatch.setattr(runner_module, "BiscuitBleClient", Client)
+    _run_command(runner, {"command": "connect", "address": ADDRESS})
+    assert runner.connected == ADDRESS
+    assert runner.last_error == ""
 
 
 def test_an_unexpected_fault_in_a_command_keeps_its_text_out_of_the_reply(
