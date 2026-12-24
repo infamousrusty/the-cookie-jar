@@ -468,9 +468,10 @@ Stage 2, third part.
   receiver builds the file and the bridge streams it to the browser with a
   64 MiB ceiling, as a download only (`Content-Disposition: attachment`,
   `nosniff`, a `sandbox` CSP).
-- **Two privacy profiles.** *Share-safe* is the default: device addresses
-  and network names become `REDACTED`, notes are dropped and positions keep
-  0, 1 or 2 decimal places (2 ≈ 1 km). The view says plainly that this
+- **Two privacy profiles.** *Share-safe* is the default: device addresses,
+  network names and mobile cell identities become `REDACTED`, notes and
+  altitude are dropped and positions keep 0, 1 or 2 decimal places (2 ≈ 1 km).
+  A cell identity is hidden because public lists turn it back into a place. The view says plainly that this
   reduces, but does not remove, the risk of identifying someone. *Evidence*
   carries the data as captured, for an investigation or a lawful request;
   it is named twice (the profile and a separate acknowledgement the button

@@ -126,8 +126,9 @@ class ExportDocument:
 MAX_EXPORT_ROWS = 10_000
 # Detection rules shown in Settings; a remote rule list can hold thousands.
 MAX_SIGNATURES_SHOWN = 500
-# Export profiles. ``share_safe`` redacts addresses and network names, drops
-# notes and coarsens positions (``security.share_safe_export_privacy``);
+# Export profiles. ``share_safe`` redacts addresses, network names and mobile
+# cell identities, drops notes and coarsens positions
+# (``security.share_safe_export_privacy``);
 # ``evidence`` is the captured data as indexed, confirmed separately (review
 # finding S3).
 EXPORT_PROFILES = ("share_safe", "evidence")

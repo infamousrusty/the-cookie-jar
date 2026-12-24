@@ -1093,7 +1093,7 @@ async function exportView(main, params) {
     "profile",
     "share_safe",
     "Share-safe",
-    "Device addresses and network names replaced with REDACTED, notes removed, positions rounded. " +
+    "Device addresses, network names and mobile cell identities replaced with REDACTED, notes and altitude removed, positions rounded. " +
       "This reduces but does not remove the risk of identifying someone: a track of rounded positions can still point to a home. Treat the file as personal data.",
     true,
   );

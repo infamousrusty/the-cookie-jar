@@ -651,8 +651,9 @@ _EXPORT_FIELDS = frozenset({"format", "profile", "coordinate_decimals", "filters
 async def export_observations(request: web.Request) -> web.Response:
     """The matching observations as a file, under a privacy profile.
 
-    ``share_safe`` (the default the interface offers) redacts addresses and
-    network names, drops notes and keeps 0 to 2 decimal places of position.
+    ``share_safe`` (the default the interface offers) redacts addresses,
+    network names and mobile cell identities, drops notes and altitude and
+    keeps 0 to 2 decimal places of position.
     ``evidence`` is the data as indexed; it must be asked for by name
     (``"confirm": "evidence"``) and is audited as an evidence export.
     """
