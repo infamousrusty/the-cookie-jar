@@ -12,14 +12,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import signal
 import sys
 import threading
+from pathlib import Path
 
 from . import __version__
 from .config import load
 from .mqtt_publisher import MqttPublisher
 from .runner import Runner
+from .supervisor import offer_sidebar_entry
 
 log = logging.getLogger("biscuit_bridge")
 
@@ -94,6 +97,15 @@ async def _amain(cfg) -> int:
 
         uart_thread = threading.Thread(target=_pump, daemon=True)
         uart_thread.start()
+
+    # An entry in Home Assistant's sidebar, the first time the app runs. In a
+    # thread of its own: nothing waits for it, not even a shutdown.
+    if cfg.homeassistant.sidebar_marker:
+        threading.Thread(
+            target=offer_sidebar_entry,
+            args=(os.environ.get("SUPERVISOR_TOKEN"), Path(cfg.homeassistant.sidebar_marker)),
+            daemon=True,
+        ).start()
 
     loop = asyncio.get_running_loop()
 

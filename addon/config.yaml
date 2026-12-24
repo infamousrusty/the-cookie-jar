@@ -18,13 +18,18 @@ image: ghcr.io/infamousrusty/the-cookie-jar-addon
 arch:
   - aarch64
   - amd64
-boot: manual
+# `boot` is left at its default, auto: the app starts again with the host, after
+# a reboot or a power cut. An operator who has chosen otherwise under "Start on
+# boot" keeps that choice.
 # The base image runs s6-overlay v3 as PID 1. Docker's own init (the default,
 # `init: true`) would take PID 1 instead and s6 then refuses to start.
 init: false
 
 # Web UI (device list / select / manage) served through HA ingress.
 # ingress_port and startup use their defaults (8099 / application).
+# Home Assistant leaves the sidebar entry of a new app off; this one switches
+# its own on the first time it runs, and only then (bridge supervisor.py). It is
+# shown to administrators only (panel_admin, on by default).
 ingress: true
 panel_icon: mdi:radar
 panel_title: The Cookie Jar

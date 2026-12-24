@@ -108,6 +108,7 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "",
   "[homeassistant]",
   "devices = true",
+  "sidebar_marker = \("\($data_dir)/sidebar-entry-added" | str)",
   "",
   "[attacks]",
   "enabled = \(.attacks_enabled | bool)",

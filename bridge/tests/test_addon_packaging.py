@@ -513,6 +513,22 @@ def test_default_options_start_the_bridge_with_a_valid_configuration(launch, mon
     assert cfg.webui.port == MANIFEST.get("ingress_port", 8099)
 
 
+def test_the_app_starts_with_the_host_and_offers_its_sidebar_entry_once(launch, monkeypatch):
+    # "Install and go": nothing to switch on after an install or a reboot.
+    # ``manual_only`` or ``manual`` would leave the app stopped after one. The
+    # default is what is wanted, and the app linter wants a default left out.
+    assert "boot" not in MANIFEST
+    assert MANIFEST["ingress"] is True
+    # The entry is for administrators, as every request behind it is.
+    assert MANIFEST.get("panel_admin", True) is True
+    proc, started = launch(_options())
+    assert proc.returncode == 0, proc.stderr
+    marker = _load(launch, started, monkeypatch).homeassistant.sidebar_marker
+    # On the persistent volume: an update must not switch the entry on again.
+    assert marker == str(launch.data / "sidebar-entry-added")
+    assert not Path(marker).exists()  # the bridge makes it, not the launcher
+
+
 def test_capturing_is_off_unless_switched_on(launch, monkeypatch):
     assert MANIFEST["options"]["capture_enabled"] is False
     assert MANIFEST["schema"]["capture_enabled"] == "bool"
