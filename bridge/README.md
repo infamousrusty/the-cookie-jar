@@ -25,8 +25,10 @@ Route 1 (a dedicated ESPHome node) lives in `../esphome/`.
   MAC, RSSI floor, optional drop of randomised MACs (`identity.py`).
 - **MQTT + discovery** with a Last Will, device list, and connection/scan state
   (`../docs/mqtt-topics.md`).
-- **Add-on web UI** (`webui.py`): device list, Connect, start/stop scans, live
-  counts — served behind Home Assistant ingress.
+- **Web interface** (`webui_app/`, served by `webui.py`): the Biscuits in
+  range and those Home Assistant reaches, Connect, scans and the full command
+  catalogue, live counts, and the wardrive data views — behind Home Assistant
+  ingress in the app, on loopback for a standalone bridge. `/` leads to it.
 
 ## Install (standalone, needs a Bluetooth adapter)
 
@@ -38,7 +40,7 @@ cp config.example.toml bridge.toml       # edit for your node/broker
 export MQTT_PASSWORD='…'
 export MAC_HASH_KEY="$(openssl rand -hex 32)"
 python -m biscuit_bridge --config bridge.toml
-# web UI on http://localhost:8099
+# web interface on http://localhost:8099 (it opens at /app/)
 ```
 
 On Linux confirm a working BLE adapter with `hciconfig` (look for `UP RUNNING`).

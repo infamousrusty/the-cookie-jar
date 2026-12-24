@@ -19,6 +19,7 @@ import pytest
 aiohttp = pytest.importorskip("aiohttp")
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
+from biscuit_bridge import __version__  # noqa: E402
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, WRITE_HEADER  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
 
@@ -126,7 +127,10 @@ def test_an_administrator_reaches_the_devices_view():
 
     status, data = _run(_serve(runner, ha, body))
     assert status == 200
-    assert set(data) == {"local", "homeassistant", "catalogue"}
+    assert set(data) == {"version", "local", "homeassistant", "catalogue"}
+    # The app's own version: the view names it when the integration in Home
+    # Assistant is missing or older than the app.
+    assert data["version"] == __version__
     assert data["homeassistant"]["enabled"] is True
     assert data["homeassistant"]["reachable"] is True
     assert ha.devices_calls == 1

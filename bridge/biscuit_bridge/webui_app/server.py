@@ -7,9 +7,10 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
   ``unsafe-eval``. All script and style is served from this origin as separate
   files, so the policy holds. ``require-trusted-types-for 'script'`` turns any
   future DOM-injection sink into a hard failure rather than an XSS.
-* **Scoped to this sub-app.** The middleware lives on the sub-app only, so the
-  legacy ``webui.py`` index (which still uses inline handlers) is unaffected
-  until it is retired.
+* **The only interface.** ``webui.py`` mounts this sub-app under ``/app/`` and
+  sends ``/`` to it; there is no other page on the listener. The headers are
+  set here, per sub-app, because the policy depends on this app's map
+  settings; the listener repeats the default set on what it answers itself.
 * **Same-origin, ingress-only.** The browser only ever reaches this behind
   Home Assistant ingress; there is no public port and no cross-origin surface,
   so ``connect-src`` / ``form-action`` are ``'self'`` and framing is same-origin.
@@ -116,7 +117,17 @@ def security_headers(tile_origin: str | None = None) -> dict[str, str]:
 _SECURITY_HEADERS = security_headers()
 
 
-def _security_middleware(headers: dict[str, str]) -> Callable[..., Awaitable[web.StreamResponse]]:
+def security_middleware(
+    tile_origin: str | None = None,
+) -> Callable[..., Awaitable[web.StreamResponse]]:
+    """Middleware that puts the security headers on every response it passes.
+
+    A header a handler (or an inner application) has already set is kept, so
+    the listener can install this around the sub-app without replacing the
+    sub-app's own policy.
+    """
+    headers = security_headers(tile_origin)
+
     @web.middleware
     async def _security_headers(
         request: web.Request,
@@ -163,9 +174,9 @@ async def same_origin_writes(
 ) -> web.StreamResponse:
     """Refuse a state-changing request that a cross-site page could have sent.
 
-    The decision is ``access.write_refusal``. The top-level app installs this
-    too, for the device command route; it is repeated on this sub-app so that
-    the sub-app is safe wherever it is mounted.
+    The decision is ``access.write_refusal``. Installed on this sub-app, which
+    holds every route that changes state, so that it is safe wherever it is
+    mounted.
     """
     refusal = write_refusal(
         request.method, request.headers.get(WRITE_HEADER), request.headers.get("Sec-Fetch-Site")
@@ -427,6 +438,10 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
                 remote.update(reachable=False, error=err.code, devices=[])
         return answer(
             {
+                # This app's version, which the integration is released with:
+                # the view names it when Home Assistant's copy is missing or
+                # older, so the operator knows which one to install.
+                "version": __version__,
                 "local": _local_devices(runner),
                 "homeassistant": remote,
                 "catalogue": _catalogue(),
@@ -469,7 +484,7 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
         command = body.get("command")
         if command == "run":
             return await _local_run(runner, body, answer)
-        if command in CONN_COMMANDS - {"discover"}:
+        if command in CONN_COMMANDS:
             return await _local_conn(runner, command, body, answer)
         return answer({"error": "bad_request"}, 400)
 
@@ -512,12 +527,17 @@ async def _local_run(
 async def _local_conn(
     runner: Runner, command: str, body: dict[str, Any], answer: Callable[..., web.Response]
 ) -> web.Response:
-    """Connect to a discovered Biscuit, or disconnect the current one."""
-    if command == "disconnect":
+    """Search for Biscuits in range, connect to a found one, or disconnect."""
+    if command in ("discover", "disconnect"):
         if set(body) - {"command"}:
             return answer({"error": "bad_request"}, 400)
-        await runner.submit_command({"command": "disconnect"})
-        return answer({"queued": "disconnect"}, 202)
+        # The bridge searches by itself every ``discover_interval``; this asks
+        # for a search now. Only a bridge whose transport is Bluetooth has a
+        # radio to search with, and the view offers it on no other.
+        if command == "discover" and runner.state_snapshot().get("transport") != "ble":
+            return answer({"error": "bad_request"}, 400)
+        await runner.submit_command({"command": command})
+        return answer({"queued": command}, 202)
     # connect: only to a Biscuit this app has found; the view offers no free text.
     if set(body) - {"command", "address"}:
         return answer({"error": "bad_request"}, 400)
@@ -777,6 +797,7 @@ def _overview_snapshot(runner: Runner) -> dict[str, object]:
     connection = state.get("connection") or {}
     return {
         "name": state.get("name"),
+        "version": __version__,
         "transport": state.get("transport"),
         "connected": state.get("connected"),
         "scan_state": state.get("scan_state"),
@@ -839,9 +860,7 @@ def build_shell_app(
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
     tile_origin = settings.tiles.origin if settings.tiles is not None else None
-    app = web.Application(
-        middlewares=[_security_middleware(security_headers(tile_origin)), same_origin_writes]
-    )
+    app = web.Application(middlewares=[security_middleware(tile_origin), same_origin_writes])
 
     async def index(_req: web.Request) -> web.StreamResponse:
         return web.FileResponse(

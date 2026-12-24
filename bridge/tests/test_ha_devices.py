@@ -598,6 +598,9 @@ def test_a_remote_command_without_the_write_header_is_refused():
             {"command": "connect", "address": "11:22:33:44:55:66"},
         ),
         ({"command": "disconnect"}, {"command": "disconnect"}),
+        # A search for Biscuits in range, asked for now instead of waiting for
+        # the bridge's own next round.
+        ({"command": "discover"}, {"command": "discover"}),
     ],
 )
 def test_a_local_command_is_queued(body, queued):
@@ -670,6 +673,7 @@ def test_a_local_attack_is_refused_when_the_master_switch_is_off():
         ({"command": "connect", "address": "AA:AA:AA:AA:AA:AA"}, 404),  # not discovered
         ({"command": "connect"}, 400),  # no address
         ({"command": "disconnect", "address": "x"}, 400),  # stray field
+        ({"command": "discover", "address": "x"}, 400),  # stray field
     ],
 )
 def test_a_local_malformed_or_unknown_target_is_refused(body, status):
@@ -679,6 +683,24 @@ def test_a_local_malformed_or_unknown_target_is_refused(body, status):
         assert runner.submitted == []
 
     routes(scenario)
+
+
+def test_a_search_is_refused_on_a_bridge_that_has_no_bluetooth_transport():
+    """A serial (UART) bridge has no radio to search with, so nothing is queued."""
+
+    class SerialRunner(StubRunner):
+        def state_snapshot(self) -> dict[str, Any]:
+            return {**super().state_snapshot(), "transport": "uart", "devices": []}
+
+    async def scenario(_fake, the_runner, http):
+        resp = await http.post(
+            "/app/api/control/devices/local/command", json={"command": "discover"}, headers=WRITE
+        )
+        assert resp.status == 400
+        assert await resp.json() == {"error": "bad_request"}
+        assert the_runner.submitted == []
+
+    routes(scenario, runner=SerialRunner())
 
 
 def test_a_local_command_without_the_write_header_is_refused():

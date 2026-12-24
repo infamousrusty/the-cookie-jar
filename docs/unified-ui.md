@@ -3,9 +3,12 @@
 The admin interface for the platform is a single, ingress-served web UI on the
 add-on that covers **both** halves of the system: Biscuit control (scan,
 devices, catalogue, attacks) and wardrive data (observations, uploads, map,
-export, review). It replaces, in stages, the legacy single-page `webui.py` view
-and the separate Home Assistant integration panel, so there is one navigation,
-one settings area and one design system.
+export, review). It is the only page the app serves: the single-page view that
+used to open first was retired in 1.0.0-alpha.8, and the address Home Assistant
+opens for the app leads straight here (see
+[Opening the interface](#opening-the-interface)). It also replaces, in stages,
+the separate Home Assistant integration panel, so there is one navigation, one
+settings area and one design system.
 
 This page is the authoritative in-repo record of the UI's architecture and
 security posture. It is implemented in `bridge/biscuit_bridge/webui_app/`.
@@ -22,7 +25,7 @@ security posture. It is implemented in `bridge/biscuit_bridge/webui_app/`.
   listener refuses every peer except the Supervisor's ingress gateway
   (`172.30.32.2`) with a 403, before any route is matched. The peer is the
   address of the TCP connection; forwarding headers are never consulted. The
-  rule covers the legacy page, the unified UI and their APIs alike
+  rule covers every route on the listener, the redirect from `/` included
   (`bridge/biscuit_bridge/access.py`, applied in `webui.py`).
 - **One backend, two namespaces.** A single internal API serves `control/*`
   (the bridge runner) and `data/*` (the wardrive pure-logic core imported under
@@ -68,8 +71,11 @@ principles. The controls below are enforced in code, not left to convention.
   All script and style is served from this origin as separate files.
   `require-trusted-types-for 'script'` turns any future DOM-injection sink into a
   hard failure.
-- **Scoped middleware.** The CSP and security headers live on the UI sub-app
-  only, so the legacy inline-handler index is unaffected until it is retired.
+- **The same headers on every answer.** The CSP and security headers are set
+  by the UI sub-app, whose policy depends on the map's tile server, and
+  repeated by the listener on what it answers itself (the redirect from `/`,
+  a 404), so no response goes out without them. A policy the sub-app has set
+  is never replaced.
 - **Safe DOM.** The frontend builds all DOM with `createElement` +
   `textContent` + `setAttribute`; it uses no HTML-string sinks, `eval`,
   `new Function` or inline handlers. A test (`test_webui_unified.py`) guards this
@@ -85,8 +91,7 @@ principles. The controls below are enforced in code, not left to convention.
   admin-only by default (`panel_admin`), so this is the second layer.
 - **Ingress gateway only.** The listener refuses every peer that is not on its
   allow-list before any route runs (`bridge/biscuit_bridge/access.py`).
-- **No cross-site writes.** Every request that changes state, on the legacy
-  page's command route as well as under `/app/`, must carry the header
+- **No cross-site writes.** Every request that changes state must carry the header
   `X-Cookie-Jar-Request: 1` and must not be marked cross-site by the browser
   (`Sec-Fetch-Site`). A page on another site cannot add a custom header without
   a CORS preflight, which nothing here answers, so it cannot make a signed-in
@@ -128,11 +133,44 @@ is proven before any data touches the DOM:
 2. **Wardrive data views** — Observations, Uploads, Map (tiles-off), Devices,
    Saved searches, Export and Review behind `data/*`.
 3. **Control views** — Devices, Scan and Catalogue behind `control/*`, with the
-   command allow-list.
+   command allow-list. *(Devices is done and carries the whole catalogue,
+   offensive commands included behind their interlocks; the live scan results
+   and catalogue reference views are next.)*
 4. **Attack area** — the gated section wired to the server-side interlocks and
    audit log.
-5. **Accessibility and map-fallback pass**, then retire `webui.py` and the HA
-   integration panel.
+5. **Accessibility and map-fallback pass**, then retire the HA integration
+   panel. *(The single-page `webui.py` view is retired: 1.0.0-alpha.8.)*
+
+A view is added to the navigation when it works. There are no placeholder
+pages: a menu item never leads to a page that says it is not built yet
+(`test_every_navigation_item_leads_to_a_view_that_is_built`).
+
+### Opening the interface
+
+Home Assistant opens the app at `/` (**Open Web UI**, or the sidebar entry when
+"Show in sidebar" is on). The listener answers `/` with `302` and the
+*relative* location `app/`, so the browser arrives at the interface with
+nothing to type. Relative matters: under ingress the app is served below
+`/api/hassio_ingress/<token>/`, a prefix the app is never told, and a browser
+resolves a relative `Location` against the address it asked for. An absolute
+`/app/` would leave the prefix and land on Home Assistant's own pages. The
+same holds for a standalone bridge opened at `http://host:8099/`, and for
+`…/app` typed without its closing slash. For the same reason every address
+inside the shell is relative (`assets/app.js`, `api/overview`).
+
+The redirect is temporary and `no-store`, and a peer that is not allowed to
+use the interface gets its `403` before it, so the root tells a stranger
+nothing.
+
+**What opens first** is the Overview: the Biscuits this app can drive (those
+Home Assistant reaches through the `biscuit_recon` integration and its
+Bluetooth proxies, and the one on this app's own Bluetooth or serial cable),
+each with its link and scan state and what it has seen, and one button to
+Devices, where a scan is one press. Below it, this node's own state. The page
+keeps itself up to date while it is open. When Home Assistant does not know
+the integration's two commands (it is not installed, not set up, or older than
+the app), the card says so and names the version to install: the app's own,
+which the integration is released with.
 
 ### Stage 1 — what ships now
 
@@ -149,20 +187,15 @@ is proven before any data touches the DOM:
   needed". `rechecked` is true for a condition the bridge keeps checking by
   itself (no broker registered yet); the card then does not ask for a
   restart. The text names settings and paths only, never a secret, and is set
-  as text. The page at `/`, which ingress opens first, shows the same card
-  from `api/state`.
+  as text. This is what ingress opens first (`/` leads here).
 - **Connection tier.** `api/overview` carries `connection`:
   `{"profile", "tier", "shared_account"}`. The "Broker link" tile turns it
   into words ("TLS, client certificate", "TLS, verified", "inside this host,
   not encrypted, shared account") and is highlighted for the unencrypted
-  tier, so the weaker tier is never left to be inferred. The page at `/` has
-  the same line.
-- The shell: header, unified navigation (`control/*`, `data/*`, settings), hash
-  router, live Overview, and clearly-labelled placeholders for views that arrive
-  in later stages.
-
-The legacy `webui.py` index keeps serving at `/` until Stage 5, so no existing
-functionality regresses.
+  tier, so the weaker tier is never left to be inferred.
+- The shell: header (node name, transport and the app's version), unified
+  navigation (`control/*`, `data/*`, settings), hash router and the live
+  Overview.
 
 ### What's new
 
@@ -237,15 +270,30 @@ field for any command that needs one, and — behind the attack master switch �
 an offensive section.
 
 - **This app's Bluetooth.** The Biscuits the bridge's own discovery finds, the
-  one it is connected to, its scan state and counts. Connect, disconnect and
-  every catalogue `run` go through the runner's queue and planner, like every
-  other command; the route runs only `run`, `connect` and `disconnect`, and
-  connects only to an address the bridge has found. A `run` is pre-checked by
+  one it is connected to, its scan state and counts. Connect, disconnect, a
+  search and every catalogue `run` go through the runner's queue and planner,
+  like every other command; the route runs only `run`, `connect`, `disconnect`
+  and `discover`, and connects only to an address the bridge has found. The
+  bridge searches by itself every `ble_discover_interval` seconds; **Search
+  now** (`discover`, on a Bluetooth bridge only) asks for a search at once. A
+  `run` is pre-checked by
   the planner with this bridge's own attack switch and terms state, so a
   refusal is reported at once instead of vanishing into the queue; the runner
   re-plans and is the authority. When nothing is found, the view shows why the
   last search failed (on a host without an adapter: "No Bluetooth adapters
   found").
+- **Live without getting in the way.** The view asks for the state of both
+  paths every five seconds. A Biscuit's figures (link, scan, counts, signal)
+  are redrawn in place; its controls are not touched, so a command that has
+  been chosen, arguments that have been typed and keyboard focus all stay
+  where they are. The controls are rebuilt only when what they depend on
+  changes (a Biscuit appears or goes, connects or disconnects, or its attack
+  switch flips), never while the operator is typing, choosing or has an attack
+  armed, and focus is put back on the same control, or on the card's title
+  when that control no longer exists. A button that is working is marked busy
+  (`aria-disabled`) instead of disabled, because a disabled button gives up
+  focus. If a refresh fails, the view says once that what it shows may be out
+  of date, and takes that back when a refresh works again.
 - **Through Home Assistant.** The Biscuits the `biscuit_recon` integration is
   connected to through Home Assistant's Bluetooth proxies. The bridge reaches
   them through two WebSocket commands the integration registers, over the

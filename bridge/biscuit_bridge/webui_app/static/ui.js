@@ -60,6 +60,19 @@ export function stat(label, value, pillClass) {
   ]);
 }
 
+/**
+ * What to do when Home Assistant does not know one of the app's commands: the
+ * Biscuit Recon integration is absent, not set up, or older than this app.
+ * `version` is this app's own (`version` in `GET api/control/devices`), which
+ * the integration is released with.
+ */
+export function integrationHelp(version) {
+  return "Install or update the Biscuit Recon integration"
+    + (version ? " to version " + version + ", the same as this app," : "")
+    + " then restart Home Assistant and add your Biscuit under Settings, Devices and services."
+    + " The integration is what holds the Bluetooth link when a Biscuit is reached through a proxy.";
+}
+
 export function placeholder(text) {
   return h("p", { class: "placeholder", text });
 }

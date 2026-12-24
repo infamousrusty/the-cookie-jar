@@ -12,6 +12,7 @@ import asyncio
 import ipaddress
 import logging
 import socket
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -37,16 +38,20 @@ INGRESS_ONLY = parse_peers([INGRESS_GATEWAY])
 LOOPBACK_ONLY = parse_peers(["127.0.0.1"])
 WRITE = {WRITE_HEADER: "1"}
 
-# Every route the application serves, the unified UI sub-app included.
+# Every kind of route the application serves: the root (which leads to the
+# interface), the shell, its API, its static files, and a path that is not one.
 GET_PATHS = (
     "/",
-    "/api/state",
-    "/api/catalogue",
     "/app/",
     "/app/api/overview",
+    "/app/api/control/devices",
     "/app/assets/app.js",
     "/no/such/path",
 )
+# A request that changes state: the Devices view disconnecting this app's
+# Biscuit. Accepted, it is queued on the runner and answered 202.
+COMMAND_PATH = "/app/api/control/devices/local/command"
+COMMAND = {"command": "disconnect"}
 
 
 class StubRunner:
@@ -267,7 +272,7 @@ def _start_and_get(allowed) -> int:
             port = runner.addresses[0][1]
             async with (
                 aiohttp.ClientSession() as session,
-                session.get(f"http://127.0.0.1:{port}/api/state") as resp,
+                session.get(f"http://127.0.0.1:{port}/app/api/overview") as resp,
             ):
                 return resp.status
         finally:
@@ -297,34 +302,36 @@ def test_a_listed_peer_reaches_every_route():
         for path in GET_PATHS:
             async with client.get(path) as resp:
                 statuses[path] = resp.status
-        async with client.post("/api/command", json={"command": "discover"}, headers=WRITE) as resp:
-            statuses["POST /api/command"] = resp.status
+        async with client.post(COMMAND_PATH, json=COMMAND, headers=WRITE) as resp:
+            statuses["POST " + COMMAND_PATH] = resp.status
         return statuses, runner.submitted
 
     statuses, submitted = _serve(LOOPBACK_ONLY, body)
     assert statuses.pop("/no/such/path") == 404
+    assert statuses.pop("POST " + COMMAND_PATH) == 202
+    # "/" is followed to the interface.
     assert set(statuses.values()) == {200}, statuses
-    assert submitted == [{"command": "discover"}]
+    assert submitted == [COMMAND]
 
 
 def test_an_unlisted_peer_is_refused_on_every_route_before_any_handler():
     async def body(client, runner):
         seen = {}
         for path in GET_PATHS:
-            async with client.get(path) as resp:
-                seen[path] = (resp.status, await resp.text())
-        async with client.post(
-            "/api/command", json={"command": "disconnect"}, headers=WRITE
-        ) as resp:
-            seen["POST /api/command"] = (resp.status, await resp.text())
+            async with client.get(path, allow_redirects=False) as resp:
+                seen[path] = (resp.status, await resp.text(), resp.headers.get("Location"))
+        async with client.post(COMMAND_PATH, json=COMMAND, headers=WRITE) as resp:
+            seen["POST " + COMMAND_PATH] = (resp.status, await resp.text(), None)
         return seen, runner.submitted
 
     # The test client connects from 127.0.0.1, which is not the ingress gateway.
     seen, submitted = _serve(INGRESS_ONLY, body)
-    assert {status for status, _ in seen.values()} == {403}, seen
-    # An unknown path is refused the same way: no route map for a stranger.
+    assert {status for status, _, _ in seen.values()} == {403}, seen
+    # An unknown path is refused the same way: no route map for a stranger,
+    # and the root does not tell one where the interface is.
     assert seen["/no/such/path"][0] == 403
-    assert {text for _, text in seen.values()} == {"Forbidden\n"}
+    assert {text for _, text, _ in seen.values()} == {"Forbidden\n"}
+    assert {location for _, _, location in seen.values()} == {None}
     assert submitted == []
 
 
@@ -343,9 +350,7 @@ def test_an_unlisted_peer_is_refused_on_every_route_before_any_handler():
 )
 def test_request_headers_cannot_claim_the_gateway_address(headers):
     async def body(client, runner):
-        async with client.post(
-            "/api/command", json={"command": "disconnect"}, headers={**WRITE, **headers}
-        ) as resp:
+        async with client.post(COMMAND_PATH, json=COMMAND, headers={**WRITE, **headers}) as resp:
             return resp.status, runner.submitted
 
     assert _serve(INGRESS_ONLY, body) == (403, [])
@@ -357,16 +362,16 @@ def test_refusals_are_logged_once_per_interval_with_a_count(caplog, monkeypatch)
 
     async def body(client, runner):
         for _ in range(25):
-            async with client.get("/api/state"):
+            async with client.get("/app/api/overview"):
                 pass
         clock.now += webui._REFUSAL_LOG_INTERVAL_SECONDS
-        async with client.get("/api/state"):
+        async with client.get("/app/api/overview"):
             pass
         for _ in range(3):
-            async with client.get("/api/state"):
+            async with client.get("/app/api/overview"):
                 pass
         clock.now += webui._REFUSAL_LOG_INTERVAL_SECONDS
-        async with client.get("/api/state"):
+        async with client.get("/app/api/overview"):
             pass
 
     with caplog.at_level(logging.WARNING, logger="biscuit_bridge.webui"):
@@ -391,7 +396,7 @@ def test_the_peer_is_the_connection_address_not_the_bind_address():
         results = {}
         async with aiohttp.ClientSession() as session:
             for name, host in (("loopback", "127.0.0.1"), ("routable", address)):
-                async with session.get(f"http://{host}:{port}/api/state") as resp:
+                async with session.get(f"http://{host}:{port}/app/api/overview") as resp:
                     results[name] = resp.status
         return results
 
@@ -407,7 +412,7 @@ def test_an_ipv6_peer_is_matched():
         pytest.skip("no IPv6 support")
 
     async def body(client, runner):
-        async with client.get("/api/state") as resp:
+        async with client.get("/app/api/overview") as resp:
             return resp.status
 
     try:
@@ -478,9 +483,7 @@ def test_anything_else_needs_the_header_and_must_not_be_cross_site(method):
 )
 def test_a_command_a_cross_site_page_could_send_is_refused(headers, code):
     async def body(client, runner):
-        async with client.post(
-            "/api/command", json={"command": "disconnect"}, headers=headers
-        ) as resp:
+        async with client.post(COMMAND_PATH, json=COMMAND, headers=headers) as resp:
             return resp.status, await resp.json(), runner.submitted
 
     assert _serve(LOOPBACK_ONLY, body) == (403, {"error": code}, [])
@@ -491,7 +494,7 @@ def test_a_form_post_from_another_site_is_refused():
     # JSON, which a browser sends cross-site without asking anyone.
     async def body(client, runner):
         async with client.post(
-            "/api/command",
+            COMMAND_PATH,
             data='{"command": "disconnect", "x": "="}',
             headers={"Content-Type": "text/plain", "Sec-Fetch-Site": "cross-site"},
         ) as resp:
@@ -500,14 +503,17 @@ def test_a_form_post_from_another_site_is_refused():
     assert _serve(LOOPBACK_ONLY, body) == (403, [])
 
 
-def test_the_page_sends_the_header_with_its_commands():
-    assert "'" + WRITE_HEADER + "':'1'" in webui._PAGE
+def test_the_interface_sends_the_header_with_its_writes():
+    # One helper makes every request of the interface (ui.js `api` and
+    # `downloadFile`, through `headersFor`); it adds the header to all but GET.
+    script = (Path(webui.webui_app.__file__).parent / "static" / "ui.js").read_text("utf-8")
+    assert 'if (method !== "GET") headers["' + WRITE_HEADER + '"] = "1";' in script
     assert WRITE_HEADER == "X-Cookie-Jar-Request"
 
 
 def test_a_refused_peer_is_not_told_why_a_write_would_fail():
     async def body(client, runner):
-        async with client.post("/api/command", json={"command": "disconnect"}) as resp:
+        async with client.post(COMMAND_PATH, json=COMMAND) as resp:
             return resp.status, await resp.text()
 
     assert _serve(INGRESS_ONLY, body) == (403, "Forbidden\n")

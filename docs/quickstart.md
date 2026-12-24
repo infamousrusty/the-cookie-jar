@@ -109,8 +109,9 @@ flowchart LR
 
    What each protects, and what `homeassistant` leaves open, is in
    `addon/README.md` and [security.md](security.md).
-4. Set `node_id`, the privacy mode and `legal_region`, and start the app. The
-   web UI opens from the ingress panel.
+4. Set `node_id`, the privacy mode and `legal_region`, and start the app.
+   **Open Web UI** on the app's page (or its sidebar entry) opens the
+   interface on the Overview, which lists your Biscuits.
 5. Entities appear via MQTT discovery. See [mqtt-topics.md](mqtt-topics.md).
 
 ## 4. Pair (claim) a Biscuit
@@ -156,8 +157,10 @@ A Biscuit that only a passive scanner hears is also **not auto-discovered**:
 discovery needs a connectable advertisement. For *firmware/serial mismatch* or
 *not readable*, see [onboarding.md](onboarding.md).
 
-**Add-on (Path C):** open the ingress web UI, pick the Biscuit from the device
-list, and connect.
+**Add-on (Path C):** open the web UI, go to **Devices**, pick the Biscuit from
+the list under "This app's Bluetooth", and connect. A Biscuit that Home
+Assistant already reaches (Path A or B) is listed there too, under "Through
+Home Assistant", with nothing to pair: it can be scanned at once.
 
 ## 5. First run — accept the terms (only needed for offensive features)
 

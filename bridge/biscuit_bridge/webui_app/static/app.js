@@ -15,7 +15,8 @@
 //
 // The shared helpers (safe DOM, requests, formatting) live in ui.js and the
 // wardrive data views in data.js; this file is the shell: navigation, router,
-// the live Overview, upload nodes and the Devices view (control/devices):
+// the live Overview (what opens first: the Biscuits this app can drive and the
+// state of this node), upload nodes and the Devices view (control/devices):
 // the Biscuits this app's Bluetooth reaches and those Home Assistant
 // reaches through its proxies, driven across the full catalogue through
 // the integration's gated path (ADR-0016). Settings are in settings.js, the
@@ -28,6 +29,7 @@ import {
   ERRORS,
   formatBytes,
   h,
+  integrationHelp,
   render,
   saveAsFile,
   stat,
@@ -49,10 +51,9 @@ const NAV = [
   {
     label: "Control",
     items: [
+      // Only views that work are listed: a menu item never leads to a page
+      // that says it is not built yet.
       { id: "control/devices", label: "Devices", view: devicesView },
-      { id: "control/scan", label: "Scan", view: stageView("Control · Scan", "control/scan") },
-      { id: "control/catalogue", label: "Catalogue", view: stageView("Control · Catalogue", "control/catalogue") },
-      { id: "control/attacks", label: "Attacks", view: stageView("Control · Attacks", "control/attacks") },
     ],
   },
   {
@@ -86,22 +87,6 @@ const DEFAULT_ROUTE = "overview";
 // ---------------------------------------------------------------------------
 // Views
 // ---------------------------------------------------------------------------
-
-/** A clearly-labelled placeholder for a view that lands in a later stage. */
-function stageView(title, ns) {
-  return function () {
-    return [
-      ...viewHeader(title),
-      h("div", { class: "card" }, [
-        h("p", { class: "placeholder" }, [
-          "This view arrives in a later implementation stage, behind ",
-          h("code", { text: ns }),
-          ". The shell, navigation and security baseline are in place now.",
-        ]),
-      ]),
-    ];
-  };
-}
 
 // What stops the broker connection (MQTT-*) or the Bluetooth transport
 // (BLE-*), each with the one action that resolves it. The text comes from the
@@ -157,46 +142,141 @@ function linkLabel(connection) {
   return "—";
 }
 
-async function overviewView(main) {
-  render(main, [
-    ...viewHeader("Overview", "Live status of this node."),
-    h("div", { id: "overview-setup" }),
-    h("div", { class: "card", id: "overview-card" }, [
-      h("p", { class: "placeholder", text: "Loading…" }),
+const OVERVIEW_REFRESH_MS = 5000;
+const DEVICES_ROUTE = "#/control/devices";
+
+/** One line for one Biscuit: its name, how it is reached and what it is doing. */
+function biscuitRow(name, where, link, scanState, counts) {
+  return h("li", { class: "biscuit-row" }, [
+    h("div", { class: "biscuit-name" }, [
+      h("strong", { text: name }),
+      h("span", { class: "muted", text: " " + where }),
+    ]),
+    h("div", { class: "biscuit-state" }, [
+      h("span", { class: "pill " + link[1], text: link[0] }),
+      h("span", { class: "pill " + (scanState !== "idle" ? "ok" : ""), text: scanLabel(scanState) }),
+      h("span", { class: "muted", text: countsText(counts) }),
     ]),
   ]);
-  const card = main.querySelector("#overview-card");
-  const setup = main.querySelector("#overview-setup");
-  try {
-    const resp = await fetch("api/overview", { headers: { Accept: "application/json" } });
-    if (!resp.ok) throw new Error("status " + resp.status);
-    const s = await resp.json();
-    const connected = Boolean(s.connected);
-    const blocked = brokerBlocked(s.setup);
-    render(setup, setupCard(s.setup));
-    render(card, [
-      h("div", { class: "stat-grid" }, [
-        stat("Node", s.name || "—"),
-        stat("Transport", s.transport || "—"),
-        stat("Connection", connected ? "connected" : "not connected", connected ? "ok" : ""),
-        stat(
-          "Broker",
-          s.mqtt_connected ? "connected" : blocked ? "set-up needed" : "not connected",
-          s.mqtt_connected ? "ok" : "warn",
-        ),
-        stat("Broker link", linkLabel(s.connection), s.connection && ["local", "plain"].includes(s.connection.tier) ? "warn" : ""),
-        stat("Scan", s.scan_state || "idle", s.scan_state && s.scan_state !== "idle" ? "ok" : ""),
-        stat("Bluetooth", String(s.counts ? s.counts.bt : 0)),
-        stat("Access points", String(s.counts ? s.counts.ap : 0)),
-        stat("Stations", String(s.counts ? s.counts.sta : 0)),
-        stat("Attacks", s.attacks_enabled ? "armed" : "disabled", s.attacks_enabled ? "warn" : ""),
-      ]),
-    ]);
-  } catch (err) {
-    render(card, [
-      h("p", { class: "placeholder", text: "Could not load node status (" + err.message + ")." }),
-    ]);
+}
+
+/**
+ * The Biscuits this app can drive, and the way to the first scan. This is
+ * what an operator sees first, so when there is none it says why and what to
+ * do, for each of the two ways a Biscuit is reached.
+ *
+ * The link is built once and the lines above it are redrawn around it, so a
+ * refresh never takes keyboard focus off it.
+ */
+function biscuitsCard() {
+  const body = h("div", {}, [h("p", { class: "placeholder", text: "Loading…" })]);
+  const open = h("a", { class: "btn", href: DEVICES_ROUTE, text: "Open Devices" });
+  const el = h("div", { class: "card" }, [
+    h("h2", { class: "card-title", text: "Your Biscuits" }),
+    body,
+    h("div", { class: "row" }, [open]),
+  ]);
+
+  function update(control, version) {
+    if (!control.ok) {
+      render(body, h("p", { class: "placeholder", text: control.error }));
+      open.textContent = "Open Devices";
+      return;
+    }
+    const remote = control.data.homeassistant || {};
+    const local = control.data.local || {};
+    const rows = [];
+    const notes = [];
+
+    if (remote.enabled && !remote.reachable) {
+      notes.push(h("p", { class: "notice", text: ERRORS[remote.error] || ERRORS.ha_unavailable }));
+      if (remote.error === "integration_missing") {
+        notes.push(h("p", { class: "muted", text: integrationHelp(version) }));
+      }
+    } else if (remote.enabled) {
+      for (const d of remote.devices || []) {
+        rows.push(biscuitRow(d.name, "through Home Assistant", linkState(d), d.scan_state, d.counts));
+      }
+      if (!rows.length) {
+        notes.push(h("p", { class: "muted", text: "Home Assistant has no Biscuit set up yet. Add one under Settings, Devices and services, Biscuit Recon; it then appears here." }));
+      }
+    }
+
+    if (local.transport === "ble") {
+      if (local.connected) {
+        rows.push(biscuitRow(local.connected, "on this app's own Bluetooth", ["connected", "ok"], local.scan_state, local.counts));
+      } else if ((local.devices || []).length) {
+        notes.push(h("p", { class: "muted", text: local.devices.length + " in range of this app's own Bluetooth, not connected. Connect to one under Devices." }));
+      } else if (!rows.length && local.problem) {
+        notes.push(h("p", { class: "muted", text: "This app's own Bluetooth found none. The last search reported: " + local.problem }));
+      }
+    } else if (local.connected) {
+      rows.push(biscuitRow(local.connected, "on a serial cable", ["connected", "ok"], local.scan_state, local.counts));
+    }
+
+    render(body, [rows.length ? h("ul", { class: "biscuit-list" }, rows) : null, ...notes]);
+    open.textContent = rows.length ? "Scan and control" : "Open Devices";
   }
+
+  return { el, update };
+}
+
+function nodeCard(s) {
+  const connected = Boolean(s.connected);
+  const blocked = brokerBlocked(s.setup);
+  return [
+    h("h2", { class: "card-title", text: "This node" }),
+    h("p", { class: "muted", text: "The bridge inside this app: its own radio link and its MQTT broker. A Biscuit reached through Home Assistant is counted above, not here." }),
+    h("div", { class: "stat-grid" }, [
+      stat("Node", s.name || "—"),
+      stat("Version", s.version || "—"),
+      stat("Transport", s.transport || "—"),
+      stat("Own link", connected ? "connected" : "not connected", connected ? "ok" : ""),
+      stat(
+        "Broker",
+        s.mqtt_connected ? "connected" : blocked ? "set-up needed" : "not connected",
+        s.mqtt_connected ? "ok" : "warn",
+      ),
+      stat("Broker link", linkLabel(s.connection), s.connection && ["local", "plain"].includes(s.connection.tier) ? "warn" : ""),
+      stat("Scan", s.scan_state || "idle", s.scan_state && s.scan_state !== "idle" ? "ok" : ""),
+      stat("Bluetooth", String(s.counts ? s.counts.bt : 0)),
+      stat("Access points", String(s.counts ? s.counts.ap : 0)),
+      stat("Stations", String(s.counts ? s.counts.sta : 0)),
+      stat("Attacks", s.attacks_enabled ? "armed" : "disabled", s.attacks_enabled ? "warn" : ""),
+    ]),
+  ];
+}
+
+async function overviewView(main) {
+  const setup = h("div");
+  const biscuits = biscuitsCard();
+  const node = h("div", { class: "card" }, [h("p", { class: "placeholder", text: "Loading…" })]);
+  render(main, [
+    ...viewHeader("Overview", "Your Biscuits and this node, kept up to date while this page is open."),
+    setup,
+    biscuits.el,
+    node,
+  ]);
+  let timer = null;
+  async function load() {
+    clearTimeout(timer);
+    // Stop refreshing once the operator has moved to another view.
+    if (!main.contains(node)) return;
+    const [status, control] = await Promise.all([
+      api("GET", "api/overview"),
+      api("GET", "api/control/devices"),
+    ]);
+    if (!main.contains(node)) return;
+    if (status.ok) {
+      render(setup, setupCard(status.data.setup));
+      render(node, nodeCard(status.data));
+    } else {
+      render(node, h("p", { class: "placeholder", text: "Could not load this node's status. " + status.error }));
+    }
+    biscuits.update(control, status.ok ? status.data.version : "");
+    timer = setTimeout(load, OVERVIEW_REFRESH_MS);
+  }
+  await load();
 }
 
 // ---------------------------------------------------------------------------
@@ -414,6 +494,8 @@ async function nodesView(main) {
 
 const PATH_LABELS = { proxy: "through a proxy", local: "Home Assistant's own adapter", unknown: "path not known yet" };
 const DEVICES_REFRESH_MS = 5000;
+// How long "Searching" stays up after Search now: a little over one search.
+const SEARCH_NOTE_MS = 12000;
 // A few everyday scans offered as one-tap buttons; the full set is in the picker.
 const QUICK_SCANS = [
   ["sniffbt_all", "BT scan"],
@@ -442,9 +524,25 @@ function scanLabel(state) {
   return state && state !== "idle" ? "running " + state : "idle";
 }
 
+/** How a Biscuit behind Home Assistant is doing, as [words, pill class]. */
+function linkState(d) {
+  if (d.available) return ["online", "ok"];
+  return d.connected ? ["connected, quiet", "warn"] : ["not connected", "warn"];
+}
+
 function countsText(counts) {
   const c = counts || {};
   return (c.bt || 0) + " Bluetooth · " + (c.ap || 0) + " access points · " + (c.sta || 0) + " stations";
+}
+
+/** What a Biscuit has seen since its scan started, one figure per kind. */
+function countStats(counts) {
+  const c = counts || {};
+  return [
+    stat("Bluetooth", String(c.bt || 0)),
+    stat("Access points", String(c.ap || 0)),
+    stat("Stations", String(c.sta || 0)),
+  ];
 }
 
 /** The message a refused run shows: the specific interlock when we have it. */
@@ -491,23 +589,66 @@ function commandPicker(catalogue, attack) {
   return { select, needsArgs, paramsByKey };
 }
 
-/** Controls for one Biscuit. `run(key, args, confirm)` returns the api() result. */
-function deviceControls(dev, catalogue, run, say) {
+// How the view stays live without getting in the operator's way: the figures
+// of a Biscuit (link, scan, counts, signal) are redrawn in place on every
+// refresh, and its controls are left alone. Controls are rebuilt only when
+// what they depend on changes (a Biscuit appears, connects, or its attack
+// switch flips), never while the operator is typing, choosing or has an attack
+// armed, and keyboard focus is put back where it was.
+
+/** Mark a control so that a rebuild can put keyboard focus back on it. */
+function keyed(el, key) {
+  el.dataset.focusKey = key;
+  return el;
+}
+
+/**
+ * Run `work` for a button, one run at a time. The button is marked busy, not
+ * disabled: a disabled button gives up keyboard focus, and the operator would
+ * have to find their place again after every command.
+ */
+async function once(el, work) {
+  if (el.getAttribute("aria-disabled") === "true") return;
+  el.setAttribute("aria-disabled", "true");
+  try {
+    await work();
+  } finally {
+    el.removeAttribute("aria-disabled");
+  }
+}
+
+/** True while the operator is part-way through something a rebuild would throw away. */
+function busyIn(slot) {
+  if (slot.querySelector(".armed")) return true;
+  const active = document.activeElement;
+  return Boolean(active) && slot.contains(active) && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName);
+}
+
+/** Replace what `slot` shows, keeping keyboard focus on the same control, or on the card's title when that control is gone. */
+function redrawKeepingFocus(slot, content) {
+  const active = document.activeElement;
+  const key = active && slot.contains(active) ? active.dataset.focusKey || "" : null;
+  render(slot, content);
+  if (key === null) return;
+  const same = key ? [...slot.querySelectorAll("[data-focus-key]")].find((el) => el.dataset.focusKey === key) : null;
+  const target = same || slot.querySelector(".card-title");
+  if (target) target.focus({ preventScroll: true });
+}
+
+/** Controls for one Biscuit. `run(key, args, confirm)` returns the api() result; `id` names the Biscuit in focus keys. */
+function deviceControls(dev, catalogue, run, say, id) {
   const children = [];
   const offered = new Set(catalogue.map((c) => c.key));
 
   // One-tap everyday scans and a stop.
-  const act = (key) => async (event) => {
-    const el = event.currentTarget;
-    el.disabled = true;
+  const act = (key) => (event) => once(event.currentTarget, async () => {
     say("");
     const r = await run(key, "", "");
-    el.disabled = false;
     if (!r.ok) say(refusalText(r));
-  };
-  const quickRow = QUICK_SCANS.filter(([key]) => offered.has(key)).map(([key, label]) =>
-    button(label, act(key), "secondary"));
-  if (offered.has("stopscan")) quickRow.push(button("Stop", act("stopscan"), "secondary"));
+  });
+  const quick = (key, label) => keyed(button(label, act(key), "secondary"), id + ":" + key);
+  const quickRow = QUICK_SCANS.filter(([key]) => offered.has(key)).map(([key, label]) => quick(key, label));
+  if (offered.has("stopscan")) quickRow.push(quick("stopscan", "Stop"));
   if (quickRow.length) children.push(h("div", { class: "actions" }, quickRow));
 
   // The full catalogue of benign commands: pick, give arguments if needed, run.
@@ -524,14 +665,11 @@ function deviceControls(dev, catalogue, run, say) {
   };
   picker.select.addEventListener("change", syncArgs);
   syncArgs();
-  const runBenign = button("Run", async (event) => {
-    const el = event.currentTarget;
-    el.disabled = true;
+  const runBenign = keyed(button("Run", (event) => once(event.currentTarget, async () => {
     say("");
     const r = await run(picker.select.value, args.value.trim(), "");
-    el.disabled = false;
     if (!r.ok) say(refusalText(r)); else args.value = "";
-  }, "secondary");
+  }), "secondary"), id + ":run");
   children.push(h("div", { class: "actions" }, [picker.select, args, runBenign]));
 
   // Attacks: only when this Biscuit's master switch is on. Two-step confirm,
@@ -549,7 +687,7 @@ function deviceControls(dev, catalogue, run, say) {
     };
     atk.select.addEventListener("change", syncAtk);
     syncAtk();
-    const fire = confirmButton("Run attack", "Confirm attack", async () => {
+    const fire = keyed(confirmButton("Run attack", "Confirm attack", async () => {
       const key = atk.select.value;
       say("");
       const r = await run(key, atkArgs.value.trim(), key);
@@ -557,7 +695,7 @@ function deviceControls(dev, catalogue, run, say) {
       fire.textContent = "Run attack";
       fire.classList.remove("armed");
       if (!r.ok) say(refusalText(r)); else atkArgs.value = "";
-    }, "danger");
+    }, "danger"), id + ":attack");
     children.push(h("div", { class: "attack-controls" }, [
       h("p", { class: "muted", text: "Offensive. Needs the master switch on, accepted terms, and a confirmation each time; Home Assistant or the bridge checks all three again." }),
       h("div", { class: "actions" }, [atk.select, atkArgs, fire]),
@@ -566,48 +704,108 @@ function deviceControls(dev, catalogue, run, say) {
   return children;
 }
 
-function remoteCard(remote, catalogue, refresh) {
-  const title = h("h2", { class: "card-title", text: "Through Home Assistant" });
+/** A status line for one Biscuit's controls. `notes` keeps its text across a rebuild. */
+function noteLine(notes, id) {
+  const el = h("p", { class: "form-message", text: notes.get(id) || "", attrs: { role: "status", "aria-live": "polite" } });
+  const say = (text) => {
+    notes.set(id, text || "");
+    el.textContent = text || "";
+  };
+  return { el, say };
+}
+
+/** A card's title, which takes focus when the control that had it is gone after a rebuild. */
+function cardTitle(text) {
+  return h("h2", { class: "card-title", text, attrs: { tabindex: "-1" } });
+}
+
+/** What the Home Assistant card's controls depend on; while it is unchanged only figures are redrawn. */
+function remoteShape(remote, catalogue) {
+  return JSON.stringify([
+    Boolean(remote.enabled),
+    Boolean(remote.reachable),
+    remote.error || "",
+    (remote.devices || []).map((d) => [d.device_id, Boolean(d.attacks_enabled)]),
+    catalogue.map((c) => c.key),
+  ]);
+}
+
+/** The figures of one Biscuit behind Home Assistant, redrawn on every refresh. */
+function remoteFigures(d) {
+  const link = linkState(d);
+  return [
+    h("div", { class: "stat-grid" }, [
+      stat("Biscuit", d.name),
+      stat("Link", link[0], link[1]),
+      stat("Scan", scanLabel(d.scan_state), d.scan_state !== "idle" ? "ok" : ""),
+      ...countStats(d.counts),
+    ]),
+    h("div", { class: "muted mono", text: d.address + (d.firmware ? " · firmware " + d.firmware : "") }),
+    h("div", { class: "muted", text: (PATH_LABELS[d.connection_path] || PATH_LABELS.unknown) + (d.proxy ? " (" + d.proxy + ")" : "") }),
+  ];
+}
+
+/** The Home Assistant card: `el`, and `update(remote)` for a refresh that leaves its shape unchanged. */
+function remoteCard(remote, catalogue, refresh, version, notes) {
+  const title = cardTitle("Through Home Assistant");
   const lead = h("p", { class: "muted", text: "Biscuits that Home Assistant reaches through its Bluetooth proxies (the Biscuit Recon integration). Full control, the same the integration gives; an attack still passes the integration's own safeguards." });
+  const fixed = (children) => ({ el: h("div", { class: "card" }, children), update() {} });
   if (!remote.enabled) {
-    return h("div", { class: "card" }, [title, h("p", { class: "placeholder", text: ERRORS.ha_not_enabled })]);
+    return fixed([title, h("p", { class: "placeholder", text: ERRORS.ha_not_enabled })]);
   }
   if (!remote.reachable) {
-    return h("div", { class: "card" }, [title, lead,
-      h("p", { class: "notice", text: ERRORS[remote.error] || ERRORS.ha_unavailable })]);
+    return fixed([title, lead,
+      h("p", { class: "notice", text: ERRORS[remote.error] || ERRORS.ha_unavailable }),
+      remote.error === "integration_missing" ? h("p", { class: "muted", text: integrationHelp(version) }) : null]);
   }
   if (!remote.devices.length) {
-    return h("div", { class: "card" }, [title, lead,
+    return fixed([title, lead,
       h("p", { class: "placeholder", text: "Home Assistant has no Biscuit set up. Add one in Settings, Devices and services, Biscuit Recon." })]);
   }
+  const figures = new Map();
   const cards = remote.devices.map((d) => {
-    const message = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
-    const say = (text) => { message.textContent = text || ""; };
+    const id = "ha:" + d.device_id;
+    const note = noteLine(notes, id);
     const run = async (key, args, confirm) => {
       const r = await api("POST", "api/control/devices/ha/" + encodeURIComponent(d.device_id) + "/command", { key, args, confirm });
       refresh();
       return r;
     };
-    const link = d.available ? ["online", "ok"] : d.connected ? ["connected, quiet", "warn"] : ["not connected", "warn"];
-    return h("div", { class: "subcard" }, [
-      h("div", { class: "stat-grid" }, [
-        stat("Biscuit", d.name),
-        stat("Link", link[0], link[1]),
-        stat("Scan", scanLabel(d.scan_state), d.scan_state !== "idle" ? "ok" : ""),
-        stat("Seen", countsText(d.counts)),
-      ]),
-      h("div", { class: "muted mono", text: d.address + (d.firmware ? " · firmware " + d.firmware : "") }),
-      h("div", { class: "muted", text: (PATH_LABELS[d.connection_path] || PATH_LABELS.unknown) + (d.proxy ? " (" + d.proxy + ")" : "") }),
-      message,
-      ...deviceControls(d, catalogue, run, say),
-    ]);
+    const live = h("div", {}, remoteFigures(d));
+    figures.set(d.device_id, live);
+    return h("div", { class: "subcard" }, [live, note.el, ...deviceControls(d, catalogue, run, note.say, id)]);
   });
-  return h("div", { class: "card" }, [title, lead, ...cards]);
+  return {
+    el: h("div", { class: "card" }, [title, lead, ...cards]),
+    update(next) {
+      for (const d of next.devices || []) {
+        const live = figures.get(d.device_id);
+        if (live) render(live, remoteFigures(d));
+      }
+    },
+  };
 }
 
-function localCard(local, catalogue, refresh) {
-  const message = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
-  const say = (text) => { message.textContent = text || ""; };
+/** What the local card's controls depend on; while it is unchanged only figures are redrawn. */
+function localShape(local, catalogue) {
+  return JSON.stringify([
+    local.transport,
+    local.connected,
+    Boolean(local.attacks_enabled),
+    local.devices.map((d) => d.address),
+    catalogue.map((c) => c.key),
+  ]);
+}
+
+function signalText(rssi) {
+  return rssi === null ? "—" : rssi + " dBm";
+}
+
+/** The card for this app's own Bluetooth: `el`, and `update(local)` for a refresh that leaves its shape unchanged. */
+function localCard(local, catalogue, refresh, notes) {
+  const id = "local";
+  const note = noteLine(notes, id);
+  const say = note.say;
   const post = async (body) => {
     const r = await api("POST", "api/control/devices/local/command", body);
     setTimeout(refresh, 800);
@@ -615,58 +813,112 @@ function localCard(local, catalogue, refresh) {
   };
   const run = (key, args, confirm) => post({ command: "run", key, args, confirm });
   const children = [
-    h("h2", { class: "card-title", text: "This app's Bluetooth" }),
+    cardTitle("This app's Bluetooth"),
     h("p", { class: "muted", text: "Biscuits in range of the Bluetooth adapter of the machine this app runs on." }),
-    message,
+    note.el,
   ];
   if (local.transport !== "ble") {
     children.push(h("p", { class: "placeholder", text: "This app reads a Biscuit over a serial cable, not Bluetooth." }));
-    return h("div", { class: "card" }, children);
+    return { el: h("div", { class: "card" }, children), update() {} };
   }
+  const live = h("div");
+  const signal = new Map();
+  const none = h("p", { class: "placeholder" });
+  // The app searches by itself every so often; this asks for a search now.
+  const search = keyed(button("Search now", (event) => once(event.currentTarget, async () => {
+    say("");
+    const r = await post({ command: "discover" });
+    if (!r.ok) {
+      say(refusalText(r));
+      return;
+    }
+    const searching = "Searching. Biscuits in range appear here within a few seconds.";
+    say(searching);
+    // A search is over in seconds; do not leave the line saying otherwise.
+    setTimeout(() => { if (notes.get(id) === searching) say(""); }, SEARCH_NOTE_MS);
+  }), "secondary"), id + ":discover");
   if (local.connected) {
-    children.push(h("div", { class: "stat-grid" }, [
-      stat("Connected to", local.connected, "ok"),
-      stat("Scan", scanLabel(local.scan_state), local.scan_state !== "idle" ? "ok" : ""),
-      stat("Seen", countsText(local.counts)),
-    ]));
+    children.push(live);
     children.push(h("div", { class: "row" }, [
-      button("Disconnect", async () => {
+      keyed(button("Disconnect", (event) => once(event.currentTarget, async () => {
+        say("");
         const r = await post({ command: "disconnect" });
         if (!r.ok) say(refusalText(r));
-      }, "secondary"),
+      }), "secondary"), id + ":disconnect"),
+      search,
     ]));
-    children.push(...deviceControls(local, catalogue, run, say));
+    children.push(...deviceControls(local, catalogue, run, say, id));
   }
   if (local.devices.length) {
     children.push(h("table", { class: "table" }, [
       h("thead", {}, [h("tr", {}, ["Biscuit", "Signal", ""].map((t) => h("th", { text: t, attrs: { scope: "col" } })))]),
-      h("tbody", {}, local.devices.map((d) => h("tr", {}, [
-        h("td", {}, [h("div", { text: d.name || "Biscuit" }), h("div", { class: "muted mono", text: d.address })]),
-        h("td", { text: d.rssi === null ? "—" : d.rssi + " dBm" }),
-        h("td", {}, [d.address === local.connected ? h("span", { class: "pill ok", text: "connected" })
-          : button("Connect", async () => {
-            const r = await post({ command: "connect", address: d.address });
-            if (!r.ok) say(refusalText(r));
-          }, "secondary")]),
-      ]))),
+      h("tbody", {}, local.devices.map((d) => {
+        const cell = h("td");
+        signal.set(d.address, cell);
+        return h("tr", {}, [
+          h("td", {}, [h("div", { text: d.name || "Biscuit" }), h("div", { class: "muted mono", text: d.address })]),
+          cell,
+          h("td", {}, [d.address === local.connected ? h("span", { class: "pill ok", text: "connected" })
+            : keyed(button("Connect", (event) => once(event.currentTarget, async () => {
+              say("");
+              const r = await post({ command: "connect", address: d.address });
+              if (!r.ok) say(refusalText(r));
+            }), "secondary"), id + ":connect:" + d.address)]),
+        ]);
+      })),
     ]));
   } else if (!local.connected) {
-    children.push(h("p", { class: "placeholder", text: local.problem
-      ? "None found. The last search reported: " + local.problem
-      : "None found yet. The app searches every few seconds." }));
+    children.push(none);
   }
-  return h("div", { class: "card" }, children);
+  if (!local.connected) children.push(h("div", { class: "row" }, [search]));
+
+  function update(next) {
+    if (next.connected) {
+      render(live, h("div", { class: "stat-grid" }, [
+        stat("Connected to", next.connected, "ok"),
+        stat("Scan", scanLabel(next.scan_state), next.scan_state !== "idle" ? "ok" : ""),
+        ...countStats(next.counts),
+      ]));
+    }
+    for (const d of next.devices) {
+      const cell = signal.get(d.address);
+      if (cell) cell.textContent = signalText(d.rssi);
+    }
+    none.textContent = next.problem
+      ? "None found. The last search reported: " + next.problem
+      : "None found yet. The app keeps searching by itself; Search now looks straight away.";
+  }
+  update(local);
+  return { el: h("div", { class: "card" }, children), update };
 }
 
 async function devicesView(main) {
+  const staleSlot = h("div");
   const remoteSlot = h("div");
   const localSlot = h("div", {}, [h("div", { class: "card" }, [h("p", { class: "placeholder", text: "Loading…" })])]);
   render(main, [
     ...viewHeader("Devices", "Every Biscuit this app can drive: in range of its own Bluetooth, or connected to Home Assistant through a proxy."),
+    staleSlot,
     remoteSlot,
     localSlot,
   ]);
+  const notes = new Map(); // what each Biscuit's controls last reported, kept across a rebuild
+  const drawn = {}; // per slot: the card on screen and the shape it was built for
   let timer = null;
+
+  function draw(name, slot, shape, build, data) {
+    const was = drawn[name];
+    if (was && was.shape === shape) {
+      was.card.update(data);
+      return;
+    }
+    // Part-way through typing, choosing or an armed attack: wait for the operator.
+    if (was && busyIn(slot)) return;
+    const card = build();
+    redrawKeepingFocus(slot, card.el);
+    drawn[name] = { shape, card };
+  }
+
   async function load() {
     clearTimeout(timer);
     // Stop refreshing once the operator has moved to another view.
@@ -674,12 +926,21 @@ async function devicesView(main) {
     const r = await api("GET", "api/control/devices");
     if (!main.contains(remoteSlot)) return;
     if (!r.ok) {
-      render(localSlot, h("div", { class: "card" }, [h("p", { class: "placeholder", text: r.error })]));
+      // Never leave old figures looking current: say that they are not.
+      const text = "Not refreshed. " + r.error + " What is shown below may be out of date.";
+      if (!drawn.local) {
+        render(localSlot, h("div", { class: "card" }, [h("p", { class: "placeholder", text: r.error })]));
+      } else if (staleSlot.textContent !== text) {
+        // Said once, not on every failed round: it is announced to a screen reader.
+        render(staleSlot, h("p", { class: "notice", text, attrs: { role: "status" } }));
+      }
     } else {
+      if (staleSlot.firstChild) render(staleSlot, []);
       const catalogue = r.data.catalogue || [];
-      // Keep a control the operator is using: only redraw when nothing has focus inside.
-      if (!remoteSlot.contains(document.activeElement)) render(remoteSlot, remoteCard(r.data.homeassistant, catalogue, load));
-      if (!localSlot.contains(document.activeElement)) render(localSlot, localCard(r.data.local, catalogue, load));
+      const remote = r.data.homeassistant;
+      const local = r.data.local;
+      draw("remote", remoteSlot, remoteShape(remote, catalogue), () => remoteCard(remote, catalogue, load, r.data.version, notes), remote);
+      draw("local", localSlot, localShape(local, catalogue), () => localCard(local, catalogue, load, notes), local);
     }
     timer = setTimeout(load, DEVICES_REFRESH_MS);
   }
@@ -733,14 +994,13 @@ async function routeTo(main, navEl) {
 }
 
 async function loadNodeName(statusEl) {
-  try {
-    const resp = await fetch("api/overview", { headers: { Accept: "application/json" } });
-    if (!resp.ok) return;
-    const s = await resp.json();
-    statusEl.textContent = (s.name || "node") + " · " + (s.transport || "");
-  } catch {
-    /* non-fatal; header label is cosmetic */
-  }
+  // Not fatal when it fails: the header label is cosmetic.
+  const r = await api("GET", "api/overview");
+  if (!r.ok) return;
+  const s = r.data;
+  statusEl.textContent = [s.name || "node", s.transport, s.version ? "version " + s.version : ""]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 // ---------------------------------------------------------------------------
@@ -752,7 +1012,18 @@ function main() {
   const nav = document.getElementById("nav");
   const status = document.getElementById("node-status");
   loadNodeName(status);
-  const go = () => routeTo(view, nav);
+  // On a narrow screen the navigation is folded behind the Menu button (the
+  // stylesheet decides when); it folds again once a view has been chosen.
+  const toggle = document.getElementById("nav-toggle");
+  const setMenu = (open) => {
+    nav.classList.toggle("open", open);
+    toggle.setAttribute("aria-expanded", String(open));
+  };
+  toggle.addEventListener("click", () => setMenu(!nav.classList.contains("open")));
+  const go = () => {
+    setMenu(false);
+    return routeTo(view, nav);
+  };
   window.addEventListener("hashchange", go);
   if (!location.hash) location.replace("#/" + DEFAULT_ROUTE);
   go();

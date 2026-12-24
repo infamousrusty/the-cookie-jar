@@ -61,3 +61,5 @@ All DOM is built with `createElement`, `textContent` and `setAttribute`.
 - `bridge/biscuit_bridge/webui_app/`, `bridge/tests/test_webui_unified.py`
 - The legacy `webui.py` view is retired in the last UI stage; until then its
   routes keep their old behaviour and the strict headers apply to `/app/` only.
+  (Done in 1.0.0-alpha.8: the page and its three routes are removed, `/`
+  redirects to `app/`, and the strict headers are on every answer.)
