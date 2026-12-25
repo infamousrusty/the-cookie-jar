@@ -19,10 +19,10 @@ whatever Python the current Home Assistant release ships.
 ## Run the checks locally
 
 ```bash
-ruff check bridge custom_components scripts receiver tests           # lint
-ruff format --check bridge custom_components scripts receiver tests  # formatting
-mypy                                         # type analysis (bridge core)
-bandit -r bridge/biscuit_bridge custom_components/biscuit_recon -c pyproject.toml
+ruff check addon bridge custom_components scripts receiver tests           # lint
+ruff format --check addon bridge custom_components scripts receiver tests  # formatting
+mypy                                         # type analysis (bridge, receiver, installer)
+bandit -r addon/install_integration.py bridge/biscuit_bridge custom_components/the_cookie_jar -c pyproject.toml
 pytest --cov                                 # unit tests + coverage gate (MQTT tests need mosquitto installed)
 yamllint --strict .                          # YAML
 npx --yes markdownlint-cli2 "**/*.md"        # Markdown (or use your editor plug-in)
@@ -44,7 +44,7 @@ The pure-logic core (`parser.py`, `catalogue.py`, `commands.py`, `heard.py`,
 `identity.py`, `legal.py`, `onboarding.py`, `stream.py`)
 has a single source of truth in `bridge/biscuit_bridge/`. The Home Assistant
 integration vendors **byte-identical** copies under
-`custom_components/biscuit_recon/core/`. After changing any core module:
+`custom_components/the_cookie_jar/core/`. After changing any core module:
 
 ```bash
 bash scripts/sync_core.sh
@@ -55,7 +55,7 @@ CI (`ci.yml`) and `tests/test_core_sync.py` fail if the copies drift.
 ## Brand images
 
 The app's `addon/icon.png` and `addon/logo.png`, and the integration's
-`custom_components/biscuit_recon/brand/*.png`, are drawn by
+`custom_components/the_cookie_jar/brand/*.png`, are drawn by
 `scripts/render_brand.py`, which also writes the SVG masters in
 `assets/brand/`. Change the artwork in the script, never in the generated
 files:

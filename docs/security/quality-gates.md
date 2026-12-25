@@ -54,7 +54,7 @@ are re-reviewed whenever the affected component changes:
 
 | Finding | Scope | Why it stands | Where |
 | --- | --- | --- | --- |
-| Container runs as root (`missing-user` / `AVD-DS-0002`) | `addon/Dockerfile` only | Home Assistant add-ons run as root by design: the Supervisor owns `/data` and the s6 init starts as root. Privilege is constrained by the add-on's `config.yaml` (no `privileged`/`full_access`, minimal `map:`, `host_dbus` only) and AppArmor, not by a Dockerfile `USER` (which would break `/data` writes and BlueZ/D-Bus access). The standalone bridge image (`bridge/Dockerfile`) runs as a non-root uid and is **not** waived. | Semgrep: inline `# nosemgrep` in `addon/Dockerfile`. Trivy: path-scoped `.trivyignore.yaml`. |
+| Container runs as root (`missing-user` / `AVD-DS-0002`) | `addon/Dockerfile` only | Home Assistant add-ons run as root by design: the Supervisor owns `/data` and the s6 init starts as root. Privilege is constrained by the add-on's `config.yaml` (no `privileged`/`full_access`, `host_dbus` only) and its own AppArmor profile (`addon/apparmor.txt`, which also closes the mapped Home Assistant configuration folder to everything but the integration's installer), not by a Dockerfile `USER` (which would break `/data` writes and BlueZ/D-Bus access). The standalone bridge image (`bridge/Dockerfile`) runs as a non-root uid and is **not** waived. | Semgrep: inline `# nosemgrep` in `addon/Dockerfile`. Trivy: path-scoped `.trivyignore.yaml`. |
 
 The add-on image also carries one inline Hadolint waiver, for the same kind of
 reason:

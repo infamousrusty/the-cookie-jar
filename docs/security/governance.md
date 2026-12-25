@@ -540,7 +540,7 @@ that report it at runtime, via `extra-files` in `release-please-config.json`:
 
 | File | What reads it | Updater |
 | --- | --- | --- |
-| `custom_components/biscuit_recon/manifest.json` | Home Assistant (integration version) | `json`, `$.version` |
+| `custom_components/the_cookie_jar/manifest.json` | Home Assistant (integration version) | `json`, `$.version` |
 | `addon/config.yaml` | Supervisor (add-on version and update detection) | `generic`, inline `x-release-please-version` annotation |
 | `bridge/biscuit_bridge/__init__.py` | `biscuit_bridge --version` | `generic`, inline annotation |
 

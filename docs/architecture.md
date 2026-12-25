@@ -1,4 +1,4 @@
-# Architecture — HAOS-controlled Biscuit recon fleet
+# Architecture of The Cookie Jar
 
 ## 1. Overview
 
@@ -68,17 +68,31 @@ Recommended starting posture: run **Route 1** on a dedicated node for reliable
 HA Bluetooth coverage, and **Route 2** on any unit you want to keep as a Biscuit
 tool while still surfacing its observations in HA.
 
-### Route 2 — two deployment models (no host adapter required)
+### Route 2: one product in two halves (no host adapter required)
 
-Route 2 (control a stock Biscuit over its BLE GATT surface) can run two ways:
+The Cookie Jar controls a stock Biscuit over its Bluetooth GATT surface from two
+places, which are released together under one version
+([ADR-0034](architecture/decisions/0034-one-product-the-app-installs-its-integration.md)):
 
-| | **Add-on** (`bridge/` + `addon/`) | **Custom integration** (`custom_components/biscuit_recon/`) |
+| | **The app** (`addon/`, with `bridge/` and `receiver/`) | **Its integration** (`custom_components/the_cookie_jar/`) |
 |---|---|---|
-| Runs in | its own container | Home Assistant core |
-| BLE source | a **local adapter** on the add-on host | **any adapter or ESPHome Bluetooth Proxy node** |
-| Host Bluetooth adapter | required | **not required** |
-| Discovery surfaced in | the add-on's own device UI | HA's native **Discovered devices** |
-| Best for | a host with its own BLE radio | **proxy-node-only** deployments |
+| Runs in | its own container | Home Assistant |
+| Bluetooth source | a **local adapter** in the host | **any adapter or ESPHome Bluetooth proxy** |
+| Host Bluetooth adapter | only for its own Bluetooth | **not required** |
+| Gives you | the interface for every Biscuit, those of the integration included; uploads, map and export; MQTT | the Biscuit's device, entities and actions; the connection through proxies |
+| Installed by | you, from the app store | the app, at its start |
+
+The app installs the integration, sees which version Home Assistant has loaded,
+and offers the restart that loads a new one:
+
+```text
+ image (signed)                 Home Assistant's configuration
+ /usr/share/.../integration ──▶ custom_components/the_cookie_jar
+        install-integration      (the only paths its AppArmor profile allows)
+        at each start
+
+ app ◀── WebSocket API: devices, commands, version loaded ──▶ integration ◀─▶ proxies
+```
 
 ESPHome Bluetooth Proxy **active connections** are brokered inside HA core, so
 only code running in HA (the integration) can use them. The integration routes

@@ -1,6 +1,7 @@
-# Device onboarding — claim by serial
+# Adding a Biscuit: claim by serial
 
-How a Biscuit is added to the Home Assistant integration. The model is
+How a Biscuit is added to The Cookie Jar in Home Assistant, from the app's **Add
+your Biscuit** button or from **Settings → Devices & services**. The model is
 **claim-based** (the owner's chosen best-practice / defence-in-depth path): a
 user cannot add just any in-range Biscuit — they must know and enter details
 from the device, which are **verified against the device over GATT** before
@@ -33,8 +34,10 @@ Identifiers and factors involved:
 flowchart TD
     F["Flash the node<br/>(respective flashing tool)"] --> A["Add in the Biscuit app<br/>→ read FIRMWARE + SERIAL (+ MAC)"]
     A --> D["Disconnect the app<br/>(one BLE central at a time)"]
-    D --> DISC["HA discovers the Biscuit<br/>via proxy/adapter"]
-    DISC --> ENTER["Config flow: enter FIRMWARE,<br/>and SERIAL or tick 'claim by MAC'"]
+    D --> DISC["Choose it from the list of Biscuits<br/>Home Assistant hears, or type its address"]
+    DISC --> OLD{"still in Biscuit Recon?"}
+    OLD -- "yes" --> TAKE["Confirm: take it over with<br/>its options and entities"]
+    OLD -- "no" --> ENTER["Enter FIRMWARE,<br/>and SERIAL or tick 'claim by MAC'"]
     ENTER --> CONN["HA connects + reads<br/>firmware (+ serial) over GATT"]
     CONN --> FW{"firmware matches?"}
     FW -- "no / unreadable" --> FWERR["Refuse: firmware_mismatch<br/>/ firmware_unavailable"]
@@ -49,6 +52,16 @@ flowchart TD
 Prerequisites (documented in the [quick start](quickstart.md)): flash the node;
 add it in the Biscuit app to read the firmware version and serial; disconnect
 the app.
+
+## Taking over a Biscuit from Biscuit Recon
+
+Biscuit Recon was the integration's name up to 1.0.0-alpha.8. A Biscuit that is
+set up there has been claimed already, on this Home Assistant and by its
+administrator, so it is taken over instead of claimed again: nothing is typed, and
+nothing is read from the device. The dialog names the Biscuit and asks for a
+confirmation. If the Biscuit is in The Cookie Jar already, the dialog offers only to
+remove it from Biscuit Recon. The [quick start](quickstart.md#coming-from-biscuit-recon) says what
+stays and what changes. A dialog that is closed changes nothing.
 
 ## Verification is fail-closed
 

@@ -1,7 +1,7 @@
-# Unified add-on UI
+# The app's interface
 
 The admin interface for the platform is a single, ingress-served web UI on the
-add-on that covers **both** halves of the system: Biscuit control (scan,
+app (add-on) that covers **both** halves of the system: Biscuit control (scan,
 devices, catalogue, attacks) and wardrive data (observations, uploads, map,
 export, review). It is the only page the app serves: the single-page view that
 used to open first was retired in 1.0.0-alpha.8, and the address Home Assistant
@@ -192,17 +192,16 @@ use the interface gets its `403` before it, so the root tells a stranger
 nothing.
 
 **What opens first** is the Overview: the Biscuits this app can drive (those
-Home Assistant reaches through the `biscuit_recon` integration and its
+Home Assistant reaches through the `the_cookie_jar` integration and its
 Bluetooth proxies, and the one on this app's own Bluetooth or serial cable),
 each with its link and scan state and what it has seen, and a button each to
 Devices and to Live results, where a scan is one press. A Biscuit on a serial cable is listened to
 only, so it has a line with its counts and no link state. Below it, this
 node's own state, with the signal floor (`min_rssi`) beside the counts, since
 weaker sightings are dropped before they are counted. The page
-keeps itself up to date while it is open. When Home Assistant does not know
-the integration's two commands (it is not installed, not set up, or older than
-the app), the card says so and names the version to install: the app's own,
-which the integration is released with.
+keeps itself up to date while it is open. When something is left to do before
+Home Assistant can reach a Biscuit, the card says what (see
+[What is left to set up](#what-is-left-to-set-up)).
 
 ### Stage 1 — what ships now
 
@@ -359,6 +358,47 @@ the receiver's command line.
   the wrong kind becomes `null`, never text. The answer is `no-store` and is
   offered as a file, never rendered in the page.
 
+### What is left to set up
+
+The app installs its own integration into Home Assistant
+([ADR-0034](architecture/decisions/0034-one-product-the-app-installs-its-integration.md)).
+What remains is shown as one step at a time: under **Devices** with the button for
+it, on the Overview and under **Live results** in words.
+`GET api/control/devices` carries it as `homeassistant.setup`:
+`{"step", "loaded", "installer", "reason"}`.
+
+| `step` | Meaning | What the page offers |
+| --- | --- | --- |
+| `restart` | The integration, or a newer one, is in place and Home Assistant has not loaded it | **Restart Home Assistant**, on a second press |
+| `unload` | The app has taken the integration away (option `remove`) and Home Assistant still runs it | **Restart Home Assistant**, on a second press |
+| `add` | It is loaded and no Biscuit has been added | **Add your Biscuit**: Home Assistant's own dialog |
+| `idle` | A Biscuit has been added, and Home Assistant is not running it: still starting, disabled, or its set-up failed | **Show it in Home Assistant**: the integration's page there |
+| `renew` | A Biscuit is still set up in Biscuit Recon, the integration's earlier name | **Take over your Biscuit**: the same dialog |
+| `differs` | Home Assistant runs another version, and this app does not look after the copy | Words only |
+| `absent` | It is not there, and the option `integration` is not `install` | Words only |
+| `failed` | It could not be installed; `reason` is the installer's code | Words only |
+| `ready` | Nothing is left to do | Nothing |
+
+- **How the app knows.** The installer leaves its outcome in
+  `/run/the-cookie-jar/integration.json`. Which version is loaded comes from Home
+  Assistant itself (`manifest/get`), which reads an integration once, at its
+  start. Both are reduced to known values before they reach the page.
+- **The restart** is `POST api/control/homeassistant/restart` with
+  `{"confirm": "restart"}`, for administrators only, and logged. Home Assistant
+  checks its configuration first and refuses if that has an error
+  (`restart_refused`). The page then says that Home Assistant is restarting and
+  carries on by itself when it is back. In between it cannot be reached at all,
+  because Home Assistant passes its requests on.
+- **The dialogs** are Home Assistant's. The link opens in the page around the
+  app's frame, so what is typed there never passes through the app.
+- **A Biscuit in both** (taken over, and then added to the old integration again)
+  is asked about under `renew` too: the dialog offers to remove it from the old
+  one, and changes nothing in The Cookie Jar.
+- **While several are taken over**, one by one, the app shows and drives those in
+  the old integration as well.
+- **Without opening the app**, one notification in Home Assistant says that a
+  restart is due. The next one replaces it.
+
 ### Devices
 
 The first `control/*` view. It lists every Biscuit the app can drive, on two
@@ -400,15 +440,15 @@ takes.
   (`aria-disabled`) instead of disabled, because a disabled button gives up
   focus. If a refresh fails, the view says once that what it shows may be out
   of date, and takes that back when a refresh works again.
-- **Through Home Assistant.** The Biscuits the `biscuit_recon` integration is
+- **Through Home Assistant.** The Biscuits the `the_cookie_jar` integration is
   connected to through Home Assistant's Bluetooth proxies. The bridge reaches
   them through two WebSocket commands the integration registers, over the
   Supervisor's proxy to Core, authenticated with the token the Supervisor
   issues to the app's container (`homeassistant_api: true`). Both commands
   require a Home Assistant administrator.
-- **One gate, in the integration.** `biscuit_recon/command` names a catalogue
+- **One gate, in the integration.** `the_cookie_jar/command` names a catalogue
   key and routes it through the integration's own `async_run_command` — the
-  same path the `biscuit_recon.run_command` action uses. An offensive command
+  same path the `the_cookie_jar.run_command` action uses. An offensive command
   runs only with the first-run terms accepted, the `attacks_enabled` master
   switch on, and a `confirm` that echoes the key; every attempt is audited
   ([ADR-0005](architecture/decisions/0005-attack-command-gating.md),
