@@ -133,6 +133,14 @@ trap cleanup EXIT
 
 as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
 refusals() { as_root dmesg | grep -F 'apparmor="DENIED"' | grep -F "${profile}"; }
+# What the app needs, its profile allows: nothing was refused but what this
+# script asked for on purpose. What a `deny` rule refuses, the kernel does not
+# log, so that is not seen here.
+refused_so_far=0
+nothing_refused() {
+  refusals | tail -n "+$((refused_so_far + 1))" >"${work}/refused.log" || true
+  [ ! -s "${work}/refused.log" ] || fail "the app was refused something it asks for in ordinary use (listed below)"
+}
 
 # The profile the Supervisor would start the app under, by a name of its own.
 confine() {
@@ -805,38 +813,40 @@ pass "the first start puts the integration into Home Assistant, whole; the next 
 
 if [ "${#confined[@]}" -gt 0 ]; then
   [ "$(installer_said .confined)" = "true" ] || fail "the installer does not run in its own profile"
+  nothing_refused
   # The app's own processes are root and the folder is mapped for writing, so
   # nothing but the profile is in the way: a container without it can read this.
   [ "$(docker run --rm --platform "${platform}" -v "${ha_folder}:/homeassistant:ro" --entrypoint cat \
     "${image}" /homeassistant/secrets.yaml)" = "$(cat "${ha_folder}/secrets.yaml")" ] ||
     fail "the stand-in for secrets.yaml cannot be read at all: the checks below would show nothing"
   docker exec "${app}" cat /data/options.json >/dev/null || fail "the app cannot read its own data"
+  # `touch` on a file that is there proves nothing: it sets the file's times,
+  # which AppArmor does not decide on. On a name that is not, it creates a file.
   for refused in \
     "cat /homeassistant/secrets.yaml" \
     "cat /homeassistant/.storage/auth" \
     "ls /homeassistant" \
     "cat /homeassistant/custom_components/the_cookie_jar/manifest.json" \
-    "touch /homeassistant/custom_components/the_cookie_jar/manifest.json" \
+    "tee -a /homeassistant/custom_components/the_cookie_jar/manifest.json" \
+    "cp /data/options.json /homeassistant/custom_components/the_cookie_jar/manifest.json" \
     "cp /data/options.json /homeassistant/custom_components/other/__init__.py" \
+    "touch /homeassistant/custom_components/the_cookie_jar/new.py" \
+    "rm /homeassistant/custom_components/the_cookie_jar/manifest.json" \
+    "mv /homeassistant/secrets.yaml /homeassistant/moved.yaml" \
+    "chmod 666 /homeassistant/secrets.yaml" \
     "ln -s /homeassistant/secrets.yaml /homeassistant/custom_components/the_cookie_jar/x" \
-    "touch /usr/local/bin/install-integration" \
+    "cp /data/options.json /usr/local/bin/install-integration" \
     "cp /data/options.json /usr/share/the-cookie-jar/integration/the_cookie_jar/manifest.json" \
-    "touch /app/biscuit_bridge/__init__.py"; do
+    "cp /data/options.json /app/biscuit_bridge/__init__.py"; do
     # shellcheck disable=SC2086 # a command and its arguments
     if docker exec "${app}" ${refused} >/dev/null 2>&1; then
       fail "the app's profile allows: ${refused}"
     fi
   done
   pass "the app's processes cannot read or change Home Assistant's files, nor the installer or what it installs"
-  # Nothing else may have been refused: what the app needs, the profile allows.
-  # The refusals above name their own programs; __pycache__ and the like are
-  # refused in silence.
-  refusals | grep -v -E 'comm="(cat|ls|touch|cp|ln)"' >"${work}/refused.log" || true
-  [ ! -s "${work}/refused.log" ] || {
-    cat "${work}/refused.log" >&2
-    fail "the app was refused something it asks for in ordinary use"
-  }
-  pass "nothing the app does in ordinary use is refused"
+  # Asked for on purpose, all of these; and a log without them would show nothing.
+  refused_so_far="$(refusals | wc -l)"
+  [ "${refused_so_far}" -gt 0 ] || fail "the kernel's log does not show what the profile refuses"
 fi
 
 install_again remove
@@ -1289,5 +1299,10 @@ docker stop -t 30 "${mosq}" >/dev/null
 [ ! -e "${work}/appsup/state/mqtt.json" ] ||
   fail "the Mosquitto app did not withdraw its service entry on stop"
 pass "clean shutdown: the node goes offline, and the Mosquitto app withdraws its service entry"
+
+if [ "${#confined[@]}" -gt 0 ]; then
+  nothing_refused
+  pass "nothing the app does in ordinary use is refused by its profile"
+fi
 
 echo "== all add-on smoke checks passed for ${platform}"
