@@ -102,6 +102,8 @@ nav:
       - 0026 Transport abstraction and session supervision: architecture/decisions/0026-transport-abstraction-and-session-supervision.md
       - 0027 Capture a Biscuit's raw lines from the app: architecture/decisions/0027-capture-a-biscuits-raw-lines-from-the-app.md
       - 0028 List what a Biscuit hears in the app: architecture/decisions/0028-list-what-a-biscuit-hears-in-the-app.md
+      - 0029 Show everything recorded on the map: architecture/decisions/0029-show-everything-recorded-on-the-map.md
       - 0030 Bluetooth gateway firmware: architecture/decisions/0030-reach-boards-through-a-bluetooth-gateway-firmware-of-our-own.md
       - 0031 Signed files and duplicates: architecture/decisions/0031-sign-exported-data-and-recognise-duplicates-by-a-keyed-record-identifier.md
       - 0032 Software radio in a separate app: architecture/decisions/0032-keep-software-radio-in-a-separate-app-and-read-its-output.md
+      - 0033 One layout for every screen: architecture/decisions/0033-one-layout-for-every-screen.md

@@ -43,7 +43,7 @@ The gateway:
   input for other boards;
 - passes lines and does not decode;
 - seals them for the app with the Noise pattern that ESPHome also uses. The
-  `biscuit_recon` integration relays sealed messages and holds no key;
+  Home Assistant integration relays sealed messages and holds no key;
 - lets through only the passive commands of the selected board's profile;
 - sends numbered batches until they are confirmed, so that a lost connection
   neither loses nor doubles records.

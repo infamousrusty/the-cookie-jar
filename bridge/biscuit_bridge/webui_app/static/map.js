@@ -11,8 +11,12 @@
 // that origin alone). Without one everything sits on a plain latitude /
 // longitude grid and the browser fetches nothing: a tile request would tell
 // the tile server where the operator has been. Tile URLs are built by putting
-// whole numbers in place of {z}, {x} and {y}; nothing else from anywhere is
-// put in them.
+// whole numbers in place of {z}, {x} and {y}, and "@2x" or nothing in place of
+// {r}; nothing else from anywhere is put in them.
+//
+// The canvas has exactly as many pixels as the screen gives it, at any ratio,
+// and lines and tiles have their edges between two of them (ADR-0033). Sizes
+// are for text of 12px and grow with the text of the page.
 
 "use strict";
 
@@ -25,15 +29,21 @@ const MAX_TILES_PER_VIEW = 64;
 const TILE_CACHE = 256;
 // A tile that failed is asked for again after this long, if it is still in view.
 const TILE_RETRY_MS = 30000;
-// Observations closer than this many screen pixels are one group.
+// The size of text that every other size below, and in the drawing, goes with.
+const TEXT = 12;
+// Observations closer than this many pixels are one group.
 const GROUP_CELL = 28;
 const HEAT_CELL = 10;
+// How far apart the receiver's counts lie (CELL_PIXELS in map_layers.py).
+const COUNT_CELL = 40;
 // A drive that measures less than this on the screen gets no letter.
 const LETTER_FROM_PX = 48;
 // A pointer that moves less than this has tapped, not dragged.
 const TAP_SLOP = 6;
 const DOUBLE_TAP_MS = 320;
 const DOUBLE_TAP_PX = 32;
+// The page is being enlarged until nothing changed for this long.
+const ZOOM_SETTLE_MS = 150;
 
 // Marker colours by radio type. Chosen to stay distinguishable on the light
 // grid and on typical map tiles; the legend repeats them in words.
@@ -101,9 +111,52 @@ export function normalLon(lon) {
   return ((((lon + 180) % 360) + 360) % 360) - 180;
 }
 
-/** A tile URL: whole numbers in place of the three placeholders, nothing else. */
-export function tileUrl(template, z, x, y) {
-  return template.replace("{z}", String(z)).replace("{x}", String(x)).replace("{y}", String(y));
+/**
+ * A tile URL: whole numbers in place of the three placeholders and, where the
+ * template has {r}, "@2x" for a screen that shows more than one pixel for each
+ * of the page's. Nothing else.
+ */
+export function tileUrl(template, z, x, y, dense = false) {
+  return template
+    .replace("{z}", String(z))
+    .replace("{x}", String(x))
+    .replace("{y}", String(y))
+    .replace("{r}", dense ? "@2x" : "");
+}
+
+/**
+ * Where to draw a line so that both its edges lie between two pixels of the
+ * screen: `scale` is how many of them there are to one of the page's, `pixels`
+ * how many the line is wide. Anywhere else it is a wider, paler line.
+ */
+export function crisp(value, scale, pixels = 0) {
+  return (Math.round(value * scale - pixels / 2) + pixels / 2) / scale;
+}
+
+// More than this and an iPhone before iOS 18 draws nothing at all.
+const MAX_PIXELS = 4096 * 4096;
+
+/**
+ * How many pixels a canvas of this size on the page needs to have one for each
+ * of the screen's. `measured` is what the browser said it covers, if it did:
+ * only the browser knows how it rounds. It counts while it agrees with the
+ * size and ratio of now, and not from before the window went elsewhere.
+ */
+export function canvasPixels(width, height, ratio, measured) {
+  const near = (exact, about) => Math.abs(exact - about) < 1.5;
+  if (measured && near(measured.width, width * ratio) && near(measured.height, height * ratio)) return measured;
+  const most = Math.min(ratio, Math.sqrt(MAX_PIXELS / (width * height)));
+  const whole = most < ratio ? Math.floor : Math.round;
+  return { width: Math.max(1, whole(width * most)), height: Math.max(1, whole(height * most)) };
+}
+
+/**
+ * The same amounts of red, green and blue on the scale of a screen that shows
+ * more colours than sRGB: the same hue, richer.
+ */
+export function richer(hex) {
+  const part = (from) => (parseInt(hex.slice(from, from + 2), 16) / 255).toFixed(3);
+  return "color(display-p3 " + part(1) + " " + part(3) + " " + part(5) + ")";
 }
 
 /**
@@ -170,8 +223,9 @@ export function stillCovers(answer, area, zoom) {
 }
 
 /**
- * How far out a map of this width goes. The closest zooms at which the world is
- * at least as wide as the map: any further out it would be there twice.
+ * How far out a map of this width goes: one step less where the world would be
+ * there twice. On a very wide map it is narrower than the map even so, and has
+ * no tiles on either side of it.
  */
 export function lowestZoom(width) {
   return width > TILE * 2 ** MIN_ZOOM ? MIN_ZOOM + 1 : MIN_ZOOM;
@@ -294,6 +348,52 @@ export function commonest(counts) {
   return best;
 }
 
+/**
+ * Counts by area as fewer, larger ones: one for each square of `size` pixels of
+ * the world at this zoom. With large text the discs would otherwise lie on top
+ * of each other, and hide each other's numbers.
+ */
+export function mergeCounts(cells, size, zoom) {
+  const squares = new Map();
+  for (const { latitude, longitude, count, radio_types: types } of cells) {
+    const { x, y } = project(latitude, longitude, zoom);
+    const key = Math.floor(x / size) + ":" + Math.floor(y / size);
+    let square = squares.get(key);
+    if (!square) squares.set(key, (square = { x: 0, y: 0, count: 0, radio_types: {} }));
+    square.x += x * count;
+    square.y += y * count;
+    square.count += count;
+    for (const [name, part] of Object.entries(types)) square.radio_types[name] = (square.radio_types[name] || 0) + part;
+  }
+  return [...squares.values()].map(({ x, y, count, radio_types }) => {
+    const { lat, lon } = unproject(x / count, y / count, zoom);
+    return { latitude: lat, longitude: lon, count, radio_types };
+  });
+}
+
+/**
+ * The marker a tap at `point` means: of those under it the one drawn on top
+ * (single observations lie over counts, and a large count over a small one), or
+ * else the nearest within `slack` pixels of its edge. Where they are not
+ * `stacked`, as in a heatmap, it is the nearest of them all.
+ */
+export function markerAt(markers, point, slack, stacked = true) {
+  let top = null;
+  let near = null;
+  let nearest = Infinity;
+  const height = (marker) => (marker.count === 1 ? Infinity : marker.count);
+  for (const marker of markers) {
+    const d = Math.hypot(marker.x - point.x, marker.y - point.y);
+    if (stacked && d <= marker.r) {
+      if (!top || height(marker) >= height(top)) top = marker;
+    } else if (d <= marker.r + slack && d < nearest) {
+      near = marker;
+      nearest = d;
+    }
+  }
+  return top || near;
+}
+
 // ---------------------------------------------------------------------------
 // The canvas
 // ---------------------------------------------------------------------------
@@ -302,8 +402,47 @@ export function commonest(counts) {
  * One marker as drawn: a single observation, a group of them, or a count for
  * an area. `items` is null for a count: the observations were not fetched.
  */
-function markerOf(x, y, items, radioTypes, count) {
-  return { x, y, items, radioTypes, count, r: count === 1 ? 6 : Math.min(20, 9 + Math.log2(count) * 1.2) };
+function markerOf(x, y, items, radioTypes, count, unit) {
+  return { x, y, items, radioTypes, count, r: unit * (count === 1 ? 6 : Math.min(20, 9 + Math.log2(count) * 1.2)) };
+}
+
+/**
+ * How far the whole page is enlarged on top of devicePixelRatio, which leaves
+ * out a pinch and the "Page zoom" of Home Assistant's phone apps. Only the
+ * outermost page knows; this one is a frame in it, from the same address.
+ */
+function pageZoom() {
+  try {
+    return Math.max(1, window.top.visualViewport.scale) || 1;
+  } catch {
+    return 1;
+  }
+}
+
+/** Whether this browser knows colours outside sRGB, and the screen it is on now shows them. */
+function wideColours() {
+  return CSS.supports("color", "color(display-p3 0 0 0)") && window.matchMedia("(color-gamut: p3)").matches;
+}
+
+/**
+ * A canvas for the colours of a wide screen, on such a screen: anywhere else it
+ * would be slower to draw, for nothing. A map that is moved to another screen
+ * keeps the canvas it has until it is opened again.
+ */
+function drawingContext(canvas) {
+  try {
+    const wide = wideColours() && canvas.getContext("2d", { colorSpace: "display-p3" });
+    if (wide) return wide;
+  } catch {
+    // A browser may know the wish and not be able to grant it.
+  }
+  return canvas.getContext("2d");
+}
+
+/** Whether what is drawn here now may be outside sRGB. */
+function isWide(ctx) {
+  const settings = ctx.getContextAttributes ? ctx.getContextAttributes() : {};
+  return settings.colorSpace === "display-p3" && wideColours();
 }
 
 export class MapCanvas {
@@ -318,7 +457,9 @@ export class MapCanvas {
    */
   constructor(canvas, options) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext("2d");
+    this.ctx = drawingContext(canvas);
+    // The canvas on the screen, in the screen's own pixels, where the browser says.
+    this.exact = null;
     this.tiles = options.tiles || null;
     this.onSelect = options.onSelect || (() => {});
     this.onMove = options.onMove || (() => {});
@@ -342,6 +483,9 @@ export class MapCanvas {
     this.choice = 0;
     this.retry = 0;
     this.wheel = new WheelSteps();
+    this.unit = 1;
+    this.family = "sans-serif";
+    this.wide = isWide(this.ctx);
     this.bind();
   }
 
@@ -400,17 +544,77 @@ export class MapCanvas {
       event.preventDefault();
     });
     this.resizer = new ResizeObserver(() => {
-      if (!canvas.isConnected) return;
+      // The page was left. Nothing else tells, in a browser without the box below.
+      if (!canvas.isConnected) return void this.destroy();
       // A phone turned on its side may now be too far out.
       if (this.zoom < lowestZoom(this.size().width)) this.show(this.center, this.zoom);
       this.schedule();
       this.onMove();
     });
     this.resizer.observe(canvas);
+    this.watchPixels();
+    this.watchRatio();
+    this.watchZoom();
+  }
+
+  /** Where the browser says it, take from it how many of the screen's pixels the canvas covers. */
+  watchPixels() {
+    this.counter = new ResizeObserver(([entry]) => {
+      const [box] = entry.devicePixelContentBoxSize;
+      this.exact = { width: box.inlineSize, height: box.blockSize };
+      this.schedule();
+    });
+    try {
+      this.counter.observe(this.canvas, { box: "device-pixel-content-box" });
+    } catch {
+      // Safari does not say. Then it is worked out, and can be one pixel off.
+    }
+  }
+
+  /** Draw again when the window goes to a screen of another density: the canvas keeps its size, not its pixels. */
+  watchRatio() {
+    this.density = window.matchMedia("(resolution: " + window.devicePixelRatio + "dppx)");
+    this.onDensity = () => {
+      this.watchRatio();
+      this.schedule();
+    };
+    this.density.addEventListener("change", this.onDensity, { once: true });
+  }
+
+  /**
+   * Draw again when the page is enlarged with two fingers. The outermost page
+   * tells, and stays when this one goes, by itself or with its frame: it must
+   * not hold on to a map nobody sees. A page the browser keeps for "Back" is
+   * kept with everything in it, and comes back as it was.
+   */
+  watchZoom() {
+    this.onZoom = () => {
+      clearTimeout(this.zoomed);
+      this.zoomed = setTimeout(() => this.schedule(), ZOOM_SETTLE_MS);
+    };
+    this.forgetZoom = (event) => {
+      if (event && event.persisted) return;
+      window.removeEventListener("pagehide", this.forgetZoom);
+      clearTimeout(this.zoomed);
+      try {
+        window.top.visualViewport.removeEventListener("resize", this.onZoom);
+      } catch {
+        // There was nothing to listen to.
+      }
+    };
+    try {
+      window.top.visualViewport.addEventListener("resize", this.onZoom);
+      window.addEventListener("pagehide", this.forgetZoom);
+    } catch {
+      // A page from elsewhere is outermost. The map is drawn for its size alone.
+    }
   }
 
   destroy() {
     this.resizer.disconnect();
+    this.counter.disconnect();
+    this.density.removeEventListener("change", this.onDensity);
+    this.forgetZoom();
     clearTimeout(this.choice);
     clearTimeout(this.retry);
     this.cache.clear();
@@ -422,8 +626,30 @@ export class MapCanvas {
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
 
+  /** The size of the canvas on the page, which need not be a whole number. */
   size() {
-    return { width: this.canvas.clientWidth || 640, height: this.canvas.clientHeight || 420 };
+    const { width, height } = this.canvas.getBoundingClientRect();
+    return { width: width || 640, height: height || 420 };
+  }
+
+  /** Give the canvas one pixel for each of the screen's, and return how many that is to one of the page's. */
+  fitToScreen(width, height) {
+    const { width: across, height: down } = canvasPixels(width, height, (window.devicePixelRatio || 1) * pageZoom(), this.exact);
+    if (this.canvas.width !== across || this.canvas.height !== down) {
+      this.canvas.width = across;
+      this.canvas.height = down;
+    }
+    return { x: across / width, y: down / height };
+  }
+
+  /** A colour as this canvas and the screen it is on can show it. */
+  colour(hex) {
+    return this.wide ? richer(hex) : hex;
+  }
+
+  /** The font of the page, `size` times the canvas's text. */
+  font(weight = "normal", size = 1) {
+    return weight + " " + size * TEXT * this.unit + "px " + this.family;
   }
 
   /** The rectangle in view, grown by `margin` times its size on each side. */
@@ -534,15 +760,7 @@ export class MapCanvas {
       return;
     }
     this.lastTap = { ...point, now };
-    let best = null;
-    let nearest = Infinity;
-    for (const marker of this.markers) {
-      const d = Math.hypot(marker.x - point.x, marker.y - point.y);
-      if (d <= marker.r + 6 && d < nearest) {
-        best = marker;
-        nearest = d;
-      }
-    }
+    const best = markerAt(this.markers, point, 6 * this.unit, this.mode !== "heatmap");
     if (!best) return;
     // Not at once: the first half of a double tap must not open what is under
     // it, which would scroll the map away from the second half.
@@ -599,8 +817,8 @@ export class MapCanvas {
     });
   }
 
-  tile(z, x, y) {
-    const key = z + "/" + x + "/" + y;
+  tile(z, x, y, dense) {
+    const key = z + "/" + x + "/" + y + (dense ? "@2x" : "");
     let entry = this.cache.get(key);
     if (entry && !(entry.failed && performance.now() - entry.failed > TILE_RETRY_MS)) {
       // Most recently used last, so the oldest is evicted first.
@@ -620,7 +838,7 @@ export class MapCanvas {
       entry.failed = performance.now();
       this.schedule();
     });
-    image.src = tileUrl(this.tiles.url, z, x, y);
+    image.src = tileUrl(this.tiles.url, z, x, y, dense);
     this.cache.delete(key);
     this.cache.set(key, entry);
     while (this.cache.size > TILE_CACHE) this.cache.delete(this.cache.keys().next().value);
@@ -631,13 +849,13 @@ export class MapCanvas {
     const canvas = this.canvas;
     const ctx = this.ctx;
     const { width, height } = this.size();
-    const ratio = window.devicePixelRatio || 1;
-    if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
-      canvas.width = Math.round(width * ratio);
-      canvas.height = Math.round(height * ratio);
-    }
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const scale = this.fitToScreen(width, height);
+    ctx.setTransform(scale.x, 0, 0, scale.y, 0, 0);
+    ctx.imageSmoothingQuality = "high";
     const style = getComputedStyle(canvas);
+    this.unit = parseFloat(style.fontSize) / TEXT || 1;
+    this.family = style.fontFamily || "sans-serif";
+    this.wide = isWide(ctx);
     const ink = style.color;
     ctx.fillStyle = style.backgroundColor;
     ctx.fillRect(0, 0, width, height);
@@ -645,7 +863,7 @@ export class MapCanvas {
     const z = this.zoom;
     const c = project(this.center.lat, this.center.lon, z);
     const world = TILE * 2 ** z;
-    const frame = { ox: c.x - width / 2, oy: c.y - height / 2, width, height, z };
+    const frame = { ox: c.x - width / 2, oy: c.y - height / 2, width, height, z, scale };
     // A place is drawn at whichever of its copies round the world is nearest
     // to the middle, so a view across the 180th meridian is whole. The next
     // place of a line is drawn at the copy nearest to the one before.
@@ -653,10 +871,19 @@ export class MapCanvas {
       const w = project(lat, lon, z);
       return { x: w.x - frame.ox + world * Math.round((near + frame.ox - w.x) / world), y: w.y - frame.oy, world: w };
     };
+    // Tiles for one world, also where the map is wider: the markers are there
+    // once. The grid goes on, as nothing in it says that a place is there.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect((width - world) / 2, 0, world, height);
+    ctx.clip();
     const tiles = Boolean(this.tiles) && this.drawTiles(frame);
+    ctx.restore();
     if (!tiles) this.drawGrid(frame, ink);
-    const inSight = (p) => p.x >= -20 && p.x <= width + 20 && p.y >= -20 && p.y <= height + 20;
-    const markers = this.gather(frame, this.mode === "heatmap" ? HEAT_CELL : GROUP_CELL, inSight);
+    // As far outside as anything drawn there still reaches in.
+    const reach = this.unit * (this.mode === "heatmap" ? 40 : 20) + 2;
+    const inSight = (p) => p.x >= -reach && p.x <= width + reach && p.y >= -reach && p.y <= height + reach;
+    const markers = this.gather(frame, this.unit * (this.mode === "heatmap" ? HEAT_CELL : GROUP_CELL), inSight);
     const numbered = markers.filter((m) => m.count > 1);
     if (this.mode === "heatmap") this.drawHeat(markers);
     else this.drawDiscs(numbered);
@@ -679,16 +906,20 @@ export class MapCanvas {
   }
 
   /**
-   * Counts as they came; single observations grouped by a grid of `size` pixels.
-   * The grid lies on the world and not on the screen, so that the groups stay as
-   * they are while the map is moved.
+   * Counts as they came, or fewer of them where the text is large; single
+   * observations grouped by a grid of `size` pixels. The grids lie on the world
+   * and not on the screen, so that the groups stay as they are while the map is
+   * moved. Counts are put together at a whole zoom for the same reason: during a
+   * pinch they would be other ones in every frame.
    */
   gather(frame, size, near) {
     this.markers = [];
-    for (const cell of this.cells) {
+    const crowded = this.unit > 1.2 && this.mode !== "heatmap";
+    const cells = crowded ? mergeCounts(this.cells, COUNT_CELL * this.unit, Math.round(frame.z)) : this.cells;
+    for (const cell of cells) {
       const p = frame.place(cell.latitude, cell.longitude);
       if (!near(p)) continue;
-      const marker = markerOf(p.x, p.y, null, cell.radio_types, cell.count);
+      const marker = markerOf(p.x, p.y, null, cell.radio_types, cell.count, this.unit);
       marker.place = { lat: cell.latitude, lon: cell.longitude };
       this.markers.push(marker);
     }
@@ -705,13 +936,13 @@ export class MapCanvas {
       group.types[item.radio_type] = (group.types[item.radio_type] || 0) + 1;
     }
     for (const { x, y, items, types } of groups.values()) {
-      this.markers.push(markerOf(x / items.length, y / items.length, items, types, items.length));
+      this.markers.push(markerOf(x / items.length, y / items.length, items, types, items.length, this.unit));
     }
     return this.markers;
   }
 
   /** Draw the tiles of the view; whether any was there to draw. */
-  drawTiles({ ox, oy, width, height, z }) {
+  drawTiles({ ox, oy, width, height, z, scale }) {
     // During a pinch the zoom is between two levels: scale the nearer one.
     const level = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z)));
     const span = TILE * 2 ** (z - level);
@@ -727,9 +958,14 @@ export class MapCanvas {
       for (let ty = y0; ty <= y1; ty++) {
         if (asked >= MAX_TILES_PER_VIEW) break;
         asked++;
-        const entry = this.tile(level, ((tx % count) + count) % count, ty);
+        const entry = this.tile(level, ((tx % count) + count) % count, ty, window.devicePixelRatio > 1);
         if (entry.ready) {
-          this.ctx.drawImage(entry.image, tx * span - ox, ty * span - oy, span, span);
+          // From pixel to pixel: anywhere else each tile is blurred, with a seam to the next.
+          const left = crisp(tx * span - ox, scale.x);
+          const top = crisp(ty * span - oy, scale.y);
+          const right = crisp((tx + 1) * span - ox, scale.x);
+          const bottom = crisp((ty + 1) * span - oy, scale.y);
+          this.ctx.drawImage(entry.image, left, top, right - left, bottom - top);
           drawn++;
         } else if (entry.failed) {
           failed++;
@@ -749,34 +985,40 @@ export class MapCanvas {
     return drawn > 0;
   }
 
-  drawGrid({ ox, oy, width, height, z }, ink) {
-    const ctx = this.ctx;
+  drawGrid({ ox, oy, width, height, z, scale }, ink) {
+    const { ctx, unit } = this;
+    // A hairline: one of the page's pixels, in whole pixels of the screen.
+    const thin = Math.max(1, Math.round(scale.x));
     const step = gridStep(z);
     const topLeft = unproject(ox, oy, z);
     const bottomRight = unproject(ox + width, oy + height, z);
     ctx.save();
     ctx.strokeStyle = ink;
     ctx.globalAlpha = 0.15;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = thin / scale.x;
     ctx.fillStyle = ink;
-    ctx.font = "11px system-ui, sans-serif";
+    ctx.font = this.font();
     const labels = [];
+    // Large text does not fit between two lines: then only every second, third…
+    // is named, counted on the world, so that a name stays with its line.
+    const widest = ctx.measureText("-" + formatDegrees(180, step)).width + 8 * unit;
+    const every = Math.ceil(widest / ((step / 360) * TILE * 2 ** z));
     for (let lon = Math.ceil(topLeft.lon / step) * step; lon <= bottomRight.lon; lon += step) {
-      const x = Math.round(project(0, lon, z).x - ox) + 0.5;
+      const x = crisp(project(0, lon, z).x - ox, scale.x, thin);
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, height);
       ctx.stroke();
-      labels.push([formatDegrees(normalLon(lon), step), x + 3, 12]);
+      if (Math.round(lon / step) % every === 0) labels.push([formatDegrees(normalLon(lon), step), x + 3, 12 * unit]);
     }
     for (let lat = Math.ceil(bottomRight.lat / step) * step; lat <= topLeft.lat; lat += step) {
-      const y = Math.round(project(lat, 0, z).y - oy) + 0.5;
+      const y = crisp(project(lat, 0, z).y - oy, scale.y, thin);
       ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(width, y);
       ctx.stroke();
-      // Clear of the scale bar in the bottom-left corner.
-      if (y < height - 40) labels.push([formatDegrees(lat, step), 4, y - 3]);
+      // Clear of the scale bar in one corner and the first longitude in the other.
+      if (y > 28 * unit && y < height - 40 * unit) labels.push([formatDegrees(lat, step), 4, y - 3]);
     }
     ctx.globalAlpha = 0.7;
     for (const [text, x, y] of labels) ctx.fillText(text, x, y);
@@ -801,11 +1043,11 @@ export class MapCanvas {
       shown.unshift({ drive, lines });
       ctx.beginPath();
       for (const line of lines) line.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-      ctx.lineWidth = 6;
+      ctx.lineWidth = 6 * this.unit;
       ctx.strokeStyle = "rgba(255, 255, 255, 0.8)";
       ctx.stroke();
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = drive.colour;
+      ctx.lineWidth = 3 * this.unit;
+      ctx.strokeStyle = this.colour(drive.colour);
       ctx.stroke();
     }
     ctx.restore();
@@ -815,14 +1057,16 @@ export class MapCanvas {
   /** Where the letter of each drive goes: on its line, about half way, clear of the others. */
   placeLetters(shown, covered, { width, height }) {
     const letters = [];
+    const half = 10 * this.unit;
+    const edge = 12 * this.unit;
     const clear = (p) =>
-      letters.every((other) => Math.hypot(other.x - p.x, other.y - p.y) > 22) &&
-      covered.every((other) => !overlap({ x: p.x, y: p.y, halfWidth: 10, halfHeight: 10 }, other));
+      letters.every((other) => Math.hypot(other.x - p.x, other.y - p.y) > 22 * this.unit) &&
+      covered.every((other) => !overlap({ x: p.x, y: p.y, halfWidth: half, halfHeight: half }, other));
     for (const { drive, lines } of shown) {
-      const places = lines.flat().filter((p) => p.x > 12 && p.x < width - 12 && p.y > 12 && p.y < height - 12);
+      const places = lines.flat().filter((p) => p.x > edge && p.x < width - edge && p.y > edge && p.y < height - edge);
       // From far away a drive is a dot. A letter there would only hide the count under it.
       const spread = (values) => Math.max(...values) - Math.min(...values);
-      if (Math.max(spread(places.map((p) => p.x)), spread(places.map((p) => p.y))) < LETTER_FROM_PX) continue;
+      if (Math.max(spread(places.map((p) => p.x)), spread(places.map((p) => p.y))) < LETTER_FROM_PX * this.unit) continue;
       const tries = [0.5, 0.25, 0.75, 0.4, 0.6, 0.1, 0.9].map((part) => places[Math.floor(part * places.length)]);
       const at = tries.find((place) => place && clear(place));
       if (at) letters.push({ x: at.x, y: at.y, drive });
@@ -835,16 +1079,16 @@ export class MapCanvas {
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = "bold 12px system-ui, sans-serif";
-    ctx.lineWidth = 2;
+    ctx.font = this.font("bold");
+    ctx.lineWidth = 2 * this.unit;
     for (const { x, y, drive } of letters) {
       ctx.beginPath();
-      ctx.arc(x, y, 9, 0, Math.PI * 2);
+      ctx.arc(x, y, 9 * this.unit, 0, Math.PI * 2);
       ctx.fillStyle = "#ffffff";
       ctx.fill();
-      ctx.strokeStyle = drive.colour;
+      ctx.strokeStyle = this.colour(drive.colour);
       ctx.stroke();
-      ctx.fillStyle = drive.colour;
+      ctx.fillStyle = this.colour(drive.colour);
       ctx.fillText(drive.letter, x, y + 0.5);
     }
     ctx.restore();
@@ -853,13 +1097,13 @@ export class MapCanvas {
   drawDiscs(markers) {
     const ctx = this.ctx;
     ctx.save();
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2 * this.unit;
     ctx.strokeStyle = "#ffffff";
     // The largest last, on top: its number is the one worth reading.
     for (const marker of [...markers].sort((a, b) => a.count - b.count)) {
       ctx.beginPath();
       ctx.arc(marker.x, marker.y, marker.r, 0, Math.PI * 2);
-      ctx.fillStyle = colourFor(commonest(marker.radioTypes));
+      ctx.fillStyle = this.colour(colourFor(commonest(marker.radioTypes)));
       ctx.fill();
       ctx.stroke();
     }
@@ -885,14 +1129,15 @@ export class MapCanvas {
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = "bold 11px system-ui, sans-serif";
+    ctx.font = this.font("bold", 0.95);
     ctx.lineJoin = "round";
-    ctx.lineWidth = 4;
-    const taken = [...letters.map(({ x, y }) => ({ x, y, halfWidth: 10, halfHeight: 10 })), ...covered];
+    ctx.lineWidth = 4 * this.unit;
+    const half = 10 * this.unit;
+    const taken = [...letters.map(({ x, y }) => ({ x, y, halfWidth: half, halfHeight: half })), ...covered];
     const drawn = [];
     for (const marker of [...markers].sort((a, b) => b.count - a.count)) {
       const text = shortCount(marker.count);
-      const own = { x: marker.x, y: marker.y, halfWidth: ctx.measureText(text).width / 2 + 1, halfHeight: 6 };
+      const own = { x: marker.x, y: marker.y, halfWidth: ctx.measureText(text).width / 2 + 1, halfHeight: 6 * this.unit };
       // Under a larger disc, which has a number of its own to say.
       const under = drawn.some((m) => Math.hypot(m.x - marker.x, m.y - marker.y) < m.r);
       drawn.push(marker);
@@ -900,7 +1145,7 @@ export class MapCanvas {
       if (under || cutOff || taken.some((other) => overlap(own, other))) continue;
       taken.push(own);
       // An edge in the colour of the disc keeps a line from crossing the number.
-      ctx.strokeStyle = colourFor(commonest(marker.radioTypes));
+      ctx.strokeStyle = this.colour(colourFor(commonest(marker.radioTypes)));
       ctx.strokeText(text, marker.x, marker.y);
       ctx.fillStyle = "#ffffff";
       ctx.fillText(text, marker.x, marker.y);
@@ -916,7 +1161,7 @@ export class MapCanvas {
     ctx.globalCompositeOperation = "multiply";
     for (const marker of markers) {
       const weight = Math.log1p(marker.count) / Math.log1p(max);
-      const r = 14 + weight * (marker.items === null ? 26 : 16);
+      const r = this.unit * (14 + weight * (marker.items === null ? 26 : 16));
       const gradient = ctx.createRadialGradient(marker.x, marker.y, 0, marker.x, marker.y, r);
       gradient.addColorStop(0, "rgba(220, 38, 38, " + (0.25 + weight * 0.6).toFixed(3) + ")");
       gradient.addColorStop(1, "rgba(250, 204, 21, 0)");
@@ -924,7 +1169,7 @@ export class MapCanvas {
       ctx.beginPath();
       ctx.arc(marker.x, marker.y, r, 0, Math.PI * 2);
       ctx.fill();
-      marker.r = Math.min(r, 14);
+      marker.r = Math.min(r, 14 * this.unit);
     }
     ctx.restore();
   }
@@ -934,44 +1179,45 @@ export class MapCanvas {
     ctx.save();
     for (const [width, colour] of [[6, "#ffffff"], [3, "#111827"]]) {
       ctx.beginPath();
-      ctx.arc(x, y, 15, 0, Math.PI * 2);
-      ctx.lineWidth = width;
+      ctx.arc(x, y, 15 * this.unit, 0, Math.PI * 2);
+      ctx.lineWidth = width * this.unit;
       ctx.strokeStyle = colour;
       ctx.stroke();
     }
     ctx.restore();
   }
 
-  /** The scale bar, on a light plate where there are tiles under it. */
   /** The scale bar: its text, its length, and the plate it is drawn on. */
   scale({ height, z }) {
     const metresPerPixel = (156543.03392 * Math.cos((this.center.lat * Math.PI) / 180)) / 2 ** z;
-    const metres = roundDown(metresPerPixel * 120);
+    const { unit } = this;
+    const metres = roundDown(metresPerPixel * 120 * unit);
     const bar = metres / metresPerPixel;
     const text = metres >= 1000 ? metres / 1000 + " km" : metres + " m";
-    return { text, bar, x: 6, y: height - 44, width: Math.max(bar, 60) + 12, height: 28 };
+    return { text, bar, x: 6, y: height - 16 - 28 * unit, width: Math.max(bar, 60 * unit) + 12, height: 28 * unit };
   }
 
   drawScale(frame, ink) {
     const { text, bar, x: left, y: top, width, height } = this.scale(frame);
-    const ctx = this.ctx;
-    const x = left + 6;
-    const y = top + 22;
+    const { ctx, unit } = this;
+    const thick = Math.max(1, Math.round(2 * unit * frame.scale.x));
+    const x = crisp(left + 6, frame.scale.x, thick);
+    const y = crisp(top + 22 * unit, frame.scale.y, thick);
     ctx.save();
     // It lies over the tiles, and over markers and lines in that corner.
     ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
     ctx.fillRect(left, top, width, height);
     ctx.strokeStyle = ink;
     ctx.fillStyle = ink;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = thick / frame.scale.x;
     ctx.beginPath();
-    ctx.moveTo(x, y - 5);
+    ctx.moveTo(x, y - 5 * unit);
     ctx.lineTo(x, y);
     ctx.lineTo(x + bar, y);
-    ctx.lineTo(x + bar, y - 5);
+    ctx.lineTo(x + bar, y - 5 * unit);
     ctx.stroke();
-    ctx.font = "11px system-ui, sans-serif";
-    ctx.fillText(text, x + 4, y - 8);
+    ctx.font = this.font();
+    ctx.fillText(text, x + 4, y - 8 * unit);
     ctx.restore();
   }
 }

@@ -5,7 +5,7 @@
 // observations and with the single observations once there are few (ADR-0029).
 // map.js draws; this module asks, and lists beside the canvas what is on it,
 // so nothing depends on seeing the canvas. An observation opens and is
-// reviewed under the map, without leaving it.
+// reviewed beside or under the map, without leaving it.
 //
 // Where the map was left is kept in this module's memory for as long as the
 // page is open, and never in the address: an address ends up in the browser's
@@ -17,6 +17,7 @@
 import {
   api,
   button,
+  collapsible,
   field,
   formatNumber,
   formatTime,
@@ -24,6 +25,7 @@ import {
   label,
   placeholder,
   render,
+  reveal,
   select,
   table,
   viewHeader,
@@ -72,7 +74,7 @@ const LISTED_OBSERVATIONS = 100;
 const TILE_REFUSALS = {
   tile_url_length: "the address is empty or longer than 512 characters",
   tile_url_characters: "the address has spaces, control or non-ASCII characters",
-  tile_url_placeholders: "it needs {z}, {x} and {y} once each, in the path or query, and no other braces",
+  tile_url_placeholders: "it needs {z}, {x} and {y} once each, may have {r} once, all in the path or query, and no other braces",
   tile_url_invalid: "the address could not be read",
   tile_url_credentials: "it contains a user name or password",
   tile_url_fragment: "it contains a # fragment",
@@ -123,29 +125,27 @@ function swatch(colour, cls) {
   return dot;
 }
 
-function legend(mode) {
+/** What the colours mean; `inked` gives a colour as the canvas shows it. */
+function legend(mode, inked) {
   if (mode === "heatmap") {
     return h("p", { class: "muted", text: "Darker red: more observations, compared with the busiest place in view." });
   }
-  const items = Object.keys(RADIO_COLOURS).map((key) => [swatch(colourFor(key)), techName(key)]);
-  items.push([swatch(colourFor("")), "Other"], [swatch("", "cluster"), "A count, in the colour of the most common"]);
+  const items = Object.keys(RADIO_COLOURS).map((key) => [swatch(inked(colourFor(key))), techName(key)]);
+  items.push([swatch(inked(colourFor(""))), "Other"], [swatch("", "cluster"), "A count, in the colour of the most common"]);
   return h("ul", { class: "legend", attrs: { "aria-label": "Legend" } }, items.map((item) => h("li", {}, item)));
 }
 
-/** A card that folds away under a one-line summary. */
-function collapsible(summary, content, open, onToggle) {
-  const card = h("details", { class: "card collapsible", attrs: { open: open || null } }, [h("summary", { text: summary }), content]);
-  if (onToggle) card.addEventListener("toggle", () => onToggle(card.open));
-  return card;
-}
-
-/** Draws a list that folds away again only when what is in it has changed, open or closed as it was left. */
-function foldingList(slot) {
-  let open = false;
+/**
+ * Draws a list that folds away again only when what is in it has changed, open
+ * or closed as it was left. `atFirst()` says how it begins.
+ */
+function foldingList(slot, atFirst) {
+  let open = null;
   let drawn = "";
   return (key, summary, content) => {
     if (key === drawn) return;
     drawn = key;
+    if (open === null) open = atFirst();
     render(slot, key ? collapsible(summary, content(), open, (now) => (open = now)) : []);
   };
 }
@@ -271,7 +271,7 @@ export async function mapView(main, params) {
     go("data/map", next);
     return pick(next, MAP_FILTERS).toString();
   }
-  const modeChoice = select([["markers", "Markers and counts"], ["heatmap", "Heatmap"]], left.mode);
+  const modeChoice = select([["markers", "Markers"], ["heatmap", "Heatmap"]], left.mode);
   const drivesOn = h("input", { attrs: { type: "checkbox", id: "f-drives" } });
   drivesOn.checked = left.drives;
 
@@ -296,12 +296,7 @@ export async function mapView(main, params) {
   const fitAll = () => (summary.bounds ? map.fit(summary.bounds) : map.show({ lat: 20, lon: 0 }, MIN_ZOOM));
   const credit = config.data.tiles && config.data.tiles.attribution;
 
-  render(legendSlot, legend(left.mode));
-  render(main, [
-    ...header,
-    // Folded away so the map comes first, on a small screen too; the summary
-    // says which filters apply.
-    collapsible("Filters: " + filterSummary(Object.fromEntries(filters)), observationForm(filters, facets, "data/map", false), false),
+  const layout = h("div", { class: "map-layout" }, [
     h("section", { class: "card", attrs: { "aria-label": "Map" } }, [
       h("div", { class: "filters" }, [
         field("Upload", uploadChoice),
@@ -331,14 +326,25 @@ export async function mapView(main, params) {
           "Choose a place with observations to zoom into it or, up close, to list and review what is there.",
       }),
     ]),
-    detail,
-    chosenList,
-    inView,
-    drivesList,
-    h("div", { class: "row" }, [
-      h("a", { class: "btn secondary", text: "List these observations", href: route("data/observations", withPosition(filters)) }),
-      exportLink(withPosition(filters)),
+    h("div", {}, [
+      detail,
+      chosenList,
+      drivesList,
+      h("div", { class: "row" }, [
+        h("a", { class: "btn secondary", text: "List these observations", href: route("data/observations", withPosition(filters)) }),
+        exportLink(withPosition(filters)),
+      ]),
+      // Last: it is as long as there are places in view.
+      inView,
     ]),
+  ]);
+
+  render(main, [
+    ...header,
+    // Folded away so the map comes first, on a small screen too; the summary
+    // says which filters apply.
+    collapsible("Filters: " + filterSummary(Object.fromEntries(filters)), observationForm(filters, facets, "data/map", false), false),
+    layout,
     h("section", { class: "card", attrs: { "aria-labelledby": "map-about" } }, [
       h("h2", { id: "map-about", class: "card-title", text: "About this map" }),
       h("p", {
@@ -360,7 +366,7 @@ export async function mapView(main, params) {
 
   // -- choosing what is on the map -------------------------------------------
 
-  /** Open one observation under the map, ready to review. */
+  /** Open one observation next to the map, ready to review. */
   function openOne(item) {
     map.setChosen({ lat: item.latitude, lon: item.longitude });
     // An element for each opening: a late answer for an earlier choice is
@@ -399,6 +405,7 @@ export async function mapView(main, params) {
           button("Inspect", () => openOne(item), "secondary"),
         ]),
         "Observations at the chosen point",
+        { lead: 3 },
       ),
       more > 0
         ? h("p", {
@@ -430,7 +437,7 @@ export async function mapView(main, params) {
     groupOpener = document.activeElement || canvas;
     const card = drawGroup();
     card.focus({ preventScroll: true });
-    card.scrollIntoView({ block: "nearest" });
+    reveal(card);
   }
 
   // -- the same in words -----------------------------------------------------
@@ -439,8 +446,10 @@ export async function mapView(main, params) {
   let moreDrives = false;
   let describeTimer = 0;
   let slowTimer = 0;
-  const drawInView = foldingList(inView);
-  const drawDrivesInView = foldingList(drivesList);
+  // Beside the map there is room for the lists, and they do not move it.
+  const beside = () => getComputedStyle(layout).display === "grid";
+  const drawInView = foldingList(inView, beside);
+  const drawDrivesInView = foldingList(drivesList, beside);
 
   function say(text, drives = "") {
     // Written again, the same words may be read out again.
@@ -460,7 +469,9 @@ export async function mapView(main, params) {
     // A marker at the edge stands for observations on both sides of it.
     const area = map.area();
     const onCanvas = ({ latitude: lat, longitude: lon }) => contains(area, { south: lat, west: lon, north: lat, east: lon });
-    const total = answer.items ? answer.items.filter(onCanvas).length : markers.reduce((sum, marker) => sum + marker.count, 0);
+    const total = answer.items
+      ? answer.items.filter(onCanvas).length
+      : answer.cells.filter(onCanvas).reduce((sum, cell) => sum + cell.count, 0);
     const all = formatNumber(summary.total) + " observations";
     let text = formatNumber(total) + " of " + all + " in view";
     if (!summary.total) text = "Nothing on the map";
@@ -489,9 +500,9 @@ export async function mapView(main, params) {
     const key = largest.length ? JSON.stringify([markers.length, largest.map((m) => [m.count, m.radioTypes, m.items ? m.items[0].id : m.place])]) : "";
     drawInView(key, "In view, as a list", () => h("div", {}, [
       table(
-        ["Observations", "Technologies", "For example", ""],
+        ["Place", "Technologies", "For example", ""],
         largest.map((marker) => [
-          formatNumber(marker.count),
+          formatNumber(marker.count) + (marker.count === 1 ? " observation" : " observations"),
           technologies(marker.radioTypes),
           marker.items ? marker.items[0].ssid || marker.items[0].mac || "(unnamed)" : "—",
           marker.items
@@ -503,7 +514,6 @@ export async function mapView(main, params) {
               }, "secondary"),
         ]),
         "The largest numbers in view",
-        "short",
       ),
       markers.length > largest.length
         ? h("p", { class: "muted", text: "The " + largest.length + " largest of " + formatNumber(markers.length) + " places in view. Zoom in for the others." })
@@ -532,12 +542,12 @@ export async function mapView(main, params) {
       table(
         ["Line", "Received", "Distance", ""],
         drives.map((drive) => [
-          h("span", { class: "drive-line" }, [swatch(drive.colour, "line"), drive.letter]),
+          h("span", { class: "drive-line" }, [swatch(inked(drive.colour), "line"), drive.letter]),
           formatTime(drive.received_at),
           formatDistance(drive.distance_m),
           h("div", { class: "row" }, [
             button("Show whole", () => {
-              // The map is above, and may be out of sight.
+              // The map may be out of sight.
               canvas.focus();
               map.fit(boundsOf(drive.segments));
             }, "secondary"),
@@ -545,7 +555,6 @@ export async function mapView(main, params) {
           ]),
         ]),
         "Drives in view",
-        "short",
       ),
       h("p", {
         class: "muted",
@@ -629,6 +638,8 @@ export async function mapView(main, params) {
       ]);
     },
   });
+  const inked = (hex) => map.colour(hex);
+  render(legendSlot, legend(left.mode, inked));
   const shared = Object.fromEntries(filters);
   // A failure is over once it is asked again: the next one is said again.
   const points = layer(map, "api/data/map/view", (zoom) => ({ ...shared, zoom: String(zoom) }), takeAnswer, () => {
@@ -665,7 +676,7 @@ export async function mapView(main, params) {
 
   modeChoice.addEventListener("change", () => {
     left.mode = modeChoice.value;
-    render(legendSlot, legend(left.mode));
+    render(legendSlot, legend(left.mode, inked));
     map.setMode(left.mode);
   });
   drivesOn.addEventListener("change", () => {

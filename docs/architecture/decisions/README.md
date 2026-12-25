@@ -40,3 +40,4 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0030 | [Reach boards through a Bluetooth gateway firmware of our own](0030-reach-boards-through-a-bluetooth-gateway-firmware-of-our-own.md) | proposed | 2026-12-25 |
 | 0031 | [Sign exported data, and recognise duplicates by a keyed record identifier](0031-sign-exported-data-and-recognise-duplicates-by-a-keyed-record-identifier.md) | proposed | 2026-12-25 |
 | 0032 | [Keep software radio in a separate app and read its output](0032-keep-software-radio-in-a-separate-app-and-read-its-output.md) | proposed | 2026-12-25 |
+| 0033 | [One interface that fits every screen, asked by each part of the page](0033-one-layout-for-every-screen.md) | accepted | 2026-12-25 |

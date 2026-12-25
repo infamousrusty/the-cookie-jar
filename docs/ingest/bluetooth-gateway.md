@@ -27,7 +27,7 @@ flowchart LR
   B["Scanning board"] -- "serial pins" --> G["Gateway<br/>(ESP32)"]
   W(["Built-in scan"]) --> G
   G == "Bluetooth,<br/>encrypted" ==> P["Bluetooth proxy<br/>or adapter"]
-  P --> H["Home Assistant<br/>biscuit_recon: relay only"]
+  P --> H["Home Assistant<br/>The Cookie Jar integration: relay only"]
   H --> A["The Cookie Jar<br/>decrypts and decodes"]
 ```
 
@@ -168,7 +168,7 @@ one proxy or adapter that opens connections must be in range.
 
 ## 8. Changes in Home Assistant and the app
 
-- **`biscuit_recon`** recognises the second service and offers the app three
+- **The Cookie Jar's integration** recognises the second service and offers the app three
   WebSocket commands: open, write, subscribe. Administrators only, a limited
   size and number, no decoding, nothing kept. It never has the key.
 - **The app** gets one transport, `gateway`, behind the existing contract: the

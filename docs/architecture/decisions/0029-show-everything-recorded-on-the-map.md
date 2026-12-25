@@ -103,11 +103,11 @@ would say where the operator has been.
 
 - Good: a collection of any size is on the map whole, and says so.
 - Good: measured on a million made-up records on a development machine, a street
-  takes 10 ms, a town 45 ms and everything at once 0.8 s; the summary 0.25 s and
+  takes 10 ms, a town 45 ms and everything at once about 1 s; the summary 0.25 s and
   the drives in view 0.3 s, or 0.6 s if no upload matches.
 - Trade-off: the indexes add about 12% to the database (160 MB to 1.3 GB in that
   measurement). They are built once, at the first start after the update, in
-  three to four seconds.
+  about five seconds.
 - Trade-off: a search in the free text reads the records themselves: 0.8 s for
   that collection as a whole, 60 ms for a town.
 - Trade-off: the tracks and counts are worked out again for every view. Nothing
