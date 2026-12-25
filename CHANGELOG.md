@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.0.0-alpha.8](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.7...v1.0.0-alpha.8) (2026-12-25)
+
+
+### Features
+
+* **adapters:** ESP32 Marauder adapter, command side (DEV-01) ([#108](https://github.com/infamousrusty/the-cookie-jar/issues/108)) ([e8af36a](https://github.com/infamousrusty/the-cookie-jar/commit/e8af36aac97b01bc962693a71ff2dccddb798c35))
+* **app:** list what a connected Biscuit hears, and add the app to the sidebar ([#111](https://github.com/infamousrusty/the-cookie-jar/issues/111)) ([fa5e6e4](https://github.com/infamousrusty/the-cookie-jar/commit/fa5e6e4a5dab58b317165ecf0a12169c2fe8e69e))
+* **app:** open the interface at the app's address and retire the legacy page ([#109](https://github.com/infamousrusty/the-cookie-jar/issues/109)) ([d2e0f5a](https://github.com/infamousrusty/the-cookie-jar/commit/d2e0f5a085551ebfe1fb9399782578f9c796e2c4))
+* **app:** record a Biscuit's lines, redacted, for decoder development ([#110](https://github.com/infamousrusty/the-cookie-jar/issues/110)) ([2bc9cb9](https://github.com/infamousrusty/the-cookie-jar/commit/2bc9cb9bcd6a431521131aa9b60c5ffc418cae3b))
+* **app:** show everything recorded on the map ([#113](https://github.com/infamousrusty/the-cookie-jar/issues/113)) ([9658294](https://github.com/infamousrusty/the-cookie-jar/commit/96582943a810ac68780a38b0f51148db12e2bcdc))
+* **platform:** Biscuit reference adapter (DEV-00) ([#106](https://github.com/infamousrusty/the-cookie-jar/issues/106)) ([876b725](https://github.com/infamousrusty/the-cookie-jar/commit/876b7257883255d557719db299388c7577d8d9e4))
+* **platform:** capability dispatcher and per-transport routing (DEV-00) ([#104](https://github.com/infamousrusty/the-cookie-jar/issues/104)) ([39a980b](https://github.com/infamousrusty/the-cookie-jar/commit/39a980b86bcd1664c37ac2c886c86b39951cb576))
+* **platform:** device registry and event bus (DEV-00) ([#101](https://github.com/infamousrusty/the-cookie-jar/issues/101)) ([955a191](https://github.com/infamousrusty/the-cookie-jar/commit/955a191800b0baf4e3f83caefc13441c8f7e470d))
+* **platform:** recon platform contracts v1 (DEV-00) ([#100](https://github.com/infamousrusty/the-cookie-jar/issues/100)) ([7f05a8f](https://github.com/infamousrusty/the-cookie-jar/commit/7f05a8fad56e2fe075f0f45a858008dd3b5ab894))
+* **platform:** serial transport over the Transport protocol (DEV-00) ([#105](https://github.com/infamousrusty/the-cookie-jar/issues/105)) ([d74e55c](https://github.com/infamousrusty/the-cookie-jar/commit/d74e55ca972264f73027bb89c92e6a886f2ab16b))
+* **platform:** session supervisor and transport protocol (DEV-00) ([#103](https://github.com/infamousrusty/the-cookie-jar/issues/103)) ([9df5488](https://github.com/infamousrusty/the-cookie-jar/commit/9df5488951f75eb961dab9cffeb39b4d0263403c))
+
 ## [1.0.0-alpha.7](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.6...v1.0.0-alpha.7) (2026-12-23)
 
 
