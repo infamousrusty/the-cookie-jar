@@ -198,6 +198,7 @@ update moves an install to plain MQTT.
 | `ble_discover_interval` | Seconds between device re-scans |
 | `legal_region` | Terms variant for this node: `uk_eu`, `us` or `international` (default). A country code or locale is accepted |
 | `attacks_enabled` | Master switch for offensive commands. Off by default; each use still needs the recorded terms acceptance and a per-invocation confirmation |
+| `capture_enabled` | Off by default. When on, an administrator can record up to 2 minutes of what a Biscuit sends, under **Capture** in the app, to share for decoder development. Names, addresses and positions are replaced before anything is shown; nothing is written to disk |
 | `receiver_enabled` | Run the upload receiver. Off by default. See below |
 | `receiver_tls_cert` / `receiver_tls_key` | The certificate (full chain) and key the upload port serves, under `/ssl`. Defaults `/ssl/fullchain.pem` and `/ssl/privkey.pem`, where the Let's Encrypt app writes them |
 | `receiver_retention_days` | Uploads and what was indexed from them are deleted after this many days (1 to 365, default 14) |

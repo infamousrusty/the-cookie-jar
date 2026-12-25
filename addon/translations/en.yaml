@@ -101,6 +101,14 @@ configuration:
       Master switch. Off by default. Each use additionally requires the recorded
       terms acceptance and an explicit confirmation, and is written to the
       audit log.
+  capture_enabled:
+    name: Allow capturing a Biscuit's lines
+    description: >-
+      Off by default. When on, an administrator can record up to two minutes
+      of what a Biscuit sends, under "Capture" in the app, to share for
+      decoder development. Network names, device names, addresses and
+      positions are replaced before anything is shown. Nothing is written to
+      disk, and a capture is forgotten after 15 minutes.
   receiver_enabled:
     name: Enable the upload receiver
     description: >-

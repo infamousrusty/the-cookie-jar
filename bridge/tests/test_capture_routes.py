@@ -1,0 +1,405 @@
+"""Capturing a Biscuit's lines from the interface, up to Home Assistant's door.
+
+The stand-in for Home Assistant answers the integration's capture commands with
+scripted pages; the tests go through the interface's routes, so they hold the
+whole of the app's side: who may use it, what is asked of the integration, and
+that no answer ever carries a raw line. ``tests/ha_integration`` runs the same
+client against the real integration.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+aiohttp = pytest.importorskip("aiohttp")
+from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
+from test_ha_devices import DEVICE_ID, WRITE, run  # noqa: E402
+
+from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEADER  # noqa: E402
+from biscuit_bridge.capture import CaptureService  # noqa: E402
+from biscuit_bridge.capture.biscuit import SCANS, BiscuitCapture  # noqa: E402
+from biscuit_bridge.catalogue import INDEX  # noqa: E402
+from biscuit_bridge.config import load  # noqa: E402
+from biscuit_bridge.ha_devices import CAPTURE_PAGE, HaDevicesError  # noqa: E402
+from biscuit_bridge.webui import build_app  # noqa: E402
+from biscuit_bridge.webui_app import build_shell_app  # noqa: E402
+
+START = {"device_id": DEVICE_ID, "seconds": 30}
+RAW = "DATA:AP:Smith home,AA:BB:CC:11:22:33,6,-50,OPEN"
+ROUTES = [
+    ("GET", "/app/api/capture"),
+    ("POST", "/app/api/capture/start"),
+    ("POST", "/app/api/capture/stop"),
+    ("POST", "/app/api/capture/clear"),
+    ("GET", "/app/api/capture/lines"),
+    ("POST", "/app/api/capture/download"),
+]
+
+
+class StubRunner:
+    devices = ()
+
+    def state_snapshot(self):
+        return {"transport": "ble", "counts": {}}
+
+
+class Window:
+    """The integration's capture window, as the app sees it."""
+
+    def __init__(self, fake, *lines: str) -> None:
+        self.items = [
+            {"seq": n, "ms": n * 10, "dir": "rx", "line": line} for n, line in enumerate(lines, 1)
+        ]
+        self.running = True
+        self.reason = "stopped"
+        self.cleared = 0
+        for verb in ("start", "fetch", "stop", "clear"):
+            fake.answers[f"biscuit_recon/capture/{verb}"] = getattr(self, verb)
+
+    @staticmethod
+    def ok(result):
+        return {"type": "result", "success": True, "result": result}
+
+    def start(self, _message):
+        return self.ok({"running": True})
+
+    def fetch(self, message):
+        items = self.items[message["since"] : message["since"] + message["limit"]]
+        after = message["since"] + len(items)
+        done = after >= len(self.items)
+        reason = "" if self.running else self.reason
+        return self.ok(
+            {"items": items, "next": after, "done": done, "running": self.running, "reason": reason}
+        )
+
+    def stop(self, _message):
+        self.running = False
+        return self.ok({"running": False})
+
+    def clear(self, _message):
+        self.cleared += 1
+        return self.ok({"running": False})
+
+
+def scans(fake) -> list[str]:
+    return [m["key"] for m in fake.received if m["type"] == "biscuit_recon/command"]
+
+
+def refuse(code: str):
+    return {"type": "result", "success": False, "error": {"code": code, "message": "Smith"}}
+
+
+def serve(scenario, *, enabled: bool = True):
+    """Hand ``scenario`` the stand-in and a browser's client for the interface."""
+
+    async def main(fake, ha, _server):
+        capture = CaptureService() if enabled else None
+        async with TestClient(
+            TestServer(build_app(StubRunner(), (), None, ha, capture=capture))
+        ) as client:
+
+            async def call(method, path, body=None, **headers):
+                async with client.request(
+                    method, f"/app/api/capture{path}", json=body, headers={**WRITE, **headers}
+                ) as resp:
+                    raw = await resp.read()
+                    assert b"Smith" not in raw and b"BB:CC:11" not in raw
+                    assert resp.status == 403 or resp.headers["Cache-Control"] == "no-store"
+                    is_json = resp.content_type == "application/json"
+                    return resp, json.loads(raw) if is_json else raw.decode()
+
+            try:
+                return await scenario(fake, call)
+            finally:
+                if capture is not None:
+                    await capture.aclose()
+
+    return run(main)
+
+
+def test_a_capture_from_start_to_download(caplog):
+    caplog.set_level("INFO")
+
+    async def scenario(fake, call):
+        window = Window(fake, *[RAW] * CAPTURE_PAGE, "HELLO Smith")
+        start = {**START, "scan": "scan_all"}
+        resp, status = await call("POST", "/start", start, **{REMOTE_USER_ID_HEADER: "ab" * 16})
+        assert (resp.status, status["state"]) == (201, "running")
+        assert fake.received[0] == {
+            "id": 1,
+            "type": "biscuit_recon/capture/start",
+            "device_id": DEVICE_ID,
+            "seconds": 30,
+            "lines": 2000,
+        }
+        _, status = await call("POST", "/stop")
+        assert (status["state"], status["ended"]) == ("ready", "stopped")
+        assert (status["lines"], status["flagged"]) == (CAPTURE_PAGE + 1, 1)
+        assert window.cleared == 1  # nothing raw stays in Home Assistant
+        # The scan ends with the window, whether or not the page is still open.
+        assert scans(fake) == ["scan_all", "stopscan"]
+
+        _, overview = await call("GET", "")
+        assert overview == {"enabled": True, "max_seconds": 120, **status}
+
+        _, answer = await call("GET", "/lines")
+        last = answer["lines"][-1]
+        assert last == {"ms": 210, "dir": "rx", "text": "XXXXX Xxxxx", "reasons": ["text"]}
+
+        resp, text = await call(
+            "POST", "/download", {"include": [0]}, **{REMOTE_USER_ID_HEADER: "someone"}
+        )
+        assert resp.status == 200
+        assert resp.headers["Content-Disposition"].startswith("attachment; filename=")
+        assert resp.headers["Content-Security-Policy"].startswith("sandbox")
+        assert text.splitlines()[-1] == f"10\trx\t{answer['lines'][0]['text']}"
+
+        _, status = await call("POST", "/clear")
+        assert status["state"] == "idle"
+
+    serve(scenario)
+    assert f"capture started by user {'ab' * 16}" in caplog.text
+    assert "capture downloaded (1 redacted lines) by user unknown" in caplog.text
+    assert "capture stopped by" in caplog.text
+    assert "capture discarded by" in caplog.text
+    assert "Smith" not in caplog.text
+
+
+def test_only_an_administrator_may_use_it():
+    async def scenario(fake, call):
+        for method, path in ROUTES:
+            resp, answer = await call(
+                method,
+                path.removeprefix("/app/api/capture"),
+                {},
+                **{REMOTE_USER_GROUPS_HEADER: "system-users"},
+            )
+            assert (resp.status, answer) == (403, {"error": "admin_required"})
+        assert fake.received == []
+
+    serve(scenario)
+
+
+def test_every_capture_route_is_on_the_list_above():
+    found = {
+        (route.method, "/app" + route.resource.canonical)
+        for route in build_shell_app(StubRunner()).router.routes()
+        if route.method != "HEAD"
+        and route.resource is not None
+        and route.resource.canonical.startswith("/api/capture")
+    }
+    assert found == set(ROUTES)
+
+
+def test_nothing_works_unless_the_operator_turned_it_on(tmp_path, monkeypatch):
+    async def scenario(fake, call):
+        _, overview = await call("GET", "")
+        assert overview == {"enabled": False}
+        for method, path in ROUTES[1:]:
+            resp, answer = await call(method, path.removeprefix("/app/api/capture"), START)
+            assert (resp.status, answer) == (404, {"error": "capture_disabled"})
+        assert fake.received == []
+
+    serve(scenario, enabled=False)
+
+    monkeypatch.setenv("MAC_HASH_KEY", "ab" * 16)
+    path = tmp_path / "bridge.toml"
+    for text, expected in (("", False), ("[capture]\nenabled = true\n", True)):
+        path.write_text(text)
+        assert load(str(path)).capture.enabled is expected
+    path.write_text('[capture]\nenabled = "yes"\n')
+    with pytest.raises(ValueError, match=r"capture\.enabled"):
+        load(str(path))
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "status", "code"),
+    [
+        ("/start", {}, 400, "bad_request"),
+        ("/start", {**START, "seconds": True}, 400, "bad_request"),
+        ("/start", {**START, "seconds": "30"}, 400, "bad_request"),
+        ("/start", {**START, "device_id": "../x"}, 400, "bad_request"),
+        ("/start", {**START, "lines": 5}, 400, "unknown_field"),
+        ("/start", {**START, "scan": 1}, 400, "bad_request"),
+        ("/start", {**START, "scan": "atk_rickroll"}, 400, "bad_request"),
+        ("/download", {"include": "all"}, 400, "bad_selection"),
+        ("/download", {"include": [True]}, 400, "bad_selection"),
+        ("/download", {"include": [0] * 2001}, 400, "bad_selection"),
+        ("/download", {"include": [0]}, 409, "not_ready"),
+    ],
+)
+def test_a_malformed_request_is_refused(path, body, status, code):
+    async def scenario(fake, call):
+        resp, answer = await call("POST", path, body)
+        assert (resp.status, answer) == (status, {"error": code})
+        assert fake.received == []
+
+    serve(scenario)
+
+
+@pytest.mark.parametrize(
+    ("said", "status", "code"),
+    [
+        ("already_running", 409, "capture_busy"),
+        ("unknown_command", 503, "integration_missing"),
+        ("not_found", 404, "ha_device_not_found"),
+        ("something_else", 502, "ha_bad_response"),
+    ],
+)
+def test_a_refusal_by_home_assistant_is_reported(said, status, code):
+    async def scenario(fake, call):
+        Window(fake)
+        fake.answers["biscuit_recon/capture/start"] = refuse(said)
+        resp, answer = await call("POST", "/start", START)
+        assert (resp.status, answer) == (status, {"error": code})
+        _, overview = await call("GET", "")
+        assert overview["state"] == "idle"
+
+    serve(scenario)
+
+
+def test_without_home_assistant_there_is_nothing_to_capture():
+    async def main():
+        app = build_app(StubRunner(), capture=CaptureService())
+        async with (
+            TestClient(TestServer(app)) as client,
+            client.post("/app/api/capture/start", json=START, headers=WRITE) as resp,
+        ):
+            assert (resp.status, await resp.json()) == (404, {"error": "ha_not_enabled"})
+
+    asyncio.run(main())
+
+
+# -- the source: what Home Assistant may do while a window is open --------------
+
+
+async def collect(source) -> list[str]:
+    return [item.text async for item in source.lines()]
+
+
+def test_the_window_going_away_ends_the_capture_as_interrupted():
+    # The integration was reloaded: it knows of no window any more.
+    async def scenario(fake, ha, _server):
+        window = Window(fake)
+        window.running, window.reason = False, ""
+        source = BiscuitCapture(ha, DEVICE_ID)
+        assert await collect(source) == []
+        assert source.ended == "interrupted"
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(("lost", "recovers"), [(3, True), (4, False)])
+def test_a_page_lost_on_the_way_is_asked_for_again(lost, recovers):
+    async def scenario(fake, ha, _server):
+        window = Window(fake, "one")
+        window.running = False
+        source = BiscuitCapture(ha, DEVICE_ID, poll=0)
+        fetch, left = ha.capture_fetch, [lost]
+
+        async def flaky(*args):
+            if left[0]:
+                left[0] -= 1
+                raise HaDevicesError("ha_unavailable")
+            return await fetch(*args)
+
+        ha.capture_fetch = flaky
+        if recovers:
+            assert await collect(source) == ["one"]
+        else:
+            with pytest.raises(HaDevicesError):
+                await collect(source)
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+def test_a_lost_answer_to_start_does_not_leave_a_window_open(reachable):
+    async def scenario(fake, ha, _server):
+        window = Window(fake)
+
+        async def lost(*_args, **_kwargs):
+            raise HaDevicesError("ha_unavailable")
+
+        ha.capture_start = lost
+        if not reachable:
+            ha.capture_clear = lost
+        with pytest.raises(HaDevicesError, match="ha_unavailable"):
+            await BiscuitCapture(ha, DEVICE_ID).start(5, 5)
+        assert window.cleared == int(reachable)
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("cleared", [True, False])
+def test_a_scan_that_does_not_start_leaves_nothing_open(cleared):
+    async def scenario(fake, ha, _server):
+        window = Window(fake)
+        fake.answers["biscuit_recon/command"] = refuse("unreachable")
+        if not cleared:
+            fake.answers["biscuit_recon/capture/clear"] = refuse("not_found")
+        with pytest.raises(HaDevicesError, match="biscuit_unreachable"):
+            await BiscuitCapture(ha, DEVICE_ID, scan="scan_all").start(5, 5)
+        # Its answer may only have been lost, so it is stopped all the same.
+        assert scans(fake) == ["scan_all", "stopscan"]
+        assert window.cleared == int(cleared)
+
+    run(scenario)
+
+
+def test_a_scan_that_cannot_be_stopped_is_reported_and_the_lines_still_dropped():
+    async def scenario(fake, ha, _server):
+        window = Window(fake)
+        source = BiscuitCapture(ha, DEVICE_ID, scan="sniffbt_all")
+        await source.start(5, 5)
+        fake.answers["biscuit_recon/command"] = refuse("unreachable")
+        with pytest.raises(HaDevicesError, match="biscuit_unreachable"):
+            await source.close()
+        assert window.cleared == 1
+
+    run(scenario)
+
+
+def test_only_a_passive_scan_may_be_run():
+    for spec in (INDEX[key] for key in SCANS):
+        assert not (spec.attack or spec.active or spec.capture)
+    with pytest.raises(ValueError, match="scan"):
+        BiscuitCapture(object(), DEVICE_ID, scan="atk_rickroll")
+
+
+def test_lines_that_arrive_later_are_waited_for():
+    async def scenario(fake, ha, _server):
+        window = Window(fake)
+        source = BiscuitCapture(ha, DEVICE_ID, poll=0.01)
+        task = asyncio.create_task(collect(source))
+        await asyncio.sleep(0.05)
+        window.items = [{"seq": 1, "ms": 1, "dir": "rx", "line": "late"}]
+        window.running, window.reason = False, "time_limit"
+        assert await task == ["late"]
+        assert source.ended == "time_limit"
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        {"items": None},
+        {"items": ["x"]},
+        {"items": [{"dir": "both", "line": "x"}], "next": 1},
+        {"items": [{"dir": "rx", "line": 5}], "next": 1},
+        # A cursor that does not move would ask for the same page for ever.
+        {"items": [{"dir": "rx", "line": "x"}], "next": 0},
+    ],
+)
+def test_a_page_that_is_not_understood_is_refused(answer):
+    async def scenario(fake, ha, _server):
+        fake.answers["biscuit_recon/capture/fetch"] = Window.ok(answer)
+        with pytest.raises(HaDevicesError, match="ha_bad_response"):
+            await ha.capture_fetch(DEVICE_ID, 0)
+
+    run(scenario)

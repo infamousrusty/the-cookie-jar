@@ -110,6 +110,14 @@ with its own risks in section 4.
 - **Untrusted input handling** — advertised device names are treated as hostile:
   the parser never raises, bounds memory on a desynced stream, and names are
   slugified before use in any topic/id (`parser.py`, `mqtt_publisher.slugify`).
+- **Raw device lines are never shown, stored or exported** — the capture tool
+  (`capture_enabled`, off by default) holds a bounded window in memory, for
+  administrators only. An allow-list redaction replaces everything the protocol
+  does not define before a line reaches the interface, and there is no way to
+  reveal the original (`bridge/biscuit_bridge/capture/`, ADR-0027). The option
+  gates the app, not the integration's `biscuit_recon/capture/*` commands: those
+  give raw lines to any Home Assistant administrator, and every window and its
+  first read are in the audit log.
 - **Non-root, hardened runtime** — container runs as uid 10001; the systemd unit
   uses `ProtectSystem=strict`, dropped capabilities, and a device allow-list.
 - **Authenticated, integrity-checked OTA** for ESPHome nodes (native OTA with

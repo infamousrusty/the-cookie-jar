@@ -111,6 +111,13 @@ export const ERRORS = {
   ha_unauthorized: "Home Assistant refused this app's access.",
   ha_unavailable: "Home Assistant is not answering.",
   ha_bad_response: "Home Assistant gave an answer this page does not understand.",
+  // Capture: a short recording of a Biscuit's lines.
+  capture_disabled: "Capturing is turned off in this app's configuration.",
+  capture_busy: "Home Assistant is already capturing from that Biscuit. That window closes by itself within five minutes.",
+  already_running: "A capture is already running.",
+  not_ready: "There is no finished capture. It may have been discarded or have expired.",
+  nothing_selected: "Choose at least one line.",
+  bad_selection: "That choice of lines was not understood.",
   // Captured data.
   invalid_filter: "A filter was given twice.",
   unknown_filter: "A filter was not understood.",

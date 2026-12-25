@@ -50,6 +50,11 @@ port = 8099
 # map_tile_url = "https://tiles.example.org/{z}/{x}/{y}.png"
 # map_tile_attribution = "© OpenStreetMap contributors"
 
+# [capture]
+# Let an administrator record a short window of a Biscuit's raw lines in the
+# interface, redacted, for writing decoders. Needs [homeassistant] devices.
+# enabled = false
+
 # [receiver]
 # Where a wardrive receiver runs beside the bridge: the path of its
 # administration socket ([admin] socket in the receiver's configuration). With

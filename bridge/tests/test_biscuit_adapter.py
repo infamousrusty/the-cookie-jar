@@ -107,7 +107,7 @@ def test_encode_rejects_unknown_param(adapter) -> None:
 
 def test_decode_ap_observation(adapter) -> None:
     ctx = _ctx()
-    (env,) = adapter.decode("DATA:AP:MyNet,AA:BB:CC:DD:EE:FF,6,-50,WPA2", ctx)
+    (env,) = adapter.decode("DATA:AP:MyNet,AA:BB:CC:DD:EE:FF,6,-50,[WPA2_PSK]", ctx)
     assert env.type == "observation"
     assert env.device_id == ctx.device_id
     assert env.adapter == "biscuit" and env.transport == "ble"
@@ -116,7 +116,7 @@ def test_decode_ap_observation(adapter) -> None:
     assert p["kind"] == "wifi_ap"
     assert p["id"] == "AA:BB:CC:DD:EE:FF" and p["id_mode"] == "raw"
     assert p["ssid"] == "MyNet" and p["channel"] == 6 and p["rssi"] == -50
-    assert p["security"] == "WPA2"
+    assert p["security"] == "[WPA2_PSK]"
 
 
 def test_decode_sta_with_mac(adapter) -> None:

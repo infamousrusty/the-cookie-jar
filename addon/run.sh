@@ -102,6 +102,10 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   (.map_tile_url | opt | "map_tile_url = \(.)"),
   (.map_tile_attribution | opt | "map_tile_attribution = \(.)"),
   "",
+  "[capture]",
+  # Absent in options saved before the option existed: off.
+  "enabled = \(.capture_enabled == true)",
+  "",
   "[homeassistant]",
   "devices = true",
   "",

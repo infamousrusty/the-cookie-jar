@@ -69,7 +69,8 @@ class FakeHomeAssistant:
         self.connections = 0
         self.accept_token = True
         self.hello: dict[str, Any] = {"type": "auth_required", "ha_version": "2026.12.2"}
-        # command type -> the whole answer (without id), or None for the default
+        # command type -> the whole answer (without id), a function of the
+        # message that gives one, or None for the default
         self.answers: dict[str, Any] = {}
         self.close_after_auth = False
         self.stray_before_answer = False
@@ -98,6 +99,8 @@ class FakeHomeAssistant:
             if self.stray_before_answer:
                 await ws.send_json({"id": message["id"] + 100, "type": "event", "event": {}})
             answer = self.answers.get(message["type"])
+            if callable(answer):
+                answer = answer(message)
             if answer is None:
                 if message["type"] == "biscuit_recon/devices":
                     answer = {

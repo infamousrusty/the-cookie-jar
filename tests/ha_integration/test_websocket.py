@@ -12,14 +12,21 @@ only an administrator may use either command.
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fakes import ADDRESS, Scanner
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
+from custom_components.biscuit_recon.capture import RETENTION_SECONDS
 from custom_components.biscuit_recon.const import (
     AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
@@ -282,6 +289,11 @@ async def test_an_unreachable_biscuit_is_reported_without_the_exception_text(
     [
         {"type": "biscuit_recon/devices"},
         {"type": "biscuit_recon/command", "device_id": "x", "key": "stopscan"},
+        {"type": "biscuit_recon/capture/start", "device_id": "x"},
+        {"type": "biscuit_recon/capture/status", "device_id": "x"},
+        {"type": "biscuit_recon/capture/fetch", "device_id": "x"},
+        {"type": "biscuit_recon/capture/stop", "device_id": "x"},
+        {"type": "biscuit_recon/capture/clear", "device_id": "x"},
     ],
 )
 async def test_a_user_who_is_not_an_administrator_is_refused(
@@ -292,3 +304,188 @@ async def test_a_user_who_is_not_an_administrator_is_refused(
     reply = await call(client, **message)
     assert reply["error"]["code"] == "unauthorized"
     assert link.client.writes == []
+
+
+# -- the diagnostic line capture (ADR-0027) -------------------------------------
+
+
+async def start_capture(client, hass, entry, **extra):
+    return await call(
+        client,
+        type="biscuit_recon/capture/start",
+        device_id=device_id(hass, entry),
+        **extra,
+    )
+
+
+async def capture_cmd(client, hass, entry, verb, **extra):
+    return await call(
+        client,
+        type=f"biscuit_recon/capture/{verb}",
+        device_id=device_id(hass, entry),
+        **extra,
+    )
+
+
+async def test_capture_records_rx_lines_and_tx_commands(hass, hass_ws_client, link, entry):
+    client = await hass_ws_client(hass)
+    started = await start_capture(client, hass, entry)
+    assert started["success"], started
+    assert started["result"]["running"] is True
+
+    # A line the parser would reject is still captured (raw tap before parsing).
+    link.client.send(b"NOT-A-RECORD gibberish\n")
+    await hass.async_block_till_done()
+    # A command written to the Biscuit is captured as tx, tying output to cause.
+    sent = await call(
+        client, type="biscuit_recon/command", device_id=device_id(hass, entry), key="stopscan"
+    )
+    assert sent["success"], sent
+    await hass.async_block_till_done()
+
+    fetched = await capture_cmd(client, hass, entry, "fetch")
+    items = fetched["result"]["items"]
+    assert [(i["dir"], i["line"]) for i in items] == [
+        ("rx", "NOT-A-RECORD gibberish"),
+        ("tx", "CMD:stopscan:"),
+    ]
+    assert [i["seq"] for i in items] == [1, 2]
+    assert all(isinstance(i["ms"], int) and i["ms"] >= 0 for i in items)
+    assert fetched["result"]["done"] is True
+
+    stopped = await capture_cmd(client, hass, entry, "stop")
+    assert stopped["result"]["running"] is False
+    assert stopped["result"]["reason"] == "stopped"
+    assert stopped["result"]["lines"] == 2
+    # Stopping an already-stopped window is a no-op that reports the same state.
+    again = await capture_cmd(client, hass, entry, "stop")
+    assert again["result"]["running"] is False
+    assert again["result"]["lines"] == 2
+
+
+async def test_capture_refuses_a_second_window(hass, hass_ws_client, link, entry):
+    client = await hass_ws_client(hass)
+    assert (await start_capture(client, hass, entry))["success"]
+    again = await start_capture(client, hass, entry)
+    assert again["error"] == {"code": "already_running", "message": "a capture is already running"}
+
+
+async def test_capture_stops_at_the_line_cap(hass, hass_ws_client, link, entry):
+    client = await hass_ws_client(hass)
+    assert (await start_capture(client, hass, entry, lines=2))["success"]
+    link.client.send(b"one\ntwo\nthree\n")
+    await hass.async_block_till_done()
+
+    status = await capture_cmd(client, hass, entry, "status")
+    assert status["result"]["running"] is False
+    assert status["result"]["reason"] == "cap_reached"
+    assert status["result"]["truncated"] is True
+    assert status["result"]["lines"] == 2
+    fetched = await capture_cmd(client, hass, entry, "fetch")
+    assert [i["line"] for i in fetched["result"]["items"]] == ["one", "two"]
+
+
+async def test_capture_fetch_pages_by_cursor(hass, hass_ws_client, link, entry):
+    client = await hass_ws_client(hass)
+    assert (await start_capture(client, hass, entry))["success"]
+    link.client.send(b"a\nb\nc\n")
+    await hass.async_block_till_done()
+
+    first = await capture_cmd(client, hass, entry, "fetch", limit=2)
+    assert [i["line"] for i in first["result"]["items"]] == ["a", "b"]
+    assert first["result"]["done"] is False
+    cursor = first["result"]["next"]
+    second = await capture_cmd(client, hass, entry, "fetch", since=cursor, limit=2)
+    assert [i["line"] for i in second["result"]["items"]] == ["c"]
+    assert second["result"]["done"] is True
+
+
+async def test_capture_clear_drops_the_lines(hass, hass_ws_client, link, entry):
+    client = await hass_ws_client(hass)
+    assert (await start_capture(client, hass, entry))["success"]
+    link.client.send(b"keep-me-until-clear\n")
+    await hass.async_block_till_done()
+    await capture_cmd(client, hass, entry, "stop")
+
+    cleared = await capture_cmd(client, hass, entry, "clear")
+    assert cleared["result"]["started"] is False
+    fetched = await capture_cmd(client, hass, entry, "fetch")
+    assert fetched["result"]["items"] == []
+    assert fetched["result"]["done"] is True
+
+
+async def test_capture_ends_at_the_time_limit_and_expires(hass, hass_ws_client, link, entry):
+    client = await hass_ws_client(hass)
+    assert (await start_capture(client, hass, entry, seconds=1))["success"]
+    link.client.send(b"captured\n")
+    await hass.async_block_till_done()
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=2))
+    await hass.async_block_till_done()
+    status = await capture_cmd(client, hass, entry, "status")
+    assert status["result"]["running"] is False
+    assert status["result"]["reason"] == "time_limit"
+
+    # Retention drops the lines automatically once the window has ended.
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=RETENTION_SECONDS + 2))
+    await hass.async_block_till_done()
+    expired = await capture_cmd(client, hass, entry, "status")
+    assert expired["result"]["started"] is False
+
+
+@pytest.mark.parametrize("verb", ["start", "status", "fetch", "stop", "clear"])
+async def test_capture_unknown_device_is_not_found(hass, hass_ws_client, link, entry, verb):
+    client = await hass_ws_client(hass)
+    reply = await call(client, type=f"biscuit_recon/capture/{verb}", device_id="nope")
+    assert reply["error"] == {"code": "not_found", "message": "unknown_device"}
+
+
+async def test_every_step_of_a_capture_is_audited(hass, hass_ws_client, link, entry):
+    client = await hass_ws_client(hass)
+    await start_capture(client, hass, entry, lines=1)
+    await start_capture(client, hass, entry)  # refused
+    link.client.send(b"one\ntwo\n")
+    await hass.async_block_till_done()
+    for verb in ("fetch", "fetch", "stop", "clear", "fetch"):
+        await capture_cmd(client, hass, entry, verb)
+    # The next window's first read is on record again.
+    await start_capture(client, hass, entry)
+    await capture_cmd(client, hass, entry, "fetch")
+
+    records = [(r["command"], r["ok"], r["detail"]) for r in audit_lines(hass)]
+    assert [(command, ok) for command, ok, _detail in records] == [
+        ("capture.start", True),
+        ("capture.start", False),
+        ("capture.read", True),
+        ("capture.stop", True),
+        ("capture.clear", True),
+        ("capture.start", True),
+        ("capture.read", True),
+    ]
+    assert records[1][2].startswith("already_running")
+    assert records[4][2] == "dropped lines=1 reason=cap_reached"
+
+
+async def test_a_capture_is_on_record_before_it_opens(hass, hass_ws_client, link, entry):
+    client = await hass_ws_client(hass)
+    running = []
+
+    async def audit(*_args, **_kwargs):
+        running.append(entry.runtime_data.capture.running)
+
+    with patch("custom_components.biscuit_recon._async_audit", audit):
+        assert (await start_capture(client, hass, entry))["success"]
+    assert running == [False]
+
+
+async def test_a_capture_does_not_open_on_an_unloaded_entry(hass, hass_ws_client, link, entry):
+    client = await hass_ws_client(hass)
+    conn = entry.runtime_data
+
+    async def audit(*_args, **_kwargs):
+        await hass.config_entries.async_unload(entry.entry_id)
+
+    with patch("custom_components.biscuit_recon._async_audit", audit):
+        reply = await start_capture(client, hass, entry)
+    assert reply["error"]["code"] == "not_found"
+    assert conn.capture.running is False

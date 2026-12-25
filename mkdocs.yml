@@ -87,3 +87,4 @@ nav:
       - 0024 Contract versioning: architecture/decisions/0024-contract-versioning.md
       - 0025 Bluetooth Classic capability: architecture/decisions/0025-bt-classic-capability.md
       - 0026 Transport abstraction and session supervision: architecture/decisions/0026-transport-abstraction-and-session-supervision.md
+      - 0027 Capture a Biscuit's raw lines from the app: architecture/decisions/0027-capture-a-biscuits-raw-lines-from-the-app.md

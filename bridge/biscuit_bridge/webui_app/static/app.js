@@ -6,8 +6,7 @@
 //     so `require-trusted-types-for 'script'` never trips.
 //   * No eval / new Function / inline handlers. The only scripts are this
 //     module and the modules it imports (ui.js, data.js, map.js, settings.js,
-//     changes.js),
-//     served same-origin.
+//     changes.js, capture.js), served same-origin.
 //   * External navigation is scheme-checked before any href is set.
 //
 //   * Every write carries a custom header (see `api`), which the server
@@ -20,7 +19,8 @@
 // the Biscuits this app's Bluetooth reaches and those Home Assistant
 // reaches through its proxies, driven across the full catalogue through
 // the integration's gated path (ADR-0016). Settings are in settings.js, the
-// release notes ("What's new", ADR-0017) in changes.js.
+// release notes ("What's new", ADR-0017) in changes.js, and recording a
+// Biscuit's lines for decoder development (ADR-0027) in capture.js.
 
 import {
   api,
@@ -39,6 +39,7 @@ import {
 import { DATA_VIEWS } from "./data.js";
 import { settingsView } from "./settings.js";
 import { changesView } from "./changes.js";
+import { captureView } from "./capture.js";
 
 // ---------------------------------------------------------------------------
 // Information architecture (one nav; control/* + data/* + system)
@@ -75,6 +76,7 @@ const NAV = [
     label: "System",
     items: [
       { id: "settings", label: "Settings", view: settingsView },
+      { id: "system/capture", label: "Capture", view: captureView },
       { id: "system/changes", label: "What's new", view: changesView },
     ],
   },
