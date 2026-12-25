@@ -56,7 +56,8 @@ export function stat(label, value, pillClass) {
     h("div", { class: "stat-label", text: label }),
     pillClass
       ? h("div", { class: "stat-value" }, [h("span", { class: "pill " + pillClass, text: value })])
-      : h("div", { class: "stat-value", text: value }),
+      // Words and dates are longer than a figure, and are to stay whole.
+      : h("div", { class: "stat-value" + (String(value).length > 8 ? " long" : ""), text: value }),
   ]);
 }
 
@@ -370,15 +371,74 @@ export function saveAsFile(filename, text) {
   saveBlob(filename, new Blob([text], { type: "application/json" }));
 }
 
-/** A table from column headings and rows of cells (nodes or text). */
-export function table(headings, rows, caption, cls) {
-  return h("div", { class: "table-wrap" }, [
-    h("table", { class: "table" + (cls ? " " + cls : "") }, [
+const EMPTY = "—";
+
+/** Whether a cell has nothing to say. A meter or a field has no text either, and does. */
+function isNothing(content) {
+  if (!(content instanceof Node)) return ["", EMPTY].includes(String(content ?? ""));
+  if (content.textContent === "") return content.tagName === "SPAN" && !content.children.length;
+  return content.textContent === EMPTY;
+}
+
+/**
+ * A table from column headings and rows of cells (nodes or text).
+ *
+ * Where its columns do not fit, the stylesheet draws each row as a block of
+ * named values: `lead` is the column that says what the row is about, and
+ * heads that block. A value that is not there (none, or "—") is left out of it.
+ *
+ * The roles are given because a browser takes a table's meaning from its
+ * layout, which the stylesheet changes.
+ */
+export function table(headings, rows, caption, { lead = 0 } = {}) {
+  // How much room the columns need, by their number (see .table-wrap).
+  const room = headings.length > 6 ? " wide" : headings.length < 4 ? " slim" : "";
+  const row = (cells) => h("tr", { attrs: { role: "row" } }, cells);
+  const cell = (content, column) => {
+    // One button or link goes beside the name; more of them get a line of their own.
+    const actions = () => (content instanceof Node && content.tagName === "DIV" ? "whole" : "act");
+    return h("td", {
+      class: column === lead ? "lead" : isNothing(content) ? "none" : headings[column] ? "" : actions(),
+      attrs: { role: "cell", "data-label": headings[column] || null },
+    }, [content]);
+  };
+  return h("div", { class: "table-wrap" + room }, [
+    h("table", { class: "table records", attrs: { role: "table" } }, [
       caption ? h("caption", { class: "sr-only", text: caption }) : null,
-      h("thead", {}, [h("tr", {}, headings.map((title) => h("th", { text: title, attrs: { scope: "col" } })))]),
-      h("tbody", {}, rows.map((cells) => h("tr", {}, cells.map((cell) => h("td", {}, [cell]))))),
+      h("thead", { attrs: { role: "rowgroup" } }, [
+        row(headings.map((title) => h("th", { text: title, attrs: { scope: "col", role: "columnheader" } }))),
+      ]),
+      h("tbody", { attrs: { role: "rowgroup" } }, rows.map((cells) => row(cells.map(cell)))),
     ]),
   ]);
+}
+
+/** A card that folds away under a one-line summary. */
+export function collapsible(summary, content, open, onToggle) {
+  const card = h("details", { class: "card collapsible", attrs: { open: open || null } }, [h("summary", { text: summary }), content]);
+  if (onToggle) card.addEventListener("toggle", () => onToggle(card.open));
+  return card;
+}
+
+/** Bring what has just opened into view: all of it, or its beginning where there is no room for that. */
+export function reveal(el) {
+  // A header that stays at the top takes its part of the window.
+  const taken = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+  el.scrollIntoView({ block: el.offsetHeight > window.innerHeight - taken ? "start" : "nearest" });
+}
+
+/**
+ * Whether the folded navigation is open. Whoever opened it is about to go on:
+ * a page that finishes loading behind it must not take the focus, which would
+ * close it under their finger.
+ */
+export function menuOpen() {
+  return document.getElementById("nav").classList.contains("open");
+}
+
+/** Whether there is room for more than what the page is about: not on a phone, upright or on its side. */
+export function roomy() {
+  return window.matchMedia("(min-width: 48rem) and (min-height: 32rem)").matches;
 }
 
 /** Previous / next paging for a server page {page, pages, total}. */

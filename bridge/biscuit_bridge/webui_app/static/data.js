@@ -12,6 +12,7 @@
 import {
   api,
   button,
+  collapsible,
   confirmButton,
   downloadFile,
   field,
@@ -20,9 +21,12 @@ import {
   formatTime,
   h,
   label,
+  menuOpen,
   pager,
   placeholder,
   render,
+  reveal,
+  roomy,
   select,
   stat,
   table,
@@ -387,8 +391,9 @@ export async function observationPanel(slot, id, onSaved, onClose = () => {}) {
     ]);
     render(slot, panel);
     // Unless the operator went on to something else meanwhile.
-    if (document.activeElement === opener || document.activeElement === document.body) panel.focus({ preventScroll: true });
-    slot.scrollIntoView({ block: "nearest" });
+    const waiting = document.activeElement === opener || document.activeElement === document.body;
+    if (waiting && !menuOpen()) panel.focus({ preventScroll: true });
+    reveal(slot);
   }
   render(slot, h("div", { class: "card" }, [placeholder("Loading…")]));
   const r = await api("GET", "api/data/observations/" + encodeURIComponent(id));
@@ -447,9 +452,9 @@ async function observationsView(main, params) {
   const facets = await loadFacets();
   render(main, [
     ...viewHeader("Observations", "Every indexed sighting, with its evidence and your review."),
-    observationForm(filters, facets),
+    filterCard(savedFilters(filters), observationForm(filters, facets)),
     h("div", { class: "row" }, [mapLink(filters), exportLink(filters)]),
-    await savedSearches("data/observations", filters),
+    foldable("saved", "Saved searches", await savedSearches("data/observations", filters)),
     inspect,
     results,
   ]);
@@ -479,7 +484,7 @@ async function observationsView(main, params) {
       button("Inspect", () => observationPanel(inspect, o.id, load), "secondary"),
     ]);
     render(results, [
-      table(["Observed", "Technology", "Detection", "Name / SSID", "Address", "Signal", "Position", "Review", ""], rows, "Observations"),
+      table(["Observed", "Technology", "Detection", "Name / SSID", "Address", "Signal", "Position", "Review", ""], rows, "Observations", { lead: 3 }),
       pager(r.data, (next) => {
         filters.set("page", String(next));
         go("data/observations", filters);
@@ -499,6 +504,8 @@ async function observationsView(main, params) {
 const FILTER_NAMES = {
   query: "search",
   radio_type: "technology",
+  // The same thing, as the device profiles call it.
+  technology: "technology",
   detection_category: "detection",
   upload_id: "upload",
   min_rssi: "min dBm",
@@ -508,6 +515,20 @@ const FILTER_NAMES = {
   since: "from",
   until: "to",
 };
+
+// What the reader has folded away. It stays so while they turn the pages of a
+// list, each of which is drawn anew.
+const folded = new Set();
+
+/** What stands before a list: open where there is room for both, and until the reader folds it away. */
+function foldable(name, summary, content) {
+  return collapsible(summary, content, roomy() && !folded.has(name), (open) => (open ? folded.delete(name) : folded.add(name)));
+}
+
+/** The filters of a list; the summary says which apply. */
+function filterCard(filters, form) {
+  return foldable("filters", "Filters: " + filterSummary(filters), form);
+}
 
 /** The applied filters a saved search keeps, as a plain object. */
 function savedFilters(params) {
@@ -522,11 +543,11 @@ function sameFilters(a, b) {
 
 export function filterSummary(filters) {
   const parts = [];
-  for (const name of SAVED_FILTERS) {
+  for (const name of Object.keys(FILTER_NAMES)) {
     const value = filters[name];
     if (value === undefined || value === "") continue;
     if (name === "has_gps") parts.push(FILTER_NAMES[name]);
-    else if (name === "radio_type" || name === "detection_category" || name === "review_status")
+    else if (["radio_type", "technology", "detection_category", "review_status"].includes(name))
       parts.push(FILTER_NAMES[name] + ": " + label(value));
     else if (name === "upload_id") parts.push(FILTER_NAMES[name] + ": " + shortHash(value));
     else if (name === "since" || name === "until") parts.push(FILTER_NAMES[name] + ": " + (dayOf(value) || value));
@@ -545,7 +566,7 @@ export async function savedSearches(routeId, params) {
 
   async function draw(note) {
     const r = await api("GET", "api/data/searches");
-    const heading = h("h2", { id: "saved-h", text: "Saved searches" });
+    const heading = h("h2", { id: "saved-h", class: "card-title", text: "Saved searches" });
     if (!r.ok) {
       render(card, [heading, placeholder(r.error)]);
       return;
@@ -642,7 +663,7 @@ function trendText(value) {
 }
 
 async function deviceProfile(main, technology, address) {
-  const back = h("a", { href: route("data/devices"), text: "← All device profiles" });
+  const back = h("a", { class: "text-link", href: route("data/devices"), text: "← All device profiles" });
   render(main, [...viewHeader("Device profile", technology + " · " + address), back, problemCard("Loading…")]);
   const r = await api("GET", "api/data/devices/profile?" + new URLSearchParams({ technology, address }).toString());
   if (!r.ok) {
@@ -697,7 +718,7 @@ async function devicesView(main, params) {
   const facets = await loadFacets();
   render(main, [
     ...viewHeader("Device profiles", "Each address seen, with when, how often and how strongly. Records without an address are not grouped here."),
-    deviceForm(filters, facets),
+    filterCard(Object.fromEntries(filters), deviceForm(filters, facets)),
     results,
   ]);
   const query = new URLSearchParams(filters);
@@ -731,6 +752,7 @@ async function devicesView(main, params) {
         }),
       ]),
       "Device profiles",
+      { lead: 2 },
     ),
     pager(r.data, (next) => {
       filters.set("page", String(next));
@@ -804,7 +826,7 @@ async function uploadPanel(slot, upload, reload) {
     ]),
     status,
   ]));
-  slot.scrollIntoView({ block: "nearest" });
+  reveal(slot);
 }
 
 async function uploadsView(main, params) {
@@ -904,8 +926,10 @@ async function auditView(main, params) {
       r.data.items.map((a) => [
         formatTime(a.created_at),
         label(a.action),
-        h("span", {}, [(a.target_type || "") + " ", h("span", { class: "mono", text: a.target_id || "" })]),
-        h("span", { class: "mono small", text: detailText(a.details) }),
+        [a.target_type, a.target_id].some(Boolean)
+          ? h("span", {}, [(a.target_type || "") + " ", h("span", { class: "mono long", text: a.target_id || "" })])
+          : "—",
+        h("span", { class: "mono long small", text: detailText(a.details) }),
       ]),
       "Audit log",
     ),
@@ -1037,7 +1061,7 @@ async function exportView(main, params) {
     ...viewHeader("Export", "The observations that match these filters, as a file, under a privacy profile."),
     observationForm(filters, facets, "data/export", true),
     h("section", { class: "card" }, [
-      h("h2", { text: "What will be exported" }),
+      h("h2", { class: "card-title", text: "What will be exported" }),
       h("p", {}, [
         "Filters: " + filterSummary(Object.fromEntries(filters)) + ". ",
         total === null

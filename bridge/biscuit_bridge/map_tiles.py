@@ -13,8 +13,10 @@ base of every tile URL:
 * ``https``, or ``http`` to a literal private or loopback address (a tile
   server on the same host or local network). A name over plain HTTP could be
   answered by anyone on the path.
-* exactly one each of ``{z}``, ``{x}`` and ``{y}``, and no other braces: the
-  UI substitutes whole numbers there and nothing else.
+* exactly one each of ``{z}``, ``{x}`` and ``{y}``, where the UI substitutes
+  whole numbers, and at most one ``{r}``, where it puts ``@2x`` on a
+  high-density screen and nothing on another (the convention map libraries
+  use for a tile of twice the detail). No other braces.
 * no user name or password, no fragment, no white space or control
   characters, a host name of letters, digits, dots and hyphens.
 
@@ -35,6 +37,7 @@ MAX_ATTRIBUTION_LENGTH = 200
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _HOST = re.compile(rf"{_LABEL}(?:\.{_LABEL})*")
 _PLACEHOLDERS = ("{z}", "{x}", "{y}")
+_DENSITY = "{r}"
 
 
 class TileServerError(ValueError):
@@ -61,6 +64,9 @@ class MapSettings:
 
 
 def _private_address(host: str) -> bool:
+    if "%" in host:
+        # The zone of an IPv6 address may be any text; no browser takes one in a URL.
+        return False
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
@@ -74,10 +80,13 @@ def parse_tile_server(template: object, attribution: object = "") -> TileServer:
         raise TileServerError("tile_url_length")
     if not template.isascii() or not template.isprintable() or any(c.isspace() for c in template):
         raise TileServerError("tile_url_characters")
-    if any(template.count(mark) != 1 for mark in _PLACEHOLDERS):
+    if any(template.count(mark) != 1 for mark in _PLACEHOLDERS) or template.count(_DENSITY) > 1:
+        raise TileServerError("tile_url_placeholders")
+    if "{" in re.split(r"[/?]", template.split("//", 1)[-1], maxsplit=1)[0]:
+        # A placeholder in the host would make the CSP origin a guess.
         raise TileServerError("tile_url_placeholders")
     rest = template
-    for mark in _PLACEHOLDERS:
+    for mark in (*_PLACEHOLDERS, _DENSITY):
         rest = rest.replace(mark, "0")
     if "{" in rest or "}" in rest:
         raise TileServerError("tile_url_placeholders")
@@ -91,9 +100,6 @@ def parse_tile_server(template: object, attribution: object = "") -> TileServer:
     if parts.fragment or "#" in template:
         raise TileServerError("tile_url_fragment")
     host = parts.hostname or ""
-    if "{" in re.split(r"[/?]", template.split("//", 1)[-1], maxsplit=1)[0]:
-        # A placeholder in the host would make the CSP origin a guess.
-        raise TileServerError("tile_url_placeholders")
     bracketed = parts.netloc.split("@")[-1].startswith("[")
     if not host or not (_HOST.fullmatch(host) or _private_address(host)):
         raise TileServerError("tile_url_host")

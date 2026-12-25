@@ -43,6 +43,8 @@ _MAP_JS = Path(webui_app.__file__).parent / "static" / "map.js"
         ("http://127.0.0.1/{z}/{x}/{y}.png", "http://127.0.0.1"),
         ("http://[::1]:8080/{z}/{x}/{y}.png", "http://[::1]:8080"),
         ("http://10.0.0.2/{y}/{x}/{z}", "http://10.0.0.2"),
+        ("https://t.example/{z}/{x}/{y}{r}.png", "https://t.example"),
+        ("https://t.example/tile?z={z}&x={x}&y={y}&scale={r}", "https://t.example"),
     ],
 )
 def test_a_usable_template_gives_one_origin(template, origin):
@@ -65,12 +67,18 @@ def test_a_usable_template_gives_one_origin(template, origin):
         ("https://t.example/{z}/{x}", "tile_url_placeholders"),
         ("https://t.example/{z}/{z}/{x}/{y}", "tile_url_placeholders"),
         ("https://t.example/{z}/{x}/{y}/{s}", "tile_url_placeholders"),
+        ("https://t.example/{z}/{x}/{y}{r}{r}.png", "tile_url_placeholders"),
+        ("https://t{r}.example/{z}/{x}/{y}.png", "tile_url_placeholders"),
+        ("https://t.example:8443{r}/{z}/{x}/{y}.png", "tile_url_placeholders"),
+        ("https://t.example/{z}/{x}/{y}{{r}}.png", "tile_url_placeholders"),
         ("https://{z}.t.example/{x}/{y}", "tile_url_placeholders"),
         ("https://t.example:99999/{z}/{x}/{y}", "tile_url_invalid"),
         ("https://user:pw@t.example/{z}/{x}/{y}", "tile_url_credentials"),
         ("https://t.example/{z}/{x}/{y}#top", "tile_url_fragment"),
         ("https://t_example/{z}/{x}/{y}", "tile_url_host"),
         ("https:///{z}/{x}/{y}", "tile_url_host"),
+        ("http://[::1%25lo]/{z}/{x}/{y}", "tile_url_host"),
+        ("http://[::1%;sandbox;]/{z}/{x}/{y}", "tile_url_host"),
         ("http://tiles.example.org/{z}/{x}/{y}", "tile_url_plain_http"),
         ("http://8.8.8.8/{z}/{x}/{y}", "tile_url_plain_http"),
         ("http://169.254.169.254/{z}/{x}/{y}", "tile_url_plain_http"),
@@ -184,6 +192,9 @@ def test_tile_urls_take_whole_numbers_and_the_projection_round_trips():
       url: tileUrl("https://t.example/{{z}}/{{x}}/{{y}}.png?k=v", 5, 17, 9),
       // A template the server accepted holds each placeholder once.
       swapped: tileUrl("https://t.example/{{y}}/{{x}}/{{z}}", 1, 2, 3),
+      plain: tileUrl("https://t.example/{{z}}/{{x}}/{{y}}{{r}}.png", 5, 17, 9),
+      dense: tileUrl("https://t.example/{{z}}/{{x}}/{{y}}{{r}}.png", 5, 17, 9, true),
+      noDensity: tileUrl("https://t.example/{{z}}/{{x}}/{{y}}.png", 5, 17, 9, true),
       origin: project(0, 0, 0),
       corner: project(85.05112878, -180, 1),
       round: unproject(project(51.5, -0.12, 12).x, project(51.5, -0.12, 12).y, 12),
@@ -201,6 +212,8 @@ def test_tile_urls_take_whole_numbers_and_the_projection_round_trips():
     out = json.loads(proc.stdout)
     assert out["url"] == "https://t.example/5/17/9.png?k=v"
     assert out["swapped"] == "https://t.example/3/2/1"
+    assert out["plain"] == out["noDensity"] == "https://t.example/5/17/9.png"
+    assert out["dense"] == "https://t.example/5/17/9@2x.png"
     assert out["origin"] == {"x": 128, "y": 128}
     assert out["corner"]["x"] == 0 and abs(out["corner"]["y"]) < 1e-6
     assert abs(out["round"]["lat"] - 51.5) < 1e-9 and abs(out["round"]["lon"] + 0.12) < 1e-9
