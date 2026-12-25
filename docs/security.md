@@ -110,6 +110,13 @@ with its own risks in section 4.
 - **Untrusted input handling** — advertised device names are treated as hostile:
   the parser never raises, bounds memory on a desynced stream, and names are
   slugified before use in any topic/id (`parser.py`, `mqtt_publisher.slugify`).
+- **What a scan hears stays in memory** — the app's Live results list is held
+  where the Biscuit is connected, at most 500 devices and half an hour after each
+  was last heard. It is never written, published or logged, and only
+  administrators can read it. Bluetooth devices and Wi-Fi clients appear as
+  `mac_mode` says. A flood of made-up devices replaces entries and cannot grow the
+  list, and names are reduced to short printable text at the source
+  (`bridge/biscuit_bridge/heard.py`, ADR-0028).
 - **Raw device lines are never shown, stored or exported** — the capture tool
   (`capture_enabled`, off by default) holds a bounded window in memory, for
   administrators only. An allow-list redaction replaces everything the protocol

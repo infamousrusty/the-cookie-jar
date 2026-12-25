@@ -169,3 +169,8 @@ Chosen option: 1, the WebSocket API through the Supervisor.
 - Refines [ADR-0011](0011-integration-as-proxy-transport.md), whose open
   question it answers; keeps [ADR-0005](0005-attack-command-gating.md) and
   [ADR-0015](0015-passive-scan-buttons-on-the-biscuit-recon-device.md) as the only attack gate.
+- Amended by [ADR-0027](0027-capture-a-biscuits-raw-lines-from-the-app.md)
+  (recording raw lines) and by
+  [ADR-0028](0028-list-what-a-biscuit-hears-in-the-app.md): what a Biscuit
+  observed is now sent too, by a command of its own. The device list still
+  carries counts only.

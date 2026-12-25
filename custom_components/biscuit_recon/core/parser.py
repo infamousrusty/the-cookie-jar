@@ -246,6 +246,8 @@ def _parse_ap_record(payload: str) -> ParseResult:
         channel = int(chan_s)
     except ValueError:
         return Unknown(line="DATA:AP:" + payload, reason="bad_channel")
+    if not 0 <= channel <= 255:  # one octet on the air
+        return Unknown(line="DATA:AP:" + payload, reason="bad_channel")
     try:
         rssi = int(rssi_s)
     except ValueError:

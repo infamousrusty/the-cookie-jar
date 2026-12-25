@@ -12,6 +12,7 @@ import json
 import pytest
 
 from wardrive_receiver.events import build_device_event_payload, derive_device_key
+from wardrive_receiver.exports import EXPORT_FIELDS
 from wardrive_receiver.parser import (
     DEFAULT_LIMITS,
     ParserLimits,
@@ -103,12 +104,46 @@ def test_s9_share_safe_redacts_and_coarsens():
     assert rows[0]["ssid"] == "The Smith Family"
 
 
+def test_s9_share_safe_leaves_no_way_back_to_the_place():
+    cell = {
+        "lac": 1234,
+        "tac": "2345",
+        "cell_id": 87654321,
+        "enodeb_id": 342399,
+        "nci": "1",
+        "pci": 0,
+    }
+    kept = {"technology": "LTE", "mcc": 1, "mnc": 1, "band": 20, "rsrp": -101, "vendor_name": "V"}
+    row = {
+        **cell,
+        **kept,
+        "vendor_prefix": "AABBCC",
+        "altitude": 81.4,
+        "latitude": 1.234,
+        "longitude": 2.0,
+    }
+    assert set(row) <= set(EXPORT_FIELDS)  # these are the names the file uses
+    out = share_safe_export_privacy([row])[0]
+    assert {out[field] for field in cell} == {REDACTED}
+    assert out["vendor_prefix"] == REDACTED and out["altitude"] is None
+    assert {field: out[field] for field in kept} == kept
+    # Nothing is invented for a row that is not a mobile one.
+    bare = share_safe_export_privacy([{"mac": "", "cell_id": None, "nci": ""}])[0]
+    assert bare == {"mac": "", "cell_id": None, "nci": ""}
+    assert row["cell_id"] == 87654321  # the evidence copy is untouched
+
+
 def test_s9_granular_flags_are_independent():
-    rows = [{"mac": "aa:bb:cc:dd:ee:ff", "ssid": "x", "note": "n"}]
+    rows = [{"mac": "aa:bb:cc:dd:ee:ff", "ssid": "x", "note": "n", "cell_id": 7}]
     only_ssid = apply_export_privacy(rows, suppress_ssids=True)[0]
     assert only_ssid["ssid"] == REDACTED
     assert only_ssid["mac"] == "aa:bb:cc:dd:ee:ff"  # not redacted
     assert only_ssid["note"] == "n"  # not dropped
+    assert only_ssid["cell_id"] == 7
+    only_macs = apply_export_privacy(rows, redact_macs=True)[0]
+    assert (only_macs["mac"], only_macs["cell_id"]) == (REDACTED, 7)
+    only_cells = apply_export_privacy(rows, redact_cells=True)[0]
+    assert (only_cells["mac"], only_cells["cell_id"]) == ("aa:bb:cc:dd:ee:ff", REDACTED)
 
 
 def test_s9_rejects_invalid_coordinate_precision():

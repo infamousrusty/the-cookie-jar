@@ -37,6 +37,7 @@ from .ble_transport import (
 from .catalogue import INDEX, STOP_COMMANDS, CommandSpec
 from .commands import CommandError, plan
 from .config import BridgeConfig
+from .heard import EXPIRE_EVERY_SECONDS, HeardTable
 from .identity import is_locally_administered, pseudonymise
 from .mqtt_publisher import MqttPublisher
 from .parser import (
@@ -67,6 +68,8 @@ ATTACK_NOT_OVER_MQTT = "attack_not_accepted_over_mqtt"
 # The error a command gets when the bridge itself is at fault. The exception's
 # text stays in the local log: it is not for whoever sent the command.
 INTERNAL_ERROR = "internal_error"
+# ``last_error`` when a command finds that the Biscuit is no longer there.
+LINK_LOST = "link_lost"
 # How ``last_error`` begins when it is about a search, not about a command or
 # the connected Biscuit. The Devices view reads it (``localProblem``).
 DISCOVER_FAILED = "discover: "
@@ -158,6 +161,11 @@ class Runner:
         self.scan_state: str = "idle"
         self.min_rssi: int = cfg.privacy.min_rssi
         self.counts = {"bt": 0, "ap": 0, "sta": 0}
+        # What the Biscuit on this transport has heard lately, for the live
+        # list (ADR-0028). Memory only. Filled from the serial reader's thread
+        # or this loop, read from this loop.
+        self.heard = HeardTable()
+        self.heard_from: str = ""  # the address of the Biscuit it is about
         self.last_error: str = ""
         # Set while this host's Bluetooth cannot be used (BLE-01).
         self._bluetooth_finding: Finding | None = None
@@ -241,7 +249,10 @@ class Runner:
         # retried in the background; BLE control and the web UI do not wait.
         self.pub.connect()
 
-        tasks = [asyncio.create_task(self._command_loop())]
+        tasks = [
+            asyncio.create_task(self._command_loop()),
+            asyncio.create_task(self._forget_loop()),
+        ]
         if self._receiver is not None:
             tasks.append(asyncio.create_task(self._receiver.run()))
         if self.cfg.transport == "ble":
@@ -284,6 +295,12 @@ class Runner:
         self.pub.disconnect()
 
     # -- loops -----------------------------------------------------------
+
+    async def _forget_loop(self) -> None:
+        """Drop what was heard too long ago, also when nothing is heard or read any more."""
+        while True:
+            await asyncio.sleep(EXPIRE_EVERY_SECONDS)
+            self.heard.expire()
 
     async def _search(self) -> None:
         """Look for Biscuits in range once; raises what ``discover`` raises.
@@ -465,6 +482,11 @@ class Runner:
 
     async def _execute_device(self, p) -> None:
         if self._ble is None or not self._ble.is_connected:
+            if self._ble is not None:
+                # The link has dropped since: say so, instead of still showing
+                # it as connected with a command that came to nothing.
+                await self._disconnect()
+                self.last_error = LINK_LOST
             raise CommandError("not_connected")
         # Audit attack/sensitive commands BEFORE sending, so an attempt is logged
         # even if the write then fails.
@@ -474,6 +496,7 @@ class Runner:
             )
         if p.is_attack:
             log.warning("ATTACK command sent: %s -> %s", p.command, p.ble_command)
+        self.last_error = ""  # it was about an earlier command
         await self._ble.send(p.ble_command)
         self._update_scan_state(p)
         self._reply(
@@ -497,7 +520,12 @@ class Runner:
         if self.cfg.transport != "ble":
             raise CommandError("ble_transport_disabled")
         await self._disconnect()
-        client = BiscuitBleClient(address, on_line=self._on_line)
+
+        def on_line(line: str) -> None:
+            self._list_for(address)
+            self._on_line(line)
+
+        client = BiscuitBleClient(address, on_line=on_line)
         try:
             await client.connect()
         except BaseException:
@@ -507,11 +535,22 @@ class Runner:
             except Exception as exc:
                 log.debug("cleanup after a failed connect: %s", exc)
             raise
+        self._list_for(address)
         self._ble = client
         self._bluetooth_works()
         self.connected = address
         self.pub.publish_connected(address)
         self._reply({"command": "connect"}, ok=True, extra={"address": address})
+
+    def _list_for(self, address: str) -> None:
+        """Start a new list unless it is this Biscuit's already.
+
+        The list is of one Biscuit: what another heard is never mixed in. It is
+        kept until this one answers, so an attempt that fails costs nothing.
+        """
+        if address.upper() != self.heard_from.upper():
+            self.heard.clear()
+            self.heard_from = address
 
     async def _disconnect(self) -> None:
         if self._ble is not None:
@@ -532,11 +571,14 @@ class Runner:
             self._handle_bt(result)
         elif isinstance(result, APObservation):
             self.counts["ap"] += 1
+            self.heard.access_point(result)
             self.pub.publish_ap(result)
         elif isinstance(result, STAObservation):
             if result.rssi is not None and result.rssi < self.min_rssi:
                 return
             self.counts["sta"] += 1
+            if result.mac and not self._drops(result.mac):
+                self.heard.station(result, self._shown_id(result.mac))
             self.pub.publish_sta(result)
         elif isinstance(result, Telemetry):
             self.pub.publish_telemetry(result)
@@ -569,13 +611,21 @@ class Runner:
     def _handle_bt(self, obs: BTObservation) -> None:
         if obs.rssi < self.min_rssi:
             return
-        if self.cfg.privacy.drop_randomised and is_locally_administered(obs.mac):
+        if self._drops(obs.mac):
             return
-        display_id = pseudonymise(obs.mac, self.cfg.privacy.mac_mode, self.cfg.privacy.mac_hash_key)
+        display_id = self._shown_id(obs.mac)
         self.counts["bt"] += 1
+        self.heard.bluetooth(obs, display_id)
         self.pub.publish_observation(obs, display_id)
 
     # -- helpers ---------------------------------------------------------
+
+    def _drops(self, mac: str) -> bool:
+        """Whether the operator chose not to keep this address (``drop_randomised``)."""
+        return self.cfg.privacy.drop_randomised and is_locally_administered(mac)
+
+    def _shown_id(self, mac: str) -> str:
+        return pseudonymise(mac, self.cfg.privacy.mac_mode, self.cfg.privacy.mac_hash_key)
 
     def _set_scan_state(self, state: str) -> None:
         self.scan_state = state

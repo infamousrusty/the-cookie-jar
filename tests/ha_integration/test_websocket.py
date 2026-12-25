@@ -1,6 +1,6 @@
 """The app's WebSocket commands (ADR-0016), inside a real Home Assistant core.
 
-Four subjects. The device list says what the app needs, nothing the Biscuit
+Six subjects. The device list says what the app needs, nothing the Biscuit
 observed, and whether the attack master switch is on. The command path runs
 the full catalogue through the integration's own gated ``async_run_command``,
 so a benign command is sent and an offensive one is let through only with all
@@ -12,6 +12,7 @@ only an administrator may use either command.
 from __future__ import annotations
 
 import json
+import time
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -33,8 +34,10 @@ from custom_components.biscuit_recon.const import (
     CONF_FIRMWARE,
     DOMAIN,
     OPT_ATTACKS_ENABLED,
+    OPT_MIN_RSSI,
     OPT_REGION,
 )
+from custom_components.biscuit_recon.core.heard import EXPIRE_EVERY_SECONDS, KEEP_SECONDS
 from custom_components.biscuit_recon.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
@@ -289,6 +292,8 @@ async def test_an_unreachable_biscuit_is_reported_without_the_exception_text(
     [
         {"type": "biscuit_recon/devices"},
         {"type": "biscuit_recon/command", "device_id": "x", "key": "stopscan"},
+        {"type": "biscuit_recon/observations", "device_id": "x"},
+        {"type": "biscuit_recon/observations/clear", "device_id": "x"},
         {"type": "biscuit_recon/capture/start", "device_id": "x"},
         {"type": "biscuit_recon/capture/status", "device_id": "x"},
         {"type": "biscuit_recon/capture/fetch", "device_id": "x"},
@@ -489,3 +494,146 @@ async def test_a_capture_does_not_open_on_an_unloaded_entry(hass, hass_ws_client
         reply = await start_capture(client, hass, entry)
     assert reply["error"]["code"] == "not_found"
     assert conn.capture.running is False
+
+
+# -- what a Biscuit has heard lately (ADR-0028) ---------------------------------
+
+PHONE = "11:22:33:44:55:66"
+
+
+async def observations(client, hass, entry, **extra):
+    return await call(
+        client,
+        type="biscuit_recon/observations",
+        device_id=device_id(hass, entry),
+        **extra,
+    )
+
+
+async def test_the_observations_list_each_device_heard(hass, hass_ws_client, link, entry):
+    link.client.send(
+        f"DATA:AP:Home,66:55:44:33:22:11,36,-50,[WPA2_PSK]\nDATA:BT:Speaker,{PHONE},-60,BLE\n"
+        f"DATA:BT:Speaker,{PHONE},-55,BLE\nDATA:STA:{PHONE},-70\n".encode()
+    )
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    reply = await observations(client, hass, entry)
+    assert reply["success"], reply
+    result = reply["result"]
+    assert (result["total"], result["connected"], result["scan_state"]) == (3, True, "idle")
+    station, speaker, network = result["items"]
+    assert (network["kind"], network["id"], network["name"]) == ("ap", "66:55:44:33:22:11", "Home")
+    assert (network["channel"], network["band"], network["detail"]) == (36, "5GHz", "[WPA2_PSK]")
+    assert (speaker["kind"], speaker["name"], speaker["seen"]) == ("bt", "Speaker", 2)
+    assert (speaker["rssi"], speaker["best"]) == (-55, -55)
+    assert station["kind"] == "sta"
+    # The entry's MAC privacy (hashed by default) holds here as in the entities.
+    assert PHONE not in str(result)
+    assert speaker["id"] == entry.runtime_data.last_bt["id"] == station["id"]
+
+
+async def test_the_observations_can_be_limited_and_cleared(hass, hass_ws_client, link, entry):
+    link.client.send(
+        b"".join(b"DATA:BT:n%d,00:00:00:00:00:%02X,-60,BLE\n" % (i, i) for i in range(5))
+    )
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    reply = await observations(client, hass, entry, limit=2)
+    assert [i["name"] for i in reply["result"]["items"]] == ["n4", "n3"]
+    assert reply["result"]["total"] == 5
+    for limit in (0, 301, "2"):
+        assert (await observations(client, hass, entry, limit=limit))["error"]["code"] == (
+            "invalid_format"
+        )
+    cleared = await call(
+        client, type="biscuit_recon/observations/clear", device_id=device_id(hass, entry)
+    )
+    assert cleared["result"] == {"cleared": True}
+    assert (await observations(client, hass, entry))["result"]["items"] == []
+    # The counts are of the scan, not of the list.
+    assert entry.runtime_data.counts["bt"] == 5
+
+
+async def test_the_observations_leave_out_what_is_too_weak(hass, hass_ws_client, link):
+    entry = await add_entry(hass, options={OPT_MIN_RSSI: -70})
+    link.client.send(f"DATA:BT:Far,{PHONE},-71,BLE\n".encode())
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    assert (await observations(client, hass, entry))["result"]["items"] == []
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_the_observations_of_a_biscuit_that_is_gone(hass, hass_ws_client, link, entry):
+    link.client.send(f"DATA:BT:Speaker,{PHONE},-55,BLE\n".encode())
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    gone = device_id(hass, entry)
+    for kind in ("observations", "observations/clear"):
+        reply = await call(client, type=f"biscuit_recon/{kind}", device_id="nope")
+        assert reply["error"] == {"code": "not_found", "message": "unknown_device"}
+    # Loaded again, it starts with nothing: the list was in memory only.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    reply = await call(client, type="biscuit_recon/observations", device_id=gone)
+    assert reply["result"]["items"] == []
+
+
+async def test_a_channel_that_does_not_fit_in_json_does_not_break_the_list(
+    hass, hass_ws_client, link, entry
+):
+    """Home Assistant's JSON takes 64-bit integers only; the text comes off the air."""
+    link.client.send(b"DATA:AP:x,66:55:44:33:22:11," + b"9" * 30 + b",-50,[OPEN]\n")
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    reply = await observations(client, hass, entry)
+    assert reply["success"], reply
+    assert reply["result"]["items"] == []
+
+
+async def test_the_observations_are_forgotten_in_time_with_nobody_asking(hass, link, entry):
+    """The scan is over and no page is open: the names leave the memory all the same."""
+    link.client.send(f"DATA:BT:Speaker,{PHONE},-55,BLE\n".encode())
+    await hass.async_block_till_done()
+    table = entry.runtime_data.heard
+    assert len(table._entries) == 1
+    start = time.monotonic()
+    with patch.object(table, "_clock", lambda: start + KEEP_SECONDS + 1):
+        async_fire_time_changed(
+            hass, dt_util.utcnow() + timedelta(seconds=EXPIRE_EVERY_SECONDS + 1)
+        )
+        await hass.async_block_till_done()
+        assert not table._entries
+
+
+async def test_nothing_is_left_running_for_an_entry_that_is_unloaded(hass, link, entry):
+    calls = []
+    entry.runtime_data.heard.expire = lambda: calls.append(1)
+    minute = timedelta(seconds=EXPIRE_EVERY_SECONDS + 1)
+    async_fire_time_changed(hass, dt_util.utcnow() + minute)
+    await hass.async_block_till_done()
+    assert calls == [1]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    async_fire_time_changed(hass, dt_util.utcnow() + 3 * minute)
+    await hass.async_block_till_done()
+    assert calls == [1]
+
+
+async def test_the_observations_say_why_a_command_came_to_nothing(
+    hass, hass_ws_client, link, entry
+):
+    client = await hass_ws_client(hass)
+    # Without the address a Biscuit may put in it.
+    for said, shown in (
+        (f"busy with {PHONE}", "busy with"),
+        (f"deauth:{PHONE}", "deauth:"),
+        (f"{PHONE}: timeout", ": timeout"),
+    ):
+        link.client.send(f"ERROR:{said}\n".encode())
+        await hass.async_block_till_done()
+        assert (await observations(client, hass, entry))["result"]["problem"] == shown
+    # A new command starts afresh.
+    sent = await call(
+        client, type="biscuit_recon/command", device_id=device_id(hass, entry), key="scan_all"
+    )
+    assert sent["success"], sent
+    assert (await observations(client, hass, entry))["result"]["problem"] == ""

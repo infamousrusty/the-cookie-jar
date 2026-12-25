@@ -9,15 +9,16 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.event import async_track_time_interval
 
 from .const import (
     AUDIT_LOG_FILENAME,
@@ -34,6 +35,7 @@ from .coordinator import BiscuitConnection
 from .core import legal
 from .core.catalogue import BT_SCAN_TYPES, INDEX, STOP_COMMANDS
 from .core.commands import CommandError, plan
+from .core.heard import EXPIRE_EVERY_SECONDS
 from .core.identity import MacMode, generate_key_hex, key_from_hex
 from .legal_store import AcceptanceLedger
 from .websocket import async_register as _async_register_websocket
@@ -121,6 +123,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
+
+    @callback
+    def _forget(_now: datetime) -> None:
+        # Also when nothing is heard or read any more (ADR-0028).
+        conn.heard.expire()
+
+    entry.async_on_unload(
+        async_track_time_interval(
+            hass, _forget, timedelta(seconds=EXPIRE_EVERY_SECONDS), cancel_on_shutdown=True
+        )
+    )
     _async_register_services(hass)
     # The add-on's interface reaches this Biscuit through these (ADR-0016).
     _async_register_websocket(hass)

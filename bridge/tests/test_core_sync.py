@@ -1,6 +1,6 @@
 """Guard: the integration's vendored core must stay byte-identical to the bridge.
 
-The pure-logic core (parser/catalogue/commands/identity/stream) has a single source of
+The pure-logic core (parser/catalogue/commands/heard/identity/stream) has a single source of
 truth in bridge/biscuit_bridge/. The HA custom integration vendors copies under
 custom_components/biscuit_recon/core/ (it must be self-contained). This test
 fails if they drift, so changes can't silently diverge. Re-sync with
@@ -17,6 +17,7 @@ CORE_MODULES = [
     "parser.py",
     "catalogue.py",
     "commands.py",
+    "heard.py",
     "identity.py",
     "legal.py",
     "onboarding.py",
