@@ -217,6 +217,8 @@ def test_discovery_that_works_again_clears_the_finding_and_the_back_off(
     assert sleeps == [60.0, 120.0, 30.0]
     assert runner.state_snapshot()["setup"] == []
     assert publisher.devices == [[found[0].as_dict()]]
+    # The failure is over, so it is not left standing as the last error.
+    assert runner.last_error == ""
     messages = [r.getMessage() for r in caplog.records]
     assert "Bluetooth discovery works again" in messages
     assert any("set-up finding BLE-01 cleared" in m for m in messages)
@@ -309,6 +311,54 @@ def test_a_connect_to_a_device_out_of_range_replies_a_code_and_keeps_no_client(
     assert runner.state_snapshot()["setup"] == []
 
 
+def test_a_search_that_works_takes_back_what_the_failed_one_said(tmp_path, monkeypatch):
+    runner, publisher = _runner(tmp_path)
+    outcomes: list = [_no_adapter(), [ble_transport.DiscoveredDevice(ADDRESS, "Biscuit", -60)]]
+
+    async def next_outcome(_timeout):
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(runner_module, "discover", next_outcome)
+    _run_command(runner, {"command": "discover"})
+    assert runner.last_error == NO_ADAPTER
+    assert [f["code"] for f in runner.state_snapshot()["setup"]] == ["BLE-01"]
+    publisher.results.clear()
+    _run_command(runner, {"command": "discover"})
+    assert publisher.results[0]["ok"] is True
+    assert runner.last_error == ""
+    assert runner.state_snapshot()["setup"] == []
+
+
+def test_a_search_that_works_does_not_hide_a_failed_connect(tmp_path, monkeypatch):
+    """The Devices view shows why a connect failed; the next round must not wipe it."""
+    runner, _ = _runner(tmp_path)
+    monkeypatch.setattr(runner_module, "BiscuitBleClient", _FailingClient)
+    _run_command(runner, {"command": "connect", "address": ADDRESS})
+    assert runner.last_error == DEVICE_NOT_FOUND
+    found = [ble_transport.DiscoveredDevice(ADDRESS, "Biscuit", -60)]
+    _discovery_rounds(monkeypatch, runner, [found])
+    assert runner.last_error == DEVICE_NOT_FOUND
+
+
+def test_a_connect_that_works_clears_the_last_failure(tmp_path, monkeypatch):
+    class Client(_FailingClient):
+        async def connect(self):
+            return None
+
+    runner, publisher = _runner(tmp_path)
+    monkeypatch.setattr(runner_module, "BiscuitBleClient", _FailingClient)
+    _run_command(runner, {"command": "connect", "address": ADDRESS})
+    assert runner.last_error == DEVICE_NOT_FOUND
+    publisher.results.clear()
+    monkeypatch.setattr(runner_module, "BiscuitBleClient", Client)
+    _run_command(runner, {"command": "connect", "address": ADDRESS})
+    assert runner.connected == ADDRESS
+    assert runner.last_error == ""
+
+
 def test_an_unexpected_fault_in_a_command_keeps_its_text_out_of_the_reply(
     tmp_path, monkeypatch, caplog
 ):
@@ -324,3 +374,132 @@ def test_an_unexpected_fault_in_a_command_keeps_its_text_out_of_the_reply(
     # A defect keeps its traceback, in the local log.
     assert len(caplog.records) == 1 and caplog.records[0].exc_info is not None
     assert caplog.records[0].getMessage() == "discover command failed"
+
+
+# -- a search never holds up the queue -------------------------------------------
+
+
+class _SlowRadio:
+    """``discover`` that goes on until it is told to finish."""
+
+    def __init__(self) -> None:
+        self.searches = 0
+        self.finish = asyncio.Event()
+
+    async def __call__(self, _timeout) -> list:
+        self.searches += 1
+        await self.finish.wait()
+        return [ble_transport.DiscoveredDevice(ADDRESS, "Biscuit", -60)]
+
+
+class _ConnectedClient:
+    is_connected = True
+
+    def __init__(self, address=ADDRESS, on_line=None) -> None:
+        self.sent: list[str] = []
+
+    async def connect(self) -> None:
+        return None
+
+    async def disconnect(self) -> None:
+        return None
+
+    async def send(self, command: str) -> None:
+        self.sent.append(command)
+
+
+async def _settle() -> None:
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+def test_stop_does_not_wait_for_a_search(tmp_path, monkeypatch):
+    """A search takes seconds, and a Stop can be there to end an attack."""
+    runner, publisher = _runner(tmp_path)
+
+    async def go():
+        radio = _SlowRadio()
+        monkeypatch.setattr(runner_module, "discover", radio)
+        client = _ConnectedClient()
+        runner._ble = client  # type: ignore[assignment]
+        loop = asyncio.create_task(runner._command_loop())
+        for _ in range(5):
+            await runner.submit_command({"command": "discover"})
+        await runner.submit_command({"command": "run", "key": "stopscan"})
+        await _settle()
+        # Sent although the search is still going on.
+        assert not radio.finish.is_set()
+        assert client.sent == ["CMD:stopscan:"]
+        radio.finish.set()
+        await _settle()
+        loop.cancel()
+        # Five requests during one search are one search, with one reply.
+        assert radio.searches == 1
+        assert [r for r in publisher.results if r["command"] == "discover"] == [
+            {"ok": True, "command": "discover", "count": 1}
+        ]
+        assert [d.address for d in runner.devices] == [ADDRESS]
+
+    asyncio.run(go())
+
+
+def test_a_requested_search_shares_the_one_the_bridge_is_already_making(tmp_path, monkeypatch):
+    runner, publisher = _runner(tmp_path)
+
+    async def go():
+        radio = _SlowRadio()
+        monkeypatch.setattr(runner_module, "discover", radio)
+        tasks = [
+            asyncio.create_task(runner._discovery_loop()),
+            asyncio.create_task(runner._command_loop()),
+        ]
+        await _settle()
+        await runner.submit_command({"command": "discover"})
+        await _settle()
+        radio.finish.set()
+        await _settle()
+        for task in tasks:
+            task.cancel()
+        assert radio.searches == 1
+        assert publisher.results == [{"ok": True, "command": "discover", "count": 1}]
+
+    asyncio.run(go())
+
+
+def test_a_connect_waits_for_the_search_asked_for_before_it(tmp_path, monkeypatch):
+    """One adapter: the connect starts when that search has let go of it."""
+    runner, _ = _runner(tmp_path)
+
+    async def go():
+        radio = _SlowRadio()
+        monkeypatch.setattr(runner_module, "discover", radio)
+        monkeypatch.setattr(runner_module, "BiscuitBleClient", _ConnectedClient)
+        loop = asyncio.create_task(runner._command_loop())
+        await runner.submit_command({"command": "discover"})
+        await runner.submit_command({"command": "connect", "address": ADDRESS})
+        await _settle()
+        assert runner.connected == ""
+        radio.finish.set()
+        await _settle()
+        assert runner.connected == ADDRESS
+        loop.cancel()
+
+    asyncio.run(go())
+
+
+def test_the_bridge_stops_cleanly_in_the_middle_of_a_search(tmp_path, monkeypatch):
+    runner, _ = _runner(tmp_path)
+
+    async def go():
+        monkeypatch.setattr(runner_module, "discover", _SlowRadio())
+        running = asyncio.create_task(runner.run())
+        await _settle()
+        await runner.submit_command({"command": "discover"})
+        await _settle()
+        runner.stop()
+        await asyncio.wait_for(running, 5)
+        await _settle()
+        left = asyncio.all_tasks() - {asyncio.current_task()}
+        assert not left
+
+    asyncio.run(go())

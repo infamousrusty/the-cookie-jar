@@ -42,10 +42,8 @@ ignore = [
 "**/tests/*" = ["B011"]
 # The Atheris harness uses the required instrument-imports pattern.
 "bridge/tests/fuzz/*" = ["E402"]
-# webui.py embeds static HTML templates that read better unwrapped.
-"bridge/biscuit_bridge/webui.py" = ["E501"]
-# database.py embeds SQL statements that read better unwrapped (same rationale
-# as webui.py's HTML); the formatter cannot wrap string literals.
+# database.py embeds SQL statements that read better unwrapped; the formatter
+# cannot wrap string literals.
 "receiver/wardrive_receiver/database.py" = ["E501"]
 
 [tool.ruff.lint.isort]

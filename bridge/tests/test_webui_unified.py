@@ -3,11 +3,11 @@
 Same self-contained style as test_webui.py: drive an aiohttp TestServer inside
 asyncio.run, so the suite needs only pytest + aiohttp.
 
-Covers the Stage-1 invariants that matter for security review:
+Covers the invariants that matter for security review:
   * the shell is served behind /app/ with a strict, inline-free CSP;
-  * the CSP is scoped to the sub-app and does NOT leak onto the legacy index;
   * the overview endpoint exposes only an allow-listed projection of state;
-  * the shipped frontend contains no unsafe DOM/eval sinks.
+  * the shipped frontend contains no unsafe DOM/eval sinks;
+  * every item in the navigation leads to a view that is built.
 """
 
 import asyncio
@@ -20,6 +20,7 @@ import pytest
 aiohttp = pytest.importorskip("aiohttp")
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
+import biscuit_bridge  # noqa: E402
 import biscuit_bridge.webui_app as webui_app  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
 
@@ -120,16 +121,45 @@ def test_static_asset_served_with_csp():
     _run(_with_client(body))
 
 
-def test_legacy_index_not_csp_scoped():
-    """The strict CSP must apply only to the sub-app, so the legacy inline-script
-    index at / keeps working (no regression)."""
+def test_a_browser_asks_before_it_reuses_a_script_it_has_kept():
+    """After an update the page must not go on running the old version's
+    scripts; an unchanged file costs an empty answer."""
 
     async def body(client):
-        resp = await client.get("/")
-        assert resp.status == 200
-        assert "Content-Security-Policy" not in resp.headers
+        for path in ("app.js", "ui.js", "app.css"):
+            resp = await client.get(f"/app/assets/{path}")
+            assert resp.status == 200
+            assert resp.headers["Cache-Control"] == "no-cache", path
+            again = await client.get(
+                f"/app/assets/{path}", headers={"If-None-Match": resp.headers["ETag"]}
+            )
+            assert again.status == 304
+            assert again.headers["Cache-Control"] == "no-cache", path
 
     _run(_with_client(body))
+
+
+def test_a_tile_origin_in_the_sub_app_policy_is_not_replaced_by_the_listener():
+    """The listener repeats the default headers on what it answers itself; a
+    policy the sub-app has set, with the map's tile origin, must survive it."""
+    from biscuit_bridge.map_tiles import MapSettings, parse_tile_server
+
+    tiles = MapSettings(tiles=parse_tile_server("https://tiles.example.org/{z}/{x}/{y}.png"))
+
+    async def body():
+        client = TestClient(TestServer(build_app(StubRunner(), map_settings=tiles)))
+        await client.start_server()
+        try:
+            shell = (await client.get("/app/")).headers["Content-Security-Policy"]
+            root = (await client.get("/", allow_redirects=False)).headers
+            return shell, root["Content-Security-Policy"]
+        finally:
+            await client.close()
+
+    shell, root = _run(body())
+    assert "img-src 'self' https://tiles.example.org" in shell
+    # What the listener answers itself needs no tile origin.
+    assert "img-src 'self';" in root and "tiles.example.org" not in root
 
 
 def test_overview_projection_is_allowlisted():
@@ -139,9 +169,11 @@ def test_overview_projection_is_allowlisted():
         data = await resp.json()
         assert set(data) == {
             "name",
+            "version",
             "transport",
             "connected",
             "scan_state",
+            "min_rssi",
             "mqtt_connected",
             "setup",
             "connection",
@@ -149,6 +181,7 @@ def test_overview_projection_is_allowlisted():
             "counts",
         }
         assert data["mqtt_connected"] is True
+        assert data["version"] == biscuit_bridge.__version__
         assert data["setup"] == [
             {
                 "code": "MQTT-03",
@@ -169,7 +202,8 @@ def test_overview_projection_is_allowlisted():
         # Internal fields are not leaked through the UI surface.
         assert "last_error" not in data
         assert "devices" not in data
-        assert "min_rssi" not in data
+        # Shown beside the counts, which mean little without it.
+        assert data["min_rssi"] == -95
 
     _run(_with_client(body))
 
@@ -217,3 +251,79 @@ def test_frontend_modules_load_only_from_this_origin():
             assert (_STATIC / target[2:]).is_file(), (path.name, target)
     # app.js imports ui.js and data.js; data.js imports ui.js and map.js.
     assert found >= 4, "imports were not found: update this test"
+
+
+def test_every_navigation_item_leads_to_a_view_that_is_built():
+    """No menu item for a page that only says it is not built yet.
+
+    Each entry of ``NAV`` in app.js names its view by reference: a function of
+    this module, or a member of another module's view table. A view made on
+    the spot from a title (the old ``stageView("…")`` placeholder) is a call,
+    and is refused here.
+    """
+    source = (_STATIC / "app.js").read_text(encoding="utf-8")
+    nav = source[source.index("const NAV = [") : source.index("const ROUTES = new Map();")]
+    items = re.findall(r'\{ id: "([^"]+)", label: "([^"]+)", view: ([^}]+?) \}', nav)
+    assert len(items) == nav.count("{ id: "), "a NAV item is not in the expected one-line form"
+    assert len(items) >= 10
+    # The other module's view table: each member names a function defined there.
+    data = (_STATIC / "data.js").read_text(encoding="utf-8")
+    table = data[data.index("export const DATA_VIEWS = {") :]
+    data_views = dict(re.findall(r"(?m)^  (\w+): (\w+),$", table[: table.index("};")]))
+    assert data_views
+    for name, function in data_views.items():
+        assert re.search(rf"(?m)^(async )?function {function}\(", data), (name, function)
+    for route, _label, view in items:
+        assert re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)?", view), (route, view)
+        if "." not in view:
+            assert re.search(rf"(?m)^(async )?function {view}\(", source) or re.search(
+                rf"(?m)^import \{{[^}}]*\b{view}\b[^}}]*\}} from ", source
+            ), (route, view)
+        else:
+            assert view.startswith("DATA_VIEWS."), (route, view)
+            assert view.removeprefix("DATA_VIEWS.") in data_views, (route, view)
+    assert "stageView" not in source and "later implementation stage" not in source
+
+
+def test_every_bluetooth_error_code_has_words_in_the_devices_view():
+    """The bridge reports short codes; the page must not show one as it stands.
+
+    ``localProblem`` in app.js also relies on how the bridge marks a failed
+    search (``DISCOVER_FAILED``), so that is checked here too.
+    """
+    from biscuit_bridge import ble_transport, runner
+
+    codes = {
+        ble_transport.NO_ADAPTER,
+        ble_transport.BLUETOOTH_UNAVAILABLE,
+        ble_transport.DEVICE_NOT_FOUND,
+        ble_transport.CONNECT_TIMEOUT,
+        ble_transport.BLUETOOTH_FAILED,
+        runner.INTERNAL_ERROR,
+    }
+    source = (_STATIC / "app.js").read_text(encoding="utf-8")
+    start = source.index("const LOCAL_PROBLEMS = {")
+    table = source[start : source.index("};", start)]
+    assert set(re.findall(r"(?m)^  (\w+): \"", table)) == codes
+    assert f'problem.startsWith("{runner.DISCOVER_FAILED}")' in source
+
+
+def test_the_overview_shows_the_set_up_findings():
+    """``addon/README.md`` sends an operator to this card on the first page."""
+    source = (_STATIC / "app.js").read_text(encoding="utf-8")
+    start = source.index("async function overviewView(main) {")
+    view = source[start : source.index("\n}\n", start)]
+    assert "status.data.setup" in view and "setupCard(findings)" in view
+
+
+def test_the_setup_card_names_what_each_kind_of_finding_stops():
+    """Every finding code belongs to a part of the app the card can name."""
+    from biscuit_bridge import preflight, runner
+
+    codes = [v for v in vars(preflight).values() if isinstance(v, str) and v.startswith("MQTT-")]
+    assert len(codes) >= 12
+    source = (_STATIC / "app.js").read_text(encoding="utf-8")
+    start = source.index("const FINDING_STOPS = [")
+    prefixes = re.findall(r'\["([A-Z]+-)", "Stops: ', source[start : source.index("];", start)])
+    for code in [*codes, runner.BLUETOOTH_NOT_USABLE]:
+        assert sum(code.startswith(prefix) for prefix in prefixes) == 1, code

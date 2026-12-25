@@ -26,7 +26,12 @@ aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
-from biscuit_bridge.ha_devices import HaDevices, HaDevicesError, validate_command  # noqa: E402
+from biscuit_bridge.ha_devices import (  # noqa: E402
+    MAX_ARGS,
+    HaDevices,
+    HaDevicesError,
+    validate_command,
+)
 from biscuit_bridge.webui import build_app  # noqa: E402
 
 TOKEN = "supervisor-token-" + "x" * 40
@@ -598,6 +603,9 @@ def test_a_remote_command_without_the_write_header_is_refused():
             {"command": "connect", "address": "11:22:33:44:55:66"},
         ),
         ({"command": "disconnect"}, {"command": "disconnect"}),
+        # A search for Biscuits in range, asked for now instead of waiting for
+        # the bridge's own next round.
+        ({"command": "discover"}, {"command": "discover"}),
     ],
 )
 def test_a_local_command_is_queued(body, queued):
@@ -670,6 +678,10 @@ def test_a_local_attack_is_refused_when_the_master_switch_is_off():
         ({"command": "connect", "address": "AA:AA:AA:AA:AA:AA"}, 404),  # not discovered
         ({"command": "connect"}, 400),  # no address
         ({"command": "disconnect", "address": "x"}, 400),  # stray field
+        ({"command": "discover", "address": "x"}, 400),  # stray field
+        ({"command": ["discover"]}, 400),  # not a name at all
+        ({"command": {}}, 400),
+        ({}, 400),
     ],
 )
 def test_a_local_malformed_or_unknown_target_is_refused(body, status):
@@ -679,6 +691,66 @@ def test_a_local_malformed_or_unknown_target_is_refused(body, status):
         assert runner.submitted == []
 
     routes(scenario)
+
+
+@pytest.mark.parametrize(
+    ("sent", "status", "error"),
+    [
+        ({"data": "command=discover"}, 415, "json_required"),
+        ({"data": b"{not json", "headers": {"Content-Type": "application/json"}}, 400, None),
+        ({"data": b"[]", "headers": {"Content-Type": "application/json"}}, 400, None),
+    ],
+)
+def test_a_local_command_that_is_not_a_json_object_is_refused(sent, status, error):
+    async def scenario(_fake, runner, http):
+        resp = await http.post(
+            "/app/api/control/devices/local/command",
+            data=sent["data"],
+            headers={**WRITE, **sent.get("headers", {})},
+        )
+        assert resp.status == status
+        if error is not None:
+            assert await resp.json() == {"error": error}
+        assert runner.submitted == []
+
+    routes(scenario)
+
+
+@pytest.mark.parametrize(
+    ("path", "extra"),
+    [("local/command", {"command": "run"}), (f"ha/{DEVICE_ID}/command", {})],
+)
+def test_arguments_that_are_too_long_are_refused_by_that_name(path, extra):
+    async def scenario(fake, runner, http):
+        resp = await http.post(
+            f"/app/api/control/devices/{path}",
+            json={**extra, "key": "sniffbt", "args": "x" * (MAX_ARGS + 1)},
+            headers=WRITE,
+        )
+        assert resp.status == 400
+        assert await resp.json() == {"error": "args_too_long"}
+        assert runner.submitted == []
+        assert fake.received == []
+
+    routes(scenario)
+
+
+def test_a_search_is_refused_on_a_bridge_that_has_no_bluetooth_transport():
+    """A serial (UART) bridge has no radio to search with, so nothing is queued."""
+
+    class SerialRunner(StubRunner):
+        def state_snapshot(self) -> dict[str, Any]:
+            return {**super().state_snapshot(), "transport": "uart", "devices": []}
+
+    async def scenario(_fake, the_runner, http):
+        resp = await http.post(
+            "/app/api/control/devices/local/command", json={"command": "discover"}, headers=WRITE
+        )
+        assert resp.status == 400
+        assert await resp.json() == {"error": "bad_request"}
+        assert the_runner.submitted == []
+
+    routes(scenario, runner=SerialRunner())
 
 
 def test_a_local_command_without_the_write_header_is_refused():

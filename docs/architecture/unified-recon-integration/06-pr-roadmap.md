@@ -172,7 +172,7 @@ Paths marked *(proposed)* do not exist yet; unmarked paths were verified.
     imports; (b) MQTT publish snapshot identical for connect → scan → data →
     disconnect scenario; (c) a fake session raising on every line is marked
     `degraded`→`lost` within budget and the BLE session keeps publishing;
-    (d) a fake peer at 10,000 lines/s leaves UI `/api/state` p95 latency
+    (d) a fake peer at 10,000 lines/s leaves UI `/app/api/overview` p95 latency
     < 100 ms on CI hardware; (e) `runner.py` < 250 lines.
 13. **Documentation.** `docs/architecture.md` (sessions), `docs/testing.md`
     rows, CHANGELOG.

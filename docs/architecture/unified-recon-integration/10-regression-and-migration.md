@@ -9,7 +9,7 @@
 | MQTT topics | `docs/mqtt-topics.md` tree under `biscuit/<node_id>/` | Unchanged; additive `dev/<device_id>/…` |
 | Entities | Bridge discovery unique ids; integration entity ids | Unchanged (snapshot test) |
 | Integration API | Services `run_command`, `stop_scan`, `start_bt_scan` [B0]; WS `biscuit_recon/devices`, `biscuit_recon/command` [B0] | Unchanged |
-| App browser API | `/api/state`, `/api/command` (legacy), `/app/api/*` | Legacy unchanged until retirement (separate roadmap item); additive routes |
+| App browser API | `/app/api/*` | Additive routes. The legacy page's `/api/state` and `/api/command` were removed in 1.0.0-alpha.8 (separate roadmap item) |
 | Audit log format | JSON lines | Additive fields only |
 | UI behaviour | Overview, Devices [B0], data views [B0] | Additive sections |
 
@@ -25,8 +25,9 @@
 | `cmd/result` gains `correlation_id` (PR-03) | Tracing | MQTT consumers | None | Field optional | — | — | Topic snapshot |
 | Audit lines gain `device_id`, `correlation_id` (PR-03) | Multi-device audit | Readers of the audit file | None | Readers tolerate extra keys (verify existing readers) | — | — | Ledger/audit tests |
 
-No programme PR removes functionality. Retiring the legacy `webui.py` stays a
-separate, already-roadmapped item and needs the owner's approval as today.
+No programme PR removes functionality. Retiring the legacy page of `webui.py`
+was a separate, already-roadmapped item, done in 1.0.0-alpha.8; that module
+stays as the interface's listener.
 
 ## 3. Upgrade and downgrade
 

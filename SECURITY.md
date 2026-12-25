@@ -158,10 +158,6 @@ in the current setup are recorded here rather than left implicit:
   restricts deployments to `main` and `v*` and holds each release for a
   required reviewer. That reviewer is the sole maintainer, so the approval is
   a deliberate pause, not a second pair of eyes.
-- **Legacy web UI without a Content-Security-Policy** — the original add-on
-  page (`webui.py`) is still served at the ingress root until the unified UI
-  replaces it; the new surface under `/app/` enforces a strict CSP
-  (`docs/unified-ui.md`).
 - **Web UI has no login of its own** — Home Assistant ingress authenticates the
   user. In the add-on the UI binds all interfaces (ingress reaches it over the
   container network), publishes no host port and refuses every peer except the

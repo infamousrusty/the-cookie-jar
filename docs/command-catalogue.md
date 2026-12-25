@@ -130,7 +130,9 @@ also WROOM 1.5.7+). All three arguments are mandatory:
 | `atk_badmsg` | `attack` | `type=badmsg[,targeted=true],targets=STA,BSSID,CH,SSID;...` |
 | `atk_sleep` | `attack` | `type=sleep[,targeted=true],targets=STA,BSSID,CH,SSID;...` |
 
-A target list carries at most 25 entries (the firmware maximum). `targeted=true`
+A target list carries at most 25 entries (the firmware maximum). A command
+goes out as one Bluetooth write, so the app takes at most 480 characters of
+arguments: fewer than 25 targets fit when each is long. `targeted=true`
 on `atk_badmsg` / `atk_sleep` marks the targets explicitly; the default is a
 broadcast to all provided stations.
 

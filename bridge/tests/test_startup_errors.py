@@ -301,9 +301,10 @@ def test_the_bridge_stays_up_says_what_is_missing_and_connects_to_nothing(tmp_pa
         )
         try:
             state = _overview(port, proc)
-            # The page ingress opens first reads the same findings.
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=10) as resp:
-                landing = json.load(resp)
+            # What ingress opens first is "/": it must arrive at the interface
+            # that shows these findings, not at a page of its own.
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as resp:
+                landing = resp.url
             broker.settimeout(1.0)
             with pytest.raises(TimeoutError):
                 broker.accept()
@@ -311,7 +312,7 @@ def test_the_bridge_stays_up_says_what_is_missing_and_connects_to_nothing(tmp_pa
             proc.send_signal(signal.SIGTERM)
             _, stderr = proc.communicate(timeout=30)
 
-    assert landing["setup"] == state["setup"]
+    assert landing == f"http://127.0.0.1:{port}/app/"
     assert state["mqtt_connected"] is False
     assert state["setup"] == [
         {

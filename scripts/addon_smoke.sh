@@ -389,6 +389,22 @@ docker exec "${ingress}" grep -qi "^content-security-policy:.*default-src 'self'
   fail "the unified UI is served without its Content-Security-Policy"
 pass "unified UI answers the ingress gateway (${ingress_ip}) on 8099 with its Content-Security-Policy"
 
+# What Home Assistant opens for the app is "/". It must lead to the interface,
+# by a relative address: ingress serves the app below a path it is not told.
+# No -f: an error status must reach the check below, which says what is wrong.
+root_headers="$(as_ingress curl -sS -o /dev/null -D - "http://${app}:8099/" | tr -d '\r')"
+grep -q '^HTTP/[0-9.]* 302' <<<"${root_headers}" || fail "the UI's root does not redirect to the interface"
+grep -qi '^location: app/$' <<<"${root_headers}" ||
+  fail "the UI's root does not redirect to the relative address app/"
+[ "$(as_ingress curl -fsSL -o /dev/null -w '%{http_code} %{url_effective}' "http://${app}:8099/")" = "200 http://${app}:8099/app/" ] ||
+  fail "following the UI's root does not arrive at the interface"
+[ "$(as_ingress curl -s -o /dev/null -w '%{http_code}' "http://${app}:8099/api/state")" = "404" ] ||
+  fail "the retired page's API is still served"
+script_headers="$(as_ingress curl -sS -o /dev/null -D - "http://${app}:8099/app/assets/app.js" | tr -d '\r')"
+grep -qi '^cache-control: no-cache$' <<<"${script_headers}" ||
+  fail "a browser may go on running the scripts of the version before an update"
+pass "the address Home Assistant opens (/) leads to the interface, and the retired page is gone"
+
 # What's new: the running version's notes come from the shipped changelog.
 as_ingress curl -fsS "http://${app}:8099/app/api/changes" 2>/dev/null |
   jq -e --arg v "${version}" \
@@ -408,6 +424,9 @@ pass "an install with its CA certificate in place keeps verified TLS while mqtt_
 # The UI has no login of its own, so every other peer must be refused: another
 # container on the same network (any other app on a real host), whatever it
 # claims in its headers, and a process inside the container itself.
+# The command is the Devices view's "disconnect" for this app's own Biscuit:
+# accepted, it is queued and answered 202.
+command_path="app/api/control/devices/local/command"
 command_as() { # CONTAINER-OR-EMPTY URL [WRITE-HEADER-VALUE] -> HTTP status of an unauthenticated command
   local curl_args=(-s -o /dev/null -w '%{http_code}' -X POST
     -H 'Content-Type: application/json' -H "X-Forwarded-For: ${ingress_ip}"
@@ -420,11 +439,11 @@ command_as() { # CONTAINER-OR-EMPTY URL [WRITE-HEADER-VALUE] -> HTTP status of a
       "${image}" "${curl_args[@]}"
   fi
 }
-[ "$(command_as "${ingress}" "http://${app}:8099/api/command")" = "200" ] ||
+[ "$(command_as "${ingress}" "http://${app}:8099/${command_path}")" = "202" ] ||
   fail "the ingress gateway address cannot send a command"
-[ "$(command_as "" "http://${app}:8099/api/command")" = "403" ] ||
+[ "$(command_as "" "http://${app}:8099/${command_path}")" = "403" ] ||
   fail "another container on the network can send commands to the UI"
-[ "$(command_as "${app}" "http://127.0.0.1:8099/api/command")" = "403" ] ||
+[ "$(command_as "${app}" "http://127.0.0.1:8099/${command_path}")" = "403" ] ||
   fail "a process inside the container can send commands to the UI"
 # To a file first: `grep -q` leaving early would fail the pipeline under pipefail.
 docker logs "${app}" >"${work}/refusals.log" 2>&1
@@ -435,7 +454,7 @@ pass "every peer but the ingress gateway is refused (403), and the refusal is lo
 # Second, independent control on writes: even from the gateway address, a
 # command without the header the UI's own script sends is refused, because a
 # page on another site could make a signed-in browser send exactly that.
-[ "$(command_as "${ingress}" "http://${app}:8099/api/command" 0)" = "403" ] ||
+[ "$(command_as "${ingress}" "http://${app}:8099/${command_path}" 0)" = "403" ] ||
   fail "a command without the same-origin request header is accepted"
 pass "a command a cross-site page could send is refused (403)"
 
