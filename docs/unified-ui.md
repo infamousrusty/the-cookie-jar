@@ -231,6 +231,37 @@ folded below it ([ADR-0017](architecture/decisions/0017-show-one-changelog-on-th
   address and opens in a new tab with `noopener noreferrer`; any other target
   is shown as its label alone.
 
+### Capture
+
+**System → Capture** (`#/system/capture`) records a short sample of what a
+Biscuit sends, for writing or checking a decoder
+([ADR-0027](architecture/decisions/0027-capture-a-biscuits-raw-lines-from-the-app.md)).
+It needs the app option `capture_enabled`, which is off by default, and a
+Biscuit that Home Assistant is connected to.
+
+1. Choose the Biscuit, a scan to run meanwhile (or none) and a length of up to
+   2 minutes. The page starts the scan and stops it at the end; if the browser
+   is closed first, the recording still ends by itself but the scan runs on
+   until it is stopped under Devices.
+2. Look the lines over. Each is shown exactly as it would be saved: addresses
+   and names are replaced by stand-ins that stay the same within the capture,
+   and every word the protocol does not define is masked. A line that was not
+   fully recognised is marked and starts unticked.
+3. Download the ticked lines as text, or discard the capture. It is forgotten
+   after 15 minutes either way.
+
+| Route | Answer |
+| --- | --- |
+| `GET api/capture` | `{"enabled": false}`, or the state, the counts and the time left |
+| `POST api/capture/start` | `{"device_id", "seconds", "scan"}`, `scan` being `scan_all`, `sniffbt_all` or left out; 409 `already_running` here, `capture_busy` in Home Assistant |
+| `POST api/capture/stop`, `POST api/capture/clear` | The state afterwards |
+| `GET api/capture/lines` | The redacted lines, each with why it is marked |
+| `POST api/capture/download` | `{"include": [0, 2]}`, the numbers of the lines to save; a text attachment |
+
+All of them are for administrators only. Start, stop, discard and download are
+logged with the user's id and never with content. The app's server starts the
+scan and stops it when the capture ends, also when the page has been closed.
+
 ### Upload nodes
 
 The first `data/*` view, brought forward because the receiver is unusable in

@@ -55,6 +55,14 @@ async def _amain(cfg) -> int:
         if ha_devices is None:
             log.warning("homeassistant.devices is on, but no Supervisor token was issued")
 
+    # Recording a Biscuit's raw lines (ADR-0027). Only where the operator has
+    # turned it on: without it the interface has nothing to call.
+    capture = None
+    if cfg.capture.enabled:
+        from .capture import CaptureService
+
+        capture = CaptureService()
+
     # Optional web UI (add-on device management view).
     aiorunner = None
     if cfg.webui.enabled:
@@ -69,6 +77,7 @@ async def _amain(cfg) -> int:
                 receiver_admin=receiver_admin,
                 ha_devices=ha_devices,
                 map_settings=cfg.webui.map,
+                capture=capture,
             )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)
@@ -103,6 +112,8 @@ async def _amain(cfg) -> int:
     finally:
         if aiorunner is not None:
             await aiorunner.cleanup()
+        if capture is not None:
+            await capture.aclose()
         if ha_devices is not None:
             await ha_devices.close()
     return 0

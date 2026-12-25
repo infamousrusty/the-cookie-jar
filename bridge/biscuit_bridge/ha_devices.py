@@ -2,15 +2,16 @@
 
 A Biscuit behind an ESPHome Bluetooth proxy is connected to Home Assistant
 Core, through the ``biscuit_recon`` integration, not to this app. The app
-reaches those Biscuits through two WebSocket commands the integration
-registers, over the Supervisor's proxy to Core (``WS_URL``), authenticated
-with the token the Supervisor issued to this container (``SUPERVISOR_TOKEN``,
-granted by ``homeassistant_api: true`` in the app's manifest).
+reaches those Biscuits through WebSocket commands the integration registers,
+over the Supervisor's proxy to Core (``WS_URL``), authenticated with the token
+the Supervisor issued to this container (``SUPERVISOR_TOKEN``, granted by
+``homeassistant_api: true`` in the app's manifest).
 
 This module is deliberately narrow, in the same way as ``receiver_admin``:
 
-* it sends exactly two kinds of message, rebuilt from validated fields;
-  nothing a browser sends is forwarded;
+* it sends the integration's own commands only (list, run, and the capture
+  commands of ADR-0027), rebuilt from validated fields; nothing a browser
+  sends is forwarded;
 * a command names a catalogue ``key`` with optional ``args`` and ``confirm``,
   the same surface as the ``biscuit_recon.run_command`` action, so the app can
   drive a Biscuit as fully as the integration can. The integration runs it
@@ -36,6 +37,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
@@ -87,6 +89,14 @@ BISCUIT_UNREACHABLE = "biscuit_unreachable"
 COMMAND_REFUSED = "command_refused"
 BAD_RESPONSE = "ha_bad_response"
 BAD_REQUEST = "bad_request"
+CAPTURE_BUSY = "capture_busy"  # the Biscuit already has a capture window open
+
+# Raw lines asked for at a time. A line is at most 2 KiB, and JSON may escape
+# each byte to six, so a page this long always fits in _MAX_MESSAGE_BYTES.
+CAPTURE_PAGE = 20
+_MAX_LINE = 2048
+_DIRECTIONS = frozenset({"rx", "tx"})
+_CAPTURE_ENDINGS = frozenset({"stopped", "time_limit", "cap_reached"})
 
 # The integration's refusal reason is the shared core's own token, always a
 # short snake_case string (``terms_not_accepted``, ``attack_requires_confirm``,
@@ -103,6 +113,19 @@ class HaDevicesError(Exception):
         super().__init__(f"{code}: {reason}" if reason else code)
         self.code = code
         self.reason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class CapturePage:
+    """Some raw lines of a capture: ``(milliseconds, direction, line)`` each.
+
+    Personal data. The capture service redacts them as they arrive.
+    """
+
+    items: tuple[tuple[int, str, str], ...]
+    next: int  # the cursor to ask from next
+    finished: bool  # the window is closed and nothing lies past ``next``
+    ended: str  # why it closed, or "" while open or when the window is gone
 
 
 def _text(value: object) -> str:
@@ -174,6 +197,8 @@ def _error(error: object) -> HaDevicesError:
     if code == "command_refused":
         text = reason if isinstance(reason, str) and _SAFE_REASON.fullmatch(reason) else ""
         return HaDevicesError(COMMAND_REFUSED, text)
+    if code == "already_running":
+        return HaDevicesError(CAPTURE_BUSY)
     if code == "invalid_format":
         # The app built the message; an integration older or newer than this
         # app may not take every field.
@@ -202,6 +227,30 @@ def validate_command(
     if not isinstance(confirm, str) or len(confirm) > _MAX_CONFIRM:
         raise HaDevicesError(BAD_REQUEST, "confirm")
     return {"device_id": device_id, "key": key, "args": args, "confirm": confirm}
+
+
+def _capture_page(raw: object, since: int) -> CapturePage:
+    """A fetch answer, checked field by field."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
+        raise HaDevicesError(BAD_RESPONSE)
+    items = []
+    for item in raw["items"][:CAPTURE_PAGE]:
+        if not isinstance(item, dict):
+            raise HaDevicesError(BAD_RESPONSE)
+        direction, line = item.get("dir"), item.get("line")
+        if direction not in _DIRECTIONS or not isinstance(line, str):
+            raise HaDevicesError(BAD_RESPONSE)
+        items.append((_count(item.get("ms")), str(direction), line[:_MAX_LINE]))
+    cursor = _count(raw.get("next"))
+    if items and cursor <= since:
+        raise HaDevicesError(BAD_RESPONSE)  # would ask for the same page for ever
+    ended = raw.get("reason")
+    return CapturePage(
+        items=tuple(items),
+        next=cursor if items else since,
+        finished=raw.get("done") is True and raw.get("running") is not True,
+        ended=ended if ended in _CAPTURE_ENDINGS else "",
+    )
 
 
 class HaDevices:
@@ -243,6 +292,28 @@ class HaDevices:
         if not isinstance(result, dict) or result.get("sent") != fields["key"]:
             raise HaDevicesError(BAD_RESPONSE)
         return fields["key"]
+
+    async def capture_start(self, device_id: object, *, seconds: int, lines: int) -> None:
+        """Open a window on the Biscuit's raw lines; the integration limits it again."""
+        await self._capture("start", device_id, seconds=seconds, lines=lines)
+
+    async def capture_fetch(self, device_id: object, since: int) -> CapturePage:
+        answer = await self._capture("fetch", device_id, since=since, limit=CAPTURE_PAGE)
+        return _capture_page(answer, since)
+
+    async def capture_stop(self, device_id: object) -> None:
+        await self._capture("stop", device_id)
+
+    async def capture_clear(self, device_id: object) -> None:
+        """Have the integration drop the raw lines it holds."""
+        await self._capture("clear", device_id)
+
+    async def _capture(self, verb: str, device_id: object, **fields: int) -> object:
+        if not isinstance(device_id, str) or not _DEVICE_ID.fullmatch(device_id):
+            raise HaDevicesError(BAD_REQUEST, "device_id")
+        return await self._request(
+            {"type": f"biscuit_recon/capture/{verb}", "device_id": device_id, **fields}
+        )
 
     async def close(self) -> None:
         async with self._lock:

@@ -31,6 +31,8 @@ from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.debounce import Debouncer
 
+from .capture import CaptureSession
+from .capture_buffer import RX, TX
 from .const import (
     CMD_CHAR,
     DEFAULT_MIN_RSSI,
@@ -227,6 +229,10 @@ class BiscuitConnection:
         # client holding the Biscuit's single central slot.
         self._connect_lock = asyncio.Lock()
         self._lines = LineAssembler()
+        # Holds nothing until a Home Assistant administrator opens a bounded
+        # window (ADR-0027). The app's capture_enabled option turns the app's
+        # side on and off, not this one. Raw lines are held in memory only.
+        self.capture = CaptureSession(hass)
         self._listeners: list[Callable[[], None]] = []
         # A scan produces many notifications a second; entities are written at
         # most once per cool-down (first one at once, the rest merged).
@@ -410,6 +416,10 @@ class BiscuitConnection:
         client = self._client
         if client is None:
             raise RuntimeError(f"{self.address} is not connected")
+        # Recorded before the write: the Biscuit's answer can arrive while the
+        # write is still being awaited, and a capture must show it after its
+        # cause. The automatic time-sync reply does not come this way.
+        self.capture.record(TX, cmd)
         await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
 
     # -- notify handling -------------------------------------------------
@@ -424,6 +434,9 @@ class BiscuitConnection:
             return  # a late notification from a client already torn down
         self._mark_seen()
         for line in self._lines.feed(data):
+            # Tap the assembled line before the parser, so a line the parser
+            # rejects is still captured (the whole point of a raw capture).
+            self.capture.record(RX, line)
             try:
                 self._handle_line(line)
             except Exception as exc:  # one bad line must not abort the batch

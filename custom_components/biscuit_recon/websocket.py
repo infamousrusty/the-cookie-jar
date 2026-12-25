@@ -1,6 +1,6 @@
 """The app's view of the Biscuits this integration reaches (ADR-0016).
 
-Two WebSocket commands, for the add-on's interface, which connects through the
+WebSocket commands for the add-on's interface, which connects through the
 Supervisor's Core proxy with the token issued to its container:
 
 ``biscuit_recon/devices``
@@ -20,7 +20,14 @@ Supervisor's Core proxy with the token issued to its container:
     is a second admin surface on the same machine, not a second, weaker path:
     full control, same gates.
 
-Both commands require a Home Assistant administrator. Through the Supervisor's
+``biscuit_recon/capture/start``, ``status``, ``fetch``, ``stop``, ``clear``
+    A short window on the raw lines between Home Assistant and one Biscuit, for
+    decoder development (ADR-0027). These lines do hold what the Biscuit
+    observed. They are kept in memory only, within fixed limits of time, lines
+    and bytes, and are dropped soon after the window ends; opening, stopping
+    and clearing a window is audited.
+
+Every command requires a Home Assistant administrator. Through the Supervisor's
 proxy the caller is the Supervisor's own user, which is one.
 
 Refusals carry a fixed code and the shared core's own refusal token (a safe
@@ -41,6 +48,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 
+from .capture import DEFAULT_LINES, DEFAULT_SECONDS, FETCH_LIMIT, CaptureBusy
 from .const import CONF_ADDRESS, CONF_FIRMWARE, DOMAIN, OPT_ATTACKS_ENABLED
 from .coordinator import BiscuitConnection
 
@@ -48,10 +56,16 @@ _LOGGER = logging.getLogger(__name__)
 
 TYPE_DEVICES = f"{DOMAIN}/devices"
 TYPE_COMMAND = f"{DOMAIN}/command"
+TYPE_CAPTURE_START = f"{DOMAIN}/capture/start"
+TYPE_CAPTURE_STATUS = f"{DOMAIN}/capture/status"
+TYPE_CAPTURE_FETCH = f"{DOMAIN}/capture/fetch"
+TYPE_CAPTURE_STOP = f"{DOMAIN}/capture/stop"
+TYPE_CAPTURE_CLEAR = f"{DOMAIN}/capture/clear"
 
 # Error codes (``code``) this module answers with.
 ERR_REFUSED = "command_refused"
 ERR_UNREACHABLE = "unreachable"
+ERR_BUSY = "already_running"
 
 # ``async_run_command`` wraps a refusal as "command refused: <token>" and a
 # send failure as "could not send <cmd> to the Biscuit: <exc>". Only the first
@@ -192,12 +206,193 @@ async def ws_command(
     connection.send_result(msg["id"], {"sent": msg["key"]})
 
 
+# -- diagnostic line capture (ADR-0027) ---------------------------------------
+#
+# A bounded, admin-gated raw-line tap for the add-on's capture tool. The
+# integration holds the lines in memory only and enforces the window's caps
+# (seconds, lines, bytes) whatever the caller sends; the add-on redacts every
+# line before an operator may review or download it. Every start, stop and clear
+# and the first read of a window are written to the same audit log as a
+# run_command, so a capture leaves a record.
+
+
+def _conn_for_capture(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> tuple[ConfigEntry, BiscuitConnection] | None:
+    """Resolve a capture message to its entry and connection, or send an error."""
+    entry = _entry_for_device(hass, msg["device_id"])
+    if entry is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "unknown_device")
+        return None
+    return entry, entry.runtime_data
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): TYPE_CAPTURE_START,
+        vol.Required("device_id"): vol.All(str, vol.Length(min=1, max=64)),
+        vol.Optional("seconds", default=DEFAULT_SECONDS): vol.All(int, vol.Range(min=1)),
+        vol.Optional("lines", default=DEFAULT_LINES): vol.All(int, vol.Range(min=1)),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_capture_start(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    found = _conn_for_capture(hass, connection, msg)
+    if found is None:
+        return
+    entry, conn = found
+    from . import _async_audit
+
+    # On record before the window opens, like the commands.
+    requested = f"requested seconds={msg['seconds']} lines={msg['lines']}"
+    busy = conn.capture.running
+    await _async_audit(
+        hass,
+        entry,
+        command="capture.start",
+        ble="(capture)",
+        is_attack=False,
+        ok=not busy,
+        detail=f"already_running; {requested}" if busy else requested,
+    )
+    if _entry_for_device(hass, msg["device_id"]) is not entry or entry.runtime_data is not conn:
+        # Unloaded meanwhile: nothing would close a window opened on it now.
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "unknown_device")
+        return
+    try:
+        status = conn.capture.start(seconds=msg["seconds"], lines=msg["lines"])
+    except CaptureBusy:
+        connection.send_error(msg["id"], ERR_BUSY, "a capture is already running")
+        return
+    connection.send_result(msg["id"], status)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): TYPE_CAPTURE_STATUS,
+        vol.Required("device_id"): vol.All(str, vol.Length(min=1, max=64)),
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_capture_status(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    found = _conn_for_capture(hass, connection, msg)
+    if found is None:
+        return
+    _entry, conn = found
+    connection.send_result(msg["id"], conn.capture.status())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): TYPE_CAPTURE_FETCH,
+        vol.Required("device_id"): vol.All(str, vol.Length(min=1, max=64)),
+        vol.Optional("since", default=0): vol.All(int, vol.Range(min=0)),
+        vol.Optional("limit", default=FETCH_LIMIT): vol.All(int, vol.Range(min=1, max=FETCH_LIMIT)),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_capture_fetch(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    found = _conn_for_capture(hass, connection, msg)
+    if found is None:
+        return
+    entry, conn = found
+    if conn.capture.first_read():
+        from . import _async_audit
+
+        await _async_audit(
+            hass,
+            entry,
+            command="capture.read",
+            ble="(capture)",
+            is_attack=False,
+            ok=True,
+            detail="first read of this window",
+        )
+    connection.send_result(msg["id"], conn.capture.fetch(msg["since"], msg["limit"]))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): TYPE_CAPTURE_STOP,
+        vol.Required("device_id"): vol.All(str, vol.Length(min=1, max=64)),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_capture_stop(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    found = _conn_for_capture(hass, connection, msg)
+    if found is None:
+        return
+    entry, conn = found
+    status = conn.capture.stop()
+    from . import _async_audit
+
+    await _async_audit(
+        hass,
+        entry,
+        command="capture.stop",
+        ble="(capture)",
+        is_attack=False,
+        ok=True,
+        detail=f"lines={status['lines']} bytes={status['bytes']} "
+        f"truncated={status['truncated']} reason={status['reason']}",
+    )
+    connection.send_result(msg["id"], status)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): TYPE_CAPTURE_CLEAR,
+        vol.Required("device_id"): vol.All(str, vol.Length(min=1, max=64)),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_capture_clear(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    found = _conn_for_capture(hass, connection, msg)
+    if found is None:
+        return
+    entry, conn = found
+    ended = conn.capture.status()  # how a window nobody stopped came to its end
+    status = conn.capture.clear()
+    from . import _async_audit
+
+    await _async_audit(
+        hass,
+        entry,
+        command="capture.clear",
+        ble="(capture)",
+        is_attack=False,
+        ok=True,
+        detail=f"dropped lines={ended['lines']} reason={ended['reason']}",
+    )
+    connection.send_result(msg["id"], status)
+
+
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    """Register both commands once per Home Assistant run."""
+    """Register every command once per Home Assistant run."""
     flag = f"{DOMAIN}_websocket_registered"
     if hass.data.get(flag):
         return
     websocket_api.async_register_command(hass, ws_devices)
     websocket_api.async_register_command(hass, ws_command)
+    websocket_api.async_register_command(hass, ws_capture_start)
+    websocket_api.async_register_command(hass, ws_capture_status)
+    websocket_api.async_register_command(hass, ws_capture_fetch)
+    websocket_api.async_register_command(hass, ws_capture_stop)
+    websocket_api.async_register_command(hass, ws_capture_clear)
     hass.data[flag] = True

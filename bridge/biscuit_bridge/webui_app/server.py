@@ -33,7 +33,9 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
   (``api/control/devices``). The control surface runs the full catalogue
   through the integration's gated path (ADR-0016): the real interlocks (terms
   accepted, master switch, per-command confirm) still hold, so the app is a
-  second administrator surface, not a weaker path.
+  second administrator surface, not a weaker path. Where the operator has
+  turned it on, ``api/capture`` records a short window of a Biscuit's lines and
+  hands them out redacted (ADR-0027).
 """
 
 from __future__ import annotations
@@ -54,6 +56,9 @@ from ..access import (
     admin_refusal,
     write_refusal,
 )
+from ..capture import CaptureError, CaptureService
+from ..capture.biscuit import SCANS, BiscuitCapture
+from ..capture.service import MAX_LINES, MAX_SECONDS
 from ..catalogue import CATALOGUE
 from ..commands import CONN_COMMANDS, CommandError, plan
 from ..ha_devices import MAX_ARGS, HaDevices, HaDevicesError
@@ -194,6 +199,8 @@ _MAX_BODY_BYTES = 4096
 # The one larger body: an analyst note of 2,000 characters, each up to four
 # bytes in UTF-8 and escaped in JSON, with room.
 _MAX_NOTE_BODY_BYTES = 16 * 1024
+# And the lines picked for a capture download, as up to MAX_LINES numbers.
+_MAX_SELECTION_BODY_BYTES = 32 * 1024
 
 
 def _api_error(status: int, code: str) -> web.Response:
@@ -437,6 +444,7 @@ def _local_devices(runner: Runner) -> dict[str, Any]:
 _HA_STATUS = {
     "bad_request": 400,
     "ha_device_not_found": 404,
+    "capture_busy": 409,
     "command_refused": 422,
     "integration_missing": 503,
     "ha_unauthorized": 503,
@@ -796,6 +804,127 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
     ]
 
 
+CAPTURE_FILENAME = "cookie-jar-capture.txt"
+
+_CAPTURE_STATUS = {
+    "already_running": 409,
+    "not_ready": 409,
+    "nothing_selected": 400,
+    "bad_selection": 400,
+}
+_USER_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _capture_routes(capture: CaptureService | None, ha: HaDevices | None) -> list[web.RouteDef]:
+    """Record a short window of a Biscuit's lines, review it, download a choice.
+
+    The service holds redacted lines only (ADR-0027), so no answer here can
+    carry a raw one. Every change is logged with who made it, never with
+    content; the integration's audit log has its side.
+    """
+
+    def answer(data: dict[str, Any], status: int = 200) -> web.Response:
+        return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
+
+    def record(request: web.Request, event: str) -> None:
+        actor = (_actor(request) or "").replace("\r", "").replace("\n", "")
+        log.info("capture %s by user %s", event, actor if _USER_ID.fullmatch(actor) else "unknown")
+
+    def guarded(
+        action: Callable[[CaptureService, web.Request], Awaitable[web.Response]],
+    ) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+        async def handler(request: web.Request) -> web.StreamResponse:
+            if (refused := _not_admin(request)) is not None:
+                return refused
+            if capture is None:
+                return answer({"error": "capture_disabled"}, 404)
+            try:
+                return await action(capture, request)
+            except CaptureError as err:
+                return answer({"error": err.code}, _CAPTURE_STATUS[err.code])
+            except ReceiverError as err:  # a request body that was not understood
+                return answer({"error": err.code}, err.status)
+            except HaDevicesError as err:
+                return answer({"error": err.code}, _HA_STATUS.get(err.code, 502))
+
+        return handler
+
+    async def overview(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        if capture is None:
+            return answer({"enabled": False})
+        return answer({"enabled": True, "max_seconds": MAX_SECONDS, **capture.status()})
+
+    async def start(service: CaptureService, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"device_id", "seconds", "scan"}))
+        device_id, seconds = body.get("device_id"), body.get("seconds")
+        scan = body.get("scan", "")
+        if ha is None:
+            return answer({"error": "ha_not_enabled"}, 404)
+        if not isinstance(device_id, str) or type(seconds) is not int or not isinstance(scan, str):
+            return answer({"error": "bad_request"}, 400)
+        if scan and scan not in SCANS:
+            return answer({"error": "bad_request"}, 400)
+        await service.start(BiscuitCapture(ha, device_id, scan=scan), seconds=seconds)
+        record(request, "started")
+        return answer(service.status(), 201)
+
+    async def stop(service: CaptureService, request: web.Request) -> web.Response:
+        await service.stop()
+        record(request, "stopped")
+        return answer(service.status())
+
+    async def clear(service: CaptureService, request: web.Request) -> web.Response:
+        service.clear()
+        record(request, "discarded")
+        return answer(service.status())
+
+    async def lines(service: CaptureService, _request: web.Request) -> web.Response:
+        return answer(
+            {
+                "lines": [
+                    {
+                        "ms": item.ms,
+                        "dir": item.direction,
+                        "text": item.line.text,
+                        "reasons": item.line.reasons,
+                    }
+                    for item in service.review()
+                ]
+            }
+        )
+
+    async def download(service: CaptureService, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"include"}), _MAX_SELECTION_BODY_BYTES)
+        include = body.get("include")
+        if not isinstance(include, list) or len(include) > MAX_LINES:
+            return answer({"error": "bad_selection"}, 400)
+        if any(type(index) is not int for index in include):
+            return answer({"error": "bad_selection"}, 400)
+        chosen = set(include)
+        data = service.download(chosen)
+        record(request, f"downloaded ({len(chosen)} redacted lines)")
+        return web.Response(
+            body=data,
+            content_type="application/octet-stream",
+            headers={
+                "Content-Security-Policy": _DOWNLOAD_CSP,
+                "Content-Disposition": f'attachment; filename="{CAPTURE_FILENAME}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    return [
+        web.get("/api/capture", overview),
+        web.post("/api/capture/start", guarded(start)),
+        web.post("/api/capture/stop", guarded(stop)),
+        web.post("/api/capture/clear", guarded(clear)),
+        web.get("/api/capture/lines", guarded(lines)),
+        web.post("/api/capture/download", guarded(download)),
+    ]
+
+
 def _connection_view(connection: dict[str, Any]) -> dict[str, object]:
     """The broker connection as the operator may see it: profile, tier, account kind."""
     return {
@@ -878,6 +1007,7 @@ def build_shell_app(
     *,
     map_settings: MapSettings | None = None,
     changelog: Changelog | None = None,
+    capture: CaptureService | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -891,7 +1021,8 @@ def build_shell_app(
     Supervisor (ADR-0016). ``map_settings`` names the map's tile server, if
     the operator configured one; its origin is the only one added to the
     policy's ``img-src``. ``changelog`` is the release notes source; by
-    default the copy staged into the image (ADR-0017).
+    default the copy staged into the image (ADR-0017). ``capture`` records a
+    Biscuit's lines, or is ``None`` where the operator has not turned that on.
     """
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
@@ -929,6 +1060,7 @@ def build_shell_app(
             ),
             *_control_routes(runner, ha_devices),
             *_data_routes(receiver_admin),
+            *_capture_routes(capture, ha_devices),
             # Static assets under a dedicated, non-root prefix so they never
             # shadow the explicit routes above. index.html references them as
             # ``assets/app.css`` / ``assets/app.js`` (relative to /app/).

@@ -513,6 +513,22 @@ def test_default_options_start_the_bridge_with_a_valid_configuration(launch, mon
     assert cfg.webui.port == MANIFEST.get("ingress_port", 8099)
 
 
+def test_capturing_is_off_unless_switched_on(launch, monkeypatch):
+    assert MANIFEST["options"]["capture_enabled"] is False
+    assert MANIFEST["schema"]["capture_enabled"] == "bool"
+    saved_before_the_option = _options()
+    del saved_before_the_option["capture_enabled"]
+    for options, expected in (
+        (_options(), False),
+        (saved_before_the_option, False),
+        (_options(capture_enabled="true"), False),
+        (_options(capture_enabled=True), True),
+    ):
+        proc, started = launch(options)
+        assert proc.returncode == 0, proc.stderr
+        assert _load(launch, started, monkeypatch).capture.enabled is expected
+
+
 def test_the_ui_accepts_the_ingress_gateway_and_nobody_else(launch, monkeypatch):
     # The container is on a network shared with every other app on the host,
     # and the UI has no login of its own: ingress is the only client.

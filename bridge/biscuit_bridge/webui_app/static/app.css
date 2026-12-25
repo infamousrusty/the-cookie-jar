@@ -421,3 +421,8 @@ fieldset.choices .field.checkbox input { margin-top: 3px; }
 .block { display: block; margin-top: 2px; }
 details.list-actions summary { cursor: pointer; font-size: 13px; }
 details.list-actions input.mono { width: 34ch; max-width: 100%; }
+
+/* Capture: the lines to look over before a download. */
+.capture-lines { list-style: none; margin: 16px 0 0; }
+.capture-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 4px 0; }
+.capture-text { flex: 1 1 320px; overflow-wrap: anywhere; font-size: 13px; }

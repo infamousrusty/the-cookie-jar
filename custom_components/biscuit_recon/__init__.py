@@ -130,6 +130,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     conn: BiscuitConnection = entry.runtime_data
+    # Drop any captured raw lines and cancel the capture timers before the
+    # connection goes away.
+    conn.capture.shutdown()
     await conn.async_disconnect()
     return unloaded
 

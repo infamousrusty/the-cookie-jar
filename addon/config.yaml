@@ -83,6 +83,7 @@ options:
   drop_randomised: false
   ble_discover_interval: 30
   attacks_enabled: false
+  capture_enabled: false
   legal_region: "international"
   receiver_enabled: false
   receiver_tls_cert: "/ssl/fullchain.pem"
@@ -117,6 +118,9 @@ schema:
   drop_randomised: bool
   ble_discover_interval: int
   attacks_enabled: bool
+  # Let an administrator record a short window of a Biscuit's raw lines in the
+  # app, to write a decoder from. Redacted before anyone sees it (ADR-0027).
+  capture_enabled: bool
   # Which terms variant applies to this node. Country codes and locales are
   # accepted too; anything unrecognised falls back to `international`.
   legal_region: str

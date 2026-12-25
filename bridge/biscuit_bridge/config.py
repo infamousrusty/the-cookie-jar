@@ -65,6 +65,13 @@ class WebUiConfig:
 
 
 @dataclass
+class CaptureConfig:
+    # Whether an administrator may record a short window of a Biscuit's raw
+    # lines in the interface (ADR-0027). Off unless the operator turns it on.
+    enabled: bool = False
+
+
+@dataclass
 class ReceiverConfig:
     # Admin socket of the wardrive receiver service, when one runs beside the
     # bridge (the add-on sets this when the receiver is enabled). With it, the
@@ -175,6 +182,7 @@ class BridgeConfig:
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
     node: NodeConfig = field(default_factory=NodeConfig)
     webui: WebUiConfig = field(default_factory=WebUiConfig)
+    capture: CaptureConfig = field(default_factory=CaptureConfig)
     receiver: ReceiverConfig = field(default_factory=ReceiverConfig)
     homeassistant: HomeAssistantConfig = field(default_factory=HomeAssistantConfig)
     attacks: AttacksConfig = field(default_factory=AttacksConfig)
@@ -259,6 +267,11 @@ def load(path: str | None = None) -> BridgeConfig:
     if cfg.webui.map.refused:
         # A display setting does not stop the bridge: the map says why too.
         log.warning("webui.map_tile_url not used (%s); the map has no tiles", cfg.webui.map.refused)
+
+    capture_enabled = data.get("capture", {}).get("enabled", False)
+    if not isinstance(capture_enabled, bool):
+        raise ValueError("capture.enabled must be true or false")
+    cfg.capture = CaptureConfig(enabled=capture_enabled)
 
     r = data.get("receiver", {})
     admin_socket = r.get("admin_socket")
