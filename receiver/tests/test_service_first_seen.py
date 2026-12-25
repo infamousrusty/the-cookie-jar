@@ -127,6 +127,63 @@ def test_events_are_off_by_default_and_nothing_is_kept(tmp_path):
 # -- on ----------------------------------------------------------------------------
 
 
+def test_a_network_that_asks_not_to_be_mapped_makes_no_event(tmp_path):
+    upload = (
+        HEADER
+        + "02:00:00:00:00:01,quay_nomap,WIFI,2026-10-12 00:01:00,,,-58,8\n"
+        + "02:00:00:00:00:02,Quay_OptOut,WIFI,2026-10-12 00:01:01,,,-58,8\n"
+        + "02:00:00:00:00:03,quay,WIFI,2026-10-12 00:01:02,,,-58,8\n"
+    ).encode()
+
+    async def body(client, receiver):
+        return await _take(client), receiver.database.stats_sync()
+
+    taken, stats = _scenario(_config(tmp_path, first_seen=True), body, upload)
+    assert [event["device_key"] for event in taken["events"]] == [
+        derive_device_key(_key(tmp_path), "WIFI", "02:00:00:00:00:03")
+    ]
+    # Not counted as left out either: that number is for events that did not fit.
+    assert taken["omitted"] == 0
+    assert stats["observations"] == 3
+
+
+@pytest.mark.parametrize("names", [("quay_nomap", ""), ("", "quay_nomap")])
+def test_a_record_without_the_name_does_not_make_that_event_either(tmp_path, names):
+    upload = (
+        HEADER
+        + "".join(
+            f"02:00:00:00:00:01,{name},WIFI,2026-10-12 00:01:0{i},,,-58,8\n"
+            for i, name in enumerate(names)
+        )
+    ).encode()
+
+    async def body(client, _receiver):
+        return await _take(client)
+
+    taken = _scenario(_config(tmp_path, first_seen=True), body, upload)
+    assert taken == {"events": [], "omitted": 0, "pending": 0}
+
+
+def test_nor_does_one_under_another_technology_in_a_later_upload(tmp_path):
+    def upload(name: str, technology: str, address: str) -> bytes:
+        row = f"{address},{name},{technology},2026-10-12 00:01:00,,,-58,8\n"
+        return (HEADER + row).encode()
+
+    async def body(client, _receiver):
+        return await _take(client)
+
+    taken = _scenario(
+        _config(tmp_path, first_seen=True),
+        body,
+        upload("quay_nomap", "WIFI", "02:00:00:00:00:0A"),
+        upload("", "BLE", " 02:00:00:00:00:0a"),
+        upload("", "BLE", "02:00:00:00:00:0b"),
+    )
+    assert [event["device_key"] for event in taken["events"]] == [
+        derive_device_key(_key(tmp_path), "BLE", "02:00:00:00:00:0b")
+    ]
+
+
 def test_each_new_device_becomes_one_event_with_a_pseudonym_and_nothing_personal(tmp_path):
     async def body(client, receiver):
         status = await (await client.get("/v1/status")).json()

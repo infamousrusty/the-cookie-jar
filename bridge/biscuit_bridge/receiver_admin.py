@@ -52,8 +52,9 @@ _MAX_RESPONSE_BYTES = 256 * 1024
 # A page of observations (100 rows with long advertising data) or one with its
 # original row fields. Far above a real page; a bound, not a target.
 _MAX_DATA_RESPONSE_BYTES = 2 * 1024 * 1024
-# The map's points: up to 5,000 short rows. About 1 MiB in practice; this
-# leaves room for names that JSON escapes to six bytes a character.
+# One view of the map (2,000 short rows, or 4,000 counts) or the lines of 20
+# drives. Under 1 MiB in practice; a view full of names made of four-byte
+# characters is under 2 MiB, because the receiver sends them unescaped.
 _MAX_MAP_RESPONSE_BYTES = 4 * 1024 * 1024
 # An original upload is streamed, never held. The receiver's own cap on an
 # upload is 10 MiB by default and configurable; this is the bridge's ceiling.
@@ -97,6 +98,8 @@ _KNOWN_ERRORS = frozenset(
         "invalid_address",
         "invalid_note",
         "invalid_map_excluded",
+        "invalid_area",
+        "invalid_zoom",
         "missing_field",
         "unknown_field",
         "invalid_json",
@@ -390,6 +393,9 @@ class ReceiverAdmin:
     async def _read(self, path: str, params: Mapping[str, str] | None = None) -> dict[str, Any]:
         return await self._call("GET", path, params=params, limit=_MAX_DATA_RESPONSE_BYTES)
 
+    async def _read_map(self, path: str, params: Mapping[str, str]) -> dict[str, Any]:
+        return await self._call("GET", path, params=params, limit=_MAX_MAP_RESPONSE_BYTES)
+
     async def overview(self) -> dict[str, Any]:
         """Status and node list in one answer, for the UI's nodes view."""
         status = await self._call("GET", "/v1/status")
@@ -530,14 +536,17 @@ class ReceiverAdmin:
             await self._read("/v1/data/sessions", data.session_filters(params))
         )
 
-    async def map_points(self, params: Mapping[str, str]) -> dict[str, Any]:
-        raw = await self._call(
-            "GET",
-            "/v1/data/map/points",
-            params=data.map_filters(params),
-            limit=_MAX_MAP_RESPONSE_BYTES,
-        )
-        return data.project_map(raw)
+    async def map_summary(self, params: Mapping[str, str]) -> dict[str, Any]:
+        raw = await self._read("/v1/data/map/summary", data.map_summary_filters(params))
+        return data.project_map_summary(raw)
+
+    async def map_view(self, params: Mapping[str, str]) -> dict[str, Any]:
+        raw = await self._read_map("/v1/data/map/view", data.map_view_filters(params))
+        return data.project_map_view(raw)
+
+    async def map_tracks(self, params: Mapping[str, str]) -> dict[str, Any]:
+        raw = await self._read_map("/v1/data/map/tracks", data.map_track_filters(params))
+        return data.project_map_tracks(raw)
 
     async def searches(self) -> dict[str, Any]:
         return data.project_searches(await self._read("/v1/data/searches"))

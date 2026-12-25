@@ -166,13 +166,11 @@ def test_the_map_is_told_what_it_may_fetch_and_why_not():
             "origin": "https://tiles.example.org",
         },
         "refused": None,
-        "max_points": 5000,
     }
     refused = map_settings("http://tiles.example.org/{z}/{x}/{y}")
     assert json.loads(_get(refused, "/app/api/data/map/config")[2]) == {
         "tiles": None,
         "refused": "tile_url_plain_http",
-        "max_points": 5000,
     }
     status, _headers, body = _get(on, "/app/api/data/map/config", {REMOTE_USER_GROUPS_HEADER: "x"})
     assert (status, json.loads(body)) == (403, {"error": "admin_required"})
