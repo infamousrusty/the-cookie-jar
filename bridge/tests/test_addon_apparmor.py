@@ -1,0 +1,158 @@
+"""What the app's AppArmor profile must go on saying (ADR-0034).
+
+The app is given Home Assistant's whole configuration folder, passwords and
+sign-in tokens included, because the Supervisor maps it whole or not at all.
+``addon/apparmor.txt`` closes it again to every process but the integration's
+installer, and opens three paths to that one. These tests read the rules, so
+that a change which widens them has to change a test too. That a kernel holds
+the app to them is checked on the built image (``scripts/addon_smoke.sh``).
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+ADDON = Path(__file__).resolve().parents[2] / "addon"
+PROFILE = ADDON / "apparmor.txt"
+TEXT = PROFILE.read_text(encoding="utf-8")
+SLUG = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))["slug"]
+
+
+def _rules(text: str) -> list[str]:
+    lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
+    return [line.rstrip(",") for line in lines if line and not re.match(r"#(?!include)", line)]
+
+
+_main, _, _child = TEXT.partition("  profile integration ")
+APP, INSTALLER = _rules(_main), _rules(_child)
+_PATH_RULE = re.compile(r"(deny )?((?:/|@\{PROC\})\S*) ([rwaklmixCUPcup]+)(?: -> \S+)?$")
+
+
+def _paths(rules: list[str]) -> list[tuple[bool, str, str]]:
+    """The file rules: (whether it denies, path, permissions)."""
+    found = [match.groups() for match in map(_PATH_RULE.match, rules) if match]
+    return [(bool(deny), path, permissions) for deny, path, permissions in found]
+
+
+def test_there_is_one_profile_with_the_apps_name():
+    # The Supervisor puts the installed app's id in place of the name on the
+    # one line that begins with "profile".
+    top_level = re.findall(r"^profile (\S+)", TEXT, flags=re.MULTILINE)
+    assert top_level == [SLUG]
+    assert re.findall(r"^ +profile (\S+)", TEXT, flags=re.MULTILINE) == ["integration"]
+
+
+def test_every_line_is_understood_here():
+    # Otherwise the tests below would pass by not seeing a rule.
+    other = re.compile(
+        r"#include|network$|unix$|dbus \(|capability \w+$|signal \(|ptrace \(read|deny mount$|"
+        r"profile the_cookie_jar |flags=|\}$"
+    )
+    for rule in APP + INSTALLER:
+        assert _PATH_RULE.match(rule) or other.match(rule), rule
+
+
+def test_home_assistants_folder_is_closed_to_the_app():
+    denied = [(path, permissions) for deny, path, permissions in _paths(APP) if deny]
+    assert ("/{homeassistant,config}/{,**}", "rwklmx") in denied
+    # A denial wins over every other rule of the same profile, so nothing here
+    # can open it again. No rule may try to, either.
+    assert not [path for deny, path, _ in _paths(APP) if not deny and "homeassistant" in path]
+
+
+def test_the_installer_reaches_its_own_folder_and_nothing_else_there():
+    opened = {path: perms for deny, path, perms in _paths(INSTALLER) if "homeassistant" in path}
+    assert opened == {
+        "/homeassistant/custom_components/": "rw",
+        "/homeassistant/custom_components/the_cookie_jar/{,**}": "rw",
+        "/homeassistant/.the_cookie_jar-install/{,**}": "rw",
+    }
+
+
+def test_the_installer_reaches_nothing_of_the_apps():
+    allowed = {path for deny, path, _ in _paths(INSTALLER) if not deny}
+    assert not [path for path in allowed if path.startswith(("/data", "/ssl", "/tmp", "/{,**}"))]
+    # The only program it may run is the interpreter it is written for.
+    assert [path for deny, path, perms in _paths(INSTALLER) if "x" in perms and not deny] == [
+        "/usr/local/bin/python3*"
+    ]
+    assert "network" not in INSTALLER
+
+
+def test_the_app_cannot_change_what_the_installer_installs():
+    writable = {path for deny, path, perms in _paths(APP) if not deny and set(perms) & set("wal")}
+    assert writable == {
+        "/data/{,**}",
+        "/run/{,**}",
+        "/tmp/{,**}",
+        "/var/tmp/{,**}",
+        "/dev/{,**}",
+        "@{PROC}/@{pid}/{fd,task}/**",
+    }
+
+
+def test_only_the_installer_says_what_came_of_it():
+    # And no link can be left there for it to follow.
+    denied = {path: perms for deny, path, perms in _paths(APP) if deny}
+    assert denied["/run/the-cookie-jar/{,**}"] == "wkl"
+    opened = {path: perms for deny, path, perms in _paths(INSTALLER) if not deny}
+    assert opened["/run/the-cookie-jar/{,**}"] == "rw"
+
+
+def test_only_the_installers_own_path_leads_to_its_profile():
+    entries = [rule for rule in APP if "->" in rule]
+    # A capital C: with an environment the caller has not prepared.
+    assert entries == ["/usr/local/bin/install-integration Cx -> integration"]
+    assert not [rule for rule in APP + INSTALLER if "change_profile" in rule]
+    assert not [perms for deny, _, perms in _paths(APP) if not deny and set(perms) & set("uUpP")]
+
+
+def test_of_the_system_bus_the_app_has_bluetooth_only():
+    # Tried against a real bus with a stand-in for BlueZ: finding, connecting,
+    # notifications and commands work, and any other service refuses. A rule
+    # without a peer for "send" would open them all.
+    assert [rule for rule in APP if rule.startswith("dbus")] == [
+        "dbus (send) bus=system path=/org/freedesktop/DBus peer=(name=org.freedesktop.DBus)",
+        "dbus (send) bus=system peer=(name=org.bluez)",
+        "dbus (receive) bus=system path=/{,org/bluez/**} "
+        "interface=org.freedesktop.DBus.{ObjectManager,Properties}",
+    ]
+    assert not [rule for rule in INSTALLER if rule.startswith("dbus")]
+
+
+def test_the_app_has_no_capability_it_has_no_use_for():
+    held = {rule.split()[1] for rule in APP if rule.startswith("capability")}
+    assert held == {
+        "chown",
+        "dac_override",
+        "fowner",
+        "fsetid",
+        "kill",
+        "setgid",
+        "setuid",
+    }
+    assert [rule for rule in INSTALLER if rule.startswith("capability")] == [
+        "capability dac_override"
+    ]
+
+
+@pytest.mark.skipif(
+    shutil.which("apparmor_parser") is None or not Path("/etc/apparmor.d/tunables/global").exists(),
+    reason="needs the apparmor package",
+)
+def test_the_profile_compiles():
+    compiled = subprocess.run(
+        ["apparmor_parser", "--skip-kernel-load", "--skip-cache", "--names", str(PROFILE)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+    assert compiled.stdout.split() == [SLUG, f"{SLUG}//integration"]

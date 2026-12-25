@@ -10,7 +10,9 @@ is caught by the ordinary test job and on a developer's machine:
 - ``addon/run.sh`` turns ``options.json`` into a configuration the real loader
   accepts, keeps secrets out of it, and cannot be steered by an option value;
 - the upload receiver is a second s6 service that is off by default, serves
-  HTTPS only, and is restarted after a crash but not after a refusal.
+  HTTPS only, and is restarted after a crash but not after a refusal;
+- the integration's installer is started before the bridge with the operator's
+  choice and none of the app's secrets (its work: ``test_addon_integration``).
 """
 
 from __future__ import annotations
@@ -379,7 +381,23 @@ def test_manifest_requests_no_broad_privilege():
     for key in ("privileged", "full_access", "host_network", "host_pid", "docker_api"):
         assert key not in MANIFEST, key
     assert MANIFEST.get("apparmor", True) is True
-    assert MANIFEST["map"] == ["ssl:ro"]
+    # The configuration folder is for the integration's installer alone, which
+    # apparmor.txt sees to (test_addon_apparmor.py).
+    assert MANIFEST["map"] == ["ssl:ro", {"type": "homeassistant_config", "read_only": False}]
+
+
+def test_the_app_and_the_integration_ask_for_the_same_home_assistant():
+    # The app installs the integration, so it must not go where that cannot run.
+    hacs = json.loads((REPO / "hacs.json").read_text(encoding="utf-8"))
+    assert MANIFEST["homeassistant"] == hacs["homeassistant"]
+
+
+def test_the_image_carries_the_integration_and_its_installer():
+    script = (REPO / "scripts" / "stage_addon.sh").read_text(encoding="utf-8")
+    assert 'cp -R "${src}/custom_components/the_cookie_jar"' in script
+    assert "COPY rootfs/integration/ /usr/share/the-cookie-jar/integration/" in DOCKERFILE
+    assert "COPY install_integration.py /usr/local/bin/install-integration" in DOCKERFILE
+    assert "/usr/local/bin/install-integration" in RUN_SH.read_text(encoding="utf-8")
 
 
 def test_the_only_port_is_the_upload_receiver_and_it_is_not_published():
@@ -453,10 +471,17 @@ def launch(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     stub.chmod(0o755)
+    # A stand-in for the integration's installer: notes how it was called.
+    installer = tmp_path / "install-integration"
+    called = tmp_path / "installer-called"
+    installer.write_text(f'#!/bin/sh\n{{ echo "$*"; env; }} >"{called}"\n', encoding="utf-8")
+    installer.chmod(0o755)
 
     env = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "COOKIE_JAR_DATA_DIR": str(data),
+        "COOKIE_JAR_INSTALLER": str(installer),
+        "SUPERVISOR_TOKEN": "the-supervisors-token",
         "RECORD": str(record),
     }
     # The loader reads these from the environment too; keep the host's out.
@@ -474,6 +499,8 @@ def launch(tmp_path, monkeypatch):
         return proc, started
 
     run.data = data
+    run.installer = installer
+    run.called = called
     return run
 
 
@@ -527,6 +554,52 @@ def test_the_app_starts_with_the_host_and_offers_its_sidebar_entry_once(launch, 
     # On the persistent volume: an update must not switch the entry on again.
     assert marker == str(launch.data / "sidebar-entry-added")
     assert not Path(marker).exists()  # the bridge makes it, not the launcher
+
+
+def test_the_integration_is_looked_after_as_chosen_before_the_bridge_starts(launch, monkeypatch):
+    assert MANIFEST["options"]["integration"] == "install"
+    assert MANIFEST["schema"]["integration"] == "list(install|leave|remove)"
+    saved_before_the_option = _options()
+    del saved_before_the_option["integration"]
+    for options, choice in (
+        (_options(), "install"),
+        (saved_before_the_option, "install"),
+        (_options(integration="leave"), "leave"),
+        (_options(integration="remove"), "remove"),
+    ):
+        proc, started = launch(options)
+        assert proc.returncode == 0, proc.stderr
+        assert launch.called.read_text().splitlines()[0] == choice
+        status = _load(launch, started, monkeypatch).homeassistant.integration_status
+        assert status == "/run/the-cookie-jar/integration.json"
+
+
+def test_the_installer_is_given_nothing_of_the_apps(launch):
+    launch(_options(mqtt_password="hunter2-very-secret"))
+    names = {
+        line.split("=", 1)[0] for line in launch.called.read_text().splitlines()[1:] if "=" in line
+    }
+    # What a shell sets by itself, and HOME.
+    assert names <= {"HOME", "PWD", "OLDPWD", "SHLVL", "_", "PATH"}
+    assert "secret" not in launch.called.read_text()
+
+
+def test_the_installer_is_not_waited_for_for_ever():
+    # A disk that does not answer must not keep the app from starting.
+    assert re.search(
+        r'^ +timeout -k \d+ \d+ env -i HOME=/ "\$\{installer\}"', RUN_SH.read_text(), re.M
+    )
+
+
+@pytest.mark.parametrize("trouble", ["fails", "is missing"])
+def test_the_app_starts_when_the_installer(launch, trouble):
+    if trouble == "fails":
+        launch.installer.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    else:
+        launch.installer.unlink()
+    proc, started = launch(_options())
+    assert proc.returncode == 0 and started
+    assert "the integration was not looked after" in proc.stderr
 
 
 def test_capturing_is_off_unless_switched_on(launch, monkeypatch):
@@ -1155,6 +1228,9 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "receiver.sh",
         "rootfs/wardrive_receiver/__main__.py",
         "rootfs/wardrive_receiver/service/server.py",
+        "apparmor.txt",
+        "install_integration.py",
+        "rootfs/integration/the_cookie_jar/manifest.json",
         "s6-overlay/s6-rc.d/receiver/type",
         "s6-overlay/s6-rc.d/receiver/dependencies.d/base",
         "s6-overlay/user-bundles.d/user/contents.d/receiver",

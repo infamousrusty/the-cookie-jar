@@ -1,0 +1,116 @@
+#include <tunables/global>
+
+# The app's AppArmor profile. The Supervisor loads it under the app's own id and
+# starts the container in it, in place of Docker's default profile.
+#
+# What it is for: the app is given Home Assistant's configuration folder, which
+# also holds passwords (secrets.yaml) and sign-in tokens (.storage), because the
+# Supervisor can only map the folder as a whole. The program that installs the
+# integration needs three paths in it, for a moment, at the start. So the folder
+# is closed to every process in the container, root included, and that one
+# program has a profile of its own with those three paths (ADR-0034).
+#
+# The rest keeps what a taken-over process could do small: it may write to the
+# app's data and to temporary folders only, never to a program, a library or the
+# integration's files in the image. That last part is what makes the first hold:
+# the program with the access can only ever install what the image came with.
+#
+# Checked on every pull request: bridge/tests/test_addon_apparmor.py reads the
+# rules, and scripts/addon_smoke.sh starts the image under them.
+profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  # The broker, the web interface, the upload receiver, the Supervisor.
+  network,
+  unix,
+  # Of the host's system bus, Bluetooth and nothing else. The bus itself enforces
+  # these, and only where it was built to; elsewhere its own policy decides.
+  dbus (send) bus=system path=/org/freedesktop/DBus peer=(name=org.freedesktop.DBus),
+  dbus (send) bus=system peer=(name=org.bluez),
+  dbus (receive) bus=system path=/{,org/bluez/**} interface=org.freedesktop.DBus.{ObjectManager,Properties},
+
+  # s6 starts, stops and reaps the services, and sets up their folders. Not
+  # here, though Docker offers them: raw sockets, device nodes, file
+  # capabilities, chroot.
+  capability chown,
+  capability dac_override,
+  capability fowner,
+  capability fsetid,
+  capability kill,
+  capability setgid,
+  capability setuid,
+
+  # Being stopped from outside, and s6 signalling its own.
+  signal (receive) peer=unconfined,
+  signal (receive) peer={runc,crun},
+  signal (send, receive) peer=*the_cookie_jar{,//integration},
+  ptrace (read, readby) peer=*the_cookie_jar{,//integration},
+
+  # The image: read all of it, run the programs in it.
+  /{,**} r,
+  /init mix,
+  /{run,receiver}.sh ix,
+  /{app,bin,command,lib,package,sbin,usr}/** mix,
+  /etc/s6-overlay/** ix,
+  # s6 copies the services to /run and starts them there.
+  /run/{s6*,service}/** ix,
+
+  # Everything that may be written.
+  /data/{,**} rwkl,
+  /run/{,**} rwkl,
+  /tmp/{,**} rwkl,
+  /var/tmp/{,**} rwkl,
+  /dev/{,**} rwk,
+  @{PROC}/@{pid}/{fd,task}/** rw,
+  # Python would like to keep compiled copies beside its files. It works
+  # without; refused here in silence, or the host's log fills with it.
+  deny /{app,usr}/**/__pycache__/{,**} w,
+
+  # As in Docker's own profile.
+  deny @{PROC}/{sysrq-trigger,kcore,mem,kmem} rwklx,
+  deny @{PROC}/sys/** wklx,
+  deny /sys/** wklx,
+  deny /sys/{firmware,kernel/security}/** r,
+  deny mount,
+
+  # The installer's word on what came of it is the installer's to write.
+  deny /run/the-cookie-jar/{,**} wkl,
+  # Home Assistant's configuration: nothing, by any name it might have.
+  deny /{homeassistant,config}/{,**} rwklmx,
+
+  # With a clean environment (the capital C), so that nothing the caller sets
+  # is taken over by the program's loader.
+  /usr/local/bin/install-integration Cx -> integration,
+
+  profile integration flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+
+    signal (receive) peer=unconfined,
+    signal (receive) peer={runc,crun},
+    signal (receive) peer=*the_cookie_jar,
+    ptrace (readby) peer=*the_cookie_jar,
+
+    # Home Assistant's folders belong to root as a rule, not always.
+    capability dac_override,
+
+    # The program, its interpreter, and what it installs. Neither the app's data
+    # nor a certificate, no other program, and no network rule.
+    /usr/local/bin/install-integration r,
+    /usr/local/bin/python3* rmix,
+    /{,usr/,usr/local/}lib/{,**} rm,
+    /etc/ld-musl-*.path r,
+    /usr/share/the-cookie-jar/integration/{,**} r,
+    @{PROC}/@{pid}/attr/{,apparmor/}current r,
+    @{PROC}/@{pid}/{mounts,stat,status} r,
+    /dev/{null,tty} rw,
+    deny /usr/**/__pycache__/{,**} w,
+
+    # Where it says what came of it.
+    /run/the-cookie-jar/{,**} rw,
+
+    # The only paths in Home Assistant's configuration that the app can reach.
+    /homeassistant/custom_components/ rw,
+    /homeassistant/custom_components/the_cookie_jar/{,**} rw,
+    /homeassistant/.the_cookie_jar-install/{,**} rw,
+  }
+}

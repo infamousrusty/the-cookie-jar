@@ -72,11 +72,11 @@ jobs:
       - name: Install Bandit
         run: pip install "$(grep -E '^bandit' requirements-dev.txt | awk '{print $1}')"
       - name: Bandit scan (human-readable log)
-        run: bandit -r bridge/biscuit_bridge custom_components/biscuit_recon receiver/wardrive_receiver -c pyproject.toml
+        run: bandit -r addon/install_integration.py bridge/biscuit_bridge custom_components/the_cookie_jar receiver/wardrive_receiver -c pyproject.toml
       - name: Bandit SARIF
         if: ${{ always() }}
         run: |
-          bandit -r bridge/biscuit_bridge custom_components/biscuit_recon receiver/wardrive_receiver \
+          bandit -r addon/install_integration.py bridge/biscuit_bridge custom_components/the_cookie_jar receiver/wardrive_receiver \
             -c pyproject.toml -f sarif -o bandit.sarif || true
       - name: Upload Bandit SARIF (artefact)
         if: ${{ always() }}

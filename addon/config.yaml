@@ -40,10 +40,12 @@ panel_title: The Cookie Jar
 host_dbus: true
 
 # Biscuits behind Home Assistant's Bluetooth proxies are connected to Home
-# Assistant (the biscuit_recon integration), not to this app. The app reaches
+# Assistant (The Cookie Jar integration), not to this app. The app reaches
 # them through Core's WebSocket API via the Supervisor's proxy, with the token
-# the Supervisor issues to this container, and sends the passive commands only
-# (ADR-0016). This does not change the app's security rating.
+# the Supervisor issues to this container; the integration's own interlocks
+# decide what may run (ADR-0016). It also asks there which version of the
+# integration is loaded, and restarts Home Assistant when an administrator
+# presses for it (ADR-0034). This does not change the app's security rating.
 homeassistant_api: true
 
 # The optional UART passive-tap transport needs a serial device; uncomment to
@@ -70,12 +72,23 @@ services:
 # shared SSL store is mapped read-only for the broker CA certificate, with
 # mutual TLS this node's client certificate and key, and the receiver's server
 # certificate and key.
+#
+# Home Assistant's configuration folder is mapped so that the app can install
+# its integration there and update it, which makes the app the only thing to
+# install. The Supervisor maps that folder as a whole or not at all, and it also
+# holds passwords and sign-in tokens. apparmor.txt therefore closes it to every
+# process in the container except the installer, which reaches the integration's
+# own folder in it and nothing else (ADR-0034).
 map:
   - ssl:ro
+  - type: homeassistant_config
+    read_only: false
+# The oldest Home Assistant the integration runs on (hacs.json says the same).
+homeassistant: "2024.12.0"
 options:
   transport: "ble"
   node_id: "node-01"
-  name: "Biscuit Recon Node 01"
+  name: "Cookie Jar Node 01"
   # How the broker is reached. `ask` connects to nothing until one of the
   # other two is chosen; no install is put on a profile it did not choose.
   mqtt_connection: "ask"
@@ -87,6 +100,7 @@ options:
   min_rssi: -95
   drop_randomised: false
   ble_discover_interval: 30
+  integration: "install"
   attacks_enabled: false
   capture_enabled: false
   legal_region: "international"
@@ -122,6 +136,9 @@ schema:
   min_rssi: int
   drop_randomised: bool
   ble_discover_interval: int
+  # The app's integration in Home Assistant: installed and kept at this app's
+  # version, left to the operator, or taken away again before an uninstall.
+  integration: list(install|leave|remove)
   attacks_enabled: bool
   # Let an administrator record a short window of a Biscuit's raw lines in the
   # app, to write a decoder from. Redacted before anyone sees it (ADR-0027).

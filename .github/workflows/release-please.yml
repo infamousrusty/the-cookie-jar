@@ -265,11 +265,11 @@ jobs:
         run: |
           version="${TAG#v}"
           mkdir -p dist
-          # Home Assistant custom integration (manual / HACS install). The asset
-          # filename uses the project root; the archive's top-level directory
-          # stays "biscuit_recon" because that is the HA integration domain.
+          # The integration, for a Home Assistant without apps (the app brings its
+          # own copy). The archive's top-level directory is the integration's
+          # domain, which is the folder name Home Assistant needs.
           ( cd custom_components && zip -r -X \
-              "../dist/the-cookie-jar-integration-${version}.zip" biscuit_recon \
+              "../dist/the-cookie-jar-integration-${version}.zip" the_cookie_jar \
               -x '*/__pycache__/*' )
           # Bridge source tarball (reproducible, from the released tree).
           git archive --format=tar.gz --prefix="the-cookie-jar-bridge-${version}/" \

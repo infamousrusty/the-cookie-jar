@@ -1,5 +1,5 @@
 # Home Assistant distribution validation. The intended delivery channels are a
-# HACS custom integration (custom_components/biscuit_recon) and a Home Assistant
+# HACS custom integration (custom_components/the_cookie_jar) and a Home Assistant
 # add-on (addon/), so validate both against the official tooling, then build the
 # add-on image for every architecture it claims and prove it starts and works.
 name: Home Assistant
