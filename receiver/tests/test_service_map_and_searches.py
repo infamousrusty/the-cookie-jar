@@ -519,8 +519,28 @@ def test_a_view_must_say_which_area_and_how_close(tmp_path, query, code):
     _with_data(tmp_path, body)
 
 
+# What a compiled statement does to a cursor that moves it or reads through it.
+_CURSOR_WORK = frozenset(
+    ("Column", "FinishSeek", "Last", "Next", "NotExists", "Prev", "Rewind", "RowData", "SeekRowid")
+)
+
+
+def _record_cursors(db, sql):
+    """The cursors through which a statement really reads the wide rows.
+
+    The plan is not enough. SQLite before 3.55 does not call an index covering
+    when a column is named only in the index's own condition, and opens the
+    records beside it, but it leaves every read of them out. The compiled
+    statement shows that, and the versions agree about it.
+    """
+    root = db.execute("SELECT rootpage FROM sqlite_schema WHERE name='observations'").fetchone()[0]
+    steps = [tuple(row)[1:4] for row in db.execute(f"EXPLAIN {sql}")]
+    opened = {cursor for name, cursor, page in steps if name == "OpenRead" and page == root}
+    return {cursor for name, cursor, _ in steps if name in _CURSOR_WORK and cursor in opened}
+
+
 def test_the_map_reads_its_own_indexes_and_not_the_records(tmp_path):
-    """On a large collection the wide rows must stay unread; the plan says so."""
+    """On a large collection the wide rows must stay unread."""
 
     async def body(_client, receiver):
         await _upload(receiver, _many_positions(12))
@@ -553,25 +573,30 @@ def test_the_map_reads_its_own_indexes_and_not_the_records(tmp_path):
                     db.set_trace_callback(None)
                 asked = [sql for sql in seen if "FROM observations INDEXED BY idx_obs_map" in sql]
                 return [
-                    (sql, [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {sql}")])
+                    (
+                        sql,
+                        [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {sql}")],
+                        _record_cursors(db, sql),
+                    )
                     for sql in asked
                 ]
 
         found = await receiver.read(plans)
         assert len(found) == 14
-        for sql, plan in found:
+        for sql, plan, records in found:
             reads = [step for step in plan if step.startswith(("SCAN", "SEARCH"))]
-            # Which networks ask to be left off is answered by indexes alone,
-            # and once, not again for every record.
-            assert any("COVERING INDEX idx_obs_opted_out" in step for step in reads), plan
-            assert any("COVERING INDEX idx_obs_address" in step for step in reads), plan
+            # Which networks ask to be left off is worked out once, not again
+            # for every record.
+            assert any("INDEX idx_obs_opted_out" in step for step in reads), plan
+            assert any("INDEX idx_obs_address" in step for step in reads), plan
             assert "CORRELATED LIST" not in " ".join(plan)
             # The single observations themselves are read, once it is known
             # that they are few, and so are those a text search has to look
-            # through; everything else is answered from the index.
+            # through; everything else, the networks to leave off included, is
+            # answered from the indexes.
             single, searched = "substr(ssid" in sql, "raw_json LIKE" in sql
-            used = [step for step in reads if "idx_obs_map_" in step]
-            assert used and (single or all("COVERING" in step for step in used)), (sql, plan)
+            assert any("idx_obs_map_" in step for step in reads), plan
+            assert len(records) == (single or searched), (sql, plan)
             whole = [step for step in reads if "observations" in step and "INDEX" not in step]
             assert whole == (["SEARCH observations USING INTEGER PRIMARY KEY (rowid=?)"] * searched)
 
