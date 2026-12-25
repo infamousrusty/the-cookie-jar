@@ -65,6 +65,12 @@ nav:
       - Meshtastic and LoRa (DEV-06 design): devices/meshtastic.md
       - nRF52840 (DEV-07 design): devices/nrf52840.md
       - ESP32-C6 and H2 (DEV-08 design): devices/esp32-c6-h2.md
+  - Ways in:
+      - Overview and order: ingest/README.md
+      - Bluetooth gateway firmware (design): ingest/bluetooth-gateway.md
+      - Device lines, JSON by schema version (design): ingest/device-lines.md
+      - Signed files and duplicates (design): ingest/signed-files.md
+      - Software radio (design): ingest/sdr.md
   - Roadmap: ROADMAP.md
   - Decisions:
       - Index: architecture/decisions/README.md
@@ -97,4 +103,7 @@ nav:
       - 0027 Capture a Biscuit's raw lines from the app: architecture/decisions/0027-capture-a-biscuits-raw-lines-from-the-app.md
       - 0028 List what a Biscuit hears in the app: architecture/decisions/0028-list-what-a-biscuit-hears-in-the-app.md
       - 0029 Show everything recorded on the map: architecture/decisions/0029-show-everything-recorded-on-the-map.md
+      - 0030 Bluetooth gateway firmware: architecture/decisions/0030-reach-boards-through-a-bluetooth-gateway-firmware-of-our-own.md
+      - 0031 Signed files and duplicates: architecture/decisions/0031-sign-exported-data-and-recognise-duplicates-by-a-keyed-record-identifier.md
+      - 0032 Software radio in a separate app: architecture/decisions/0032-keep-software-radio-in-a-separate-app-and-read-its-output.md
       - 0033 One layout for every screen: architecture/decisions/0033-one-layout-for-every-screen.md
