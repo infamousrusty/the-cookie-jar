@@ -1,4 +1,4 @@
-# Home Assistant test harness for the biscuit_recon integration
+# Home Assistant test harness for The Cookie Jar integration
 # (tests/ha_integration). Kept apart from requirements-dev.txt because it pins
 # its own pytest and brings a full Home Assistant core.
 #

@@ -14,7 +14,7 @@
       "extra-files": [
         {
           "type": "json",
-          "path": "custom_components/biscuit_recon/manifest.json",
+          "path": "custom_components/the_cookie_jar/manifest.json",
           "jsonpath": "$.version"
         },
         {

@@ -11,10 +11,20 @@
           "claim_by_mac": "Claim by MAC (device has no real serial)"
         }
       },
+      "take_over": {
+        "title": "Take over \"{name}\" from Biscuit Recon",
+        "description": "This Biscuit ({address}) is set up in Biscuit Recon, the name this integration had before. Submit to move it to The Cookie Jar.\n\nIts entities keep their ids and history, and its options, name and area stay.\n\nTwo things have to be chosen again in automations and scripts that use them: the Biscuit where it is picked as a device, and actions that begin with biscuit_recon, which now begin with the_cookie_jar."
+      },
+      "leftover": {
+        "title": "Remove \"{name}\" from Biscuit Recon",
+        "description": "This Biscuit ({address}) is in The Cookie Jar, and in Biscuit Recon as well, the name this integration had before. It accepts one connection, so the two get in each other's way. Submit to remove it from Biscuit Recon. The Cookie Jar keeps it as it is."
+      },
       "user": {
-        "title": "Add Biscuit by address",
-        "description": "Enter the Biscuit's BLE address. You will then be asked for its serial number to claim it.",
-        "data": { "address": "BLE address" }
+        "title": "Add your Biscuit",
+        "description": "Choose a Biscuit that Home Assistant knows of, or enter its Bluetooth address, which the Biscuit app shows on the device's page. A new Biscuit has to be switched on, and disconnected from the app.",
+        "data": {
+          "address": "Biscuit or Bluetooth address"
+        }
       }
     },
     "error": {
@@ -29,7 +39,12 @@
       "cannot_connect": "A connectable adapter/proxy can hear the Biscuit, but the connection failed. Make sure the phone app is disconnected (the Biscuit accepts one connection at a time) and the proxy has a free connection slot, then try again. The Home Assistant log has the reason."
     },
     "abort": {
-      "already_configured": "This Biscuit is already configured."
+      "already_configured": "This Biscuit is already configured.",
+      "already_in_progress": "Another dialog for this Biscuit is open already. Finish or close that one.",
+      "leftover_removed": "The Biscuit is no longer in Biscuit Recon. The Cookie Jar has it."
+    },
+    "create_entry": {
+      "taken_over": "The Cookie Jar has the Biscuit now. When no Biscuit is left in Biscuit Recon, remove Biscuit Recon itself: [how]({guide})."
     }
   },
   "options": {
@@ -63,7 +78,21 @@
   "services": {
     "run_command": {
       "name": "Run Biscuit command",
-      "description": "Run a documented Biscuit command by catalogue key."
+      "description": "Run a documented Biscuit command by catalogue key, with optional name=value arguments validated against that command's allowed parameters."
+    },
+    "start_bt_scan": {
+      "name": "Start Bluetooth scan",
+      "description": "Start a passive Bluetooth scan, optionally narrowed to one device family.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The Biscuit device to scan with."
+        },
+        "type": {
+          "name": "Scan type",
+          "description": "Which Bluetooth devices to scan for."
+        }
+      }
     },
     "stop_scan": {
       "name": "Stop scan",

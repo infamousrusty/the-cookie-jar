@@ -1,4 +1,4 @@
-# Shared ESPHome package for Biscuit recon nodes (route 1: dedicated HA node).
+# Shared ESPHome package for The Cookie Jar nodes (route 1: dedicated HA node).
 # Included by node configs via:
 #   packages:
 #     base: !include common/biscuit-base.yaml

@@ -1,4 +1,4 @@
-# Biscuit recon node — ESPHome config (route 1).
+# The Cookie Jar node — ESPHome config (route 1).
 #
 # Turns a DIY / C5-Dev / XIAO Biscuit board into a first-class Home Assistant
 # node: a Bluetooth Proxy + BLE scanner, GPS reporter, and remotely controllable
@@ -15,8 +15,8 @@
 # ---------------------------------------------------------------------------
 
 substitutions:
-  node_id: "biscuit-recon-01"
-  friendly_name: "Biscuit Recon 01"
+  node_id: "cookie-jar-node-01"
+  friendly_name: "Cookie Jar Node 01"
   led_pin: "GPIO8"        # set to your board variant's addressable-LED pin
   gps_rx_pin: "GPIO4"     # UART RX from the GPS module (confirm from schematic)
   gps_tx_pin: "GPIO5"
@@ -40,7 +40,7 @@ esp32_ble_tracker:
     window: 120ms
 
 # This node is PASSIVE: it forwards advertisements and offers no connections, so
-# the Biscuit Recon integration cannot reach a Biscuit through it (Home Assistant
+# The Cookie Jar's integration cannot reach a Biscuit through it (Home Assistant
 # reports such a device as `connectable: false`). To connect to Biscuits, put a
 # node running bluetooth-proxy-node.yaml (active connections) in range.
 bluetooth_proxy:

@@ -27,8 +27,8 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.biscuit_recon.capture import RETENTION_SECONDS
-from custom_components.biscuit_recon.const import (
+from custom_components.the_cookie_jar.capture import RETENTION_SECONDS
+from custom_components.the_cookie_jar.const import (
     AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
     CONF_FIRMWARE,
@@ -37,8 +37,8 @@ from custom_components.biscuit_recon.const import (
     OPT_MIN_RSSI,
     OPT_REGION,
 )
-from custom_components.biscuit_recon.core.heard import EXPIRE_EVERY_SECONDS, KEEP_SECONDS
-from custom_components.biscuit_recon.legal_store import AcceptanceLedger
+from custom_components.the_cookie_jar.core.heard import EXPIRE_EVERY_SECONDS, KEEP_SECONDS
+from custom_components.the_cookie_jar.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
@@ -100,7 +100,7 @@ def audit_lines(hass) -> list[dict]:
 
 async def test_the_list_describes_each_loaded_biscuit(hass, hass_ws_client, link, entry):
     client = await hass_ws_client(hass)
-    reply = await call(client, type="biscuit_recon/devices")
+    reply = await call(client, type="the_cookie_jar/devices")
     assert reply["success"], reply
     [device] = reply["result"]["devices"]
     assert device == {
@@ -123,7 +123,7 @@ async def test_the_list_describes_each_loaded_biscuit(hass, hass_ws_client, link
 async def test_the_list_reports_the_attack_master_switch(hass, hass_ws_client, link):
     entry = await add_entry(hass, options={OPT_ATTACKS_ENABLED: True})
     client = await hass_ws_client(hass)
-    reply = await call(client, type="biscuit_recon/devices")
+    reply = await call(client, type="the_cookie_jar/devices")
     assert reply["result"]["devices"][0]["attacks_enabled"] is True
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -136,7 +136,7 @@ async def test_the_list_holds_no_observation_and_no_proxy_address(
     conn.last_ap = {"bssid": "66:55:44:33:22:11", "ssid": "HomeNet"}
     conn.counts["bt"] = 3
     client = await hass_ws_client(hass)
-    reply = await call(client, type="biscuit_recon/devices")
+    reply = await call(client, type="the_cookie_jar/devices")
     text = str(reply["result"])
     for leaked in ("11:22:33:44:55:66", "Someone", "66:55:44:33:22:11", "HomeNet", PROXY_MAC):
         assert leaked not in text
@@ -147,7 +147,7 @@ async def test_an_unloaded_biscuit_is_not_listed(hass, hass_ws_client, link, ent
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     client = await hass_ws_client(hass)
-    reply = await call(client, type="biscuit_recon/devices")
+    reply = await call(client, type="the_cookie_jar/devices")
     assert reply["result"] == {"devices": []}
 
 
@@ -165,7 +165,7 @@ async def test_an_unloaded_biscuit_is_not_listed(hass, hass_ws_client, link, ent
 async def test_a_benign_command_is_sent(hass, hass_ws_client, link, entry, key, written, state):
     client = await hass_ws_client(hass)
     reply = await call(
-        client, type="biscuit_recon/command", device_id=device_id(hass, entry), key=key
+        client, type="the_cookie_jar/command", device_id=device_id(hass, entry), key=key
     )
     assert reply["success"], reply
     assert reply["result"] == {"sent": key}
@@ -185,7 +185,7 @@ async def test_an_attack_runs_only_with_every_interlock_and_is_audited(hass, has
     client = await hass_ws_client(hass)
     reply = await call(
         client,
-        type="biscuit_recon/command",
+        type="the_cookie_jar/command",
         device_id=device_id(hass, entry),
         key=ATTACK,
         confirm=ATTACK,
@@ -218,7 +218,7 @@ async def test_an_attack_is_refused_and_audited_when_an_interlock_is_open(
     client = await hass_ws_client(hass)
     reply = await call(
         client,
-        type="biscuit_recon/command",
+        type="the_cookie_jar/command",
         device_id=device_id(hass, entry),
         key=ATTACK,
         confirm=confirm,
@@ -235,7 +235,7 @@ async def test_an_unknown_key_is_refused(hass, hass_ws_client, link, entry):
     client = await hass_ws_client(hass)
     reply = await call(
         client,
-        type="biscuit_recon/command",
+        type="the_cookie_jar/command",
         device_id=device_id(hass, entry),
         key="not_a_real_key",
     )
@@ -251,7 +251,7 @@ async def test_a_command_needing_arguments_is_refused_without_them(
     client = await hass_ws_client(hass)
     reply = await call(
         client,
-        type="biscuit_recon/command",
+        type="the_cookie_jar/command",
         device_id=device_id(hass, entry),
         key="portal_delete",  # requires args
     )
@@ -264,7 +264,7 @@ async def test_a_command_needing_arguments_is_refused_without_them(
 
 async def test_an_unknown_device_is_not_found(hass, hass_ws_client, link, entry):
     client = await hass_ws_client(hass)
-    reply = await call(client, type="biscuit_recon/command", device_id="nope", key="stopscan")
+    reply = await call(client, type="the_cookie_jar/command", device_id="nope", key="stopscan")
     assert reply["error"] == {"code": "not_found", "message": "unknown_device"}
 
 
@@ -275,7 +275,7 @@ async def test_an_unreachable_biscuit_is_reported_without_the_exception_text(
     client = await hass_ws_client(hass)
     reply = await call(
         client,
-        type="biscuit_recon/command",
+        type="the_cookie_jar/command",
         device_id=device_id(hass, entry),
         key="scan_ap",
     )
@@ -290,15 +290,15 @@ async def test_an_unreachable_biscuit_is_reported_without_the_exception_text(
 @pytest.mark.parametrize(
     "message",
     [
-        {"type": "biscuit_recon/devices"},
-        {"type": "biscuit_recon/command", "device_id": "x", "key": "stopscan"},
-        {"type": "biscuit_recon/observations", "device_id": "x"},
-        {"type": "biscuit_recon/observations/clear", "device_id": "x"},
-        {"type": "biscuit_recon/capture/start", "device_id": "x"},
-        {"type": "biscuit_recon/capture/status", "device_id": "x"},
-        {"type": "biscuit_recon/capture/fetch", "device_id": "x"},
-        {"type": "biscuit_recon/capture/stop", "device_id": "x"},
-        {"type": "biscuit_recon/capture/clear", "device_id": "x"},
+        {"type": "the_cookie_jar/devices"},
+        {"type": "the_cookie_jar/command", "device_id": "x", "key": "stopscan"},
+        {"type": "the_cookie_jar/observations", "device_id": "x"},
+        {"type": "the_cookie_jar/observations/clear", "device_id": "x"},
+        {"type": "the_cookie_jar/capture/start", "device_id": "x"},
+        {"type": "the_cookie_jar/capture/status", "device_id": "x"},
+        {"type": "the_cookie_jar/capture/fetch", "device_id": "x"},
+        {"type": "the_cookie_jar/capture/stop", "device_id": "x"},
+        {"type": "the_cookie_jar/capture/clear", "device_id": "x"},
     ],
 )
 async def test_a_user_who_is_not_an_administrator_is_refused(
@@ -317,7 +317,7 @@ async def test_a_user_who_is_not_an_administrator_is_refused(
 async def start_capture(client, hass, entry, **extra):
     return await call(
         client,
-        type="biscuit_recon/capture/start",
+        type="the_cookie_jar/capture/start",
         device_id=device_id(hass, entry),
         **extra,
     )
@@ -326,7 +326,7 @@ async def start_capture(client, hass, entry, **extra):
 async def capture_cmd(client, hass, entry, verb, **extra):
     return await call(
         client,
-        type=f"biscuit_recon/capture/{verb}",
+        type=f"the_cookie_jar/capture/{verb}",
         device_id=device_id(hass, entry),
         **extra,
     )
@@ -343,7 +343,7 @@ async def test_capture_records_rx_lines_and_tx_commands(hass, hass_ws_client, li
     await hass.async_block_till_done()
     # A command written to the Biscuit is captured as tx, tying output to cause.
     sent = await call(
-        client, type="biscuit_recon/command", device_id=device_id(hass, entry), key="stopscan"
+        client, type="the_cookie_jar/command", device_id=device_id(hass, entry), key="stopscan"
     )
     assert sent["success"], sent
     await hass.async_block_till_done()
@@ -441,7 +441,7 @@ async def test_capture_ends_at_the_time_limit_and_expires(hass, hass_ws_client, 
 @pytest.mark.parametrize("verb", ["start", "status", "fetch", "stop", "clear"])
 async def test_capture_unknown_device_is_not_found(hass, hass_ws_client, link, entry, verb):
     client = await hass_ws_client(hass)
-    reply = await call(client, type=f"biscuit_recon/capture/{verb}", device_id="nope")
+    reply = await call(client, type=f"the_cookie_jar/capture/{verb}", device_id="nope")
     assert reply["error"] == {"code": "not_found", "message": "unknown_device"}
 
 
@@ -478,7 +478,7 @@ async def test_a_capture_is_on_record_before_it_opens(hass, hass_ws_client, link
     async def audit(*_args, **_kwargs):
         running.append(entry.runtime_data.capture.running)
 
-    with patch("custom_components.biscuit_recon._async_audit", audit):
+    with patch("custom_components.the_cookie_jar._async_audit", audit):
         assert (await start_capture(client, hass, entry))["success"]
     assert running == [False]
 
@@ -490,7 +490,7 @@ async def test_a_capture_does_not_open_on_an_unloaded_entry(hass, hass_ws_client
     async def audit(*_args, **_kwargs):
         await hass.config_entries.async_unload(entry.entry_id)
 
-    with patch("custom_components.biscuit_recon._async_audit", audit):
+    with patch("custom_components.the_cookie_jar._async_audit", audit):
         reply = await start_capture(client, hass, entry)
     assert reply["error"]["code"] == "not_found"
     assert conn.capture.running is False
@@ -504,7 +504,7 @@ PHONE = "11:22:33:44:55:66"
 async def observations(client, hass, entry, **extra):
     return await call(
         client,
-        type="biscuit_recon/observations",
+        type="the_cookie_jar/observations",
         device_id=device_id(hass, entry),
         **extra,
     )
@@ -546,7 +546,7 @@ async def test_the_observations_can_be_limited_and_cleared(hass, hass_ws_client,
             "invalid_format"
         )
     cleared = await call(
-        client, type="biscuit_recon/observations/clear", device_id=device_id(hass, entry)
+        client, type="the_cookie_jar/observations/clear", device_id=device_id(hass, entry)
     )
     assert cleared["result"] == {"cleared": True}
     assert (await observations(client, hass, entry))["result"]["items"] == []
@@ -569,12 +569,12 @@ async def test_the_observations_of_a_biscuit_that_is_gone(hass, hass_ws_client, 
     client = await hass_ws_client(hass)
     gone = device_id(hass, entry)
     for kind in ("observations", "observations/clear"):
-        reply = await call(client, type=f"biscuit_recon/{kind}", device_id="nope")
+        reply = await call(client, type=f"the_cookie_jar/{kind}", device_id="nope")
         assert reply["error"] == {"code": "not_found", "message": "unknown_device"}
     # Loaded again, it starts with nothing: the list was in memory only.
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    reply = await call(client, type="biscuit_recon/observations", device_id=gone)
+    reply = await call(client, type="the_cookie_jar/observations", device_id=gone)
     assert reply["result"]["items"] == []
 
 
@@ -633,7 +633,7 @@ async def test_the_observations_say_why_a_command_came_to_nothing(
         assert (await observations(client, hass, entry))["result"]["problem"] == shown
     # A new command starts afresh.
     sent = await call(
-        client, type="biscuit_recon/command", device_id=device_id(hass, entry), key="scan_all"
+        client, type="the_cookie_jar/command", device_id=device_id(hass, entry), key="scan_all"
     )
     assert sent["success"], sent
     assert (await observations(client, hass, entry))["result"]["problem"] == ""

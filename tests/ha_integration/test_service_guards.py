@@ -11,7 +11,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.biscuit_recon.const import AUDIT_LOG_FILENAME, CONF_ADDRESS, DOMAIN
+from custom_components.the_cookie_jar.const import AUDIT_LOG_FILENAME, CONF_ADDRESS, DOMAIN
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
@@ -56,7 +56,7 @@ async def test_another_integrations_device_is_refused(hass, link, entry, service
     data = {"device_id": someone_elses_device(hass)} | (
         {"key": "scan_all"} if service == "run_command" else {}
     )
-    with pytest.raises(HomeAssistantError, match="not a Biscuit Recon device"):
+    with pytest.raises(HomeAssistantError, match="not a Biscuit"):
         await hass.services.async_call(DOMAIN, service, data, blocking=True)
     assert link.client.writes == []
 

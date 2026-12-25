@@ -3,14 +3,14 @@
 WebSocket commands for the add-on's interface, which connects through the
 Supervisor's Core proxy with the token issued to its container:
 
-``biscuit_recon/devices``
+``the_cookie_jar/devices``
     Each loaded Biscuit's identity, link health, scan state, observation counts
     and whether its attack master switch is on. Nothing the Biscuit observed is
     included, and the proxy is named without its hardware address.
 
-``biscuit_recon/command``
+``the_cookie_jar/command``
     Run one catalogue command on a Biscuit, by ``key``, with optional ``args``
-    and ``confirm`` — the same surface as the ``biscuit_recon.run_command``
+    and ``confirm`` — the same surface as the ``the_cookie_jar.run_command``
     action. The command goes through the integration's own
     ``async_run_command``, so the three offensive-command interlocks hold
     exactly as they do for the action: an attack needs the first-run terms
@@ -19,14 +19,14 @@ Supervisor's Core proxy with the token issued to its container:
     is a second admin surface on the same machine, not a second, weaker path:
     full control, same gates.
 
-``biscuit_recon/observations``, ``biscuit_recon/observations/clear``
+``the_cookie_jar/observations``, ``the_cookie_jar/observations/clear``
     The devices one Biscuit has heard lately, for the app's live list, and
     emptying that list (ADR-0028). They hold what the Biscuit observed: one
     entry for each device, in memory only and dropped half an hour after the
     device was last heard. Bluetooth devices and Wi-Fi clients are named as the
     entry's MAC privacy option says, exactly as the entities are.
 
-``biscuit_recon/capture/start``, ``status``, ``fetch``, ``stop``, ``clear``
+``the_cookie_jar/capture/start``, ``status``, ``fetch``, ``stop``, ``clear``
     A short window on the raw lines between Home Assistant and one Biscuit, for
     decoder development (ADR-0027). These lines do hold what the Biscuit
     observed. They are kept in memory only, within fixed limits of time, lines

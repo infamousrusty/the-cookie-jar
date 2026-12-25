@@ -1,32 +1,54 @@
-# Biscuit Recon — Home Assistant custom integration
+# The Cookie Jar — its part in Home Assistant
 
-Connect to Biscuit devices over Home Assistant's **own Bluetooth stack**, so a
-Biscuit is reachable through **any ESPHome Bluetooth Proxy node** (with active
-connections enabled) **or** a local adapter. The Home Assistant host does **not**
-need its own Bluetooth adapter — proxy-only deployments are first-class.
+This integration is the half of [The Cookie Jar](../../README.md) that runs inside
+Home Assistant. It connects to Biscuits over Home Assistant's **own Bluetooth
+stack**, so a Biscuit is reachable through **any ESPHome Bluetooth proxy** (with
+active connections) **or** a local adapter, and gives each one a device, entities
+and actions. The Home Assistant host does **not** need a Bluetooth adapter.
 
-This is the proxy-capable counterpart to the `bridge/` add-on (which needs a
-local adapter). Both reuse the same tested core logic (parser, command
-catalogue, attack gating, data minimisation); the copy under `core/` is kept
-byte-identical to `bridge/biscuit_bridge/` by `scripts/sync_core.sh` and a drift
-test.
+The other half is the app (add-on), with the interface, the uploads, the map and
+MQTT. It installs this integration and keeps it up to date.
 
-## Why an integration (not the add-on) for proxies
+Both use the same tested core (parser, command catalogue, attack gating, data
+minimisation); the copy under `core/` is kept byte-identical to
+`bridge/biscuit_bridge/` by `scripts/sync_core.sh` and a drift test.
 
-ESPHome Bluetooth Proxy **active connections** are brokered inside Home Assistant
-core. An add-on runs in a separate container and cannot use them, so proxy-only
-GATT connect/command must run as an integration. This integration uses
+## Why Home Assistant needs a part of its own
+
+Active connections through ESPHome Bluetooth proxies are brokered inside Home
+Assistant. An app runs in a container of its own and cannot use them. This
+integration uses
 `bluetooth.async_ble_device_from_address(..., connectable=True)` +
-`bleak_retry_connector.establish_connection`, which route over the best path
-(adapter or proxy) automatically.
+`bleak_retry_connector.establish_connection`, which take the best path (adapter
+or proxy) by themselves.
 
 ## Install
 
-Copy `custom_components/biscuit_recon/` into your HA config's
-`custom_components/` directory (or install via HACS as a custom repo) and
-restart Home Assistant. Requires the Bluetooth integration and at least one
-Bluetooth source — a local adapter **or** an ESPHome Bluetooth Proxy with
-`bluetooth_proxy:` active connections.
+- **Home Assistant OS:** install the app. It puts this integration into Home
+  Assistant, says when a restart is due and leads to adding your Biscuit. See the
+  [quick start](../../docs/quickstart.md).
+- **Home Assistant without apps (Container):** add this repository to the
+  Marketplace (HACS before Home Assistant 2026.11) and download **The Cookie
+  Jar**, or copy the folder `the_cookie_jar` from a release's
+  `the-cookie-jar-integration-<version>.zip` into the `custom_components` folder
+  of your configuration. Then restart Home Assistant and add The Cookie Jar
+  under **Settings → Devices & services**. You have everything below, without the
+  app's interface.
+
+It needs Home Assistant's Bluetooth integration and at least one Bluetooth source:
+an ESPHome proxy with active connections, or a local adapter.
+
+The folder holds a file `.installed-by-the-app.json` when the app looks after it.
+Do not edit such a copy: the app puts its own back at its next start.
+
+### Coming from Biscuit Recon
+
+That was this integration's name up to 1.0.0-alpha.8. Add The Cookie Jar while the
+old one is still set up: it offers to take each Biscuit over, with its entity ids,
+history and options. Do not delete your Biscuits first, not even where the
+Marketplace asks for it because the name has changed. The
+[quick start](../../docs/quickstart.md#coming-from-biscuit-recon) has the steps,
+with and without the app, and what to change in automations.
 
 ## Use
 
@@ -35,10 +57,10 @@ Bluetooth source — a local adapter **or** an ESPHome Bluetooth Proxy with
   Link / Scan state / Last BT / Last Wi-Fi AP sensors, a **Last seen** and
   **Connection path** diagnostic, a **Connectivity** binary sensor, and
   buttons to start a Bluetooth or Wi-Fi scan and to stop one.
-- **Commands:** call the `biscuit_recon.run_command` action with the target
+- **Commands:** call the `the_cookie_jar.run_command` action with the target
   device and a catalogue `key` (e.g. `scan_all`, `sniffbt`), with optional
   `args` such as `type=airtag` or `channels=1,6,11`. For Bluetooth scans the
-  `biscuit_recon.start_bt_scan` action offers the scan type
+  `the_cookie_jar.start_bt_scan` action offers the scan type
   (`all`/`airtag`/`flipper`/`flock`/`axon`/`meshtastic`) as a dropdown.
   `stop_scan` stops a scan. See [After adding a Biscuit](#after-adding-a-biscuit).
 - **Options:** per device — `attacks_enabled` (default off), **region** (terms
@@ -47,8 +69,8 @@ Bluetooth source — a local adapter **or** an ESPHome Bluetooth Proxy with
   **Control, Devices** in the app's interface, with its link, scan state and
   counts, and can be driven as fully as through this integration — the whole
   command catalogue, offensive commands included. The app uses two WebSocket
-  commands this integration registers (`biscuit_recon/devices`,
-  `biscuit_recon/command`). Both need a Home Assistant administrator, and the
+  commands this integration registers (`the_cookie_jar/devices`,
+  `the_cookie_jar/command`). Both need a Home Assistant administrator, and the
   second routes each command through this integration's own
   `async_run_command`, so the three attack interlocks (terms accepted, master
   switch, per-command confirm) and the audit log apply exactly as they do to
@@ -86,13 +108,13 @@ Every other catalogue command is an action call, from **Developer tools →
 Actions**, an automation or your own dashboard button:
 
 ```yaml
-action: biscuit_recon.run_command
+action: the_cookie_jar.run_command
 data:
   device_id: <pick the Biscuit in the UI>
   key: scan_ap   # any key from docs/command-catalogue.md
 ```
 
-`biscuit_recon.stop_scan` with the same `device_id` stops it. Enabling attacks
+`the_cookie_jar.stop_scan` with the same `device_id` stops it. Enabling attacks
 in the options changes none of this: it only arms the interlocks for the
 attack keys, which still need a `confirm` on every call.
 
@@ -134,7 +156,7 @@ three cases apart:
 - **not connectable**: only a passive scanner hears it; the log names the
   scanner. Enable `bluetooth_proxy: active: true` on an ESPHome proxy in range
   (`esphome/bluetooth-proxy-node.yaml` does), or add a Bluetooth adapter.
-  `esphome/biscuit-recon-node.yaml` is passive by design.
+  `esphome/cookie-jar-node.yaml` is passive by design.
 - **cannot connect**: a connectable scanner hears it and the connection failed.
   Disconnect the phone app (a Biscuit accepts one central at a time) and check
   the proxy has a free connection slot; the log has the reason.
@@ -162,10 +184,3 @@ acceptance ledger is `biscuit-acceptance.jsonl`. See
 `../../docs/command-catalogue.md`, and `../../docs/legal-compliance.md`.
 Offensive commands are for equipment you own or are explicitly authorised to
 test.
-
-## Status
-
-The pure-logic core is unit-tested. The HA/Bluetooth glue (discovery, proxy
-connection, entities, services) follows current HA patterns but needs validation
-on a live HA instance with a Biscuit and a Bluetooth proxy — flagged as an open
-item in the PR.

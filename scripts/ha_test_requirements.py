@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Print the Python requirements of the Home Assistant components that the
-biscuit_recon integration depends on, at the versions the installed Home
-Assistant pins.
+integration depends on, at the versions the installed Home Assistant pins.
 
 Home Assistant installs a component's requirements at run time, so the test
 harness (pytest-homeassistant-custom-component) does not bring them: importing
@@ -22,7 +21,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-MANIFEST = REPO / "custom_components" / "biscuit_recon" / "manifest.json"
+MANIFEST = REPO / "custom_components" / "the_cookie_jar" / "manifest.json"
 
 
 def components_dir() -> Path:

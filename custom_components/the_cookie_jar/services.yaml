@@ -11,7 +11,7 @@ run_command:
       required: true
       selector:
         device:
-          integration: biscuit_recon
+          integration: the_cookie_jar
     key:
       name: Command key
       description: >-
@@ -51,7 +51,7 @@ start_bt_scan:
       required: true
       selector:
         device:
-          integration: biscuit_recon
+          integration: the_cookie_jar
     type:
       name: Scan type
       description: Which Bluetooth devices to scan for.
@@ -77,4 +77,4 @@ stop_scan:
       required: true
       selector:
         device:
-          integration: biscuit_recon
+          integration: the_cookie_jar

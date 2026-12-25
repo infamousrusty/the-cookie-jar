@@ -1,6 +1,8 @@
-"""Constants for the Biscuit Recon integration."""
+"""Constants for The Cookie Jar's Home Assistant integration."""
 
-DOMAIN = "biscuit_recon"
+DOMAIN = "the_cookie_jar"
+# This integration's domain up to 1.0.0-alpha.8 (legacy.py, ADR-0034).
+LEGACY_DOMAIN = "biscuit_recon"
 
 # Documented Biscuit BLE GATT surface (see docs/biscuit-ble-protocol.md).
 SERVICE_UUID = "4fafc201-1fb5-459e-8fcc-c5c9c331914b"

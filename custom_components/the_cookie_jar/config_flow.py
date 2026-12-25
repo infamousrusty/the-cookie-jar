@@ -12,7 +12,10 @@ import re
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
+from homeassistant.components.bluetooth import (
+    BluetoothServiceInfoBleak,
+    async_discovered_service_info,
+)
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
@@ -20,6 +23,12 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import callback
+from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
 from .const import (
     CONF_ADDRESS,
@@ -32,10 +41,12 @@ from .const import (
     OPT_MAC_MODE,
     OPT_MIN_RSSI,
     OPT_REGION,
+    SERVICE_UUID,
 )
 from .coordinator import BiscuitUnreachableError, Reachability, async_probe_device
 from .core import legal
 from .core.onboarding import serials_match, versions_match
+from .legacy import async_take_over, old_entries, old_entry
 from .legal_store import (
     AcceptanceLedger,
     LedgerError,
@@ -45,6 +56,12 @@ from .legal_store import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# What is left to do about the old integration's files.
+GUIDE = (
+    "https://github.com/infamousrusty/the-cookie-jar/blob/main/docs/quickstart.md"
+    "#coming-from-biscuit-recon"
+)
 
 _ADDRESS_SEPARATORS = re.compile(r"[:\-.\s]")
 _TWELVE_HEX_DIGITS = re.compile(r"[0-9A-Fa-f]{12}")
@@ -68,7 +85,7 @@ def canonical_address(value: str) -> str:
 
 
 class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for Biscuit Recon."""
+    """Set up a Biscuit in The Cookie Jar."""
 
     VERSION = 1
 
@@ -90,21 +107,109 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
         self._discovered_address = discovery_info.address
         self._discovered_name = discovery_info.name or "Biscuit"
         self.context["title_placeholders"] = {"name": self._discovered_name}
-        return await self.async_step_claim()
+        return await self._async_claim_or_take_over()
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Manual entry by BLE address (for a known device)."""
+        """Choose a Biscuit that Home Assistant knows of, or enter an address."""
+        names = self._known_biscuits()
         if user_input is not None:
             address = canonical_address(user_input[CONF_ADDRESS])
-            await self.async_set_unique_id(address)
-            self._abort_if_unique_id_configured()
+            # Home Assistant has as a rule discovered it too, and asks about it
+            # in a dialog of its own. That one is closed when this one is done.
+            await self.async_set_unique_id(address, raise_on_progress=False)
+            if old_entry(self.hass, address) is None:
+                self._abort_if_unique_id_configured()
             self._discovered_address = address
-            self._discovered_name = f"Biscuit {address}"
-            return await self.async_step_claim()
-        return self.async_show_form(
-            step_id="user",
-            data_schema=vol.Schema({vol.Required(CONF_ADDRESS): str}),
+            self._discovered_name = names.get(address, f"Biscuit {address}")
+            return await self._async_claim_or_take_over()
+        if not names:
+            schema = vol.Schema({vol.Required(CONF_ADDRESS): str})
+            return self.async_show_form(step_id="user", data_schema=schema)
+        choice = SelectSelector(
+            SelectSelectorConfig(
+                options=[
+                    SelectOptionDict(value=address, label=f"{name} ({address})")
+                    for address, name in names.items()
+                ],
+                custom_value=True,  # any other address can still be entered
+                mode=SelectSelectorMode.DROPDOWN,
+            )
         )
+        only = next(iter(names)) if len(names) == 1 else vol.UNDEFINED
+        schema = vol.Schema({vol.Required(CONF_ADDRESS, default=only): choice})
+        return self.async_show_form(step_id="user", data_schema=schema)
+
+    def _added(self) -> set[str | None]:
+        """The addresses of the Biscuits that are in The Cookie Jar."""
+        return {entry.unique_id for entry in self._async_current_entries(include_ignore=False)}
+
+    def _known_biscuits(self) -> dict[str, str]:
+        """Biscuits that can be added now: address and name.
+
+        First those still in the integration's old form, which are connected
+        and therefore not heard, then those that are heard.
+        """
+        names = {old.unique_id: old.title for old in old_entries(self.hass) if old.unique_id}
+        added = self._added()
+        for info in async_discovered_service_info(self.hass, connectable=False):
+            if SERVICE_UUID in info.service_uuids and info.address not in added:
+                names.setdefault(info.address, info.name or "Biscuit")
+        return names
+
+    async def _async_claim_or_take_over(self) -> ConfigFlowResult:
+        if old_entry(self.hass, self._discovered_address or "") is not None:
+            return await self.async_step_take_over()
+        return await self.async_step_claim()
+
+    async def async_step_take_over(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """A Biscuit still set up in Biscuit Recon, the integration's old name.
+
+        It was claimed there, so its data and options are taken as they are and
+        nothing is asked of the device. A Biscuit accepts one connection, so it
+        leaves the old integration first (ADR-0034).
+        """
+        address = self._discovered_address or ""
+        old = old_entry(self.hass, address)
+        if old is None:  # deleted while this form was open
+            return await self.async_step_claim()
+        if address in self._added():
+            return await self.async_step_leftover()
+        if user_input is None:
+            return self.async_show_form(
+                step_id="take_over",
+                data_schema=vol.Schema({}),
+                description_placeholders={"name": old.title, "address": address},
+            )
+        title, data, options = old.title, dict(old.data), dict(old.options)
+        await async_take_over(self.hass, old)
+        return self.async_create_entry(
+            title=title,
+            data=data,
+            options=options,
+            description="taken_over",
+            description_placeholders={"guide": GUIDE},
+        )
+
+    async def async_step_leftover(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """A Biscuit in both, because it was added to the old integration again.
+
+        It accepts one connection, so only one of the two can work.
+        """
+        old = old_entry(self.hass, self._discovered_address or "")
+        if old is None:
+            return self.async_abort(reason="already_configured")
+        if user_input is None:
+            return self.async_show_form(
+                step_id="leftover",
+                data_schema=vol.Schema({}),
+                description_placeholders={"name": old.title, "address": old.data[CONF_ADDRESS]},
+            )
+        await self.hass.config_entries.async_remove(old.entry_id)
+        return self.async_abort(reason="leftover_removed")
 
     async def async_step_claim(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Claim a Biscuit, verified against the device over GATT.

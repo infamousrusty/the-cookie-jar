@@ -1,6 +1,6 @@
 {
-  "domain": "biscuit_recon",
-  "name": "Biscuit Recon",
+  "domain": "the_cookie_jar",
+  "name": "The Cookie Jar",
   "bluetooth": [
     {
       "service_uuid": "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
@@ -21,7 +21,7 @@
     "bluetooth_adapters",
     "websocket_api"
   ],
-  "documentation": "https://github.com/infamousrusty/the-cookie-jar/tree/main/custom_components/biscuit_recon",
+  "documentation": "https://github.com/infamousrusty/the-cookie-jar/tree/main/custom_components/the_cookie_jar",
   "integration_type": "device",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/infamousrusty/the-cookie-jar/issues",

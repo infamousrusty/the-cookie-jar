@@ -1,4 +1,4 @@
-"""Biscuit Recon — connect to Biscuit devices over HA Bluetooth (proxy-capable).
+"""The Cookie Jar's Home Assistant half: Biscuits over HA Bluetooth, entities, actions.
 
 Works with ESPHome Bluetooth Proxy nodes and/or a local adapter; the HA host does
 NOT need its own Bluetooth adapter. Commands reuse the project's shared, tested
@@ -12,9 +12,9 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import EVENT_FLOW_DISCOVERED, ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
@@ -37,6 +37,7 @@ from .core.catalogue import BT_SCAN_TYPES, INDEX, STOP_COMMANDS
 from .core.commands import CommandError, plan
 from .core.heard import EXPIRE_EVERY_SECONDS
 from .core.identity import MacMode, generate_key_hex, key_from_hex
+from .legacy import async_adopt, async_close_old_discoveries
 from .legal_store import AcceptanceLedger
 from .websocket import async_register as _async_register_websocket
 
@@ -121,8 +122,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception as exc:
         _LOGGER.warning("initial connect to %s deferred: %s", address, exc)
 
+    async_adopt(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
+
+    @callback
+    def _discovered(_event: Event | None = None) -> None:
+        async_close_old_discoveries(hass)
+
+    entry.async_on_unload(hass.bus.async_listen(EVENT_FLOW_DISCOVERED, _discovered))
+    _discovered()
 
     @callback
     def _forget(_now: datetime) -> None:
@@ -200,7 +209,7 @@ def _entry_for_device(hass: HomeAssistant, device_id: str) -> ConfigEntry:
         entry = hass.config_entries.async_get_entry(entry_id)
         if entry and entry.domain == DOMAIN:
             return entry
-    raise HomeAssistantError("device is not a Biscuit Recon device")
+    raise HomeAssistantError("device is not a Biscuit")
 
 
 async def _async_send(conn: BiscuitConnection, command: str, ble_command: str) -> None:
