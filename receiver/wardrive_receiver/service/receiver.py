@@ -248,6 +248,9 @@ class Receiver:
         rewritten = database.canonicalise_receipt_times_sync()
         if rewritten:
             _LOGGER.warning("receipt times rewritten to UTC: uploads=%d", rewritten)
+        rewritten = database.canonicalise_observation_times_sync()
+        if rewritten:
+            _LOGGER.warning("observation times rewritten to UTC: observations=%d", rewritten)
         return {
             "indexed": recovery["indexed"],
             "missing": recovery["missing"],
@@ -954,7 +957,9 @@ class Receiver:
     def _export_sync(
         self, fmt: str, profile: str, precision: int, filters: dict[str, Any]
     ) -> ExportDocument:
-        result = self.database.export_observations_sync(limit=MAX_EXPORT_ROWS, **filters)
+        result = self.database.export_observations_sync(
+            limit=MAX_EXPORT_ROWS, honour_opt_out=profile == "share_safe", **filters
+        )
         items = result["items"]
         if profile == "share_safe":
             items = share_safe_export_privacy(items, coordinate_precision=precision)

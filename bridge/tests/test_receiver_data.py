@@ -280,7 +280,33 @@ class FakeData:
                     ]
                 )
             )
-        if (method, path) == ("GET", "/v1/data/map/points"):
+        if (method, path) == ("GET", "/v1/data/map/summary"):
+            box = {"south": 54.0, "west": -1.5, "north": 55.0, "east": -1.0, "note": "private"}
+            return web.json_response({"total": 9, "bounds": box, "sql": "SELECT"})
+        if (method, path) == ("GET", "/v1/data/map/tracks"):
+            drive = {
+                "upload_id": UPLOAD,
+                "received_at": "2026-12-14T00:00:00+00:00",
+                "distance_m": 1200,
+                "segments": [[[54.0, -1.5], [54.01, -1.5]]],
+                "source_name": "private",
+            }
+            return web.json_response({"items": [drive], "more": False, "sql": "SELECT"})
+        if (method, path) == ("GET", "/v1/data/map/view") and request.query["zoom"] == "5":
+            cell = {"latitude": 54.0, "longitude": -1.5, "count": 7, "radio_types": {"WIFI": 7}}
+            return web.json_response(
+                {
+                    "cells": [
+                        {**cell, "ssid": "private"},
+                        {**cell, "latitude": None},
+                        {**cell, "longitude": 181},
+                        "nonsense",
+                    ],
+                    "in_view": 7,
+                    "sql": "SELECT",
+                }
+            )
+        if (method, path) == ("GET", "/v1/data/map/view"):
             point = {key: observation[key] for key in receiver_data.MAP_FIELDS if key != "id"}
             return web.json_response(
                 {
@@ -292,8 +318,7 @@ class FakeData:
                         {**point, "id": 4, "latitude": True, "longitude": 1.0},
                         {**point, "id": 5, "latitude": None, "longitude": None},
                     ],
-                    "total": 9,
-                    "limit": 5000,
+                    "in_view": 9,
                     "truncated": True,
                     "sql": "SELECT",
                 }
@@ -372,7 +397,9 @@ DATA_ROUTES = [
     ("GET", "/app/api/data/devices/profile"),
     ("GET", "/app/api/data/sessions"),
     ("GET", "/app/api/data/audit"),
-    ("GET", "/app/api/data/map/points"),
+    ("GET", "/app/api/data/map/summary"),
+    ("GET", "/app/api/data/map/view"),
+    ("GET", "/app/api/data/map/tracks"),
     ("GET", "/app/api/data/searches"),
     ("POST", "/app/api/data/searches"),
     ("PUT", f"/app/api/data/searches/{SEARCH}"),
@@ -917,45 +944,141 @@ def test_pure_checks():
 # -- the map and saved searches ------------------------------------------------------
 
 
-def test_map_points_carry_drawn_fields_and_real_positions_only():
+AREA = "south=53&west=-2&north=55&east=-1"
+SENT_AREA = {"south": "53", "west": "-2", "north": "55", "east": "-1"}
+
+
+def test_a_map_view_carries_drawn_fields_and_real_positions_only():
     async def body(client, fake):
-        async with client.get("/app/api/data/map/points?radio_type=WIFI&limit=10") as resp:
+        async with client.get(
+            f"/app/api/data/map/view?{AREA}&zoom=15&radio_type=WIFI&limit=10"
+        ) as resp:
             status, data = await _json(resp)
             cache = resp.headers.get("Cache-Control")
         return status, data, cache, fake.calls[-1][2]
 
     status, data, cache, sent = _serve(body)
     assert (status, cache) == (200, "no-store")
+    assert set(data) == {"items", "in_view", "truncated"}
     assert [point["id"] for point in data["items"]] == [1]
     assert set(data["items"][0]) == set(receiver_data.MAP_FIELDS)
-    assert (data["total"], data["limit"], data["truncated"]) == (9, 5000, True)
-    assert "sql" not in data
-    assert sent == {"radio_type": "WIFI", "limit": "10"}
+    assert (data["in_view"], data["truncated"]) == (9, True)
+    assert sent == {**SENT_AREA, "zoom": "15", "radio_type": "WIFI", "limit": "10"}
 
 
-def test_map_filters_are_checked_before_they_cross():
+def test_counts_a_summary_and_drives_carry_what_is_drawn_and_nothing_else():
     async def body(client, fake):
-        refused = []
-        for query in ("has_gps=1", "page=2", "limit=0", "limit=5001", "radio_type=x y"):
-            async with client.get("/app/api/data/map/points?" + query) as resp:
-                refused.append(await _json(resp))
-        return refused, fake.calls
+        answers = []
+        for path in (
+            f"view?{AREA}&zoom=5",
+            "summary?radio_type=BLE",
+            f"tracks?{AREA}&limit=20",
+        ):
+            async with client.get("/app/api/data/map/" + path) as resp:
+                assert resp.headers.get("Cache-Control") == "no-store"
+                answers.append((await _json(resp), fake.calls[-1][2]))
+        return answers
 
-    refused, calls = _serve(body)
-    assert [code for _status, code in refused] == [
-        {"error": "unknown_filter"},
-        {"error": "unknown_filter"},
-        {"error": "invalid_limit"},
-        {"error": "invalid_limit"},
-        {"error": "invalid_radio_type"},
-    ]
-    assert calls == []
+    (view, _), (summary, summary_sent), (tracks, tracks_sent) = _serve(body)
+    assert view == (
+        200,
+        {
+            "cells": [
+                {"latitude": 54.0, "longitude": -1.5, "count": 7, "radio_types": {"WIFI": 7}}
+            ],
+            "in_view": 7,
+        },
+    )
+    assert summary == (
+        200,
+        {"total": 9, "bounds": {"south": 54.0, "west": -1.5, "north": 55.0, "east": -1.0}},
+    )
+    assert summary_sent == {"radio_type": "BLE"}
+    assert tracks == (
+        200,
+        {
+            "items": [
+                {
+                    "upload_id": UPLOAD,
+                    "received_at": "2026-12-14T00:00:00+00:00",
+                    "distance_m": 1200,
+                    "segments": [[[54.0, -1.5], [54.01, -1.5]]],
+                }
+            ],
+            "more": False,
+        },
+    )
+    assert tracks_sent == {**SENT_AREA, "limit": "20"}
 
 
-def test_a_map_answer_that_is_not_a_map_is_not_passed_on():
+@pytest.mark.parametrize(
+    ("path", "code"),
+    [
+        (f"view?{AREA}&zoom=9&has_gps=1", "unknown_filter"),
+        (f"view?{AREA}&zoom=9&page=2", "unknown_filter"),
+        (f"view?{AREA}&zoom=9&limit=0", "invalid_limit"),
+        (f"view?{AREA}&zoom=9&limit=2001", "invalid_limit"),
+        (f"view?{AREA}&zoom=9&radio_type=x y", "invalid_radio_type"),
+        (f"view?{AREA}", "invalid_zoom"),
+        (f"view?{AREA}&zoom=0", "invalid_zoom"),
+        (f"view?{AREA}&zoom=20", "invalid_zoom"),
+        (f"view?{AREA}&zoom=9&zoom=9", "invalid_filter"),
+        ("view?zoom=9", "invalid_area"),
+        ("view?south=55&west=-2&north=53&east=-1&zoom=9", "invalid_area"),
+        ("view?south=53&west=-2&north=55&east=-2&zoom=9", "invalid_area"),
+        ("view?south=53&west=-200&north=55&east=-1&zoom=9", "invalid_area"),
+        ("view?south=53&west=-2&north=91&east=-1&zoom=9", "invalid_area"),
+        ("view?south=5e1&west=-2&north=55&east=-1&zoom=9", "invalid_area"),
+        ("view?south=nan&west=-2&north=55&east=-1&zoom=9", "invalid_area"),
+        (f"summary?{AREA}", "unknown_filter"),
+        ("summary?limit=5", "unknown_filter"),
+        (f"tracks?{AREA}&zoom=9", "unknown_filter"),
+        (f"tracks?{AREA}&limit=21", "invalid_limit"),
+        ("tracks?", "invalid_area"),
+    ],
+)
+def test_map_questions_are_checked_before_they_cross(path, code):
     async def body(client, fake):
-        fake.override = lambda _r: web.json_response({"items": [], "total": 0, "limit": 1})
-        async with client.get("/app/api/data/map/points") as resp:
+        async with client.get("/app/api/data/map/" + path) as resp:
+            return await _json(resp), fake.calls
+
+    assert _serve(body) == ((400, {"error": code}), [])
+
+
+_DRIVE = {"upload_id": UPLOAD, "received_at": None, "distance_m": 1, "segments": []}
+_CELL = {"latitude": 54.0, "longitude": -1.5, "count": 1, "radio_types": {}}
+_POINT = {"id": 1, "latitude": 54.0, "longitude": -1.5}
+
+
+@pytest.mark.parametrize(
+    ("path", "answer"),
+    [
+        (f"view?{AREA}&zoom=9", {"items": [], "in_view": 0}),
+        (f"view?{AREA}&zoom=9", {"in_view": 0}),
+        (f"view?{AREA}&zoom=9", {"items": [], "cells": [], "in_view": 0, "truncated": False}),
+        # More than one view can hold is not cut short without a word.
+        (f"view?{AREA}&zoom=9", {"cells": [_CELL] * 4001, "in_view": 4001}),
+        (f"view?{AREA}&zoom=9", {"items": [_POINT] * 2001, "in_view": 2001, "truncated": False}),
+        (f"tracks?{AREA}", {"items": [_DRIVE] * 21, "more": False}),
+        ("summary", {"total": 1, "bounds": []}),
+        ("summary", {"total": 1, "bounds": {"south": 1, "west": 1, "north": 1}}),
+        ("summary", {"total": 1, "bounds": {"south": 1, "west": 1, "north": 1, "east": 999}}),
+        (f"tracks?{AREA}", {"items": []}),
+        (f"tracks?{AREA}", {"items": ["x"], "more": False}),
+        (f"tracks?{AREA}", {"items": [{**_DRIVE, "upload_id": "../x"}], "more": False}),
+        (f"tracks?{AREA}", {"items": [{**_DRIVE, "segments": ["x"]}], "more": False}),
+        (f"tracks?{AREA}", {"items": [{**_DRIVE, "segments": [[[1, 2, 3]]]}], "more": False}),
+        (f"tracks?{AREA}", {"items": [{**_DRIVE, "segments": [[[1, "2"]]]}], "more": False}),
+        (
+            f"tracks?{AREA}",
+            {"items": [{**_DRIVE, "segments": [[[1, 2]] * 2001]}], "more": False},
+        ),
+    ],
+)
+def test_a_map_answer_that_is_not_a_map_is_not_passed_on(path, answer):
+    async def body(client, fake):
+        fake.override = lambda _r: web.json_response(answer)
+        async with client.get("/app/api/data/map/" + path) as resp:
             return await _json(resp)
 
     assert _serve(body) == (503, {"error": "receiver_bad_response"})

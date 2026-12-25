@@ -280,15 +280,20 @@ def test_each_candidate_is_one_probe_of_the_device_index(tmp_path, monkeypatch):
     ]
     assert len(_new(db, rows)) == 2
     reads = traced.reading_observations()
-    # Three distinct devices in the upload: three reads, however much is indexed.
-    assert len(reads) == 3
+    # Three distinct devices in the upload, however much is indexed: one read for
+    # each, and for the two new ones another, whether their network ever asked
+    # not to be mapped.
+    assert len(reads) == 5
     with db._connect() as connection:
         for statement in reads:
             plan = " ".join(
                 str(row["detail"]) for row in connection.execute(f"EXPLAIN QUERY PLAN {statement}")
             )
-            # Both terms are answered by the index: the technology and the key.
-            assert "idx_obs_device_key (technology=? AND <expr>=?)" in plan, plan
+            # Every term is answered by an index: the key and the technology.
+            assert (
+                "INDEX idx_obs_address (<expr>=? AND technology=?)" in plan
+                or "INDEX idx_obs_opted_out (<expr>=?)" in plan
+            ), plan
             assert "SCAN" not in plan.upper(), plan
 
 
@@ -297,7 +302,7 @@ def test_without_its_index_the_lookup_fails_and_never_reads_the_table_instead(tm
     db = _database(tmp_path)
     _ingest(db, [_wifi("AA:BB:CC:00:00:01")])
     with db._connect() as connection:
-        connection.execute("DROP INDEX idx_obs_device_key")
+        connection.execute("DROP INDEX idx_obs_address")
     with pytest.raises(sqlite3.OperationalError):
         _ingest(db, [_wifi("AA:BB:CC:00:00:02")])
     # The refused upload left nothing behind, and a start puts the index back.
@@ -337,7 +342,7 @@ def test_the_python_form_of_a_device_key_is_the_one_sqlite_computes(text):
 
 def _as_version_8(db: WardriveDatabase) -> None:
     with db._connect() as connection:
-        connection.execute("DROP INDEX idx_obs_device_key")
+        connection.execute("DROP INDEX idx_obs_address")
         connection.execute("ALTER TABLE observations DROP COLUMN lookup_set_id")
         connection.execute("DROP TABLE lookup_sets")
         connection.execute("UPDATE meta SET value='8' WHERE key='schema_version'")
@@ -363,6 +368,23 @@ def test_an_index_from_the_previous_version_is_upgraded_in_place(tmp_path):
     # Opening it again changes nothing.
     again = _database(tmp_path)
     assert len(again.lookup_sets_sync()) == 1
+
+
+def test_an_older_address_index_is_replaced_and_not_kept_beside_the_new_one(tmp_path):
+    db = _database(tmp_path)
+    _ingest(db, [_wifi("AA:BB:CC:00:00:01")])
+    with db._connect() as connection:
+        connection.execute("DROP INDEX idx_obs_address")
+        connection.execute(
+            "CREATE INDEX idx_obs_device_key ON observations"
+            f"(technology, {database_module._DEVICE_KEY_SQL})"
+        )
+    upgraded = _database(tmp_path)
+    names = {row[0] for row in _rows(upgraded, "SELECT name FROM sqlite_master WHERE type='index'")}
+    assert "idx_obs_address" in names and "idx_obs_device_key" not in names
+    assert _new(upgraded, [_wifi("aa:bb:cc:00:00:01"), _wifi("AA:BB:CC:00:00:02")]) == [
+        ("WIFI", "AA:BB:CC:00:00:02")
+    ]
 
 
 # -- which lookup data labelled an observation ---------------------------------------

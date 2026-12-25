@@ -24,8 +24,22 @@ from typing import Any
 
 from .classification import classify, load_rules, normalise_rules
 from .enrichment import OfflineRegistry, get_default_registry
+from .map_layers import (
+    DRIVE_CANDIDATES,
+    DRIVE_MIN_SPAN_DEG,
+    MAPPABLE_SQL,
+    MAX_ZOOM,
+    OPTED_IN_SQL,
+    Area,
+    asks_not_to_be_mapped,
+    build_track,
+    enclosing,
+    fold_counts,
+    grid_for,
+    merge_cells,
+)
 from .models import CanonicalObservation
-from .parser import _stream_record, extract_records
+from .parser import MAX_RECORDS, _stream_record, extract_records
 
 DB_SCHEMA_VERSION = 9
 
@@ -39,6 +53,21 @@ _DEVICE_KEY_SQL = _KEY_SQL.format("mac")
 _CANDIDATE_KEY_SQL = _KEY_SQL.format("?")
 _ASCII_WHITE_SPACE = " \t\n\x0b\x0c\r"
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _device_signal_sql(device: str, order: str) -> str:
+    """Constant SQL: the newest (``DESC``) or oldest (``ASC``) signal of one device.
+
+    ``device`` names a row with ``technology`` and ``device_key``. The index is
+    named so that this is one probe for each device: without it every device
+    of a page read every record of its technology.
+    """
+    return (
+        "(SELECT one.rssi FROM observations AS one INDEXED BY idx_obs_address "  # nosec B608 - both arguments are constants of this module
+        f"WHERE one.technology={device}.technology "
+        f"AND {_KEY_SQL.format('one.mac')}={device}.device_key AND one.rssi IS NOT NULL "
+        f"ORDER BY COALESCE(one.timestamp,'') {order},one.id {order} LIMIT 1)"
+    )
 
 
 def device_key(mac: str) -> str:
@@ -191,8 +220,10 @@ def _timestamp(value: Any) -> str | None:
         pass
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        return parsed.isoformat()
-    except ValueError:
+        # Times are compared as text, so one with an offset is stored in UTC.
+        # The first and last hours of the calendar have no UTC form.
+        return (parsed.astimezone(UTC) if parsed.tzinfo else parsed).isoformat()
+    except (ValueError, OverflowError):
         for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y/%m/%d %H:%M:%S"):
             try:
                 return datetime.strptime(raw, fmt).isoformat()
@@ -767,6 +798,94 @@ _OBSERVATION_COLUMNS = (
 )
 
 
+_MAP_INDEXES = (
+    (
+        "idx_obs_map_area",
+        "latitude,longitude,radio_type,timestamp,detection_category,rssi,review_status",
+    ),
+    ("idx_obs_map_drive", "upload_id,timestamp,latitude,longitude,radio_type"),
+)
+# The index is named and not left to the planner. Without statistics it takes
+# the index of whichever filter is an equality, such as the technology, and
+# then reads the wide row of every match in the collection to find its position.
+_ON_MAP_BY_AREA = "observations INDEXED BY idx_obs_map_area"
+_ON_MAP_BY_DRIVE = "observations INDEXED BY idx_obs_map_drive"
+
+# A network asks not to be mapped by its name, and not every record of it has
+# the name: a hidden or cut-off one, or one from before its owner renamed it.
+# So the rule covers each record of an address that has such a name anywhere in
+# the index, whatever technology a record was labelled with. It is worked out
+# when it is asked for, through two indexes, and never stored: deleting the
+# upload that held the name takes the name with it.
+_IS_OPTED_OUT_SQL = f"NOT ({OPTED_IN_SQL})"
+_NETWORK_OPTED_IN_SQL = (
+    f"id NOT IN (SELECT other.id FROM (SELECT DISTINCT {_DEVICE_KEY_SQL} AS its_key "  # nosec B608 - constants only
+    f"FROM observations INDEXED BY idx_obs_opted_out "
+    f"WHERE {_IS_OPTED_OUT_SQL} AND {_DEVICE_KEY_SQL}<>'') "
+    "CROSS JOIN observations AS other INDEXED BY idx_obs_address "
+    f"ON {_KEY_SQL.format('other.mac')}=its_key)"
+)
+# What a map layer, and a share-safe file, may show of an observation.
+_ON_MAP = (MAPPABLE_SQL, _NETWORK_OPTED_IN_SQL)
+_SHAREABLE = (OPTED_IN_SQL, _NETWORK_OPTED_IN_SQL)
+
+
+def _map_source(filters: dict[str, Any], area: Area | None = None) -> tuple[str, str, list[Any]]:
+    """What a map question reads from, and its WHERE clause with the bound values.
+
+    One upload is a short range of its own index. A text search has to read the
+    records themselves: for those the area only chooses which, because reading
+    them in the order of their latitude is several times slower than in the
+    order they are stored in.
+    """
+    where, args = _observation_where(always=_ON_MAP, **filters)
+    within, box = area.where() if area else ("", [])
+    if filters.get("upload_id"):
+        source = _ON_MAP_BY_DRIVE
+    elif filters.get("query", "").strip():
+        source = "observations NOT INDEXED"
+        if area:
+            within = f"id IN (SELECT id FROM {_ON_MAP_BY_AREA} WHERE {MAPPABLE_SQL} AND {within})"  # nosec B608 - constant fragments; every value is bound
+    else:
+        source = _ON_MAP_BY_AREA
+    return source, f"{where} AND {within}" if within else where, [*args, *box]
+
+
+_SEARCHED_COLUMNS = (
+    "mac",
+    "ssid",
+    "manufacturer_id",
+    "service_uuids",
+    "manufacturer_data",
+    "service_data",
+    "advertising_data",
+    "rcois",
+    "address_type",
+    "node_mac",
+    "serial",
+    "method",
+    "record_type",
+    "raw_json",
+)
+
+
+def _like_any(*columns: str) -> str:
+    """Constant SQL: one of ``columns`` contains the bound text, taken literally."""
+    return "(" + " OR ".join(rf"{column} LIKE ? ESCAPE '\'" for column in columns) + ")"
+
+
+_SEARCH_SQL = _like_any(*_SEARCHED_COLUMNS)
+
+
+def _contains(text: str) -> str:
+    """A LIKE pattern for ``text`` anywhere in a value.
+
+    ``%`` and ``_`` are what the operator typed, not wildcards: a search for
+    ``_nomap`` finds that and not every name with ``nomap`` after some letter.
+    """
+    return "%" + re.sub(r"([\\%_])", r"\\\1", text.strip()[:100]) + "%"
+
+
 def _observation_where(
     *,
     query: str = "",
@@ -779,19 +898,18 @@ def _observation_where(
     review_status: str = "",
     since: str = "",
     until: str = "",
+    always: tuple[str, ...] = (),
 ) -> tuple[str, list[Any]]:
-    """The WHERE clause shared by the observation list and the export.
+    """The WHERE clause shared by the observation list, the map and the export.
 
     Only fixed SQL fragments are joined; every value is a bound parameter.
+    ``always`` holds further constant conditions that take no value.
     """
-    clauses: list[str] = []
+    clauses: list[str] = list(always)
     args: list[Any] = []
     if query.strip():
-        like = f"%{query.strip()[:100]}%"
-        clauses.append(
-            "(mac LIKE ? OR ssid LIKE ? OR manufacturer_id LIKE ? OR service_uuids LIKE ? OR manufacturer_data LIKE ? OR service_data LIKE ? OR advertising_data LIKE ? OR rcois LIKE ? OR address_type LIKE ? OR node_mac LIKE ? OR serial LIKE ? OR method LIKE ? OR record_type LIKE ? OR raw_json LIKE ?)"
-        )
-        args.extend([like] * 14)
+        clauses.append(_SEARCH_SQL)
+        args.extend([_contains(query)] * len(_SEARCHED_COLUMNS))
     if radio_type and radio_type.lower() != "all":
         clauses.append("radio_type=?")
         args.append(radio_type.upper())
@@ -1123,14 +1241,30 @@ class WardriveDatabase:
             # to use it, and with that term it prefers a range scan of
             # idx_obs_device over every address of the technology.
             db.execute(  # nosemgrep
-                "CREATE INDEX IF NOT EXISTS idx_obs_device_key ON observations"
-                f"(technology, {_DEVICE_KEY_SQL})"
+                "CREATE INDEX IF NOT EXISTS idx_obs_address ON observations"
+                f"({_DEVICE_KEY_SQL}, technology)"
             )
+            # The same two in the other order, from before a question was asked
+            # about an address alone. An older version makes it again.
+            db.execute("DROP INDEX IF EXISTS idx_obs_device_key")
             if "lookup_set_id" not in observation_columns:
                 # Which lookup data labelled the row. NULL means it was
                 # labelled before this was recorded; it is never guessed.
                 db.execute("ALTER TABLE observations ADD COLUMN lookup_set_id INTEGER")
             db.execute("CREATE INDEX IF NOT EXISTS idx_obs_vendor ON observations(vendor_name)")
+            # The map: what it may show, in the order each question is asked,
+            # with the columns its common filters need, so that counting a
+            # city or following a drive never reads the wide rows themselves.
+            # The condition is a constant of map_layers.py, never input.
+            for name, columns in _MAP_INDEXES:
+                db.execute(  # nosemgrep
+                    f"CREATE INDEX IF NOT EXISTS {name} ON observations({columns}) "
+                    f"WHERE {MAPPABLE_SQL}"
+                )
+            db.execute(  # nosemgrep
+                "CREATE INDEX IF NOT EXISTS idx_obs_opted_out ON observations"
+                f"({_DEVICE_KEY_SQL}) WHERE {_IS_OPTED_OUT_SQL}"
+            )
             db.execute("CREATE INDEX IF NOT EXISTS idx_obs_cell ON observations(mcc,mnc,cell_id)")
             schema_row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
             previous_version = (
@@ -1390,9 +1524,8 @@ class WardriveDatabase:
                 clauses.append("detection_category=?")
                 args.append(detection_category.upper())
         if query.strip():
-            like = f"%{query.strip()[:100]}%"
-            clauses.append("(mac LIKE ? OR vendor_name LIKE ? OR ssid LIKE ?)")
-            args.extend([like] * 3)
+            clauses.append(_like_any("mac", "vendor_name", "ssid"))
+            args.extend([_contains(query)] * 3)
         if since:
             clauses.append("timestamp>=?")
             args.append(since[:10] + "T00:00:00" if len(since) == 10 else since[:40])
@@ -1402,23 +1535,25 @@ class WardriveDatabase:
         where = "WHERE " + " AND ".join(clauses)
         with self._connect() as db:
             total = db.execute(  # nosemgrep
-                f"SELECT COUNT(*) FROM (SELECT technology,LOWER(mac) FROM observations {where} GROUP BY technology,LOWER(mac))",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                f"SELECT COUNT(*) FROM (SELECT 1 FROM observations {where} GROUP BY technology,{_DEVICE_KEY_SQL})",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 args,
             ).fetchone()[0]
+            # The page of devices first, then two probes for each device on it.
             rows = db.execute(  # nosemgrep
-                f"""SELECT technology,mac,MAX(vendor_name) AS vendor_name,
-                    GROUP_CONCAT(DISTINCT detection_category) AS detection_categories,
-                    COUNT(*) AS observations, MIN(timestamp) AS first_seen,MAX(timestamp) AS last_seen,
-                    AVG(rssi) AS average_rssi,MIN(rssi) AS min_rssi,MAX(rssi) AS max_rssi,
-                    (SELECT rssi FROM observations o2 WHERE o2.technology=o.technology
-                     AND LOWER(o2.mac)=LOWER(o.mac) AND o2.rssi IS NOT NULL
-                     ORDER BY COALESCE(o2.timestamp,'') DESC,o2.id DESC LIMIT 1) AS latest_rssi,
-                    (SELECT rssi FROM observations o3 WHERE o3.technology=o.technology
-                     AND LOWER(o3.mac)=LOWER(o.mac) AND o3.rssi IS NOT NULL
-                     ORDER BY COALESCE(o3.timestamp,'') ASC,o3.id ASC LIMIT 1) AS first_rssi,
-                    COUNT(DISTINCT upload_id) AS sessions
-                    FROM observations o {where} GROUP BY technology,LOWER(mac)
-                    ORDER BY COALESCE(MAX(timestamp),'') DESC,LOWER(mac) LIMIT ? OFFSET ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                f"""SELECT technology,mac,vendor_name,detection_categories,observations,
+                    first_seen,last_seen,average_rssi,min_rssi,max_rssi,
+                    {_device_signal_sql("page", "DESC")} AS latest_rssi,
+                    {_device_signal_sql("page", "ASC")} AS first_rssi,sessions
+                    FROM (SELECT technology,mac,{_DEVICE_KEY_SQL} AS device_key,
+                        MAX(vendor_name) AS vendor_name,
+                        GROUP_CONCAT(DISTINCT detection_category) AS detection_categories,
+                        COUNT(*) AS observations,MIN(timestamp) AS first_seen,
+                        MAX(timestamp) AS last_seen,AVG(rssi) AS average_rssi,
+                        MIN(rssi) AS min_rssi,MAX(rssi) AS max_rssi,
+                        COUNT(DISTINCT upload_id) AS sessions
+                        FROM observations {where} GROUP BY technology,device_key
+                        ORDER BY COALESCE(MAX(timestamp),'') DESC,device_key LIMIT ? OFFSET ?
+                    ) AS page ORDER BY COALESCE(last_seen,'') DESC,device_key""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 [*args, page_size, offset],
             ).fetchall()
         items = [dict(row) for row in rows]
@@ -1443,24 +1578,24 @@ class WardriveDatabase:
         if not address:
             return None
         with self._connect() as db:
-            clauses = ["LOWER(mac)=LOWER(?)"]
+            clauses = [f"{_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL}"]
             args: list[Any] = [address]
             if technology:
                 clauses.append("technology=?")
                 args.append(technology.upper())
             where = " AND ".join(clauses)
             summary = db.execute(  # nosemgrep
-                f"""SELECT technology,mac,MAX(vendor_name) AS vendor_name,COUNT(*) AS observations,
-                    MIN(timestamp) AS first_seen,MAX(timestamp) AS last_seen,
-                    AVG(rssi) AS average_rssi,MIN(rssi) AS min_rssi,MAX(rssi) AS max_rssi,
-                    (SELECT rssi FROM observations o3 WHERE o3.technology=observations.technology
-                     AND LOWER(o3.mac)=LOWER(observations.mac) AND o3.rssi IS NOT NULL
-                     ORDER BY COALESCE(o3.timestamp,'') ASC,o3.id ASC LIMIT 1) AS first_rssi,
-                    (SELECT rssi FROM observations o4 WHERE o4.technology=observations.technology
-                     AND LOWER(o4.mac)=LOWER(observations.mac) AND o4.rssi IS NOT NULL
-                     ORDER BY COALESCE(o4.timestamp,'') DESC,o4.id DESC LIMIT 1) AS latest_rssi,
-                    COUNT(DISTINCT upload_id) AS sessions
-                    FROM observations WHERE {where} GROUP BY technology,LOWER(mac) LIMIT 1""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                f"""SELECT technology,mac,vendor_name,observations,first_seen,last_seen,
+                    average_rssi,min_rssi,max_rssi,
+                    {_device_signal_sql("device", "ASC")} AS first_rssi,
+                    {_device_signal_sql("device", "DESC")} AS latest_rssi,sessions
+                    FROM (SELECT technology,mac,{_DEVICE_KEY_SQL} AS device_key,
+                        MAX(vendor_name) AS vendor_name,COUNT(*) AS observations,
+                        MIN(timestamp) AS first_seen,MAX(timestamp) AS last_seen,
+                        AVG(rssi) AS average_rssi,MIN(rssi) AS min_rssi,MAX(rssi) AS max_rssi,
+                        COUNT(DISTINCT upload_id) AS sessions
+                        FROM observations WHERE {where} GROUP BY technology,device_key LIMIT 1
+                    ) AS device""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 args,
             ).fetchone()
             if not summary:
@@ -1480,15 +1615,18 @@ class WardriveDatabase:
 
     @_serialized_sync_operation
     def map_sessions_sync(self, *, limit: int = 100) -> dict[str, Any]:
+        """The newest uploads, and what the map can show of each."""
         limit = min(max(1, int(limit)), 500)
         with self._connect() as db:
-            rows = db.execute(
-                """SELECT u.upload_id,u.received_at,u.format,u.record_count,
-                    MIN(o.timestamp) AS first_observed,MAX(o.timestamp) AS last_observed,
-                    SUM(CASE WHEN o.latitude IS NOT NULL AND o.longitude IS NOT NULL AND o.map_excluded=0
-                        THEN 1 ELSE 0 END) AS mapped_observations
-                    FROM uploads u LEFT JOIN observations o ON o.upload_id=u.upload_id
-                    GROUP BY u.upload_id ORDER BY u.received_at DESC LIMIT ?""",
+            rows = db.execute(  # nosemgrep
+                f"""SELECT u.upload_id,u.received_at,u.format,u.record_count,
+                    m.first_observed,m.last_observed,COALESCE(m.mapped,0) AS mapped_observations
+                    FROM uploads u LEFT JOIN (
+                        SELECT upload_id,COUNT(*) AS mapped,
+                            MIN(timestamp) AS first_observed,MAX(timestamp) AS last_observed
+                        FROM {_ON_MAP_BY_DRIVE} WHERE {" AND ".join(_ON_MAP)} GROUP BY upload_id
+                    ) m ON m.upload_id=u.upload_id
+                    ORDER BY u.received_at DESC LIMIT ?""",  # nosec B608 - a constant condition; the value is bound
                 (limit,),
             ).fetchall()
         return {"items": [dict(row) for row in rows], "total": len(rows)}
@@ -1604,7 +1742,7 @@ class WardriveDatabase:
             new_devices: list[dict[str, Any]] = []
             if include_new_devices:
                 # Asked before this upload's own rows are written. Each
-                # candidate is one probe of ``idx_obs_device_key``, so the cost
+                # candidate is one probe of ``idx_obs_address``, so the cost
                 # follows the size of the upload and not of the index (review
                 # finding S2). ``INDEXED BY`` makes that a condition of the
                 # statement: if the index could not answer it, it would fail
@@ -1615,22 +1753,36 @@ class WardriveDatabase:
                 # Both interpolated expressions are constants of this module;
                 # every value is a bound parameter.
                 known = (
-                    "SELECT 1 FROM observations INDEXED BY idx_obs_device_key "  # nosec B608
+                    "SELECT 1 FROM observations INDEXED BY idx_obs_address "  # nosec B608
                     f"WHERE technology=? AND {_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} LIMIT 1"
                 )
+                # A network that asks not to be mapped makes no event, not even
+                # for a record of it that came without the name or under another
+                # technology, now or in an earlier upload.
+                asked_before = (
+                    "SELECT 1 FROM observations INDEXED BY idx_obs_opted_out "  # nosec B608
+                    f"WHERE {_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} AND {_IS_OPTED_OUT_SQL} LIMIT 1"
+                )
+                opted_out = {
+                    device_key(str(item.get("mac") or ""))
+                    for item in prepared
+                    if asks_not_to_be_mapped(item.get("ssid"))
+                }
                 seen_in_upload: set[tuple[str, str]] = set()
                 for item in prepared:
                     # The address exactly as it is about to be stored, so a
                     # later upload of the same text finds this one.
                     stored = str(item.get("mac") or "")
                     key = device_key(stored)
-                    if not key:
+                    if not key or key in opted_out:
                         continue
                     identity = (str(item.get("technology") or "UNKNOWN").upper(), key)
                     if identity in seen_in_upload:
                         continue
                     seen_in_upload.add(identity)
                     if db.execute(known, (identity[0], stored)).fetchone():  # nosemgrep
+                        continue
+                    if db.execute(asked_before, (stored,)).fetchone():  # nosemgrep
                         continue
                     new_devices.append(
                         {
@@ -1961,8 +2113,8 @@ class WardriveDatabase:
         with self._connect() as db:
             uploads = db.execute("SELECT COUNT(*) FROM uploads").fetchone()[0]
             observations = db.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
-            gps = db.execute(
-                "SELECT COUNT(*) FROM observations WHERE latitude IS NOT NULL AND longitude IS NOT NULL AND map_excluded=0"
+            gps = db.execute(  # nosemgrep
+                f"SELECT COUNT(*) FROM {_ON_MAP_BY_AREA} WHERE {' AND '.join(_ON_MAP)}"  # nosec B608 - a constant condition
             ).fetchone()[0]
             recent = db.execute(
                 "SELECT received_at,upload_id,record_count,format FROM uploads ORDER BY received_at DESC LIMIT 1"
@@ -1990,8 +2142,9 @@ class WardriveDatabase:
             "archive_bytes": archive_bytes,
             "integrity_warnings": integrity_warnings,
             "latest_upload": dict(recent) if recent else None,
-            "radio_types": types,
-            "detection_categories": categories,
+            # A label is whatever a node sent; a hundred are more than a list can use.
+            "radio_types": fold_counts(types, 100),
+            "detection_categories": fold_counts(categories, 100),
         }
 
     @_serialized_sync_operation
@@ -2027,9 +2180,10 @@ class WardriveDatabase:
         where = ""
         args: list[Any] = []
         if query.strip():
-            where = "WHERE upload_id LIKE ? OR format LIKE ? OR sha256 LIKE ? OR COALESCE(source_name,'') LIKE ?"
-            q = f"%{query.strip()[:100]}%"
-            args = [q, q, q, q]
+            where = "WHERE " + _like_any(
+                "upload_id", "format", "sha256", "COALESCE(source_name,'')"
+            )
+            args = [_contains(query)] * 4
         with self._connect() as db:
             total = db.execute(f"SELECT COUNT(*) FROM uploads {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
             rows = db.execute(  # nosemgrep
@@ -2105,67 +2259,126 @@ class WardriveDatabase:
         }
 
     @_serialized_sync_operation
-    def map_points_sync(
-        self,
-        *,
-        limit: int = 5000,
-        radio_type: str = "",
-        detection_category: str = "",
-        upload_id: str = "",
-        query: str = "",
-        review_status: str = "all",
-        min_rssi: float | None = None,
-        max_rssi: float | None = None,
-        since: str = "",
-        until: str = "",
-    ) -> dict[str, Any]:
-        limit = min(max(1, limit), 5000)
-        clauses = ["latitude IS NOT NULL", "longitude IS NOT NULL", "map_excluded=0"]
-        args: list[Any] = []
-        if radio_type and radio_type.lower() != "all":
-            clauses.append("radio_type=?")
-            args.append(radio_type.upper())
-        if detection_category and detection_category.lower() != "all":
-            clauses.append("detection_category=?")
-            args.append(detection_category.upper())
-        if upload_id:
-            clauses.append("upload_id=?")
-            args.append(upload_id)
-        if query.strip():
-            like = f"%{query.strip()[:100]}%"
-            clauses.append(
-                "(mac LIKE ? OR ssid LIKE ? OR manufacturer_id LIKE ? OR service_uuids LIKE ? OR manufacturer_data LIKE ? OR service_data LIKE ? OR advertising_data LIKE ? OR rcois LIKE ? OR address_type LIKE ? OR node_mac LIKE ? OR serial LIKE ? OR method LIKE ? OR record_type LIKE ? OR raw_json LIKE ?)"
-            )
-            args.extend([like] * 14)
-        if min_rssi is not None:
-            clauses.append("rssi>=?")
-            args.append(float(min_rssi))
-        if max_rssi is not None:
-            clauses.append("rssi<=?")
-            args.append(float(max_rssi))
-        if review_status and review_status != "all":
-            clauses.append("review_status=?")
-            args.append(review_status)
-        if since:
-            clauses.append("timestamp>=?")
-            args.append(since[:10] + "T00:00:00" if len(since) == 10 else since[:40])
-        if until:
-            clauses.append("timestamp<=?")
-            args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
-        where = "WHERE " + " AND ".join(clauses)
+    def map_summary_sync(self, **filters: Any) -> dict[str, Any]:
+        """How many observations the map can show for these filters, and where they are."""
+        source, where, args = _map_source(filters)
         with self._connect() as db:
-            total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
+            total, *extremes = db.execute(  # nosemgrep
+                "SELECT COUNT(*),MIN(latitude),MIN(longitude),MAX(latitude),MAX(longitude),"  # nosec B608 - constant fragments; every value is bound
+                "MIN(CASE WHEN longitude>=0 THEN longitude END),"
+                "MAX(CASE WHEN longitude<0 THEN longitude END) "
+                f"FROM {source} {where}",
+                args,
+            ).fetchone()
+        return {"total": total, "bounds": enclosing(*extremes) if total else None}
+
+    @_serialized_sync_operation
+    def map_view_sync(self, area: Area, zoom: int, *, limit: int, **filters: Any) -> dict[str, Any]:
+        """What to draw for one view: single observations, or counts where there are more.
+
+        ``limit`` decides between the two. Counts always cover everything in
+        view. At the closest zoom there is nothing left to zoom into, so the
+        newest ``limit`` observations are given and ``truncated`` says so.
+        """
+        source, where, args = _map_source(filters, area)
+        with self._connect() as db:
+            # One read transaction: the choice and the answer see the same rows.
+            db.execute("BEGIN")
+            few = db.execute(  # nosemgrep
+                f"SELECT COUNT(*) FROM (SELECT 1 FROM {source} {where} LIMIT ?)",  # nosec B608 - constant fragments; every value is bound
+                [*args, limit + 1],
+            ).fetchone()[0]
+            if few > limit and zoom < MAX_ZOOM:
+                grid = grid_for(area, zoom)
+                counted = db.execute(  # nosemgrep
+                    "SELECT CAST((latitude+90)/? AS INTEGER) AS y,CAST((longitude+180)/? AS INTEGER) AS x,"  # nosec B608 - constant fragments; every value is bound
+                    "radio_type,COUNT(*),AVG(latitude),AVG(longitude) "
+                    f"FROM {source} {where} GROUP BY y,x,radio_type",
+                    [grid.lat_step, grid.lon_step, *args],
+                ).fetchall()
+                cells = merge_cells(counted)
+                return {"cells": cells, "in_view": sum(cell["count"] for cell in cells)}
+            total = few
+            if few > limit:
+                total = db.execute(f"SELECT COUNT(*) FROM {source} {where}", args).fetchone()[0]  # nosec B608 - constant fragments; every value is bound nosemgrep
             rows = db.execute(  # nosemgrep
-                f"""SELECT id,upload_id,timestamp,radio_type,detection_category,mac,ssid,rssi,latitude,longitude,accuracy,review_status,
-                vendor_name,technology,classification_confidence FROM observations {where} ORDER BY id DESC LIMIT ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                "SELECT id,substr(timestamp,1,40) AS timestamp,radio_type,detection_category,"  # nosec B608 - constant fragments; every value is bound
+                "substr(mac,1,64) AS mac,substr(ssid,1,64) AS ssid,rssi,latitude,longitude,"
+                f"review_status FROM {source} {where} ORDER BY id DESC LIMIT ?",
                 [*args, limit],
             ).fetchall()
         return {
-            "items": [dict(r) for r in rows],
-            "total": total,
-            "limit": limit,
-            "truncated": total > limit,
+            "items": [dict(row) for row in rows],
+            "in_view": total,
+            "truncated": total > len(rows),
         }
+
+    def map_tracks_sync(self, area: Area, *, limit: int, **filters: Any) -> dict[str, Any]:
+        """The newest drives with a matching observation in view, each drawn whole.
+
+        The filters and the area decide which drives; a drive's line follows
+        every position the map may show of it. Not one serialised operation:
+        the lines are worked out after the lock is given back. That still takes
+        one of the receiver's two workers, so its route lets one such question
+        in at a time.
+
+        An upload can move by its positions and still leave no line: one stray
+        position while parked, or records without a time. It must not take the
+        place of a drive, so more uploads are looked at than are asked for.
+        """
+        candidates, more = self._drives_in_sync(area, limit * DRIVE_CANDIDATES, filters)
+        drives: list[dict[str, Any]] = []
+        for candidate in candidates:
+            track = build_track(self._drive_fixes_sync(candidate["upload_id"]))
+            if not track["segments"]:
+                continue
+            if len(drives) == limit:
+                more = True
+                break
+            drives.append({**candidate, **track})
+        return {"items": drives, "more": more}
+
+    @_serialized_sync_operation
+    def _drives_in_sync(
+        self, area: Area, limit: int, filters: dict[str, Any]
+    ) -> tuple[list[dict[str, Any]], bool]:
+        within, box = area.where()
+        where, args = _observation_where(always=_ON_MAP, **filters)
+        with self._connect() as db:
+            # Upload by upload, newest first, until there are enough. A wide
+            # view finds them at once; a close one passes over the other
+            # uploads' positions in the index, and over those that never left
+            # one place.
+            rows = db.execute(  # nosemgrep
+                "SELECT upload_id,received_at FROM uploads AS drive WHERE EXISTS "  # nosec B608 - constant fragments; every value is bound
+                f"(SELECT 1 FROM {_ON_MAP_BY_DRIVE} {where} AND {within} "
+                "AND observations.upload_id=drive.upload_id) AND "
+                "(SELECT MAX(latitude)-MIN(latitude)>? OR MAX(longitude)-MIN(longitude)>? "
+                f"FROM {_ON_MAP_BY_DRIVE} WHERE {MAPPABLE_SQL} "
+                "AND observations.upload_id=drive.upload_id) "
+                "ORDER BY received_at DESC,upload_id LIMIT ?",
+                [*args, *box, DRIVE_MIN_SPAN_DEG, DRIVE_MIN_SPAN_DEG, limit + 1],
+            ).fetchall()
+        return [dict(row) for row in rows[:limit]], len(rows) > limit
+
+    @_serialized_sync_operation
+    def _drive_fixes_sync(self, upload_id: str) -> list[tuple[Any, float, float]]:
+        """One position for each moment of a drive: many records share a second.
+
+        It is the position of one record, the one furthest south, and no
+        average: on both sides of the 180th meridian the average longitude is
+        somewhere else in the world. SQLite takes the other columns of a query
+        with a single ``MIN`` from the row that has it. No upload holds more
+        moments than records, so the limit cuts nothing off.
+        """
+        with self._connect() as db:
+            rows = db.execute(  # nosemgrep
+                f"SELECT timestamp,MIN(latitude),longitude FROM {_ON_MAP_BY_DRIVE} "  # nosec B608 - a constant condition; the values are bound
+                f"WHERE {' AND '.join(_ON_MAP)} AND upload_id=? AND timestamp IS NOT NULL "
+                "GROUP BY timestamp ORDER BY timestamp LIMIT ?",
+                (upload_id, MAX_RECORDS),
+            ).fetchall()
+        return [tuple(row) for row in rows]
 
     @_serialized_sync_operation
     def get_observation_sync(self, observation_id: int) -> dict[str, Any] | None:
@@ -2270,6 +2483,26 @@ class WardriveDatabase:
         return len(rows)
 
     @_serialized_sync_operation
+    def canonicalise_observation_times_sync(self) -> int:
+        """Rewrite observation times stored with an offset. Return how many changed.
+
+        An older version kept the offset a time came with, and the filters
+        compare the column as text. Run at each start: what to change is read
+        from the index of the column alone, and is nothing on a database this
+        version wrote.
+        """
+        with self._connect() as db:
+            db.create_function("in_utc", 1, _timestamp, deterministic=True)
+            changed = db.execute(
+                """UPDATE observations SET timestamp=in_utc(timestamp) WHERE id IN (
+                     SELECT id FROM observations INDEXED BY idx_obs_timestamp
+                     WHERE timestamp LIKE '%__:__' AND timestamp NOT LIKE '%+00:00'
+                       AND substr(timestamp,-6,1) IN ('+','-')
+                       AND in_utc(timestamp)<>timestamp)"""
+            )
+        return changed.rowcount
+
+    @_serialized_sync_operation
     def upload_ids_sync(self) -> set[str]:
         """Return the id of every indexed upload, in one query."""
         with self._connect() as db:
@@ -2328,8 +2561,12 @@ class WardriveDatabase:
         since: str = "",
         until: str = "",
         review_status: str = "all",
+        honour_opt_out: bool = False,
     ) -> dict[str, Any]:
         """Up to ``limit`` matching observations, newest first, and how many matched.
+
+        ``honour_opt_out`` leaves out networks whose name asks not to be mapped
+        (``map_layers.py``), for a file that is meant to be handed on.
 
         One query on one connection, under the database's operation lock, so
         the rows and the count describe the same moment: an upload indexed
@@ -2347,6 +2584,7 @@ class WardriveDatabase:
             review_status=review_status,
             since=since,
             until=until,
+            always=_SHAREABLE if honour_opt_out else (),
         )
         with self._connect() as db:
             db.execute("BEGIN")

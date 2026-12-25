@@ -31,7 +31,7 @@ from biscuit_bridge import receiver_admin, receiver_data
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEADER, WRITE_HEADER
 from biscuit_bridge.receiver_admin import ReceiverAdmin
 from biscuit_bridge.webui import build_app
-from wardrive_receiver import lookup_lists
+from wardrive_receiver import lookup_lists, map_layers
 from wardrive_receiver.database import ALLOWED_REVIEW_STATES
 from wardrive_receiver.service import archive, data_api, lookups, searches
 from wardrive_receiver.service import receiver as receiver_module
@@ -175,6 +175,17 @@ def test_every_data_view_works_end_to_end(tmp_path):
     _with_ui(tmp_path, body)
 
 
+async def _send(ui, service, rows: bytes) -> None:
+    """Upload CSV rows under the header of ``CSV_UPLOAD``, as a node would."""
+    issued = await ReceiverAdmin(str(service.config.admin.socket)).add("South gate")
+    async with ui.session.post(
+        f"http://127.0.0.1:{service.ingest_port}{INGEST_PATH}",
+        data=b"\n".join(CSV_UPLOAD.split(b"\n")[:2]) + b"\n" + rows,
+        headers={**bearer(issued["token"]), "Content-Type": "text/csv"},
+    ) as response:
+        assert response.status == 200
+
+
 async def _raw_observations(service: Service) -> list[dict]:
     receiver = service.receiver
     page = await receiver.read(receiver.database.list_observations_sync, page_size=5)
@@ -182,14 +193,40 @@ async def _raw_observations(service: Service) -> list[dict]:
 
 
 def test_the_map_and_saved_searches_work_end_to_end(tmp_path):
-    async def body(ui, _service):
-        points = await _get(ui, "/app/api/data/map/points?radio_type=WIFI")
-        (point,) = points["items"]
+    async def body(ui, service):
+        summary = await _get(ui, "/app/api/data/map/summary?radio_type=WIFI")
+        assert summary == {
+            "total": 1,
+            "bounds": {"south": 54.5, "west": -1.1, "north": 54.5, "east": -1.1},
+        }
+        area = "south=54&west=-2.000001&north=55&east=-1"
+        view = await _get(ui, f"/app/api/data/map/view?{area}&zoom=12&radio_type=WIFI")
+        (point,) = view["items"]
         assert point["mac"] == "AA:BB:CC:DD:EE:FF"
         assert set(point) == set(receiver_data.MAP_FIELDS)
-        assert (points["total"], points["truncated"]) == (1, False)
+        assert (view["in_view"], view["truncated"]) == (1, False)
+        nothing = await _get(ui, "/app/api/data/map/summary?radio_type=BLE")
+        assert nothing == {"total": 0, "bounds": None}
         config = await _get(ui, "/app/api/data/map/config")
-        assert config == {"tiles": None, "refused": None, "max_points": 5000}
+        assert config == {"tiles": None, "refused": None}
+
+        # A drive long enough to be a line, and enough of it to be counted.
+        rows = "".join(
+            f"02:00:00:00:00:{i:02X},net-{i},WIFI,2026-10-12 01:00:{i:02d},"
+            f"{54.6 + i / 1e4:.6f},-1.2,-50,8\n"
+            for i in range(30)
+        )
+        await _send(ui, service, rows.encode())
+        counted = await _get(ui, f"/app/api/data/map/view?{area}&zoom=9&limit=10")
+        assert set(counted) == {"cells", "in_view"}
+        assert counted["in_view"] == 31 == sum(cell["count"] for cell in counted["cells"])
+        assert set(counted["cells"][0]) == {"latitude", "longitude", "count", "radio_types"}
+        tracks = await _get(ui, f"/app/api/data/map/tracks?{area}&limit=1")
+        (drive,) = tracks["items"]
+        # The first upload has one position: something in view, but no drive.
+        assert tracks["more"] is False
+        assert drive["distance_m"] == 322
+        assert drive["segments"] == [[[54.6, -1.2], *drive["segments"][0][1:-1], [54.6029, -1.2]]]
 
         filters = {"radio_type": "WIFI", "min_rssi": "-80", "has_gps": "1"}
         async with ui.post(
@@ -204,7 +241,7 @@ def test_the_map_and_saved_searches_work_end_to_end(tmp_path):
         assert listed == {"items": [created], "limit": 50}
         # The saved filters run as they are on both views.
         query = "&".join(f"{key}={value}" for key, value in created["filters"].items())
-        assert (await _get(ui, f"/app/api/data/observations?{query}"))["total"] == 1
+        assert (await _get(ui, f"/app/api/data/observations?{query}"))["total"] == 31
         async with ui.put(
             f"/app/api/data/searches/{created['id']}",
             json={"name": "Renamed", "filters": {}},
@@ -222,6 +259,25 @@ def test_the_map_and_saved_searches_work_end_to_end(tmp_path):
             headers={**WRITE, **ADMIN},
         ) as resp:
             assert (resp.status, await resp.json()) == (400, {"error": "invalid_since"})
+
+    _with_ui(tmp_path, body)
+
+
+def test_the_largest_view_the_receiver_can_send_still_arrives(tmp_path):
+    """Two thousand records whose every text is as long as it gets, in 4-byte characters."""
+
+    async def body(ui, service):
+        wide = "\N{HONEYBEE}"
+        rows = "".join(
+            f"{wide * 60}{i:04d},{wide * 80},WIFI,{wide * 90},54.6,-1.2,-50,8\n"
+            for i in range(receiver_data.MAX_MAP_POINTS)
+        )
+        await _send(ui, service, rows.encode())
+        area = "south=54.55&west=-2&north=55&east=-1"
+        view = await _get(ui, f"/app/api/data/map/view?{area}&zoom=12")
+        assert len(view["items"]) == view["in_view"] == receiver_data.MAX_MAP_POINTS
+        assert view["items"][0]["ssid"] == wide * 64
+        assert view["items"][0]["timestamp"] == wide * 40
 
     _with_ui(tmp_path, body)
 
@@ -326,10 +382,18 @@ def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
         "PAGE_SIZE",
         "UPLOAD_FIELDS",
         "MAX_MAP_POINTS",
+        "MAX_MAP_TRACKS",
         "MAP_FIELDS",
         "SAVED_FILTER_KEYS",
     ):
         assert getattr(receiver_data, name) == getattr(data_api, name), name
+    for ours, theirs in (
+        ("MIN_ZOOM", "MIN_ZOOM"),
+        ("MAX_ZOOM", "MAX_ZOOM"),
+        ("MAX_MAP_CELLS", "MAX_CELLS"),
+        ("MAX_TRACK_VERTICES", "MAX_TRACK_VERTICES"),
+    ):
+        assert getattr(receiver_data, ours) == getattr(map_layers, theirs), ours
     assert receiver_data.EXPORT_FORMATS == data_api.EXPORT_FORMATS
     assert receiver_data.EXPORT_PROFILES == receiver_module.EXPORT_PROFILES
     assert tuple(data_api.SHARE_SAFE_DECIMALS) == receiver_data.SHARE_SAFE_DECIMALS

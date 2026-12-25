@@ -284,6 +284,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 /* Wide data tables scroll sideways on a narrow screen rather than breaking
    addresses and dates into fragments. */
 .table-wrap > .table { min-width: 720px; }
+.table-wrap > .table.short { min-width: 0; }
 .table-wrap .btn, .table-wrap .pill, .table-wrap .mono { white-space: nowrap; }
 .field input, .field select { width: 100%; }
 .field.checkbox input { width: auto; }
@@ -382,13 +383,20 @@ meter { width: 100%; min-width: 80px; }
 .map-canvas {
   display: block;
   width: 100%;
-  height: clamp(320px, 60vh, 680px);
+  /* Never the whole window: a finger on the map moves the map, so some of the
+   * page must be left to scroll by, also on a phone held sideways. */
+  height: clamp(min(320px, 70vh), 60vh, 680px);
   background-color: #e8ecf1;
   color: #1f2937;
   touch-action: none;
   cursor: grab;
 }
 .map-canvas:active { cursor: grabbing; }
+/* The frame cuts off what is drawn outside the canvas, a focus ring too. */
+.map-frame:has(> .map-canvas:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
 .map-controls {
   position: absolute;
   top: 10px;
@@ -399,6 +407,26 @@ meter { width: 100%; min-width: 80px; }
 }
 .map-controls .btn { min-width: 40px; }
 .map-zoom { font-size: 18px; line-height: 1; }
+@media (pointer: coarse) {
+  .map-controls .btn { min-width: 44px; min-height: 44px; }
+}
+/* The tile provider's credit, on the map as providers ask. */
+.map-credit {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  /* Clear of the scale bar in the other corner. */
+  max-width: calc(100% - 150px);
+  margin: 0;
+  padding: 1px 6px;
+  background: rgba(255, 255, 255, 0.8);
+  color: #1f2937;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.map-status { margin: 0 0 8px; }
+.map-problem > .notice { margin-top: 12px; }
 .legend {
   display: flex;
   flex-wrap: wrap;
@@ -417,6 +445,8 @@ meter { width: 100%; min-width: 80px; }
   border: 2px solid #ffffff;
 }
 .swatch.cluster { background-color: #1f2937; width: 16px; height: 16px; }
+.swatch.line { width: 28px; height: 8px; border-radius: 4px; border-width: 1px; }
+.drive-line { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 .map-note { margin-top: 4px; }
 details.collapsible > summary {
   cursor: pointer;

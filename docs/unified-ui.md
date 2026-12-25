@@ -459,20 +459,45 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
 Stage 2, second part.
 
 - **Map (`#/data/map`).** Every positioned observation that matches the
-  filters, at most 5,000 (the newest; the view says when there are more), on
-  one `<canvas>` drawn by `static/map.js`: no library, no inline styles, no
-  HTML. Markers are grouped by screen cell and show their count; a heatmap is
-  the other view; a session (one upload) can be chosen and drawn as a track.
-  Selecting a marker lists what was seen there, each with a link to inspect
-  it. Observations marked "exclude from map" are left out by the receiver.
-  Keyboard: arrow keys move, + and − zoom, 0 fits. The largest groups in view
-  are also listed as a table, so the content does not depend on seeing the
-  canvas.
+  filters, however many there are
+  ([ADR-0029](architecture/decisions/0029-show-everything-recorded-on-the-map.md)).
+  The page (`static/mapview.js`) asks for the area in view: the receiver
+  answers with the single observations if there are at most 2,000, and with
+  counts by area if there are more. `static/map.js` draws them on one
+  `<canvas>`: no library, no inline styles, no HTML. A line under the map says
+  how many of how many are in view: "about" where a count stands for an area
+  that is only partly in view, and "loading" until the receiver has answered. A
+  heatmap is the other way to show them.
+- **Drives.** One upload is one line, with its own colour and letter and its
+  length: the ten newest with something in view, or the one that was chosen. The
+  line stops at a pause of 30 minutes and at a jump in position, so it never
+  runs where nobody drove. An upload that stays within about 100 m has no line.
+  The filters choose which drives are shown; a drive is always drawn whole.
+- **Moving about.** Drag, pinch, double-tap or double-click, or the wheel (one
+  zoom level for each notch). Keyboard: arrow keys move, + and − zoom, 0 fits.
+  Choosing a count zooms into it. Choosing a dot opens the observation under
+  the map, with its review form; saving it updates the map. The 20 largest
+  places in view and the drives are also listed as tables, with the same
+  actions, so nothing depends on seeing the canvas. The place,
+  the zoom and the choices are kept while the page is open, in its memory and
+  never in the address, which the browser would keep in its history. Observations
+  and uploads link to the map, and the map to the list, with the same filters.
+- **What is not on it.** Observations marked "Leave off the map", positions of
+  exactly 0, 0 (a receiver without a fix), and networks whose name asks not to
+  be mapped (ending in `_nomap`, or with `_optout` in it), with every other
+  record of the same address. The receiver leaves these out; the last are left
+  out of share-safe exports and first-seen events too. The page says that a
+  position is where the receiver was, not where the
+  device is.
+- **Dates.** A day in the filters is a day where the browser is, on the map and
+  in the observations view. The address holds its first and last second in UTC,
+  as the receiver stores times.
 - **Tiles are off unless configured.** A tile request tells the tile server
   which area is being looked at, so by default the map draws a plain
   latitude / longitude grid with a scale bar and the browser fetches nothing.
   The app options `map_tile_url` (a template with `{z}`, `{x}` and `{y}`) and
-  `map_tile_attribution` name a server; the bridge checks the template
+  `map_tile_attribution` name a server, whose credit is shown on the map; the
+  bridge checks the template
   (`bridge/biscuit_bridge/map_tiles.py`: `https`, or `http` to a private or
   loopback IP address only; each placeholder once and only in the path or
   query; no credentials or fragment) and adds its origin, and only its
@@ -497,13 +522,17 @@ Stage 2, third part.
 - **Export (`#/data/export`).** The observations that match the filters (the
   "Export these…" link on the observations view and the map carries them
   over), as CSV, JSON or KML, newest first, at most 10,000 rows; the view
-  says how many match and the file headers say how many were written. The
+  says how many match and the file headers say how many were written. Free-text
+  search, here and in the views, finds exactly what was typed: `%` and `_` are
+  not wildcards. The
   receiver builds the file and the bridge streams it to the browser with a
   64 MiB ceiling, as a download only (`Content-Disposition: attachment`,
   `nosniff`, a `sandbox` CSP).
 - **Two privacy profiles.** *Share-safe* is the default: device addresses,
   network names and mobile cell identities become `REDACTED`, notes and
-  altitude are dropped and positions keep 0, 1 or 2 decimal places (2 ≈ 1 km).
+  altitude are dropped, networks whose name asks not to be mapped are left out
+  with every record of their address, and positions keep 0, 1 or 2 decimal
+  places (2 ≈ 1 km).
   A cell identity is hidden because public lists turn it back into a place. The view says plainly that this
   reduces, but does not remove, the risk of identifying someone. *Evidence*
   carries the data as captured, for an investigation or a lawful request;

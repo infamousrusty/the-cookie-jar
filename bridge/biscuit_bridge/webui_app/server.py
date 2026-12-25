@@ -71,7 +71,6 @@ from ..receiver_admin import (
     ReceiverUnavailable,
     read_limited,
 )
-from ..receiver_data import MAX_MAP_POINTS
 from .changes import Changelog
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -830,8 +829,14 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
     async def audit(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.audit(request.rel_url.query))
 
-    async def map_points(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
-        return answer(await admin_.map_points(request.rel_url.query))
+    async def map_summary(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.map_summary(request.rel_url.query))
+
+    async def map_view(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.map_view(request.rel_url.query))
+
+    async def map_tracks(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.map_tracks(request.rel_url.query))
 
     async def searches(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
         return answer(await admin_.searches())
@@ -862,7 +867,9 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
         web.get("/api/data/devices/profile", guarded(device)),
         web.get("/api/data/sessions", guarded(sessions)),
         web.get("/api/data/audit", guarded(audit)),
-        web.get("/api/data/map/points", guarded(map_points)),
+        web.get("/api/data/map/summary", guarded(map_summary)),
+        web.get("/api/data/map/view", guarded(map_view)),
+        web.get("/api/data/map/tracks", guarded(map_tracks)),
         web.get("/api/data/searches", guarded(searches)),
         web.post("/api/data/searches", guarded(create_search)),
         web.put("/api/data/searches/{search_id}", guarded(update_search)),
@@ -1016,7 +1023,6 @@ def _map_config(settings: MapSettings) -> dict[str, Any]:
             else None
         ),
         "refused": settings.refused,
-        "max_points": MAX_MAP_POINTS,
     }
 
 

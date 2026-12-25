@@ -36,6 +36,7 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0026 | [Transport abstraction and session supervision](0026-transport-abstraction-and-session-supervision.md) | accepted | 2026-12-23 |
 | 0027 | [Capture a Biscuit's raw lines from the app, redacted before anyone sees them](0027-capture-a-biscuits-raw-lines-from-the-app.md) | accepted | 2026-12-24 |
 | 0028 | [List what a Biscuit hears in the app, from memory](0028-list-what-a-biscuit-hears-in-the-app.md) | accepted | 2026-12-24 |
+| 0029 | [Show everything recorded on the map, one area at a time](0029-show-everything-recorded-on-the-map.md) | accepted | 2026-12-25 |
 | 0030 | [Reach boards through a Bluetooth gateway firmware of our own](0030-reach-boards-through-a-bluetooth-gateway-firmware-of-our-own.md) | proposed | 2026-12-25 |
 | 0031 | [Sign exported data, and recognise duplicates by a keyed record identifier](0031-sign-exported-data-and-recognise-duplicates-by-a-keyed-record-identifier.md) | proposed | 2026-12-25 |
 | 0032 | [Keep software radio in a separate app and read its output](0032-keep-software-radio-in-a-separate-app-and-read-its-output.md) | proposed | 2026-12-25 |

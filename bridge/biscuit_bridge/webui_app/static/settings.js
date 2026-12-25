@@ -23,7 +23,7 @@ import {
   table,
   viewHeader,
 } from "./ui.js";
-import { tileNotice } from "./data.js";
+import { tileNotice } from "./mapview.js";
 
 const KINDS = [
   ["ieee_oui", "Vendor prefixes (IEEE OUI)"],

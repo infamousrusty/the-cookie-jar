@@ -1,7 +1,7 @@
 // Unified admin UI — wardrive data views (data/*).
 //
-// Dashboard, observations (with inspection and analyst annotation), the map,
-// saved searches, export, device profiles, uploads (with the original file
+// Dashboard, observations (with inspection and analyst annotation), saved
+// searches, export, device profiles, uploads (with the original file
 // and deletion) and the audit log.
 // Everything comes from the receiver's index through api/data/*; the server
 // checks every filter and projects every answer, and this module only ever
@@ -28,7 +28,6 @@ import {
   table,
   viewHeader,
 } from "./ui.js";
-import { PointMap, RADIO_COLOURS, colourFor } from "./map.js";
 
 const REVIEW_STATES = [
   ["new", "New"],
@@ -54,33 +53,85 @@ const OBSERVATION_FILTERS = [
 const DEVICE_FILTERS = ["query", "technology", "detection_category", "since", "until", "page"];
 // What a saved search keeps: the observation filters, less paging.
 const SAVED_FILTERS = OBSERVATION_FILTERS.filter((name) => name !== "page");
-// The map shows positioned observations only, all on one canvas.
-const MAP_FILTERS = SAVED_FILTERS.filter((name) => name !== "has_gps");
+// The map shows positioned observations only (mapview.js).
+export const MAP_FILTERS = SAVED_FILTERS.filter((name) => name !== "has_gps");
 
 /** Keep only the named, non-empty parameters. */
-function pick(params, names) {
+const PLAIN_DATE = /^\d{4}-\d\d-\d\d$/;
+
+export function pick(params, names) {
   const out = new URLSearchParams();
   for (const name of names) {
-    const value = params.get(name);
-    if (value !== null && value !== "") out.set(name, value);
+    let value = params.get(name);
+    if (value === null || value === "") continue;
+    // A plain date, from an older saved search or typed into the address, is
+    // the same day as one chosen in the form. One that no calendar has is left
+    // for the receiver to refuse.
+    if ((name === "since" || name === "until") && PLAIN_DATE.test(value)) {
+      const edge = dayEdge(value, name === "until");
+      if (dayOf(edge) === value) value = edge;
+    }
+    out.set(name, value);
   }
   return out;
 }
 
-function route(id, params) {
+export function route(id, params) {
   const query = params && params.toString();
   return "#/" + id + (query ? "?" + query : "");
 }
 
-function go(id, params) {
+export function go(id, params) {
   location.hash = route(id, params);
+}
+
+// A day in the filters is a day where the operator is, from midnight to
+// midnight. The index keeps UTC, so a day is sent as the first and the last
+// moment of it there.
+
+function localDay(date) {
+  const pad = (number, digits) => String(number).padStart(digits, "0");
+  return pad(date.getFullYear(), 4) + "-" + pad(date.getMonth() + 1, 2) + "-" + pad(date.getDate(), 2);
+}
+
+/** The moment at which a day begins here, or its `last` one, in UTC. */
+export function dayEdge(day, last = false) {
+  if (!day) return "";
+  const [year, month, date] = day.split("-").map(Number);
+  // Not in the constructor, which takes the years before 100 for the 1900s.
+  const moment = new Date(2000, 0, 1);
+  moment.setFullYear(year, month - 1, last ? date + 1 : date);
+  if (last) moment.setTime(moment.getTime() - 1);
+  // The receiver's calendar ends with the year 9999, here and in UTC.
+  if (moment.getUTCFullYear() > 9999) return "9999-12-31T23:59:59" + (last ? ".999999" : "");
+  if (moment.getUTCFullYear() < 1) return "0001-01-01T00:00:00";
+  return moment.toISOString().slice(0, 19) + (last ? ".999999" : "");
+}
+
+/** The day here on which a filter's moment falls. A plain date, as an address may have, is itself. */
+export function dayOf(value) {
+  if (!value || value.length === 10) return value || "";
+  const zoned = /(z|[+-]\d\d:?\d\d)$/i.test(value.slice(10));
+  const date = new Date(zoned ? value : value + "Z");
+  return Number.isNaN(date.getTime()) ? "" : localDay(date);
+}
+
+/** Today and the `days` before it begin on this day. */
+export function daysAgo(days, now = new Date()) {
+  return localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days));
+}
+
+function dayInput(value) {
+  const input = h("input", { attrs: { type: "date", max: "9999-12-31" } });
+  input.value = dayOf(value);
+  return input;
 }
 
 function message() {
   return h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
 }
 
-function pill(value, cls) {
+export function pill(value, cls) {
   return h("span", { class: "pill" + (cls ? " " + cls : ""), text: value });
 }
 
@@ -89,7 +140,7 @@ function reviewPill(state) {
   return pill(label(state), cls);
 }
 
-function rssiText(value) {
+export function rssiText(value) {
   return typeof value === "number" ? Math.round(value) + " dBm" : "—";
 }
 
@@ -109,13 +160,13 @@ function labelOptions(counts, anyLabel, extra) {
 }
 
 /** The counts used to fill filter lists. A failure leaves the lists short, not broken. */
-async function loadFacets() {
+export async function loadFacets() {
   const r = await api("GET", "api/data/stats");
   return r.ok ? r.data : { radio_types: {}, detection_categories: {} };
 }
 
 /** A card that explains why there is nothing to show. */
-function problemCard(error) {
+export function problemCard(error) {
   return h("div", { class: "card" }, [placeholder(error)]);
 }
 
@@ -205,7 +256,7 @@ async function dashboardView(main) {
       h("div", { class: "stat-grid" }, [
         stat("Uploads", formatNumber(s.uploads)),
         stat("Observations", formatNumber(s.observations)),
-        stat("With a position", formatNumber(s.mapped_observations)),
+        stat("On the map", formatNumber(s.mapped_observations)),
         stat("Archive", formatBytes(s.archive_bytes) + " of " + formatBytes(s.max_archive_bytes)),
         stat("Integrity warnings", formatNumber(s.integrity_warnings), s.integrity_warnings ? "warn" : "ok"),
         stat("Kept for", s.retention_days + " days"),
@@ -225,7 +276,7 @@ async function dashboardView(main) {
 // Observations
 // ---------------------------------------------------------------------------
 
-function observationForm(params, facets, routeId = "data/observations", withGps = true) {
+export function observationForm(params, facets, routeId = "data/observations", withGps = true) {
   const query = h("input", { attrs: { type: "search", maxlength: "100", autocomplete: "off" } });
   query.value = params.get("query") || "";
   const tech = select(labelOptions(facets.radio_types, "Any technology"), params.get("radio_type") || "");
@@ -237,11 +288,18 @@ function observationForm(params, facets, routeId = "data/observations", withGps 
   minRssi.value = params.get("min_rssi") || "";
   const maxRssi = h("input", { attrs: { type: "number", min: "-200", max: "50", step: "1", inputmode: "numeric" } });
   maxRssi.value = params.get("max_rssi") || "";
-  const since = h("input", { attrs: { type: "date" } });
-  since.value = params.get("since") || "";
-  const until = h("input", { attrs: { type: "date" } });
-  until.value = params.get("until") || "";
+  const since = dayInput(params.get("since"));
+  const until = dayInput(params.get("until"));
   const upload = params.get("upload_id") || "";
+  const ranges = [["Today", daysAgo(0)], ["Last 7 days", daysAgo(6)], ["Last 30 days", daysAgo(29)], ["Any time", ""]].map(([text, start]) => {
+    const chip = button(text, () => {
+      since.value = start;
+      until.value = "";
+      form.requestSubmit();
+    }, "secondary chip");
+    chip.setAttribute("aria-pressed", String(since.value === start && until.value === ""));
+    return chip;
+  });
 
   const form = h("form", { class: "filters" }, [
     field("Search", query),
@@ -252,6 +310,7 @@ function observationForm(params, facets, routeId = "data/observations", withGps 
     field("Max RSSI (dBm)", maxRssi),
     field("From", since),
     field("To", until),
+    h("div", { class: "row chips", attrs: { role: "group", "aria-label": "Dates" } }, ranges),
     withGps
       ? h("div", { class: "field checkbox" }, [gps, h("label", { attrs: { for: (gps.id = "f-gps") }, text: "With a position only" })])
       : null,
@@ -271,8 +330,8 @@ function observationForm(params, facets, routeId = "data/observations", withGps 
     set("review_status", review.value);
     set("min_rssi", minRssi.value);
     set("max_rssi", maxRssi.value);
-    set("since", since.value);
-    set("until", until.value);
+    set("since", dayEdge(since.value));
+    set("until", dayEdge(until.value, true));
     set("upload_id", upload);
     if (withGps && gps.checked) next.set("has_gps", "1");
     go(routeId, next);
@@ -303,23 +362,43 @@ function annotationForm(observation, onSaved) {
       map_excluded: exclude.checked,
     });
     status.textContent = r.ok ? "Saved. The change is in the audit log; the original upload is untouched." : r.error;
-    if (r.ok) onSaved();
+    if (r.ok) onSaved({ id: observation.id, leftOff: exclude.checked });
   });
   return form;
 }
 
-async function observationPanel(slot, id, onSaved) {
+/**
+ * One observation in full, with its review form. `onSaved` and `onClose` tell
+ * the page around it. The panel takes the focus and gives it back when closed.
+ */
+export async function observationPanel(slot, id, onSaved, onClose = () => {}) {
+  const opener = document.activeElement;
+  const close = button("Close", () => {
+    render(slot, []);
+    onClose();
+    if (opener && opener.isConnected) opener.focus();
+    // The list it was opened from has been drawn again since: stay on the page.
+    else if (document.activeElement === document.body) document.getElementById("view").focus({ preventScroll: true });
+  }, "secondary");
+  function show(title, content) {
+    const panel = h("div", { class: "card inspect", attrs: { role: "region", "aria-label": title, tabindex: "-1" } }, [
+      h("div", { class: "row spread" }, [h("h2", { class: "card-title", text: title }), close]),
+      ...content,
+    ]);
+    render(slot, panel);
+    // Unless the operator went on to something else meanwhile.
+    if (document.activeElement === opener || document.activeElement === document.body) panel.focus({ preventScroll: true });
+    slot.scrollIntoView({ block: "nearest" });
+  }
   render(slot, h("div", { class: "card" }, [placeholder("Loading…")]));
   const r = await api("GET", "api/data/observations/" + encodeURIComponent(id));
   if (!r.ok) {
-    render(slot, problemCard(r.error));
+    show("Observation " + id, [placeholder(r.error)]);
     return;
   }
   const o = r.data;
   const raw = Object.entries(o.raw || {});
-  const close = button("Close", () => render(slot, []), "secondary");
-  render(slot, h("div", { class: "card inspect", attrs: { role: "region", "aria-label": "Observation " + o.id } }, [
-    h("div", { class: "row spread" }, [h("h2", { class: "card-title", text: "Observation " + o.id }), close]),
+  show("Observation " + o.id, [
     details([
       ["Observed", formatTime(o.timestamp)],
       ["Technology", label(o.technology || o.radio_type)],
@@ -357,8 +436,7 @@ async function observationPanel(slot, id, onSaved) {
         ])
       : null,
     annotationForm(o, onSaved),
-  ]));
-  slot.scrollIntoView({ block: "nearest" });
+  ]);
 }
 
 async function observationsView(main, params) {
@@ -370,7 +448,7 @@ async function observationsView(main, params) {
   render(main, [
     ...viewHeader("Observations", "Every indexed sighting, with its evidence and your review."),
     observationForm(filters, facets),
-    exportLink(filters),
+    h("div", { class: "row" }, [mapLink(filters), exportLink(filters)]),
     await savedSearches("data/observations", filters),
     inspect,
     results,
@@ -442,7 +520,7 @@ function sameFilters(a, b) {
   return true;
 }
 
-function filterSummary(filters) {
+export function filterSummary(filters) {
   const parts = [];
   for (const name of SAVED_FILTERS) {
     const value = filters[name];
@@ -451,6 +529,7 @@ function filterSummary(filters) {
     else if (name === "radio_type" || name === "detection_category" || name === "review_status")
       parts.push(FILTER_NAMES[name] + ": " + label(value));
     else if (name === "upload_id") parts.push(FILTER_NAMES[name] + ": " + shortHash(value));
+    else if (name === "since" || name === "until") parts.push(FILTER_NAMES[name] + ": " + (dayOf(value) || value));
     else parts.push(FILTER_NAMES[name] + ": " + value);
   }
   return parts.length ? parts.join(" · ") : "everything";
@@ -460,7 +539,7 @@ function filterSummary(filters) {
  * Named filter sets kept by the receiver (at most 50), for the observations
  * view and the map. A saved search keeps filters, never results.
  */
-async function savedSearches(routeId, params) {
+export async function savedSearches(routeId, params) {
   const card = h("section", { class: "card", attrs: { "aria-labelledby": "saved-h" } });
   const current = savedFilters(params);
 
@@ -473,7 +552,7 @@ async function savedSearches(routeId, params) {
     }
     const msg = message();
     if (note) msg.textContent = note;
-    const items = r.data.items;
+    const items = r.data.items.map((item) => ({ ...item, filters: savedFilters(new URLSearchParams(item.filters)) }));
     const rows = items.map((item) => {
       const active = sameFilters(item.filters, current);
       return [
@@ -519,217 +598,6 @@ async function savedSearches(routeId, params) {
 }
 
 // ---------------------------------------------------------------------------
-// Map
-// ---------------------------------------------------------------------------
-
-// Why a configured tile server is not used, in the operator's terms.
-const TILE_REFUSALS = {
-  tile_url_length: "the address is empty or longer than 512 characters",
-  tile_url_characters: "the address has spaces, control or non-ASCII characters",
-  tile_url_placeholders: "it needs {z}, {x} and {y} once each, in the path or query, and no other braces",
-  tile_url_invalid: "the address could not be read",
-  tile_url_credentials: "it contains a user name or password",
-  tile_url_fragment: "it contains a # fragment",
-  tile_url_host: "the host name is not valid",
-  tile_url_plain_http: "plain http is accepted only to a private or loopback IP address; use https",
-  tile_url_scheme: "it must start with https:// (or http:// to a private address)",
-  tile_attribution: "the attribution must be printable text of at most 200 characters",
-};
-
-const TECH_NAMES = { WIFI: "Wi-Fi", BLE: "Bluetooth LE", BLUETOOTH: "Bluetooth", CELLULAR: "Cellular" };
-
-export function tileNotice(config) {
-  if (config.tiles) {
-    return h("p", { class: "muted map-note" }, [
-      "Map tiles come from ",
-      h("span", { class: "mono", text: config.tiles.origin }),
-      ", which learns which area you look at. ",
-      config.tiles.attribution ? "Tiles: " + config.tiles.attribution : null,
-    ]);
-  }
-  const reason = config.refused ? TILE_REFUSALS[config.refused] : null;
-  return h("div", { class: "notice" }, [
-    config.refused
-      ? h("strong", { text: "The configured tile server is not used: " + (reason || "it was not accepted") + ". " })
-      : h("strong", { text: "Map tiles are off. " }),
-    "Points are drawn on a latitude and longitude grid, and nothing is fetched from outside Home Assistant. " +
-      "To show streets, set the app option map_tile_url to a tile server you run or trust.",
-  ]);
-}
-
-function legend() {
-  const items = Object.entries(RADIO_COLOURS).map(([key, colour]) =>
-    h("li", {}, [h("span", { class: "swatch", attrs: { "data-colour": colour } }), TECH_NAMES[key] || label(key)]),
-  );
-  items.push(h("li", {}, [h("span", { class: "swatch", attrs: { "data-colour": colourFor("") } }), "Other"]));
-  items.push(h("li", {}, [h("span", { class: "swatch cluster" }), "Group (number of points)"]));
-  const list = h("ul", { class: "legend", attrs: { "aria-label": "Legend" } }, items);
-  // Swatch colours are set through the CSSOM, never a style attribute.
-  for (const swatch of list.querySelectorAll(".swatch[data-colour]")) swatch.style.backgroundColor = swatch.dataset.colour;
-  return list;
-}
-
-function groupRows(group) {
-  return group.slice(0, 100).map((p) => [
-    formatTime(p.timestamp),
-    pill(TECH_NAMES[p.radio_type] || label(p.radio_type)),
-    pill(label(p.detection_category)),
-    p.ssid || "(unnamed)",
-    h("span", { class: "mono", text: p.mac || "—" }),
-    rssiText(p.rssi),
-    h("a", { href: route("data/observations", new URLSearchParams({ id: String(p.id) })), text: "Inspect" }),
-  ]);
-}
-
-function selectionCard(slot, group) {
-  const more = group.length > 100 ? group.length - 100 : 0;
-  render(slot, [
-    h("section", { class: "card", attrs: { "aria-live": "polite" } }, [
-      h("h2", { text: group.length === 1 ? "One observation here" : group.length + " observations here" }),
-      table(["Observed", "Technology", "Detection", "Name / SSID", "Address", "Signal", ""], groupRows(group), "Observations at the selected point"),
-      more ? h("p", { class: "muted", text: "And " + more + " more. Zoom in to separate them." }) : null,
-    ]),
-  ]);
-}
-
-/** A card that folds away under a one-line summary. */
-function collapsible(summary, content, open) {
-  return h("details", { class: "card collapsible", attrs: { open: open || null } }, [h("summary", { text: summary }), content]);
-}
-
-async function mapView(main, params) {
-  const filters = pick(params, MAP_FILTERS);
-  const upload = filters.get("upload_id") || "";
-  const facets = await loadFacets();
-  const [config, sessions] = await Promise.all([
-    api("GET", "api/data/map/config"),
-    api("GET", "api/data/sessions?limit=200"),
-  ]);
-  if (!config.ok) {
-    render(main, [...viewHeader("Map", "Where each observation was made."), problemCard(config.error)]);
-    return;
-  }
-
-  const sessionChoice = select(
-    [
-      ["", "All sessions"],
-      ...(sessions.ok ? sessions.data.items : [])
-        .filter((s) => (s.mapped_observations || 0) > 0)
-        .map((s) => [s.upload_id, formatTime(s.received_at) + " · " + label(s.format) + " · " + formatNumber(s.mapped_observations) + " positioned"]),
-    ],
-    upload,
-  );
-  sessionChoice.addEventListener("change", () => {
-    const next = new URLSearchParams(filters);
-    if (sessionChoice.value) next.set("upload_id", sessionChoice.value);
-    else next.delete("upload_id");
-    go("data/map", next);
-  });
-  const modeChoice = select([["markers", "Markers and groups"], ["heatmap", "Heatmap"]], "markers");
-  const track = h("input", { attrs: { type: "checkbox" } });
-  track.checked = Boolean(upload);
-  track.disabled = !upload;
-
-  const canvas = h("canvas", {
-    class: "map-canvas",
-    attrs: {
-      tabindex: "0",
-      role: "application",
-      "aria-roledescription": "map",
-      "aria-label": "Map of observations",
-      "aria-describedby": "map-help",
-    },
-  });
-  const status = h("p", { id: "map-status", class: "muted", attrs: { role: "status", "aria-live": "polite" } });
-  const selection = h("div");
-  const inView = h("div");
-  const notices = h("div");
-  let map = null;
-
-  const zoomIn = button("+", () => map && map.zoomBy(1), "secondary map-zoom");
-  zoomIn.setAttribute("aria-label", "Zoom in");
-  const zoomOut = button("−", () => map && map.zoomBy(-1), "secondary map-zoom");
-  zoomOut.setAttribute("aria-label", "Zoom out");
-  const fit = button("Fit", () => map && map.fit(), "secondary");
-
-  const active = filterSummary(Object.fromEntries(filters));
-  const saved = await savedSearches("data/map", filters);
-  render(main, [
-    ...viewHeader("Map", "Where each observation was made. Observations marked “exclude from map” are left out."),
-    // Folded away so the map comes first on a small screen; open when filters apply.
-    collapsible("Filters: " + active, observationForm(filters, facets, "data/map", false), filters.toString() !== ""),
-    collapsible("Saved searches", saved, false),
-    exportLink(withPosition(filters)),
-    h("section", { class: "card" }, [
-      h("div", { class: "filters" }, [
-        field("Session", sessionChoice),
-        field("Show as", modeChoice),
-        h("div", { class: "field checkbox" }, [track, h("label", { attrs: { for: (track.id = "f-track") }, text: "Draw the session as a track" })]),
-      ]),
-      notices,
-      h("div", { class: "map-frame" }, [canvas, h("div", { class: "map-controls" }, [zoomIn, zoomOut, fit])]),
-      h("p", {
-        id: "map-help",
-        class: "muted",
-        text: "Drag or use the arrow keys to move; the wheel, double-click or + and − to zoom; 0 to fit. Select a marker to list what was seen there. The groups in view are listed below the map too.",
-      }),
-      legend(),
-      tileNotice(config.data),
-      status,
-    ]),
-    selection,
-    inView,
-  ]);
-
-  const query = new URLSearchParams(filters);
-  const r = await api("GET", "api/data/map/points?" + query.toString());
-  if (!r.ok) {
-    render(notices, placeholder(r.error));
-    return;
-  }
-  const points = r.data.items;
-  if (r.data.truncated) {
-    render(notices, h("div", { class: "notice", text: "Showing the newest " + formatNumber(points.length) + " of " + formatNumber(r.data.total) + " positioned observations. Narrow the filters or choose a session to see the rest." }));
-  } else if (!points.length) {
-    render(notices, placeholder("No positioned observations match these filters."));
-  }
-
-  let listTimer = 0;
-  map = new PointMap(canvas, {
-    tiles: config.data.tiles,
-    onSelect: (group) => selectionCard(selection, group),
-    onView: (view) => {
-      status.textContent = formatNumber(view.visible) + " of " + formatNumber(points.length) + " points in view, zoom " + view.zoom + ".";
-      canvas.setAttribute("aria-label", "Map of observations: " + view.visible + " points in view in " + view.groups.length + " groups, zoom " + view.zoom);
-      clearTimeout(listTimer);
-      listTimer = setTimeout(() => {
-        const groups = [...view.groups].sort((a, b) => b.length - a.length).slice(0, 20);
-        if (!groups.length) {
-          render(inView, null);
-          return;
-        }
-        render(inView, h("section", { class: "card" }, [
-          h("h2", { text: "Largest groups in view" }),
-          table(
-            ["Points", "First seen here", "Example", ""],
-            groups.map((group) => [
-              formatNumber(group.length),
-              formatTime(group.map((p) => p.timestamp).filter(Boolean).sort()[0]),
-              group[0].ssid || group[0].mac || "(unnamed)",
-              button("List", () => selectionCard(selection, group), "secondary"),
-            ]),
-            "Groups of points in view",
-          ),
-        ]));
-      }, 250);
-    },
-  });
-  map.setPoints(points, { track: track.checked });
-  modeChoice.addEventListener("change", () => map.setMode(modeChoice.value));
-  track.addEventListener("change", () => map.setTrack(track.checked));
-}
-
-// ---------------------------------------------------------------------------
 // Device profiles
 // ---------------------------------------------------------------------------
 
@@ -741,10 +609,8 @@ function deviceForm(params, facets) {
     labelOptions(facets.detection_categories, "Any detection", [["FLOCK_FAMILY", "Flock (with signatures)"]]),
     params.get("detection_category") || "",
   );
-  const since = h("input", { attrs: { type: "date" } });
-  since.value = params.get("since") || "";
-  const until = h("input", { attrs: { type: "date" } });
-  until.value = params.get("until") || "";
+  const since = dayInput(params.get("since"));
+  const until = dayInput(params.get("until"));
   const form = h("form", { class: "filters" }, [
     field("Address, vendor or name", query),
     field("Technology", tech),
@@ -763,8 +629,8 @@ function deviceForm(params, facets) {
     set("query", query.value.trim());
     set("technology", tech.value);
     set("detection_category", category.value);
-    set("since", since.value);
-    set("until", until.value);
+    set("since", dayEdge(since.value));
+    set("until", dayEdge(until.value, true));
     go("data/devices", next);
   });
   return h("div", { class: "card" }, [form]);
@@ -932,6 +798,7 @@ async function uploadPanel(slot, upload, reload) {
     h("p", { class: "muted", text: "The original file is the exact bytes the node sent. It holds device addresses, network names and positions: handle it as personal data. Deleting removes the original and every observation from it, and cannot be undone." }),
     h("div", { class: "row" }, [
       h("a", { class: "btn secondary", href: route("data/observations", new URLSearchParams({ upload_id: u.upload_id })), text: "Its observations" }),
+      mapLink(new URLSearchParams({ upload_id: u.upload_id })),
       download,
       remove,
     ]),
@@ -1058,16 +925,20 @@ const DECIMALS = [
 ];
 const MAX_EXPORT_ROWS = 10000;
 
-function withPosition(filters) {
+export function withPosition(filters) {
   const next = new URLSearchParams(filters);
   next.set("has_gps", "1");
   return next;
 }
 
 /** A link from a list or the map to the export of what it shows. */
-function exportLink(filters) {
-  const link = h("a", { class: "btn secondary", text: "Export these…", attrs: { href: route("data/export", pick(filters, SAVED_FILTERS)) } });
-  return h("div", { class: "row" }, [link]);
+export function exportLink(filters) {
+  return h("a", { class: "btn secondary", text: "Export these…", href: route("data/export", pick(filters, SAVED_FILTERS)) });
+}
+
+/** A link from a list to the map of the same observations. */
+function mapLink(filters) {
+  return h("a", { class: "btn secondary", text: "Show on the map", href: route("data/map", pick(filters, MAP_FILTERS)) });
 }
 
 function radio(name, value, text, hint, checked) {
@@ -1093,7 +964,8 @@ async function exportView(main, params) {
     "profile",
     "share_safe",
     "Share-safe",
-    "Device addresses, network names and mobile cell identities replaced with REDACTED, notes and altitude removed, positions rounded. " +
+    "Device addresses, network names and mobile cell identities replaced with REDACTED, notes and altitude removed, positions rounded, " +
+      "and networks whose name asks not to be mapped (_nomap, _optout) left out. " +
       "This reduces but does not remove the risk of identifying someone: a track of rounded positions can still point to a home. Treat the file as personal data.",
     true,
   );
@@ -1180,7 +1052,6 @@ async function exportView(main, params) {
 export const DATA_VIEWS = {
   dashboard: dashboardView,
   observations: observationsView,
-  map: mapView,
   export: exportView,
   devices: devicesView,
   uploads: uploadsView,
