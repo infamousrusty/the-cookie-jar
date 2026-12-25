@@ -57,7 +57,14 @@ nav:
   - Testing: testing.md
   - Platform contracts: contracts/README.md
   - Devices:
+      - Overview and order: devices/README.md
       - ESP32 Marauder (DEV-01 design): devices/marauder.md
+      - GhostESP (DEV-02 design): devices/ghostesp.md
+      - Bruce (DEV-03 design): devices/bruce.md
+      - Evil-M5 (DEV-04 design): devices/evil-m5.md
+      - Meshtastic and LoRa (DEV-06 design): devices/meshtastic.md
+      - nRF52840 (DEV-07 design): devices/nrf52840.md
+      - ESP32-C6 and H2 (DEV-08 design): devices/esp32-c6-h2.md
   - Roadmap: ROADMAP.md
   - Decisions:
       - Index: architecture/decisions/README.md
