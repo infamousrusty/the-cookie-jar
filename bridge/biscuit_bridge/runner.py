@@ -99,8 +99,7 @@ def _bluetooth_finding(code: str) -> Finding:
         "Give the host a working Bluetooth adapter (on a virtual machine, pass a USB "
         "Bluetooth adapter through to it), or set transport to uart for a Biscuit on a "
         "serial port. A Biscuit reached through ESPHome Bluetooth proxies is used "
-        "through the Biscuit Recon integration, not this transport. This is checked "
-        "again by itself",
+        "through Home Assistant, not this transport. This is checked again by itself",
         rechecked=True,
     )
 

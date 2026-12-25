@@ -7,7 +7,8 @@
 // and copied while a scan is running. Names come from other people's radios
 // and are only ever set as text.
 
-import { api, button, ERRORS, field, formatNumber, h, integrationHelp, once, render, select, viewHeader } from "./ui.js";
+import { api, button, ERRORS, field, formatNumber, h, once, render, select, setText, viewHeader } from "./ui.js";
+import { setupHint } from "./setup.js";
 import { DEVICES_ROUTE, linkState, liveRoute, localProblem, refusalText, scanLabel, signalText } from "./biscuits.js";
 
 const REFRESH_MS = 2000;
@@ -74,10 +75,6 @@ function ageText(seconds) {
 /** An access point's security as the Biscuit gives it ("[WPA2_PSK]"), in words. */
 function detailText(item) {
   return item.detail.replace(/[[\]]+/g, " ").replace(/_/g, " ").trim();
-}
-
-function setText(el, text) {
-  if (el.textContent !== text) el.textContent = text;
 }
 
 /** One device's row: `el`, and `update(item)` which changes only what is different. */
@@ -205,7 +202,6 @@ export async function liveView(main, params) {
   let wanted = params.get("device") || "";
   let target = wanted;
   let known = []; // the Biscuits last listed
-  let version = "";
   let summaries = new Map(); // what each catalogue command does, by key
   let heard = null; // the last answer about `target`
   let paused = false;
@@ -318,8 +314,8 @@ export async function liveView(main, params) {
 
   /** Say what keeps the page from being current; once, not on every round. */
   function complain(r) {
-    const help = r.code === "integration_outdated" || r.code === "integration_missing";
-    notice(problem, r.error + (help ? " " + integrationHelp(version) : known.length ? " What is shown may be out of date." : ""));
+    const outdated = r.code === "integration_outdated" || r.code === "integration_missing";
+    notice(problem, r.error + (known.length && !outdated ? " What is shown may be out of date." : ""));
   }
 
   const current = () => known.find((b) => b.target === target);
@@ -406,11 +402,11 @@ export async function liveView(main, params) {
     const remote = data.homeassistant || {};
     const local = data.local || {};
     const unreachable = remote.enabled && !remote.reachable;
+    const hint = setupHint(remote.setup, data.version);
     render(nothing, [
       h("h2", { class: "card-title", text: "No Biscuit to listen to" }),
       h("p", { text: "Connect a Biscuit first: through Home Assistant and a Bluetooth proxy, or to this app's own Bluetooth." }),
-      unreachable ? h("p", { class: "notice", text: ERRORS[remote.error] || ERRORS.ha_unavailable }) : null,
-      unreachable && remote.error === "integration_missing" ? h("p", { class: "muted", text: integrationHelp(version) }) : null,
+      hint || unreachable ? h("p", { class: "notice", text: hint || ERRORS[remote.error] || ERRORS.ha_unavailable }) : null,
       local.problem && !(remote.devices || []).length ? h("p", { class: "muted", text: "This app's own Bluetooth: " + localProblem(local.problem) }) : null,
       h("div", { class: "row" }, [h("a", { class: "btn", href: DEVICES_ROUTE, text: "Open Devices" })]),
     ]);
@@ -425,7 +421,6 @@ export async function liveView(main, params) {
       complain(r);
       return;
     }
-    version = r.data.version || "";
     summaries = new Map((r.data.catalogue || []).map((c) => [c.key, c.summary]));
     const remote = r.data.homeassistant || {};
     const found = listBiscuits(r.data);

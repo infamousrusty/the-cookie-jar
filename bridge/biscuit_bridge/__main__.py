@@ -51,12 +51,20 @@ async def _amain(cfg) -> int:
     # the Devices view (ADR-0016). Only under a Supervisor, which issues the
     # token, and only when the configuration asks for it.
     ha_devices = None
+    ha_setup = None
+    reminder = None
     if cfg.homeassistant.devices:
         from .ha_devices import HaDevices
+        from .ha_setup import HaSetup
 
         ha_devices = HaDevices.from_environment()
         if ha_devices is None:
             log.warning("homeassistant.devices is on, but no Supervisor token was issued")
+        else:
+            # The integration was put in place before the bridge started; Home
+            # Assistant loads it at its next restart, and says so if one is due.
+            ha_setup = HaSetup(ha_devices, cfg.homeassistant.integration_status)
+            reminder = asyncio.create_task(ha_setup.remind())
 
     # Recording a Biscuit's raw lines (ADR-0027). Only where the operator has
     # turned it on: without it the interface has nothing to call.
@@ -81,6 +89,7 @@ async def _amain(cfg) -> int:
                 ha_devices=ha_devices,
                 map_settings=cfg.webui.map,
                 capture=capture,
+                ha_setup=ha_setup,
             )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)
@@ -122,6 +131,8 @@ async def _amain(cfg) -> int:
     try:
         await runner.run()
     finally:
+        if reminder is not None:
+            reminder.cancel()
         if aiorunner is not None:
             await aiorunner.cleanup()
         if capture is not None:

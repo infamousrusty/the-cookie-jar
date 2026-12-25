@@ -1,0 +1,353 @@
+"""What is left to do before Home Assistant can reach a Biscuit (ADR-0034).
+
+Subjects: that the one next step is named, from what the installer wrote down
+and what Home Assistant answers; that a restart is offered to an administrator
+who confirms it, and to nobody else; that a restart that is due is also said in
+Home Assistant's notifications, once; and that what the installer wrote, which
+other processes in the container could have written too, is only ever read as
+one of the known words.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+
+import pytest
+
+aiohttp = pytest.importorskip("aiohttp")
+from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
+from test_ha_devices import WRITE, StubRunner, run  # noqa: E402
+
+from biscuit_bridge import ha_setup  # noqa: E402
+from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER  # noqa: E402
+from biscuit_bridge.ha_setup import NOTIFICATION_ID, HaSetup  # noqa: E402
+from biscuit_bridge.webui import build_app  # noqa: E402
+
+VERSION = "1.1.0"
+RESTART = "/app/api/control/homeassistant/restart"
+
+
+@pytest.fixture
+def status(tmp_path):
+    """Writes the installer's outcome; returns the file."""
+    path = tmp_path / "integration.json"
+
+    def write(outcome: object, reason: object = ""):
+        path.write_text(json.dumps({"outcome": outcome, "version": VERSION, "reason": reason}))
+        return str(path)
+
+    return write
+
+
+# -- which step comes next -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("outcome", "loaded", "found", "entries", "biscuits", "step"),
+    [
+        # A new install: put in place, restarted, a Biscuit added.
+        ("installed", None, False, False, 0, "restart"),
+        ("current", VERSION, False, False, 0, "add"),
+        ("current", VERSION, True, False, 0, "add"),
+        ("current", VERSION, True, False, 1, "ready"),
+        # It was added, and is still starting, disabled or in trouble.
+        ("current", VERSION, False, "added", 0, "idle"),
+        ("current", VERSION, True, "added", 0, "idle"),
+        ("current", VERSION, True, "added", 1, "ready"),
+        ("elsewhere", "1.0.0", False, "added", 0, "idle"),
+        # An update of the app, with Home Assistant still running the one before.
+        ("updated", "1.0.0", True, False, 1, "restart"),
+        ("current", "1.0.0", True, False, 1, "restart"),
+        # Coming from Biscuit Recon.
+        ("installed", None, True, True, 1, "restart"),
+        ("current", VERSION, True, True, 1, "renew"),
+        ("current", VERSION, False, True, 0, "renew"),
+        ("current", VERSION, True, False, 0, "add"),
+        ("elsewhere", "1.0.0", True, True, 1, "renew"),
+        # A copy from the Marketplace, HACS or by hand.
+        ("elsewhere", None, False, False, 0, "restart"),
+        ("elsewhere", "1.0.0", False, False, 0, "add"),
+        ("elsewhere", "1.0.0", True, False, 1, "differs"),
+        ("elsewhere", VERSION, True, False, 1, "ready"),
+        ("left", None, False, False, 0, "absent"),
+        ("left", None, True, True, 1, "absent"),
+        ("removed", None, False, False, 0, "absent"),
+        # Taken away, and still in use until the restart.
+        ("removed", VERSION, False, False, 0, "unload"),
+        ("removed", VERSION, True, "added", 1, "unload"),
+        ("removed", "1.0.0", True, False, 1, "unload"),
+        # Nothing installs it here, or it could not be installed.
+        ("", None, False, False, 0, "absent"),
+        ("failed", None, False, False, 0, "failed"),
+        ("failed", "1.0.0", True, False, 1, "failed"),
+        ("failed", VERSION, True, False, 1, "ready"),
+    ],
+)
+def test_the_next_step(status, outcome, loaded, found, entries, biscuits, step):
+    async def scenario(fake, client, _server):
+        if loaded is not None:
+            fake.loaded["the_cookie_jar"] = loaded
+        # Those of the old name (True) or of the new one; an ignored one never counts.
+        fake.left_behind = [{"source": "user"}] * (entries is True) + [{"source": "ignore"}]
+        fake.added = [{"source": "user"}] * (entries == "added") + [{"source": "ignore"}]
+        setup = HaSetup(client, status(outcome, "no_space"), VERSION)
+        answer = await setup.next_step(found=found, biscuits=biscuits)
+        assert answer == {
+            "step": step,
+            "loaded": loaded or "",
+            "installer": outcome,
+            "reason": "no_space" if outcome == "failed" else "",
+        }
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "[]",
+        "{",
+        '{"outcome": "<b>"}',
+        '{"outcome": ["installed"]}',
+        '{"outcome": null}',
+        "\xff",
+    ],
+)
+def test_a_status_that_is_not_one_is_none(tmp_path, text):
+    path = tmp_path / "integration.json"
+    path.write_bytes(text.encode("latin-1"))
+    assert HaSetup(None, str(path)).installed() == ("", "")
+
+
+def test_no_status_is_none(tmp_path):
+    assert HaSetup(None, str(tmp_path / "missing.json")).installed() == ("", "")
+    assert HaSetup(None).installed() == ("", "")
+
+
+def test_only_a_known_reason_is_passed_on(status):
+    assert HaSetup(None, status("failed", "no_access")).installed() == ("failed", "no_access")
+    assert HaSetup(None, status("failed", "/etc/passwd")).installed() == ("failed", "")
+    assert HaSetup(None, status("failed", ["no_access"])).installed() == ("failed", "")
+    assert HaSetup(None, status("current", "no_access")).installed() == ("current", "")
+
+
+# -- the notification -----------------------------------------------------------------
+
+
+@pytest.fixture
+def impatient(monkeypatch):
+    monkeypatch.setattr(ha_setup, "_PATIENCE", (0, 0.01, 0.01))
+
+
+@pytest.mark.parametrize(
+    ("outcome", "loaded", "says"),
+    [
+        ("current", None, "has put its integration"),
+        ("current", "1.0.0", "to version 1.1.0"),
+        ("removed", VERSION, "has taken its integration out"),
+    ],
+)
+def test_a_restart_that_is_due_is_said_once(status, impatient, outcome, loaded, says):
+    async def scenario(fake, client, _server):
+        if loaded:
+            fake.loaded["the_cookie_jar"] = loaded
+        await HaSetup(client, status(outcome), VERSION).remind()
+        (call,) = [m for m in fake.received if m["type"] == "call_service"]
+        assert (call["domain"], call["service"]) == ("persistent_notification", "create")
+        assert call["service_data"]["notification_id"] == NOTIFICATION_ID
+        assert says in call["service_data"]["message"]
+        assert "Restart Home Assistant" in call["service_data"]["message"]
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "loaded"),
+    [
+        ("current", VERSION),
+        ("left", None),
+        ("elsewhere", None),
+        ("removed", None),
+        ("failed", None),
+    ],
+)
+def test_nothing_is_said_when_no_restart_is_due(status, impatient, outcome, loaded):
+    async def scenario(fake, client, _server):
+        if loaded:
+            fake.loaded["the_cookie_jar"] = loaded
+        await HaSetup(client, status(outcome), VERSION).remind()
+        assert not [m for m in fake.received if m["type"] == "call_service"]
+
+    run(scenario)
+
+
+def test_a_home_assistant_that_is_still_starting_is_asked_again(status, impatient):
+    async def scenario(fake, client, _server):
+        fake.close_after_auth = True
+        waiting = asyncio.create_task(HaSetup(client, status("installed"), VERSION).remind())
+        while not fake.connections:
+            await asyncio.sleep(0)
+        fake.close_after_auth = False
+        await waiting
+        assert [m["type"] for m in fake.received] == ["manifest/get", "call_service"]
+
+    run(scenario)
+
+
+def test_it_gives_up_on_one_that_never_answers(status, impatient, caplog):
+    async def scenario(fake, client, _server):
+        fake.close_after_auth = True
+        with caplog.at_level(logging.WARNING, logger="biscuit_bridge.ha_setup"):
+            await HaSetup(client, status("installed"), VERSION).remind()
+        assert fake.connections == 3
+
+    run(scenario)
+    assert "could not be told" in caplog.text
+
+
+# -- through the interface ----------------------------------------------------------------
+
+
+def routes(scenario, status_file: str = "", *, with_ha: bool = True):
+    async def inner(fake, client, _server):
+        setup = HaSetup(client, status_file, VERSION) if with_ha else None
+        app = build_app(StubRunner(), ha_devices=client if with_ha else None, ha_setup=setup)
+        async with TestClient(TestServer(app)) as http:
+            return await scenario(fake, http)
+
+    return run(inner)
+
+
+def test_the_view_carries_the_next_step(status):
+    async def scenario(fake, http):
+        fake.integration = ""
+        body = await (await http.get("/app/api/control/devices")).json()
+        assert body["homeassistant"]["error"] == "integration_missing"
+        assert body["homeassistant"]["setup"]["step"] == "restart"
+        # Restarted: set up in Biscuit Recon still, so that is what it answers by.
+        fake.integration, fake.loaded = "biscuit_recon", {"the_cookie_jar": VERSION}
+        fake.left_behind = [{"source": "user"}]
+        body = await (await http.get("/app/api/control/devices")).json()
+        assert body["homeassistant"]["reachable"] is True
+        assert body["homeassistant"]["setup"]["step"] == "renew"
+        fake.integration, fake.left_behind = "the_cookie_jar", []
+        body = await (await http.get("/app/api/control/devices")).json()
+        assert body["homeassistant"]["setup"]["step"] == "ready"
+
+    routes(scenario, status("installed"))
+
+
+def test_a_home_assistant_that_does_not_answer_has_no_next_step(status):
+    async def scenario(fake, http):
+        fake.accept_token = False
+        body = await (await http.get("/app/api/control/devices")).json()
+        assert "setup" not in body["homeassistant"]
+
+    routes(scenario, status("installed"))
+
+
+def test_an_unknown_next_step_does_not_take_the_list_away(status):
+    async def scenario(fake, http):
+        fake.loaded = {"the_cookie_jar": VERSION}
+        real, HaSetup.next_step = HaSetup.next_step, _refuse
+        try:
+            body = await (await http.get("/app/api/control/devices")).json()
+        finally:
+            HaSetup.next_step = real
+        assert len(body["homeassistant"]["devices"]) == 1
+        assert "setup" not in body["homeassistant"]
+
+    routes(scenario, status("installed"))
+
+
+async def _refuse(*_args, **_kwargs):
+    raise ha_setup.HaDevicesError("ha_unavailable")
+
+
+def _restarts(fake) -> list:
+    return [m for m in fake.received if m.get("service") == "restart"]
+
+
+def test_a_confirmed_restart_is_asked_for_once():
+    async def scenario(fake, http):
+        resp = await http.post(RESTART, json={"confirm": "restart"}, headers=WRITE)
+        assert (resp.status, await resp.json()) == (200, {"restarting": True})
+        (sent,) = _restarts(fake)
+        assert (sent["domain"], sent["service_data"]) == ("homeassistant", {})
+
+    routes(scenario)
+
+
+def test_a_connection_lost_to_the_restart_is_the_restart():
+    async def scenario(fake, http):
+        fake.close_on = "call_service"
+        resp = await http.post(RESTART, json={"confirm": "restart"}, headers=WRITE)
+        assert (resp.status, await resp.json()) == (200, {"restarting": True})
+        assert len(_restarts(fake)) == 1  # and it is not asked for again
+
+    routes(scenario)
+
+
+def test_a_home_assistant_that_is_not_there_is_not_restarted():
+    async def scenario(fake, http):
+        fake.accept_token = False
+        resp = await http.post(RESTART, json={"confirm": "restart"}, headers=WRITE)
+        assert (resp.status, await resp.json()) == (503, {"error": "ha_unauthorized"})
+        assert not fake.received
+
+    routes(scenario)
+
+
+def test_a_restart_home_assistant_refuses_is_reported():
+    async def scenario(fake, http):
+        fake.answers["call_service"] = {
+            "type": "result",
+            "success": False,
+            "error": {"code": "home_assistant_error", "message": "the configuration is not valid"},
+        }
+        resp = await http.post(RESTART, json={"confirm": "restart"}, headers=WRITE)
+        assert (resp.status, await resp.json()) == (409, {"error": "restart_refused"})
+
+    routes(scenario)
+
+
+@pytest.mark.parametrize("body", [{}, {"confirm": True}, {"confirm": "yes"}, {"confirm": None}])
+def test_a_restart_without_its_confirmation_is_refused(body):
+    async def scenario(fake, http):
+        resp = await http.post(RESTART, json=body, headers=WRITE)
+        assert resp.status == 400
+        assert not fake.received
+
+    routes(scenario)
+
+
+def test_a_restart_takes_no_other_field():
+    async def scenario(fake, http):
+        body = {"confirm": "restart", "service": "stop"}
+        resp = await http.post(RESTART, json=body, headers=WRITE)
+        assert resp.status == 400
+        assert not fake.received
+
+    routes(scenario)
+
+
+def test_a_restart_is_for_administrators_in_this_interface():
+    async def scenario(fake, http):
+        body = {"confirm": "restart"}
+        assert (await http.post(RESTART, json=body)).status == 403
+        user = {**WRITE, REMOTE_USER_GROUPS_HEADER: "system-users"}
+        assert (await http.post(RESTART, json=body, headers=user)).status == 403
+        assert not fake.received
+
+    routes(scenario)
+
+
+def test_there_is_no_restart_without_home_assistant():
+    async def scenario(_fake, http):
+        resp = await http.post(RESTART, json={"confirm": "restart"}, headers=WRITE)
+        assert resp.status == 404
+
+    routes(scenario, with_ha=False)

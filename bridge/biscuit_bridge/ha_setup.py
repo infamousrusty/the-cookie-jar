@@ -1,0 +1,153 @@
+"""What is left to do before Home Assistant can reach a Biscuit (ADR-0034).
+
+The Cookie Jar has two halves: this app, and an integration inside Home
+Assistant, which holds the Bluetooth link through Home Assistant's proxies. The
+app installs the integration itself: a program that runs before the bridge
+(``addon/install_integration.py``) puts it in place and writes down what came
+of it. The bridge has no access to Home Assistant's files.
+
+This module puts that together with what Home Assistant says, and names the one
+step that comes next. The interface has the words for it, and offers the step:
+
+``ready``      nothing to do
+``restart``    the integration is in place, and Home Assistant has not loaded it
+``unload``     it has been taken away, and Home Assistant still runs it
+``add``        it is loaded, and no Biscuit has been added
+``idle``       a Biscuit has been added, and Home Assistant does not run it: it is
+               still starting, was disabled or could not be set up
+``renew``      a Biscuit is still set up in the integration's earlier form,
+               Biscuit Recon, and can be taken over
+``differs``    Home Assistant runs another version than this app's, and the
+               operator looks after it
+``absent``     it is not there, and the app was told not to install it
+``failed``     the app could not install it; ``reason`` says why
+
+When a restart is due, the app also says so once in Home Assistant's own
+notifications: an update of the app is often installed without opening it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from . import __version__
+from .ha_devices import HaDevicesError
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .ha_devices import HaDevices
+
+log = logging.getLogger("biscuit_bridge.ha_setup")
+
+NOTIFICATION_ID = "the_cookie_jar_restart"
+
+# The installer's outcomes (install_integration.py) and its reasons for `failed`.
+_IN_PLACE = frozenset({"installed", "updated", "current"})
+_OUTCOMES = _IN_PLACE | {"elsewhere", "left", "removed", "failed"}
+_REASONS = frozenset(
+    {
+        "no_access",
+        "no_space",
+        "unusual_folder",
+        "not_an_integration",
+        "incomplete",
+        "write_failed",
+    }
+)
+_MAX_STATUS = 4096
+# How long to wait before asking Home Assistant again whether it has loaded the
+# integration, when it does not answer. After a reboot it takes its time.
+_PATIENCE = (0, 10, 30, 60, 120, 300, 600, 1200)
+
+
+class HaSetup:
+    """The way from an installed app to a Biscuit in Home Assistant."""
+
+    def __init__(self, ha: HaDevices, status: str = "", version: str = __version__):
+        self._ha = ha
+        self._status = Path(status) if status else None
+        self._version = version
+
+    def installed(self) -> tuple[str, str]:
+        """The installer's outcome and, when it failed, the reason; "" if none is known."""
+        if self._status is None:
+            return "", ""
+        try:
+            with self._status.open("rb") as file:
+                said = json.loads(file.read(_MAX_STATUS))
+        except (OSError, ValueError):
+            return "", ""
+        if not isinstance(said, dict):
+            return "", ""
+        # Words this module knows, or none: compared as text, whatever they are.
+        outcome, reason = str(said.get("outcome")), str(said.get("reason"))
+        if outcome not in _OUTCOMES:
+            return "", ""
+        return outcome, reason if outcome == "failed" and reason in _REASONS else ""
+
+    async def next_step(self, *, found: bool, biscuits: int) -> dict[str, Any]:
+        """The step that comes next, given what asking for the Biscuits brought.
+
+        ``found``: the integration answered. ``biscuits``: how many it has.
+        """
+        outcome, reason = self.installed()
+        loaded = await self._ha.loaded_version()
+        step = self._to_load(outcome, loaded)
+        if not step:
+            if await self._ha.left_behind():
+                step = "renew"
+            elif not found or not biscuits:
+                step = "idle" if await self._ha.added() else "add"
+            else:
+                step = "ready" if loaded == self._version else "differs"
+        return {"step": step, "loaded": loaded or "", "installer": outcome, "reason": reason}
+
+    def _to_load(self, outcome: str, loaded: str | None) -> str:
+        """The step left before Home Assistant has the integration, or is rid of it; "" for none."""
+        if outcome == "removed" and loaded is not None:
+            return "unload"
+        if loaded != self._version:
+            if outcome in _IN_PLACE:
+                return "restart"
+            if outcome == "failed":
+                return "failed"
+        if loaded is None:
+            # A copy that somebody else put there has not been loaded either.
+            return "restart" if outcome == "elsewhere" else "absent"
+        return ""
+
+    async def remind(self) -> None:
+        """Say in Home Assistant's notifications that it needs a restart, if it does."""
+        outcome = self.installed()[0]
+        if outcome not in _IN_PLACE and outcome != "removed":
+            return
+        wanted = self._version if outcome in _IN_PLACE else None
+        for seconds in _PATIENCE:
+            await asyncio.sleep(seconds)
+            try:
+                loaded = await self._ha.loaded_version()
+                if loaded == wanted:
+                    return
+                text = self._reminder(loaded, wanted)
+                await self._ha.notify(NOTIFICATION_ID, "The Cookie Jar", text)
+            except HaDevicesError as err:
+                log.debug("Home Assistant was not asked for a restart yet: %s", err.code)
+                continue
+            log.info("Home Assistant needs a restart for its integration %s", wanted or "to go")
+            return
+        log.warning("Home Assistant could not be told that it needs a restart")
+
+    def _reminder(self, loaded: str | None, wanted: str | None) -> str:
+        if wanted is None:
+            done, to = "The app has taken its integration out of Home Assistant.", "stop using it"
+        elif loaded:
+            done, to = f"The app has updated its integration to version {wanted}.", "load it"
+        else:
+            done, to = "The app has put its integration into Home Assistant.", "load it"
+        return (
+            f"{done} Restart Home Assistant to {to}: open The Cookie Jar, which has a "
+            "button for it, or use Settings > System."
+        )

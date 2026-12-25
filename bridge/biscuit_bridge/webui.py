@@ -45,6 +45,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
     from .capture import CaptureService
     from .ha_devices import HaDevices
+    from .ha_setup import HaSetup
     from .map_tiles import MapSettings
     from .receiver_admin import ReceiverAdmin
 
@@ -107,6 +108,7 @@ def build_app(
     *,
     map_settings: MapSettings | None = None,
     capture: CaptureService | None = None,
+    ha_setup: HaSetup | None = None,
 ) -> web.Application:
     # Order matters: a peer that may not use the interface learns nothing from
     # it, not even its response headers. Everyone else gets the interface's
@@ -130,7 +132,12 @@ def build_app(
     app.add_subapp(
         "/" + INTERFACE_PATH,
         webui_app.build_shell_app(
-            runner, receiver_admin, ha_devices, map_settings=map_settings, capture=capture
+            runner,
+            receiver_admin,
+            ha_devices,
+            map_settings=map_settings,
+            capture=capture,
+            ha_setup=ha_setup,
         ),
     )
     return app
@@ -146,6 +153,7 @@ async def start(
     *,
     map_settings: MapSettings | None = None,
     capture: CaptureService | None = None,
+    ha_setup: HaSetup | None = None,
 ) -> web.AppRunner:
     # The configuration loader has checked this already; a listener is too
     # easy to start from other code to rely on that alone.
@@ -157,6 +165,7 @@ async def start(
         ha_devices,
         map_settings=map_settings,
         capture=capture,
+        ha_setup=ha_setup,
     )
     # No per-request access log. Every legitimate request comes from the one
     # gateway address, so the log would identify nobody, and it would let a

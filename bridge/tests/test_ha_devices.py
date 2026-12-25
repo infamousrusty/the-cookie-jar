@@ -1,7 +1,7 @@
 """The app's client for Biscuits that Home Assistant reaches (ADR-0016).
 
 A stand-in for Home Assistant's WebSocket API (as the Supervisor's proxy
-serves it) answers the two ``biscuit_recon`` commands. The tests drive the
+serves it) answers the two ``the_cookie_jar`` commands. The tests drive the
 client directly, and through the Devices view's routes.
 
 Subjects: the handshake and the token; that a command names a catalogue key
@@ -65,6 +65,18 @@ def biscuit(**overrides: Any) -> dict[str, Any]:
     return device
 
 
+UNKNOWN_COMMAND = {
+    "type": "result",
+    "success": False,
+    "error": {"code": "unknown_command", "message": "Unknown command."},
+}
+NOT_FOUND = {
+    "type": "result",
+    "success": False,
+    "error": {"code": "not_found", "message": "unknown_device"},
+}
+
+
 class FakeHomeAssistant:
     """Home Assistant's WebSocket API, as far as these two commands go."""
 
@@ -74,12 +86,20 @@ class FakeHomeAssistant:
         self.tokens: list[str] = []
         self.connections = 0
         self.accept_token = True
+        self.integration = "the_cookie_jar"  # the name its commands have
+        # What `manifest/get` says is loaded, by domain: a version, or not there.
+        self.loaded: dict[str, str] = {}
+        self.left_behind: Any = []  # config entries under the old name
+        self.added: Any = []  # and under its name
+        # Biscuits the old integration has while the new one runs as well.
+        self.not_taken_over: list[Any] = []
         self.hello: dict[str, Any] = {"type": "auth_required", "ha_version": "2026.12.2"}
         # command type -> the whole answer (without id), a function of the
         # message that gives one, or None for the default
         self.answers: dict[str, Any] = {}
         self.close_after_auth = False
         self.stray_before_answer = False
+        self.close_on = ""  # a message type it answers by going away
         self.silent = False
 
     async def handle(self, request: web.Request) -> web.WebSocketResponse:
@@ -102,13 +122,38 @@ class FakeHomeAssistant:
             self.received.append(message)
             if self.silent:
                 continue
+            if message["type"] == self.close_on:
+                await ws.close()
+                break
             if self.stray_before_answer:
                 await ws.send_json({"id": message["id"] + 100, "type": "event", "event": {}})
+            domain, _, command = message["type"].partition("/")
             answer = self.answers.get(message["type"])
+            if message["type"] == "manifest/get":
+                version = self.loaded.get(message["integration"])
+                answer = (
+                    {"type": "result", "success": True, "result": {"version": version}}
+                    if version is not None
+                    else {"type": "result", "success": False, "error": {"code": "not_found"}}
+                )
+            elif message["type"] == "config_entries/get":
+                entries = {"biscuit_recon": self.left_behind, "the_cookie_jar": self.added}
+                result = entries[message["domain"]]
+                answer = {"type": "result", "success": True, "result": result}
+            elif message["type"] == "call_service":
+                answer = answer or {"type": "result", "success": True, "result": {}}
+            elif domain == "biscuit_recon" and self.not_taken_over:
+                if command == "devices":
+                    devices = {"devices": self.not_taken_over}
+                    answer = {"type": "result", "success": True, "result": devices}
+                elif all(d["device_id"] != message["device_id"] for d in self.not_taken_over):
+                    answer = NOT_FOUND
+            elif domain != self.integration:
+                answer = UNKNOWN_COMMAND
             if callable(answer):
                 answer = answer(message)
             if answer is None:
-                if message["type"] == "biscuit_recon/devices":
+                if command == "devices":
                     answer = {
                         "type": "result",
                         "success": True,
@@ -256,7 +301,7 @@ def test_a_command_is_sent_with_its_validated_fields(kwargs):
         [message] = fake.received
         assert message == {
             "id": message["id"],
-            "type": "biscuit_recon/command",
+            "type": "the_cookie_jar/command",
             "device_id": DEVICE_ID,
             "key": key,
             "args": kwargs.get("args", ""),
@@ -309,7 +354,7 @@ def test_a_malformed_command_never_reaches_home_assistant():
 
 def test_an_answer_for_another_key_is_a_bad_response():
     async def scenario(fake, client, _server):
-        fake.answers["biscuit_recon/command"] = {
+        fake.answers["the_cookie_jar/command"] = {
             "type": "result",
             "success": True,
             "result": {"sent": "sniffbt_all"},
@@ -395,7 +440,7 @@ def test_devices_are_listed_by_name_and_capped():
 )
 def test_a_malformed_list_is_a_bad_response(answer):
     async def scenario(fake, client, _server):
-        fake.answers["biscuit_recon/devices"] = answer
+        fake.answers["the_cookie_jar/devices"] = answer
         with pytest.raises(HaDevicesError) as err:
             await client.devices()
         assert err.value.code == "ha_bad_response"
@@ -423,10 +468,141 @@ def test_a_malformed_list_is_a_bad_response(answer):
 )
 def test_errors_map_to_known_codes_and_never_echo(error, code, reason):
     async def scenario(fake, client, _server):
-        fake.answers["biscuit_recon/command"] = {"type": "result", "success": False, "error": error}
+        fake.answers["the_cookie_jar/command"] = {
+            "type": "result",
+            "success": False,
+            "error": error,
+        }
         with pytest.raises(HaDevicesError) as err:
             await client.command(DEVICE_ID, "stopscan")
         assert (err.value.code, err.value.reason) == (code, reason)
+
+    run(scenario)
+
+
+# -- the integration under its old name (ADR-0034) ---------------------------------
+
+
+def test_an_integration_not_renamed_yet_is_driven_all_the_same():
+    async def scenario(fake, client, _server):
+        fake.integration = "biscuit_recon"
+        fake.answers["biscuit_recon/observations"] = heard_answer()
+        assert [d["device_id"] for d in await client.devices()] == [DEVICE_ID]
+        assert await client.command(DEVICE_ID, "stopscan") == "stopscan"
+        assert (await client.heard(DEVICE_ID))["items"] == []
+        # Asked by its own name first, and each thing done once.
+        sent = [m["type"] for m in fake.received]
+        assert sent == [
+            f"{name}/{command}"
+            for command in ("devices", "command", "observations")
+            for name in ("the_cookie_jar", "biscuit_recon")
+        ]
+
+    run(scenario)
+
+
+def test_the_new_name_is_used_as_soon_as_home_assistant_knows_it():
+    async def scenario(fake, client, _server):
+        fake.integration = "biscuit_recon"
+        await client.command(DEVICE_ID, "stopscan")
+        fake.integration = "the_cookie_jar"
+        fake.received.clear()
+        await client.command(DEVICE_ID, "stopscan")
+        assert [m["type"] for m in fake.received] == ["the_cookie_jar/command"]
+
+    run(scenario)
+
+
+def test_while_biscuits_are_taken_over_one_by_one_none_is_lost():
+    other = "b" * 32
+
+    async def scenario(fake, client, _server):
+        attic = biscuit(device_id=other, name="Attic", address="AA:BB:CC:00:00:02")
+        fake.not_taken_over = [attic]
+        fake.answers["the_cookie_jar/command"] = lambda message: (
+            None if message["device_id"] == DEVICE_ID else NOT_FOUND
+        )
+        assert [d["device_id"] for d in await client.devices()] == [other, DEVICE_ID]
+        fake.received.clear()
+        assert await client.command(other, "stopscan") == "stopscan"
+        assert await client.command(DEVICE_ID, "stopscan") == "stopscan"
+        assert [(m["type"], m["device_id"]) for m in fake.received] == [
+            ("the_cookie_jar/command", other),
+            ("biscuit_recon/command", other),
+            ("the_cookie_jar/command", DEVICE_ID),
+        ]
+        # One that neither has is not found, whatever the old name says.
+        for left in (fake.not_taken_over, []):
+            fake.not_taken_over = left
+            with pytest.raises(HaDevicesError) as err:
+                await client.command("c" * 32, "stopscan")
+            assert err.value.code == "ha_device_not_found"
+
+    run(scenario)
+
+
+def test_a_biscuit_in_both_is_shown_once_as_the_new_integrations():
+    """Home Assistant 2024.12 makes one device of the two, with one id; later ones do not."""
+
+    async def scenario(fake, client, _server):
+        for device_id in (DEVICE_ID, "b" * 32):
+            fake.not_taken_over = [biscuit(device_id=device_id, connected=False)]
+            (only,) = await client.devices()
+            assert (only["device_id"], only["connected"]) == (DEVICE_ID, True)
+
+    run(scenario)
+
+
+def test_an_older_integration_beside_the_new_one_is_called_older():
+    """It has the Biscuit and not the command; the new one has it the other way round."""
+    other = "b" * 32
+
+    async def scenario(fake, client, _server):
+        fake.not_taken_over = [biscuit(device_id=other, address="AA:BB:CC:00:00:02")]
+        fake.answers["the_cookie_jar/observations"] = NOT_FOUND
+        fake.answers["biscuit_recon/observations"] = UNKNOWN_COMMAND
+        for device_id, code in ((other, "integration_outdated"), ("c" * 32, "ha_device_not_found")):
+            with pytest.raises(HaDevicesError) as err:
+                await client.heard(device_id)
+            assert err.value.code == code
+
+    run(scenario)
+
+
+def test_biscuits_set_up_in_home_assistant_are_counted_by_name():
+    async def scenario(fake, client, _server):
+        assert (await client.added(), await client.left_behind()) == (0, 0)
+        fake.left_behind = [{"source": "user"}, {"source": "ignore"}, {"source": "bluetooth"}, 1]
+        fake.added = [{"source": "user", "disabled_by": "user"}]
+        assert (await client.added(), await client.left_behind()) == (1, 2)
+        fake.left_behind = {"user": 1}
+        with pytest.raises(HaDevicesError) as err:
+            await client.left_behind()
+        assert err.value.code == "ha_bad_response"
+
+    run(scenario)
+
+
+def test_a_refusal_is_not_asked_again_under_the_other_name():
+    async def scenario(fake, client, _server):
+        fake.answers["the_cookie_jar/command"] = {
+            "type": "result",
+            "success": False,
+            "error": {"code": "command_refused", "message": "terms_not_accepted"},
+        }
+        with pytest.raises(HaDevicesError):
+            await client.command(DEVICE_ID, "atk_rickroll", confirm="atk_rickroll")
+        assert len(fake.received) == 1
+
+    run(scenario)
+
+
+def test_neither_name_known_means_the_integration_is_missing():
+    async def scenario(fake, client, _server):
+        fake.integration = ""
+        with pytest.raises(HaDevicesError) as err:
+            await client.devices()
+        assert err.value.code == "integration_missing"
 
     run(scenario)
 
@@ -469,12 +645,12 @@ def heard_answer(*items: Any, **overrides: Any) -> dict[str, Any]:
 
 def test_what_a_biscuit_heard_is_asked_for_by_device():
     async def scenario(fake, client, _server):
-        fake.answers["biscuit_recon/observations"] = heard_answer(heard_item(), total=400)
+        fake.answers["the_cookie_jar/observations"] = heard_answer(heard_item(), total=400)
         heard = await client.heard(DEVICE_ID)
         [message] = fake.received
         assert message == {
             "id": message["id"],
-            "type": "biscuit_recon/observations",
+            "type": "the_cookie_jar/observations",
             "device_id": DEVICE_ID,
             "limit": 300,
         }
@@ -505,7 +681,7 @@ def test_the_list_as_the_shared_table_writes_it_arrives_whole():
     }
 
     async def scenario(fake, client, _server):
-        fake.answers["biscuit_recon/observations"] = {
+        fake.answers["the_cookie_jar/observations"] = {
             "type": "result",
             "success": True,
             "result": answer,
@@ -517,7 +693,7 @@ def test_the_list_as_the_shared_table_writes_it_arrives_whole():
 
 def test_a_heard_device_is_reduced_to_known_fields_of_known_types():
     async def scenario(fake, client, _server):
-        fake.answers["biscuit_recon/observations"] = heard_answer(
+        fake.answers["the_cookie_jar/observations"] = heard_answer(
             heard_item(
                 address="66:55:44:33:22:11",
                 name="Net\x1b[31m" + "x" * 100,
@@ -557,7 +733,7 @@ def test_a_heard_device_is_reduced_to_known_fields_of_known_types():
 
 def test_no_more_heard_devices_are_taken_than_were_asked_for():
     async def scenario(fake, client, _server):
-        fake.answers["biscuit_recon/observations"] = heard_answer(
+        fake.answers["the_cookie_jar/observations"] = heard_answer(
             *(heard_item(ref=f"{i:016x}") for i in range(301))
         )
         assert len((await client.heard(DEVICE_ID))["items"]) == 300
@@ -568,7 +744,7 @@ def test_no_more_heard_devices_are_taken_than_were_asked_for():
 @pytest.mark.parametrize("result", [None, [], {"items": "many"}, {}])
 def test_a_malformed_list_of_heard_devices_is_a_bad_response(result):
     async def scenario(fake, client, _server):
-        fake.answers["biscuit_recon/observations"] = {
+        fake.answers["the_cookie_jar/observations"] = {
             "type": "result",
             "success": True,
             "result": result,
@@ -584,13 +760,8 @@ def test_an_integration_that_does_not_know_the_command_is_called_outdated():
     """It gave out the device, so it is there: the operator has to update it."""
 
     async def scenario(fake, _runner, http):
-        refusal = {
-            "type": "result",
-            "success": False,
-            "error": {"code": "unknown_command", "message": "Unknown command."},
-        }
-        fake.answers["biscuit_recon/observations"] = refusal
-        fake.answers["biscuit_recon/observations/clear"] = refusal
+        fake.answers["the_cookie_jar/observations"] = UNKNOWN_COMMAND
+        fake.answers["the_cookie_jar/observations/clear"] = UNKNOWN_COMMAND
         path = f"/app/api/control/devices/ha/{DEVICE_ID}/heard"
         for resp in (
             await http.get(path),
@@ -604,8 +775,8 @@ def test_an_integration_that_does_not_know_the_command_is_called_outdated():
 
 def test_the_heard_routes_ask_home_assistant_and_pass_on_the_answer():
     async def scenario(fake, _runner, http):
-        fake.answers["biscuit_recon/observations"] = heard_answer(heard_item())
-        fake.answers["biscuit_recon/observations/clear"] = {
+        fake.answers["the_cookie_jar/observations"] = heard_answer(heard_item())
+        fake.answers["the_cookie_jar/observations/clear"] = {
             "type": "result",
             "success": True,
             "result": {"cleared": True},
@@ -618,11 +789,11 @@ def test_the_heard_routes_ask_home_assistant_and_pass_on_the_answer():
         resp = await http.post(path + "/clear", json={}, headers=WRITE)
         assert (resp.status, await resp.json()) == (200, {"cleared": True})
         assert [m["type"] for m in fake.received] == [
-            "biscuit_recon/observations",
-            "biscuit_recon/observations/clear",
+            "the_cookie_jar/observations",
+            "the_cookie_jar/observations/clear",
         ]
 
-        fake.answers["biscuit_recon/observations"] = {
+        fake.answers["the_cookie_jar/observations"] = {
             "type": "result",
             "success": False,
             "error": {"code": "not_found", "message": "unknown_device"},
@@ -790,7 +961,7 @@ def test_a_remote_malformed_request_is_refused(body, status, error):
 
 def test_a_remote_refusal_carries_only_a_known_reason():
     async def scenario(fake, _runner, http):
-        fake.answers["biscuit_recon/command"] = {
+        fake.answers["the_cookie_jar/command"] = {
             "type": "result",
             "success": False,
             "error": {"code": "command_refused", "message": "terms_not_accepted"},

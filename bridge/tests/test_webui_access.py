@@ -63,7 +63,7 @@ class StubRunner:
 
     def state_snapshot(self) -> dict:
         return {
-            "name": "Biscuit Recon Node 01",
+            "name": "Cookie Jar Node 01",
             "transport": "ble",
             "devices": [],
             "connected": "",

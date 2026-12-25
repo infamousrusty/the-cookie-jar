@@ -35,7 +35,7 @@ class StubRunner:
     def state_snapshot(self):
         return {
             "node_id": "node-01",
-            "name": "Biscuit Recon Node 01",
+            "name": "Cookie Jar Node 01",
             "transport": "ble",
             "devices": [{"address": "AA:BB:CC:DD:EE:FF", "name": "Biscuit", "rssi": -50}],
             "connected": "",

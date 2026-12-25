@@ -627,7 +627,7 @@ class MqttPublisher:
             "identifiers": [f"biscuit_{node_slug}"],
             "name": self.cfg.node.name,
             "manufacturer": "BiscuitProject (bridge add-on)",
-            "model": "Biscuit recon node (UART->MQTT bridge)",
+            "model": "The Cookie Jar node (BLE/UART to MQTT bridge)",
         }
         dp = self.cfg.node.discovery_prefix
 

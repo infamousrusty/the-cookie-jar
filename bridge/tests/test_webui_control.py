@@ -105,6 +105,7 @@ async def _serve(runner, ha, coro_fn):
 # (method, path, needs the write header) for every control route.
 _CONTROL_ROUTES = (
     ("GET", "/app/api/control/devices", False),
+    ("POST", "/app/api/control/homeassistant/restart", True),
     ("POST", f"/app/api/control/devices/ha/{DEVICE}/command", True),
     ("POST", "/app/api/control/devices/local/command", True),
     # What a Biscuit has heard (ADR-0028): personal data, and emptying it.

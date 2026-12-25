@@ -51,6 +51,11 @@ export function viewHeader(title, lead) {
   ];
 }
 
+/** Change a text only when it differs: a screen reader announces every change of a live region. */
+export function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
 export function stat(label, value, pillClass) {
   return h("div", { class: "stat" }, [
     h("div", { class: "stat-label", text: label }),
@@ -59,19 +64,6 @@ export function stat(label, value, pillClass) {
       // Words and dates are longer than a figure, and are to stay whole.
       : h("div", { class: "stat-value" + (String(value).length > 8 ? " long" : ""), text: value }),
   ]);
-}
-
-/**
- * What to do when Home Assistant does not know one of the app's commands: the
- * Biscuit Recon integration is absent, not set up, or older than this app.
- * `version` is this app's own (`version` in `GET api/control/devices`), which
- * the integration is released with.
- */
-export function integrationHelp(version) {
-  return "Install or update the Biscuit Recon integration"
-    + (version ? " to version " + version + ", the same as this app," : "")
-    + " then restart Home Assistant and add your Biscuit under Settings, Devices and services."
-    + " The integration is what holds the Bluetooth link when a Biscuit is reached through a proxy.";
 }
 
 export function placeholder(text) {
@@ -106,13 +98,16 @@ export const ERRORS = {
   ha_device_not_found: "Home Assistant no longer has that Biscuit.",
   biscuit_unreachable:
     "Home Assistant could not reach that Biscuit. Check that a proxy with active connections can hear it.",
-  command_refused: "The Biscuit Recon integration refused that command.",
+  command_refused: "The Cookie Jar's integration in Home Assistant refused that command.",
   integration_missing:
-    "The Biscuit Recon integration is not installed or not loaded in Home Assistant, or is older than this app.",
+    "Home Assistant has not loaded The Cookie Jar's integration, or an older one than this app needs. Devices says what to do.",
   integration_outdated:
-    "The Biscuit Recon integration in Home Assistant is older than this app and cannot list what a Biscuit hears.",
+    "The Cookie Jar's integration in Home Assistant is older than this app and cannot list what a Biscuit hears. Devices says what to do.",
   ha_unauthorized: "Home Assistant refused this app's access.",
   ha_unavailable: "Home Assistant is not answering.",
+  ha_restarting: "Home Assistant is restarting. This page carries on by itself when it is back.",
+  restart_refused:
+    "Home Assistant refused to restart. It does so while its configuration has an error, or while it is updating its database. Its log, and a notification there, say which.",
   ha_bad_response: "Home Assistant gave an answer this page does not understand.",
   // Capture: a short recording of a Biscuit's lines.
   capture_disabled: "Capturing is turned off in this app's configuration.",

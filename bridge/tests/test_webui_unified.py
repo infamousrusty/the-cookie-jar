@@ -31,7 +31,7 @@ class StubRunner:
     def state_snapshot(self):
         return {
             "node_id": "node-01",
-            "name": "Biscuit Recon Node 01",
+            "name": "Cookie Jar Node 01",
             "transport": "ble",
             # Fields the overview projection must NOT surface:
             "devices": [{"address": "AA:BB:CC:DD:EE:FF", "name": "Biscuit"}],

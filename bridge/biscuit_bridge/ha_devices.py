@@ -1,7 +1,7 @@
 """Biscuits that Home Assistant reaches through its Bluetooth proxies (ADR-0016).
 
 A Biscuit behind an ESPHome Bluetooth proxy is connected to Home Assistant
-Core, through the ``biscuit_recon`` integration, not to this app. The app
+Core, through the ``the_cookie_jar`` integration, not to this app. The app
 reaches those Biscuits through WebSocket commands the integration registers,
 over the Supervisor's proxy to Core (``WS_URL``), authenticated with the token
 the Supervisor issued to this container (``SUPERVISOR_TOKEN``, granted by
@@ -9,11 +9,13 @@ the Supervisor issued to this container (``SUPERVISOR_TOKEN``, granted by
 
 This module is deliberately narrow, in the same way as ``receiver_admin``:
 
-* it sends the integration's own commands only (list, run, what a Biscuit has
+* it sends the integration's own commands (list, run, what a Biscuit has
   heard (ADR-0028), and the capture commands of ADR-0027), rebuilt from
-  validated fields; nothing a browser sends is forwarded;
+  validated fields, and three fixed ones of Home Assistant's, for setting the
+  integration up (ADR-0034): which version of it is loaded, a notification that
+  a restart is needed, and the restart; nothing a browser sends is forwarded;
 * a command names a catalogue ``key`` with optional ``args`` and ``confirm``,
-  the same surface as the ``biscuit_recon.run_command`` action, so the app can
+  the same surface as the ``the_cookie_jar.run_command`` action, so the app can
   drive a Biscuit as fully as the integration can. The integration runs it
   through its own gated path: an attack still needs the terms acceptance, the
   master switch and a confirm that echoes the key (ADR-0005/0011/0016), and
@@ -27,6 +29,10 @@ This module is deliberately narrow, in the same way as ``receiver_admin``:
 
 One connection is held, opened on first use and dropped on any failure, so
 the next request opens a fresh one. Requests are sent one at a time.
+
+The app and the integration are updated separately, so the app may meet the
+integration under the name it had up to 1.0.0-alpha.8, ``biscuit_recon``
+(ADR-0034). Its commands are the same.
 """
 
 from __future__ import annotations
@@ -80,10 +86,14 @@ _CLOSED = frozenset(
     }
 )
 
+# The integration's domain, which its commands start with, and its earlier one.
+INTEGRATION = "the_cookie_jar"
+LEGACY_INTEGRATION = "biscuit_recon"
+
 # Errors, as codes the interface knows how to say.
 UNAVAILABLE = "ha_unavailable"  # no connection, no answer, or not under a Supervisor
 UNAUTHORIZED = "ha_unauthorized"  # the token or the user was refused
-INTEGRATION_MISSING = "integration_missing"  # biscuit_recon is not installed/loaded
+INTEGRATION_MISSING = "integration_missing"  # the_cookie_jar is not installed/loaded
 INTEGRATION_OUTDATED = "integration_outdated"  # it is, but does not know this command yet
 DEVICE_NOT_FOUND = "ha_device_not_found"
 BISCUIT_UNREACHABLE = "biscuit_unreachable"
@@ -91,6 +101,10 @@ COMMAND_REFUSED = "command_refused"
 BAD_RESPONSE = "ha_bad_response"
 BAD_REQUEST = "bad_request"
 CAPTURE_BUSY = "capture_busy"  # the Biscuit already has a capture window open
+RESTART_REFUSED = "restart_refused"  # Home Assistant found a reason not to restart
+
+# A restart is preceded by a check of Home Assistant's whole configuration.
+_RESTART_SECONDS = 60.0
 
 # Raw lines asked for at a time. A line is at most 2 KiB, and JSON may escape
 # each byte to six, so a page this long always fits in _MAX_MESSAGE_BYTES.
@@ -239,7 +253,7 @@ def _heard(raw: object) -> dict[str, Any]:
     }
 
 
-def _error(error: object) -> HaDevicesError:
+def _error(error: object, message_type: object = "") -> HaDevicesError:
     """Map an error answer from Home Assistant to one of this module's codes."""
     code = error.get("code") if isinstance(error, dict) else None
     reason = error.get("message") if isinstance(error, dict) else None
@@ -256,6 +270,10 @@ def _error(error: object) -> HaDevicesError:
         return HaDevicesError(COMMAND_REFUSED, text)
     if code == "already_running":
         return HaDevicesError(CAPTURE_BUSY)
+    if code == "home_assistant_error" and message_type == "call_service":
+        # The restart: it checks the configuration first, and does not go ahead
+        # when that has an error or while the database is being upgraded.
+        return HaDevicesError(RESTART_REFUSED)
     if code == "invalid_format":
         # The app built the message; an integration older or newer than this
         # app may not take every field.
@@ -311,7 +329,7 @@ def _capture_page(raw: object, since: int) -> CapturePage:
 
 
 class HaDevices:
-    """Client for the ``biscuit_recon`` WebSocket commands."""
+    """Client for the ``the_cookie_jar`` WebSocket commands."""
 
     def __init__(self, token: str, url: str = WS_URL, *, timeout: float = _TIMEOUT_SECONDS):
         if not token:
@@ -334,18 +352,37 @@ class HaDevices:
         return f"HaDevices(url={self._url!r})"
 
     async def devices(self) -> list[dict[str, Any]]:
-        result = await self._request({"type": "biscuit_recon/devices"})
+        """Every Biscuit in Home Assistant, those under the old name included.
+
+        Both names answer while Biscuits are being taken over, one by one. One
+        that both have is The Cookie Jar's: it holds the connection.
+        """
+        ours, old = await self._listed(INTEGRATION), await self._listed(LEGACY_INTEGRATION)
+        if ours is None and old is None:
+            raise HaDevicesError(INTEGRATION_MISSING)
+        devices = ours or []
+        known = {device["address"] for device in devices} - {""}
+        devices += [device for device in old or [] if device["address"] not in known]
+        return sorted(devices[:_MAX_DEVICES], key=lambda d: (d["name"].lower(), d["device_id"]))
+
+    async def _listed(self, name: str) -> list[dict[str, Any]] | None:
+        """The Biscuits that the integration of this name has; ``None`` without one."""
+        try:
+            result = await self._request({"type": f"{name}/devices"})
+        except HaDevicesError as err:
+            if err.code == INTEGRATION_MISSING:
+                return None
+            raise
         raw = result.get("devices") if isinstance(result, dict) else None
         if not isinstance(raw, list):
             raise HaDevicesError(BAD_RESPONSE)
-        devices = [d for d in (_device(item) for item in raw[:_MAX_DEVICES]) if d is not None]
-        return sorted(devices, key=lambda d: (d["name"].lower(), d["device_id"]))
+        return [d for d in (_device(item) for item in raw[:_MAX_DEVICES]) if d is not None]
 
     async def command(
         self, device_id: object, key: object, *, args: object = "", confirm: object = ""
     ) -> str:
         fields = validate_command(device_id, key, args, confirm)
-        result = await self._request({"type": "biscuit_recon/command", **fields})
+        result = await self._ask("command", **fields)
         if not isinstance(result, dict) or result.get("sent") != fields["key"]:
             raise HaDevicesError(BAD_RESPONSE)
         return fields["key"]
@@ -362,11 +399,16 @@ class HaDevices:
         if not isinstance(device_id, str) or not _DEVICE_ID.fullmatch(device_id):
             raise HaDevicesError(BAD_REQUEST, "device_id")
         try:
-            return await self._request(
-                {"type": f"biscuit_recon/observations{verb}", "device_id": device_id, **fields}
-            )
+            return await self._ask(f"observations{verb}", device_id=device_id, **fields)
         except HaDevicesError as err:
-            if err.code == INTEGRATION_MISSING:
+            if err.code == INTEGRATION_MISSING or (
+                # Not The Cookie Jar's, and Biscuit Recon may not know the command.
+                err.code == DEVICE_NOT_FOUND
+                and any(
+                    device["device_id"] == device_id
+                    for device in await self._listed(LEGACY_INTEGRATION) or []
+                )
+            ):
                 # It gave out this device id, so it is there: an older version.
                 raise HaDevicesError(INTEGRATION_OUTDATED) from None
             raise
@@ -389,20 +431,90 @@ class HaDevices:
     async def _capture(self, verb: str, device_id: object, **fields: int) -> object:
         if not isinstance(device_id, str) or not _DEVICE_ID.fullmatch(device_id):
             raise HaDevicesError(BAD_REQUEST, "device_id")
-        return await self._request(
-            {"type": f"biscuit_recon/capture/{verb}", "device_id": device_id, **fields}
+        return await self._ask(f"capture/{verb}", device_id=device_id, **fields)
+
+    async def loaded_version(self) -> str | None:
+        """The version of the integration Home Assistant has loaded.
+
+        That is what was in place when Home Assistant started, set up or not:
+        ``None`` when nothing was, "" when it does not say.
+        """
+        try:
+            manifest = await self._request({"type": "manifest/get", "integration": INTEGRATION})
+        except HaDevicesError as err:
+            if err.code == DEVICE_NOT_FOUND:
+                return None
+            raise
+        return _text(manifest.get("version")) if isinstance(manifest, dict) else ""
+
+    async def added(self) -> int:
+        """How many Biscuits are set up in Home Assistant, running or not."""
+        return await self._entries(INTEGRATION)
+
+    async def left_behind(self) -> int:
+        """How many Biscuits are still set up under the integration's old name."""
+        return await self._entries(LEGACY_INTEGRATION)
+
+    async def _entries(self, name: str) -> int:
+        entries = await self._request({"type": "config_entries/get", "domain": name})
+        if not isinstance(entries, list):
+            raise HaDevicesError(BAD_RESPONSE)
+        return sum(isinstance(e, dict) and e.get("source") != "ignore" for e in entries)
+
+    async def notify(self, notification_id: str, title: str, message: str) -> None:
+        """Show a notification in Home Assistant, in place of one with this id."""
+        await self._action(
+            "persistent_notification",
+            "create",
+            {"notification_id": notification_id, "title": title, "message": message},
+        )
+
+    async def restart(self) -> None:
+        """Restart Home Assistant, unless its own check finds a reason not to."""
+        await self.loaded_version()  # is it there at all?
+        try:
+            await self._action("homeassistant", "restart", {}, timeout=_RESTART_SECONDS)
+        except HaDevicesError as err:
+            # It went away before it answered: that is what was asked of it.
+            if err.code != UNAVAILABLE:
+                raise
+
+    async def _action(
+        self, domain: str, action: str, data: dict[str, str], *, timeout: float | None = None
+    ) -> None:
+        await self._request(
+            {"type": "call_service", "domain": domain, "service": action, "service_data": data},
+            timeout=timeout,
         )
 
     async def close(self) -> None:
         async with self._lock:
             await self._drop()
 
+    async def _ask(self, command: str, **fields: object) -> object:
+        """Send one of the integration's commands for a Biscuit, under its old name if need be.
+
+        Nothing is run for a name Home Assistant does not know, nor for a Biscuit
+        that the integration of that name does not have. So asking again cannot
+        send a command twice.
+        """
+        refusal = HaDevicesError(INTEGRATION_MISSING)
+        for name in (INTEGRATION, LEGACY_INTEGRATION):
+            try:
+                return await self._request({"type": f"{name}/{command}", **fields})
+            except HaDevicesError as err:
+                if err.code == DEVICE_NOT_FOUND:
+                    refusal = err
+                elif err.code != INTEGRATION_MISSING:
+                    raise
+        raise refusal
+
     # -- connection ---------------------------------------------------------
 
-    async def _request(self, message: dict[str, Any]) -> object:
+    async def _request(self, message: dict[str, Any], *, timeout: float | None = None) -> object:
         async with self._lock:
             try:
-                async with asyncio.timeout(self._timeout):
+                async with asyncio.timeout(timeout or self._timeout):
                     ws = await self._connection()
                     msg_id = next(self._ids)
                     await ws.send_str(json.dumps({"id": msg_id, **message}))
@@ -423,7 +535,7 @@ class HaDevices:
             raise HaDevicesError(BAD_RESPONSE)
         if answer.get("success") is True:
             return answer.get("result")
-        raise _error(answer.get("error"))
+        raise _error(answer.get("error"), message["type"])
 
     async def _connection(self) -> aiohttp.ClientWebSocketResponse:
         if self._ws is not None and not self._ws.closed:
