@@ -9,9 +9,9 @@ the Supervisor issued to this container (``SUPERVISOR_TOKEN``, granted by
 
 This module is deliberately narrow, in the same way as ``receiver_admin``:
 
-* it sends the integration's own commands only (list, run, and the capture
-  commands of ADR-0027), rebuilt from validated fields; nothing a browser
-  sends is forwarded;
+* it sends the integration's own commands only (list, run, what a Biscuit has
+  heard (ADR-0028), and the capture commands of ADR-0027), rebuilt from
+  validated fields; nothing a browser sends is forwarded;
 * a command names a catalogue ``key`` with optional ``args`` and ``confirm``,
   the same surface as the ``biscuit_recon.run_command`` action, so the app can
   drive a Biscuit as fully as the integration can. The integration runs it
@@ -84,6 +84,7 @@ _CLOSED = frozenset(
 UNAVAILABLE = "ha_unavailable"  # no connection, no answer, or not under a Supervisor
 UNAUTHORIZED = "ha_unauthorized"  # the token or the user was refused
 INTEGRATION_MISSING = "integration_missing"  # biscuit_recon is not installed/loaded
+INTEGRATION_OUTDATED = "integration_outdated"  # it is, but does not know this command yet
 DEVICE_NOT_FOUND = "ha_device_not_found"
 BISCUIT_UNREACHABLE = "biscuit_unreachable"
 COMMAND_REFUSED = "command_refused"
@@ -97,6 +98,12 @@ CAPTURE_PAGE = 20
 _MAX_LINE = 2048
 _DIRECTIONS = frozenset({"rx", "tx"})
 _CAPTURE_ENDINGS = frozenset({"stopped", "time_limit", "cap_reached"})
+
+# Devices asked for at a time. An entry is at most about 700 bytes of JSON.
+HEARD_LIMIT = 300
+_MAX_DETAIL = 32
+_KINDS = frozenset({"bt", "ap", "sta"})
+_REF = re.compile(r"[0-9a-f]{16}")
 
 # The integration's refusal reason is the shared core's own token, always a
 # short snake_case string (``terms_not_accepted``, ``attack_requires_confirm``,
@@ -169,7 +176,7 @@ def _device(raw: object) -> dict[str, Any] | None:
         "firmware": _text(raw.get("firmware")),
         "connected": raw.get("connected") is True,
         "available": raw.get("available") is True,
-        "connection_path": path if path in _PATHS else "unknown",
+        "connection_path": path if isinstance(path, str) and path in _PATHS else "unknown",
         "proxy": _text(raw.get("proxy")),
         "reachability": _text(raw.get("reachability")),
         "seconds_since_seen": since,
@@ -179,6 +186,56 @@ def _device(raw: object) -> dict[str, Any] | None:
         # attack controls only then; the terms acceptance and the per-command
         # confirm are enforced by the integration when one is pressed.
         "attacks_enabled": raw.get("attacks_enabled") is True,
+    }
+
+
+def _whole(value: object, low: int, high: int) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        return None
+    return value
+
+
+def _heard_item(raw: object) -> dict[str, Any] | None:
+    """One heard device, reduced to known fields of known types, or ``None``."""
+    if not isinstance(raw, dict):
+        return None
+    ref, kind = raw.get("ref"), raw.get("kind")
+    first, last = raw.get("first_age"), raw.get("last_age")
+    if not isinstance(ref, str) or not _REF.fullmatch(ref):
+        return None
+    if not isinstance(kind, str) or kind not in _KINDS:
+        return None
+    if not _is_seconds(first) or not _is_seconds(last):
+        return None
+    return {
+        "ref": ref,
+        "kind": kind,
+        "id": _text(raw.get("id")),
+        "name": _text(raw.get("name")),
+        "detail": _text(raw.get("detail"))[:_MAX_DETAIL],
+        "channel": _whole(raw.get("channel"), 0, 999),
+        "band": _text(raw.get("band"))[:_MAX_DETAIL],
+        "rssi": _whole(raw.get("rssi"), -200, 50),
+        "best": _whole(raw.get("best"), -200, 50),
+        "seen": _count(raw.get("seen")),
+        "first_age": first,
+        "last_age": last,
+    }
+
+
+def _heard(raw: object) -> dict[str, Any]:
+    """What a Biscuit has heard, checked field by field."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
+        raise HaDevicesError(BAD_RESPONSE)
+    items = [i for i in map(_heard_item, raw["items"][:HEARD_LIMIT]) if i is not None]
+    return {
+        "items": items,
+        "total": max(_count(raw.get("total")), len(items)),
+        "crowded_out": _count(raw.get("crowded_out")),
+        "keep_seconds": _count(raw.get("keep_seconds")),
+        "connected": raw.get("connected") is True,
+        "scan_state": _text(raw.get("scan_state")) or "idle",
+        "problem": _text(raw.get("problem")),
     }
 
 
@@ -292,6 +349,27 @@ class HaDevices:
         if not isinstance(result, dict) or result.get("sent") != fields["key"]:
             raise HaDevicesError(BAD_RESPONSE)
         return fields["key"]
+
+    async def heard(self, device_id: object) -> dict[str, Any]:
+        """What this Biscuit has heard lately, newest first."""
+        return _heard(await self._observations("", device_id, limit=HEARD_LIMIT))
+
+    async def heard_clear(self, device_id: object) -> None:
+        """Have the integration empty that list."""
+        await self._observations("/clear", device_id)
+
+    async def _observations(self, verb: str, device_id: object, **fields: int) -> object:
+        if not isinstance(device_id, str) or not _DEVICE_ID.fullmatch(device_id):
+            raise HaDevicesError(BAD_REQUEST, "device_id")
+        try:
+            return await self._request(
+                {"type": f"biscuit_recon/observations{verb}", "device_id": device_id, **fields}
+            )
+        except HaDevicesError as err:
+            if err.code == INTEGRATION_MISSING:
+                # It gave out this device id, so it is there: an older version.
+                raise HaDevicesError(INTEGRATION_OUTDATED) from None
+            raise
 
     async def capture_start(self, device_id: object, *, seconds: int, lines: int) -> None:
         """Open a window on the Biscuit's raw lines; the integration limits it again."""

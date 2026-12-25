@@ -47,6 +47,7 @@ from .const import (
     STATUS_CHAR,
     UPDATE_COOLDOWN_SECONDS,
 )
+from .core.heard import HeardTable
 from .core.identity import MIN_KEY_BYTES, MacMode, pseudonymise
 from .core.onboarding import extract_firmware, extract_serial
 from .core.parser import (
@@ -250,6 +251,9 @@ class BiscuitConnection:
         self.connected = False
         self.scan_state = "idle"
         self.counts: Counter = Counter()
+        # What it has heard lately, for the app's live list (ADR-0028). Memory
+        # only, gone with this connection when the entry is unloaded.
+        self.heard = HeardTable()
         self.last_bt: dict | None = None
         self.last_ap: dict | None = None
         self.last_error: str = ""
@@ -420,6 +424,7 @@ class BiscuitConnection:
         # write is still being awaited, and a capture must show it after its
         # cause. The automatic time-sync reply does not come this way.
         self.capture.record(TX, cmd)
+        self.last_error = ""  # it was about an earlier command
         await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
 
     # -- notify handling -------------------------------------------------
@@ -465,6 +470,7 @@ class BiscuitConnection:
                 return
             display_id = pseudonymise(result.mac, self.mac_mode, self.mac_hash_key)
             self.counts["bt"] += 1
+            self.heard.bluetooth(result, display_id)
             self.last_bt = {
                 "id": display_id,
                 "name": result.name,
@@ -473,6 +479,7 @@ class BiscuitConnection:
             }
         elif isinstance(result, APObservation):
             self.counts["ap"] += 1
+            self.heard.access_point(result)
             self.last_ap = {
                 "ssid": result.ssid,
                 "bssid": result.bssid,
@@ -483,6 +490,10 @@ class BiscuitConnection:
             }
         elif isinstance(result, STAObservation):
             self.counts["sta"] += 1
+            if result.mac:
+                self.heard.station(
+                    result, pseudonymise(result.mac, self.mac_mode, self.mac_hash_key)
+                )
         elif isinstance(result, ErrorFrame):
             self.last_error = result.error
         elif isinstance(result, TimeRequest) and self._time_sync_gate.allow(time.monotonic()):

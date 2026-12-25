@@ -703,6 +703,17 @@ docker logs "${app}" >"${work}/first.log" 2>&1
   fail "discovery failures are logged more than once for one cause"
 pass "no Bluetooth on the host is one finding (BLE-01) and one log line, no traceback"
 
+# Nothing answers as the Supervisor here, so the app's sidebar entry cannot be
+# switched on: said once, and asked for again at the next start (section 6).
+sidebar_given_up() {
+  docker logs "${app}" >"${work}/first.log" 2>&1
+  grep -q -F "sidebar entry not switched on (unreachable" "${work}/first.log"
+}
+wait_for "the app to give up on its sidebar entry for now" sidebar_given_up
+[ ! -e "${work}/first-data/sidebar-entry-added" ] ||
+  fail "the app will not ask for its sidebar entry again, although nothing took the request"
+pass "without a Supervisor to ask, the sidebar entry is left for the next start"
+
 docker stop -t 30 "${app}" >/dev/null
 docker logs "${app}" >"${work}/first.log" 2>&1
 grep -q "shutting down" "${work}/first.log" ||
@@ -730,10 +741,12 @@ docker run --rm --user "$(id -u):$(id -g)" -v "${work}/stock:/mosquitto/config" 
     mosquitto_passwd -b /mosquitto/config/passwd homeassistant ${core_pw}"
 chmod -R a+rX "${work}/stock"
 
-# The Supervisor's service registry, as far as an app can see it: GET
-# /services/mqtt with the app's token. "Service not enabled" (HTTP 400) until
-# the entry file exists, which is what the Supervisor answers while no broker
-# app is running; the entry once it does. Its log records what it was asked.
+# The parts of the Supervisor this app uses, with the app's token: its service
+# registry, GET /services/mqtt, and the app's own options, POST
+# /addons/self/options, where the app switches its sidebar entry on once. The
+# registry says "Service not enabled" (HTTP 400) until the entry file exists,
+# which is what the Supervisor answers while no broker app is running, and gives
+# the entry once it does. The log records what was asked.
 cat >"${work}/registry/supervisor.py" <<'PY'
 import http.server
 import json
@@ -746,15 +759,31 @@ ENTRY = pathlib.Path(sys.argv[1])
 
 
 class Registry(http.server.BaseHTTPRequestHandler):
+    def _token_ok(self):
+        return self.headers.get("Authorization") == f"Bearer {TOKEN}"
+
     def do_GET(self):
-        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
-            status, body = 401, {"result": "error", "message": "Unauthorized"}
+        if not self._token_ok():
+            self._send(401, {"result": "error", "message": "Unauthorized"})
         elif self.path != "/services/mqtt":
-            status, body = 404, {"result": "error", "message": "Not found"}
+            self._send(404, {"result": "error", "message": "Not found"})
         elif not ENTRY.exists():
-            status, body = 400, {"result": "error", "message": "Service not enabled"}
+            self._send(400, {"result": "error", "message": "Service not enabled"})
         else:
-            status, body = 200, {"result": "ok", "data": json.loads(ENTRY.read_text())}
+            self._send(200, {"result": "ok", "data": json.loads(ENTRY.read_text())})
+
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        if not self._token_ok():
+            self._send(401, {"result": "error", "message": "Unauthorized"})
+        elif self.path != "/addons/self/options":
+            self._send(404, {"result": "error", "message": "Not found"})
+        elif asked != {"ingress_panel": True}:
+            self._send(400, {"result": "error", "message": "Not the sidebar entry"})
+        else:
+            self._send(200, {"result": "ok", "data": {}})
+
+    def _send(self, status, body):
         payload = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -846,10 +875,13 @@ held_in "${supervisor_token}" /run ||
 docker logs "${registry}" >"${work}/registry.log" 2>&1
 grep -q -F '"GET /services/mqtt HTTP/1.1" 200' "${work}/registry.log" ||
   fail "the stand-in Supervisor never served the MQTT service entry"
-if grep -q -v -F '"GET /services/mqtt HTTP/1.1"' "${work}/registry.log"; then
-  fail "the app asked the Supervisor for something other than the MQTT service entry"
+if grep -q -v -F -e '"GET /services/mqtt HTTP/1.1"' \
+  -e '"POST /addons/self/options HTTP/1.1" 200' "${work}/registry.log"; then
+  fail "the app asked the Supervisor for something other than the MQTT service entry and its sidebar entry"
 fi
-pass "the service password is neither logged nor written to disk; the Supervisor is asked for nothing else"
+[ "$(grep -c -F '"POST /addons/self/options HTTP/1.1" 200' "${work}/registry.log")" = 1 ] ||
+  fail "the app did not switch its sidebar entry on, or did it more than once"
+pass "the service password is neither logged nor written to disk; the Supervisor is asked for nothing but the MQTT service entry and, once, the sidebar entry"
 
 docker stop -t 30 "${app}" >/dev/null
 docker logs "${app}" >"${work}/stock.log" 2>&1

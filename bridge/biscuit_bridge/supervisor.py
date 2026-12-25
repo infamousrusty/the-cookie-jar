@@ -1,4 +1,8 @@
-"""Read the MQTT service the Home Assistant Supervisor announces.
+"""What this app asks of the Home Assistant Supervisor.
+
+Two things: the MQTT service it announces (``mqtt_service``), and, once for
+each installation, an entry for this app in Home Assistant's sidebar
+(``offer_sidebar_entry``).
 
 A broker app that provides MQTT on a Home Assistant host registers its
 address and a shared account with the Supervisor; apps that declare the
@@ -14,18 +18,30 @@ this is a direct ``http.client`` connection, not a URL opener.
 
 The entry carries a password. It is returned to the caller and is never
 logged here, and no error text is built from the response body.
+
+The sidebar entry is the operator's setting ("Show in sidebar" on the app's
+page), and Home Assistant leaves it off for every new app. An app may change
+its own options and no other's, which needs no extra permission, so this one
+switches the entry on the first time it runs. It remembers that it has, and
+never does it again: an operator who switches it off has the last word.
 """
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
+import logging
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
+
+log = logging.getLogger("biscuit_bridge.supervisor")
 
 SUPERVISOR_HOST = "supervisor"
 SUPERVISOR_PORT = 80
 SERVICE_PATH = "/services/mqtt"
+OWN_OPTIONS_PATH = "/addons/self/options"
 # Seconds for the whole exchange. The Supervisor is on the same host.
 TIMEOUT = 10.0
 # The entry is a few hundred bytes. Anything larger is not an entry.
@@ -44,6 +60,10 @@ class ServiceUnavailable(Exception):
         super().__init__(f"{reason}: {detail}" if detail else reason)
         self.reason = reason
         self.detail = detail
+
+
+class NotAsked(ServiceUnavailable):
+    """There was no connection to the Supervisor, so it was never asked."""
 
 
 # Not running under the Supervisor at all: no token was issued.
@@ -114,17 +134,99 @@ def mqtt_service(
     """
     if not token:
         raise ServiceUnavailable(NO_SUPERVISOR)
+    status, body = _exchange("GET", SERVICE_PATH, token, host, port, timeout)
+    if status in (401, 403):
+        raise ServiceUnavailable(FORBIDDEN, f"HTTP {status}")
+    if status == 400:
+        # How the Supervisor says "Service not enabled": nobody provides it.
+        raise ServiceUnavailable(NOT_ANNOUNCED)
+    if status != 200:
+        raise ServiceUnavailable(UNREACHABLE, f"HTTP {status}")
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise ServiceUnavailable(MALFORMED, "the answer is too large to be a service entry")
+    return _parse(_entry(body))
+
+
+def offer_sidebar_entry(
+    token: str | None,
+    done: Path,
+    *,
+    host: str = SUPERVISOR_HOST,
+    port: int = SUPERVISOR_PORT,
+    timeout: float = TIMEOUT,
+) -> bool:
+    """Switch this app's sidebar entry on, unless that was done before.
+
+    ``done`` is an empty file that says it was. It is made before the request,
+    and taken back only if the Supervisor was not reached or refused. Without
+    it the app would ask again at the next start, and overrule an operator who
+    has switched the entry off by then: so it does not ask when the file cannot
+    be written, and does not ask twice when no answer came (the Supervisor can
+    take longer than ``timeout``, and has done it all the same). Returns whether
+    the entry was switched on now. Never raises: the app works the same
+    without it.
+    """
+    if not token:
+        return False
+    try:
+        done.touch(mode=0o600, exist_ok=False)
+    except FileExistsError:
+        return False
+    except OSError as err:
+        log.warning("sidebar entry not switched on: cannot write %s (%s)", done, err.strerror)
+        return False
+    try:
+        status, _ = _exchange(
+            "POST", OWN_OPTIONS_PATH, token, host, port, timeout, {"ingress_panel": True}
+        )
+        problem = "" if status == 200 else f"HTTP {status}"
+    except NotAsked as err:
+        problem = str(err)
+    except ServiceUnavailable as err:
+        log.info(
+            "asked for an entry in Home Assistant's sidebar and got no answer (%s); if it is "
+            'not there, switch on "Show in sidebar" on the app\'s page',
+            err,
+        )
+        return False
+    if problem:
+        with contextlib.suppress(OSError):
+            done.unlink(missing_ok=True)
+        log.info("sidebar entry not switched on (%s); trying again at the next start", problem)
+        return False
+    log.info(
+        "added this app to Home Assistant's sidebar; to take it out again, switch off "
+        '"Show in sidebar" on the app\'s page'
+    )
+    return True
+
+
+def _exchange(
+    method: str,
+    path: str,
+    token: str,
+    host: str,
+    port: int,
+    timeout: float,
+    body: dict | None = None,
+) -> tuple[int, bytes]:
+    """One request to the Supervisor: the answer's status, and the start of its body."""
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    payload = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        payload = json.dumps(body).encode()
     connection = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
-        connection.request(
-            "GET",
-            SERVICE_PATH,
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-        )
+        connection.connect()
+    except OSError as err:
+        connection.close()
+        raise NotAsked(UNREACHABLE, type(err).__name__) from err
+    try:
+        connection.request(method, path, body=payload, headers=headers)
         response = connection.getresponse()
         try:
-            status = response.status
-            body = response.read(MAX_RESPONSE_BYTES + 1)
+            return response.status, response.read(MAX_RESPONSE_BYTES + 1)
         finally:
             # A capped read can stop short of the end, and an answer without
             # a length hands the socket to the response: close it here, not
@@ -136,14 +238,3 @@ def mqtt_service(
         raise ServiceUnavailable(UNREACHABLE, type(err).__name__) from err
     finally:
         connection.close()
-
-    if status in (401, 403):
-        raise ServiceUnavailable(FORBIDDEN, f"HTTP {status}")
-    if status == 400:
-        # How the Supervisor says "Service not enabled": nobody provides it.
-        raise ServiceUnavailable(NOT_ANNOUNCED)
-    if status != 200:
-        raise ServiceUnavailable(UNREACHABLE, f"HTTP {status}")
-    if len(body) > MAX_RESPONSE_BYTES:
-        raise ServiceUnavailable(MALFORMED, "the answer is too large to be a service entry")
-    return _parse(_entry(body))

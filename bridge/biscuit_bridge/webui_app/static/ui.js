@@ -108,6 +108,8 @@ export const ERRORS = {
   command_refused: "The Biscuit Recon integration refused that command.",
   integration_missing:
     "The Biscuit Recon integration is not installed or not loaded in Home Assistant, or is older than this app.",
+  integration_outdated:
+    "The Biscuit Recon integration in Home Assistant is older than this app and cannot list what a Biscuit hears.",
   ha_unauthorized: "Home Assistant refused this app's access.",
   ha_unavailable: "Home Assistant is not answering.",
   ha_bad_response: "Home Assistant gave an answer this page does not understand.",

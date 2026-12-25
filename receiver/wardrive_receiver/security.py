@@ -269,12 +269,20 @@ class SourceTokenRegistry:
 # places is roughly 1.1 km of latitude; see the residual-risk note below.
 SHARE_SAFE_COORDINATE_PRECISION = 2
 REDACTED = "REDACTED"
+# A radio's address. ``vendor_prefix`` is its first 24 to 36 bits; the vendor's
+# name, which says as much to a reader, stays.
+_ADDRESS_FIELDS = ("mac", "node_mac", "vendor_prefix")
+# What names one mobile mast or sector. Public lists turn these into the mast's
+# position, which would undo the rounding of the row's own. ``pci`` is reused
+# every few cells, but beside a rounded position it names one of them.
+_CELL_FIELDS = ("lac", "tac", "cell_id", "enodeb_id", "nci", "pci")
 
 
 def apply_export_privacy(
     items: list[dict[str, Any]],
     *,
     redact_macs: bool = False,
+    redact_cells: bool = False,
     coordinate_precision: int | None = None,
     suppress_ssids: bool = False,
     drop_notes: bool = False,
@@ -282,20 +290,21 @@ def apply_export_privacy(
     """Return export copies with optional privacy transforms applied.
 
     Transforms (all opt-in, applied to copies so evidence is never mutated):
-    MAC/node-MAC redaction, SSID suppression (SSIDs frequently contain personal
-    names), analyst-note dropping, and GPS coordinate rounding. See
-    ``share_safe_export_privacy`` for the combined share profile.
+    MAC/node-MAC redaction, mobile cell identity redaction, SSID suppression
+    (SSIDs frequently contain personal names), analyst-note dropping, and GPS
+    coordinate rounding, which drops the altitude: on a slope it narrows a
+    rounded position again. See ``share_safe_export_privacy`` for the combined
+    share profile.
     """
     if coordinate_precision is not None and not 0 <= int(coordinate_precision) <= 8:
         raise ValueError("invalid_coordinate_precision")
     result: list[dict[str, Any]] = []
     for item in items:
         row = dict(item)
-        if redact_macs:
-            for field in ("mac", "node_mac"):
-                value = row.get(field)
-                if isinstance(value, str) and value:
-                    row[field] = REDACTED
+        hidden = (_ADDRESS_FIELDS if redact_macs else ()) + (_CELL_FIELDS if redact_cells else ())
+        for field in hidden:
+            if row.get(field) not in (None, ""):
+                row[field] = REDACTED
         if suppress_ssids:
             value = row.get("ssid")
             if isinstance(value, str) and value:
@@ -307,6 +316,8 @@ def apply_export_privacy(
                 value = row.get(field)
                 if value is not None:
                     row[field] = round(float(value), int(coordinate_precision))
+            if row.get("altitude") is not None:
+                row["altitude"] = None
         result.append(row)
     return result
 
@@ -318,16 +329,18 @@ def share_safe_export_privacy(
 ) -> list[dict[str, Any]]:
     """Apply the combined share-safe profile (review finding S9).
 
-    Redacts MACs, suppresses SSIDs, drops analyst notes and coarsens
-    coordinates. This REDUCES but does not eliminate re-identification risk:
-    even at two decimal places a GPS track can localise an address, and a
-    unique movement pattern can be re-identified. It is not anonymisation under
-    UK GDPR; treat a share-safe export as still-personal data unless an operator
-    has confirmed otherwise for their context.
+    Redacts MACs and mobile cell identities, suppresses SSIDs, drops analyst
+    notes and altitude and coarsens coordinates. This REDUCES but does not
+    eliminate re-identification risk: even at two decimal places a GPS track
+    can localise an address, and a unique movement pattern can be
+    re-identified. It is not anonymisation under UK GDPR; treat a share-safe
+    export as still-personal data unless an operator has confirmed otherwise
+    for their context.
     """
     return apply_export_privacy(
         items,
         redact_macs=True,
+        redact_cells=True,
         suppress_ssids=True,
         drop_notes=True,
         coordinate_precision=coordinate_precision,

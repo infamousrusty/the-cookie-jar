@@ -48,6 +48,25 @@ command grammar and its sources.
 
 ## Quick start
 
+On Home Assistant OS, with a Biscuit in range of a Bluetooth proxy:
+
+1. [Add this repository to the app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar)
+   and install and start **The Cookie Jar**. It adds itself to the sidebar and
+   starts with the host from then on.
+2. [Add this repository to HACS](https://my.home-assistant.io/redirect/marketplace_repository/?owner=infamousrusty&repository=the-cookie-jar&category=integration),
+   download **Biscuit Recon** and restart Home Assistant. The integration holds
+   the Bluetooth connection.
+3. Add your Biscuit under **Settings → Devices & services**
+   ([what it asks for](docs/onboarding.md)).
+4. Open **The Cookie Jar** in the sidebar, choose **Live results** and press
+   **Scan Wi-Fi** or **Scan Bluetooth**.
+
+No broker is needed for that. For a Biscuit in range of the host's own Bluetooth
+adapter, do step 1, press **Connect** beside it under **Devices**, then step 4.
+[`docs/quickstart.md`](docs/quickstart.md) has the longer version.
+
+### A fleet
+
 1. **Broker:** set up Mosquitto with TLS, per-node credentials and ACLs —
    [`homeassistant/mosquitto/README.md`](homeassistant/mosquitto/README.md).
    On EMQX, the same posture is in

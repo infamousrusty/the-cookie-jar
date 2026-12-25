@@ -86,6 +86,10 @@ class HomeAssistantConfig:
     # proxies (ADR-0016). Needs a Supervisor: the add-on turns it on, and its
     # manifest grants the Core API access it uses.
     devices: bool = False
+    # Add this app to Home Assistant's sidebar the first time it runs, and
+    # remember here that it was done (supervisor.offer_sidebar_entry). Empty:
+    # never. Needs a Supervisor.
+    sidebar_marker: str = ""
 
 
 @dataclass
@@ -283,7 +287,10 @@ def load(path: str | None = None) -> BridgeConfig:
     ha_devices = ha.get("devices", False)
     if not isinstance(ha_devices, bool):
         raise ValueError("homeassistant.devices must be true or false")
-    cfg.homeassistant = HomeAssistantConfig(devices=ha_devices)
+    sidebar_marker = ha.get("sidebar_marker", "")
+    if not isinstance(sidebar_marker, str):
+        raise ValueError("homeassistant.sidebar_marker must be a path")
+    cfg.homeassistant = HomeAssistantConfig(devices=ha_devices, sidebar_marker=sidebar_marker)
 
     a = data.get("attacks", {})
     # Env override is explicit and uppercase so enabling attacks is deliberate.

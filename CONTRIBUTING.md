@@ -40,8 +40,8 @@ that locally with `python scripts/check_workflow_shell.py` (it needs only
 
 ## The vendored core must stay in sync
 
-The pure-logic core (`parser.py`, `catalogue.py`, `commands.py`, `identity.py`,
-`legal.py`, `onboarding.py`, `stream.py`)
+The pure-logic core (`parser.py`, `catalogue.py`, `commands.py`, `heard.py`,
+`identity.py`, `legal.py`, `onboarding.py`, `stream.py`)
 has a single source of truth in `bridge/biscuit_bridge/`. The Home Assistant
 integration vendors **byte-identical** copies under
 `custom_components/biscuit_recon/core/`. After changing any core module:
