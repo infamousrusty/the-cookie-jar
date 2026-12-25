@@ -383,7 +383,11 @@ def test_manifest_requests_no_broad_privilege():
     assert MANIFEST.get("apparmor", True) is True
     # The configuration folder is for the integration's installer alone, which
     # apparmor.txt sees to (test_addon_apparmor.py).
-    assert MANIFEST["map"] == ["ssl:ro", {"type": "homeassistant_config", "read_only": False}]
+    # One form for all entries: the app linter refuses a list of mixed forms.
+    assert MANIFEST["map"] == [
+        {"type": "ssl", "read_only": True},
+        {"type": "homeassistant_config", "read_only": False},
+    ]
 
 
 def test_the_app_and_the_integration_ask_for_the_same_home_assistant():

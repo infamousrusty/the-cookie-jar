@@ -80,7 +80,8 @@ services:
 # process in the container except the installer, which reaches the integration's
 # own folder in it and nothing else (ADR-0034).
 map:
-  - ssl:ro
+  - type: ssl
+    read_only: true
   - type: homeassistant_config
     read_only: false
 # The oldest Home Assistant the integration runs on (hacs.json says the same).

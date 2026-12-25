@@ -310,7 +310,7 @@ def _record(status: Path, outcome: dict[str, object]) -> None:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(new, dir_fd=folder)
         created = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-        with open(os.open(new, created, 0o644, dir_fd=folder), "w", encoding="utf-8") as file:
+        with open(os.open(new, created, 0o600, dir_fd=folder), "w", encoding="utf-8") as file:
             json.dump(outcome, file)
         os.replace(new, status.name, src_dir_fd=folder, dst_dir_fd=folder)
     finally:

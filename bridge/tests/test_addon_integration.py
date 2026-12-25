@@ -367,6 +367,7 @@ def test_the_outcome_is_recorded_for_the_bridge(ha, tmp_path, capsys, monkeypatc
         "reason": "",
         "confined": True,
     }
+    assert status.stat().st_mode & 0o777 == 0o600  # for the app's own processes, nobody else
     assert "restart Home Assistant" in capsys.readouterr().err
 
 
