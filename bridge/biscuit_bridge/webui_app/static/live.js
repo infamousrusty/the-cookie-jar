@@ -130,13 +130,14 @@ function deviceTable() {
   const heading = (text) => h("th", { text, attrs: { scope: "col", role: "columnheader" } });
   // The roles are given because the stylesheet lays the table out as blocks on
   // a narrow screen, which would otherwise take its meaning from it.
-  const el = h("table", { class: "table live-table", attrs: { role: "table" } }, [
+  const list = h("table", { class: "table live-table", attrs: { role: "table" } }, [
     h("caption", { class: "sr-only", text: "Devices heard" }),
     h("thead", { attrs: { role: "rowgroup" } }, [
       h("tr", { attrs: { role: "row" } }, ["Device", "Type", "Channel", "Signal", "Last heard"].map(heading)),
     ]),
     body,
   ]);
+  const el = h("div", { class: "table-wrap" }, [list]);
   const rows = new Map();
 
   /** True while the operator has text in the list selected, to copy it. */
@@ -241,7 +242,7 @@ export async function liveView(main, params) {
     button("Stop", run(STOP), "secondary"),
   ]);
   const cable = h("p", { class: "muted", attrs: { hidden: true } });
-  const devices = h("a", { href: DEVICES_ROUTE, text: "All commands and settings" });
+  const devices = h("a", { class: "text-link", href: DEVICES_ROUTE, text: "All commands and settings" });
 
   // -- the list -----------------------------------------------------------------
   const kinds = kindFilter(() => draw());

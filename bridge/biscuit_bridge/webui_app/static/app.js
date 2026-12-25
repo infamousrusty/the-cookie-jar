@@ -31,10 +31,14 @@ import {
   formatBytes,
   h,
   integrationHelp,
+  menuOpen,
   once,
+  field,
   render,
+  reveal,
   saveAsFile,
   stat,
+  table,
   viewHeader,
 } from "./ui.js";
 import {
@@ -371,29 +375,29 @@ function diagnosticsCard() {
 
 /** The one-time token panel. The token is held in the DOM only, until dismissed. */
 function tokenPanel(issued, nodeName, onDismiss) {
-  const field = h("input", {
+  const token = h("input", {
     class: "token-field",
     attrs: { type: "text", readonly: "", "aria-label": "Node token", spellcheck: "false", autocomplete: "off" },
   });
-  field.value = issued.token;
+  token.value = issued.token;
   const copied = h("span", { class: "muted", attrs: { role: "status" } });
   const copy = button("Copy", async () => {
-    field.select();
+    token.select();
     try {
-      await navigator.clipboard.writeText(field.value);
+      await navigator.clipboard.writeText(token.value);
       copied.textContent = "Copied.";
     } catch {
       copied.textContent = "Select the token and copy it by hand.";
     }
   });
   const done = button("I have stored it", () => {
-    field.value = "";
+    token.value = "";
     onDismiss();
   }, "secondary");
   return h("div", { class: "card token-card", attrs: { role: "alert" } }, [
     h("h2", { class: "card-title", text: "Token for " + nodeName }),
     h("p", { class: "notice", text: "This token is shown once and cannot be shown again. Store it on the node now. If it is lost, rotate the node's token." }),
-    h("div", { class: "row" }, [field, copy, copied]),
+    h("div", { class: "row" }, [token, copy, copied]),
     h("p", { class: "muted" }, [
       "The node uploads with the header ",
       h("code", { text: "Authorization: Bearer <token>" }),
@@ -427,7 +431,7 @@ async function nodesView(main) {
   };
   const showToken = (issued, name) => {
     render(tokenSlot, tokenPanel(issued, name, () => render(tokenSlot, [])));
-    tokenSlot.scrollIntoView({ block: "nearest" });
+    reveal(tokenSlot);
   };
 
   async function act(result, onOk) {
@@ -443,31 +447,29 @@ async function nodesView(main) {
 
   function nodeRow(node) {
     const base = "api/receiver/nodes/" + encodeURIComponent(node.source_id);
-    return h("tr", {}, [
-      h("td", {}, [h("div", { text: node.name }), h("div", { class: "muted mono", text: node.source_id })]),
-      h("td", {}, [h("span", { class: "pill " + (node.enabled ? "ok" : "warn"), text: node.enabled ? "enabled" : "disabled" })]),
-      h("td", { text: node.quota_per_hour + " / hour" }),
-      h("td", { class: "actions" }, [
+    return [
+      h("div", {}, [h("div", { text: node.name }), h("div", { class: "muted mono", text: node.source_id })]),
+      h("span", { class: "pill " + (node.enabled ? "ok" : "warn"), text: node.enabled ? "enabled" : "disabled" }),
+      node.quota_per_hour + " / hour",
+      h("div", { class: "actions" }, [
         confirmButton("Rotate token", "Confirm: old token stops working", () =>
           act(api("POST", base + "/rotate"), (issued) => showToken(issued, node.name)), "secondary"),
         button(node.enabled ? "Disable" : "Enable", () =>
           act(api("PATCH", base, { enabled: !node.enabled })), "secondary"),
         confirmButton("Revoke", "Confirm revoke", () => act(api("DELETE", base)), "danger"),
       ]),
-    ]);
+    ];
   }
 
   function renderForm() {
     const name = h("input", { id: "node-name", attrs: { type: "text", maxlength: "64", required: "", autocomplete: "off" } });
     const quota = h("input", { id: "node-quota", attrs: { type: "number", min: "1", max: "10000", step: "1", placeholder: "60" } });
-    const form = h("form", { class: "node-form" }, [
+    const form = h("form", {}, [
       h("h2", { class: "card-title", text: "Register a node" }),
-      h("div", { class: "row" }, [
-        h("label", { attrs: { for: "node-name" }, text: "Name" }),
-        name,
-        h("label", { attrs: { for: "node-quota" }, text: "Uploads per hour" }),
-        quota,
-        h("button", { class: "btn", text: "Register", attrs: { type: "submit" } }),
+      h("div", { class: "filters" }, [
+        field("Name", name),
+        field("Uploads per hour", quota),
+        h("div", { class: "row" }, [h("button", { class: "btn", text: "Register", attrs: { type: "submit" } })]),
       ]),
       message,
     ]);
@@ -526,15 +528,7 @@ async function nodesView(main) {
       render(listCard, h("p", { class: "placeholder", text: "No nodes yet. Until one is registered, every upload is refused." }));
       return;
     }
-    render(listCard, h("table", { class: "table" }, [
-      h("thead", {}, [h("tr", {}, [
-        h("th", { text: "Node", attrs: { scope: "col" } }),
-        h("th", { text: "State", attrs: { scope: "col" } }),
-        h("th", { text: "Quota", attrs: { scope: "col" } }),
-        h("th", { text: "Actions", attrs: { scope: "col" } }),
-      ])]),
-      h("tbody", {}, s.sources.map(nodeRow)),
-    ]));
+    render(listCard, table(["Node", "State", "Quota", ""], s.sources.map(nodeRow), "Upload nodes"));
   }
 
   renderForm();
@@ -829,7 +823,7 @@ function remoteCard(remote, catalogue, refresh, version, notes, kept) {
     return h("div", { class: "subcard" }, [live, liveLink(id), note.el, ...deviceControls(d, catalogue, run, note.say, id, kept)]);
   });
   return {
-    el: h("div", { class: "card" }, [title, lead, ...cards]),
+    el: h("div", { class: "card" }, [title, lead, h("div", { class: "subcards" }, cards)]),
     update(next) {
       const now = new Map((next.devices || []).map((d) => [d.device_id, d]));
       for (const [deviceId, live] of figures) {
@@ -866,21 +860,19 @@ function foundTable(id, connect) {
 
   function draw(local, devices) {
     cells.clear();
-    redrawKeepingFocus(el, devices.length ? h("table", { class: "table" }, [
-      h("thead", {}, [h("tr", {}, ["Biscuit", "Signal", ""].map((t) => h("th", { text: t, attrs: { scope: "col" } })))]),
-      h("tbody", {}, devices.map((d) => {
-        const name = h("div");
-        const signal = h("td");
-        cells.set(d.address, { name, signal });
-        return h("tr", {}, [
-          h("td", {}, [name, h("div", { class: "muted mono", text: d.address })]),
-          signal,
-          h("td", {}, [d.address === local.connected
-            ? h("span", { class: "pill ok", text: "connected" })
-            : keyed(button("Connect", (event) => once(event.currentTarget, () => connect(d.address)), "secondary"), id + ":connect:" + d.address)]),
-        ]);
-      })),
-    ]) : []);
+    redrawKeepingFocus(el, devices.length ? table(["Biscuit", "Signal", ""], devices.map((d) => {
+      const name = h("div");
+      const signal = h("span");
+      cells.set(d.address, { name, signal });
+      return [
+        h("div", {}, [name, h("div", { class: "muted mono", text: d.address })]),
+        // In an element of its own: it is filled in below, and again and again.
+        h("span", {}, [signal]),
+        d.address === local.connected
+          ? h("span", { class: "pill ok", text: "connected" })
+          : keyed(button("Connect", (event) => once(event.currentTarget, () => connect(d.address)), "secondary"), id + ":connect:" + d.address),
+      ];
+    }), "Biscuits in range") : []);
   }
 
   function update(local) {
@@ -1154,7 +1146,7 @@ async function routeTo(main, navEl) {
   }
   if (!current()) return;
   // A view may have put the focus on one of its own controls on purpose.
-  if (!page.contains(document.activeElement)) main.focus({ preventScroll: false });
+  if (!page.contains(document.activeElement) && !menuOpen()) main.focus({ preventScroll: false });
   document.title = "The Cookie Jar — " + route.label;
 }
 
@@ -1177,6 +1169,12 @@ function main() {
   const nav = document.getElementById("nav");
   const status = document.getElementById("node-status");
   loadNodeName(status);
+  // With large text the name takes two lines. What keeps clear of it asks for
+  // the height it has.
+  const header = document.querySelector(".app-header");
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty("--header-now", header.offsetHeight + "px");
+  }).observe(header);
   // On a narrow screen the navigation is folded behind the Menu button (the
   // stylesheet decides when); it folds again once a view has been chosen.
   const toggle = document.getElementById("nav-toggle");
@@ -1185,6 +1183,18 @@ function main() {
     toggle.setAttribute("aria-expanded", String(open));
   };
   toggle.addEventListener("click", () => setMenu(!nav.classList.contains("open")));
+  // It lies over the page, so it also goes away as a menu does: with Escape,
+  // or by a press or the focus anywhere else.
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !nav.classList.contains("open")) return;
+    setMenu(false);
+    toggle.focus();
+  });
+  const elsewhere = (event) => {
+    if (nav.classList.contains("open") && !nav.contains(event.target) && !toggle.contains(event.target)) setMenu(false);
+  };
+  document.addEventListener("pointerdown", elsewhere);
+  document.addEventListener("focusin", elsewhere);
   const go = () => {
     setMenu(false);
     return routeTo(view, nav);

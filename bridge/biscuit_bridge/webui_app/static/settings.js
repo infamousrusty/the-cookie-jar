@@ -62,7 +62,7 @@ function counts(entries) {
 
 function section(id, title, lead, body) {
   return h("section", { class: "card", attrs: { "aria-labelledby": id } }, [
-    h("h2", { id, text: title }),
+    h("h2", { id, class: "card-title", text: title }),
     lead ? h("p", { class: "muted", text: lead }) : null,
     ...body,
   ]);
@@ -105,7 +105,7 @@ async function lookupSection() {
 
   async function draw(note) {
     const r = await api("GET", "api/data/lookups");
-    const heading = h("h2", { id: "lookups-h", text: "Lookup lists" });
+    const heading = h("h2", { id: "lookups-h", class: "card-title", text: "Lookup lists" });
     if (!r.ok) {
       render(card, [heading, placeholder(r.error)]);
       return;
@@ -190,7 +190,7 @@ async function signatureSections() {
   if (!r.ok) return [section("sig-h", "Detection signatures", "", [placeholder(r.error)])];
   const d = r.data;
   const rules = d.rules.map((rule) => [
-    h("span", { class: "mono", text: rule.id || "—" }),
+    h("span", { class: "mono long", text: rule.id || "—" }),
     label(rule.technology),
     label(rule.category),
     typeof rule.confidence === "number" ? Math.round(rule.confidence * 100) + "%" : "—",

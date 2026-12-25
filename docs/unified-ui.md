@@ -116,8 +116,29 @@ principles. The controls below are enforced in code, not left to convention.
   from a CDN. It is near-zero-dependency vanilla web components served from the
   add-on, which keeps the CSP tight and the supply chain minimal.
 - **Accessibility.** Semantic landmarks, a skip link, visible focus,
-  `aria-current` on the active nav item, and `prefers-reduced-motion` support,
-  targeting WCAG 2.2 AA.
+  `aria-current` on the active nav item, and support for
+  `prefers-reduced-motion`, `prefers-contrast` and high-contrast themes,
+  targeting WCAG 2.2 AA. A test works out the contrast of the main pairs of
+  text and ground.
+
+## Every screen
+
+One set of pages fits a phone, a tablet, Home Assistant's panel beside its
+sidebar and a large monitor
+([ADR-0033](architecture/decisions/0033-one-layout-for-every-screen.md)).
+
+- **Room.** The navigation is beside the page from a width of 62rem (992 pixels
+  at the usual text size), and behind the Menu button below that. What is on a
+  page asks the page, not the window, how much room there is. A table whose
+  columns do not fit becomes a list of blocks with named values.
+- **Text size.** Everything is measured in the reader's own text size, also the
+  one set in Android or iOS, and holds at 200%. Nothing stops the page from
+  being zoomed.
+- **Touch.** Where the pointer is a finger, buttons, fields and links that stand
+  alone are at least 44 pixels high and text is slightly larger.
+- **Sharpness and colour.** The map is drawn with the screen's own pixels, at
+  any density and zoom. Accents and the map's colours are richer on a screen
+  that shows more colours than sRGB.
 
 ## Attack-command surface
 
@@ -475,13 +496,14 @@ Stage 2, second part.
   The filters choose which drives are shown; a drive is always drawn whole.
 - **Moving about.** Drag, pinch, double-tap or double-click, or the wheel (one
   zoom level for each notch). Keyboard: arrow keys move, + and − zoom, 0 fits.
-  Choosing a count zooms into it. Choosing a dot opens the observation under
-  the map, with its review form; saving it updates the map. The 20 largest
-  places in view and the drives are also listed as tables, with the same
-  actions, so nothing depends on seeing the canvas. The place,
-  the zoom and the choices are kept while the page is open, in its memory and
-  never in the address, which the browser would keep in its history. Observations
-  and uploads link to the map, and the map to the list, with the same filters.
+  Choosing a count zooms into it. Choosing a dot opens the observation beside
+  the map, or under it where there is no room, with its review form; saving it
+  updates the map. The 20 largest places in view and the drives are also listed
+  as tables, with the same actions, so nothing depends on seeing the canvas. The
+  place, the zoom and the choices are kept while the page is open, in its memory
+  and never in the address, which the browser would keep in its history.
+  Observations and uploads link to the map, and the map to the list, with the
+  same filters.
 - **What is not on it.** Observations marked "Leave off the map", positions of
   exactly 0, 0 (a receiver without a fix), and networks whose name asks not to
   be mapped (ending in `_nomap`, or with `_optout` in it), with every other
@@ -495,7 +517,8 @@ Stage 2, second part.
 - **Tiles are off unless configured.** A tile request tells the tile server
   which area is being looked at, so by default the map draws a plain
   latitude / longitude grid with a scale bar and the browser fetches nothing.
-  The app options `map_tile_url` (a template with `{z}`, `{x}` and `{y}`) and
+  The app options `map_tile_url` (a template with `{z}`, `{x}` and `{y}`, and
+  optionally `{r}`, which becomes `@2x` on a high-density screen) and
   `map_tile_attribution` name a server, whose credit is shown on the map; the
   bridge checks the template
   (`bridge/biscuit_bridge/map_tiles.py`: `https`, or `http` to a private or
