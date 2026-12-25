@@ -113,7 +113,8 @@ broker rules already cover them and no ACL change is needed.
 
 Off by default. With the app option `receiver_first_seen_events` on, the
 receiver notes each device in an accepted upload that its index has not seen
-before, and the bridge publishes one message per device, not retained:
+before, and the bridge publishes one message per device, not retained. A
+network whose name asks not to be mapped (`_nomap`, `_optout`) makes no event:
 
 ```jsonc
 {

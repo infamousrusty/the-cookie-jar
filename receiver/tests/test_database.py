@@ -3,7 +3,9 @@
 import hashlib
 import json
 
-from wardrive_receiver.database import WardriveDatabase
+import pytest
+
+from wardrive_receiver.database import WardriveDatabase, _timestamp
 
 SAMPLE = (
     b"WigleWifi-1.6,appRelease=1.0,model=Biscuit\n"
@@ -34,13 +36,60 @@ def test_index_filters_and_annotations(tmp_path):
     assert db.list_observations_sync(query="test-network")["total"] == 1
     assert db.list_observations_sync(radio_type="BLE")["total"] == 1
     assert db.list_observations_sync(has_gps=True)["total"] == 1
-    assert db.map_points_sync()["total"] == 1
+    assert db.map_summary_sync()["total"] == 1
     assert db.update_observation_sync(
         1, note="reviewed", review_status="interesting", map_excluded=True
     )
     assert db.get_observation_sync(1)["note"] == "reviewed"
-    assert db.map_points_sync()["total"] == 0
+    assert db.map_summary_sync() == {"total": 0, "bounds": None}
     assert db.audit_log_sync()["total"] == 1
+
+
+@pytest.mark.parametrize(
+    ("given", "stored"),
+    [
+        ("2026-12-24T07:30:00-08:00", "2026-12-24T15:30:00+00:00"),
+        ("2026-12-24T23:30:00.25+01:00", "2026-12-24T22:30:00.250000+00:00"),
+        ("2026-12-24T15:30:00Z", "2026-12-24T15:30:00+00:00"),
+        ("2026-12-24 15:30:00", "2026-12-24T15:30:00"),
+        # No such moment in UTC: kept as it came, and the upload is not refused.
+        ("0001-01-01T00:00:00+14:00", "0001-01-01T00:00:00+14:00"),
+        ("9999-12-31T23:59:59-05:00", "9999-12-31T23:59:59-05:00"),
+        ("1797609600", "2026-12-18T16:00:00+00:00"),
+    ],
+)
+def test_a_time_with_an_offset_is_stored_in_utc(given, stored):
+    assert _timestamp(given) == stored
+
+
+def test_times_stored_with_an_offset_by_an_older_version_are_converted_once(tmp_path):
+    db = WardriveDatabase(tmp_path / "wardrive.sqlite")
+    db.initialize_sync()
+    given = [
+        "2026-12-24T00:30:00-08:00",
+        "2026-12-24T23:30:00-08:00",
+        "2026-12-24T09:30:00+00:00",
+        "2026-12-24T09:30:00",
+        "2026-12-24",
+        "9999-12-31T23:59:59-05:00",
+        "some-day-06:00",
+        None,
+    ]
+    rows = "".join(f"02:00:00:00:00:{i:02X},n,WIFI,,,,-58,8\n" for i in range(len(given)))
+    payload = SAMPLE.split(b"AA:BB")[0] + rows.encode()
+    db.ingest_upload_sync(payload, metadata(payload=payload), "incoming/2026-10-12/" + "a" * 32)
+    with db._connect() as connection:
+        connection.executemany(
+            "UPDATE observations SET timestamp=? WHERE id=?",
+            [(text, i) for i, text in enumerate(given, 1)],
+        )
+    assert db.canonicalise_observation_times_sync() == 2
+    assert db.canonicalise_observation_times_sync() == 0
+    stored = [db.get_observation_sync(i)["timestamp"] for i in range(1, len(given) + 1)]
+    assert stored == ["2026-12-24T08:30:00+00:00", "2026-12-25T07:30:00+00:00", *given[2:]]
+    # The day as the page asks for it in Los Angeles has both, and the two at 09:30.
+    day = db.list_observations_sync(since="2026-12-24T08:00:00", until="2026-12-25T07:59:59.999999")
+    assert day["total"] == 4
 
 
 def test_hash_mismatch_flagged(tmp_path):
@@ -220,7 +269,8 @@ def test_schema_migration_backfills_category_without_losing_annotations(tmp_path
     # Simulate the v2 schema, which had no detection_category column and could mistake
     # the device label for a transport type.
     with sqlite3.connect(path) as conn:
-        conn.execute("DROP INDEX IF EXISTS idx_obs_category")
+        for index in ("idx_obs_category", "idx_obs_map_area", "idx_obs_map_drive"):
+            conn.execute(f"DROP INDEX IF EXISTS {index}")
         conn.execute("ALTER TABLE observations DROP COLUMN detection_category")
         conn.execute("UPDATE observations SET radio_type='AIRTAG'")
         conn.execute("UPDATE meta SET value='3' WHERE key='schema_version'")

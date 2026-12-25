@@ -6,14 +6,14 @@
 //     so `require-trusted-types-for 'script'` never trips.
 //   * No eval / new Function / inline handlers. The only scripts are this
 //     module and the modules it imports (ui.js, biscuits.js, live.js, data.js,
-//     map.js, settings.js, changes.js, capture.js), served same-origin.
+//     mapview.js, map.js, settings.js, changes.js, capture.js), served same-origin.
 //   * External navigation is scheme-checked before any href is set.
 //
 //   * Every write carries a custom header (see `api`), which the server
 //     requires: a cross-site page cannot send it.
 //
 // The shared helpers (safe DOM, requests, formatting) live in ui.js and the
-// wardrive data views in data.js; this file is the shell: navigation, router,
+// wardrive data views in data.js and mapview.js; this file is the shell: navigation, router,
 // the live Overview (what opens first: the Biscuits this app can drive and the
 // state of this node), upload nodes and the Devices view (control/devices):
 // the Biscuits this app's Bluetooth reaches and those Home Assistant
@@ -47,6 +47,7 @@ import {
   signalText,
 } from "./biscuits.js";
 import { DATA_VIEWS } from "./data.js";
+import { mapView } from "./mapview.js";
 import { liveView } from "./live.js";
 import { settingsView } from "./settings.js";
 import { changesView } from "./changes.js";
@@ -79,7 +80,7 @@ const NAV = [
       { id: "data/devices", label: "Device profiles", view: DATA_VIEWS.devices },
       { id: "data/uploads", label: "Uploads", view: DATA_VIEWS.uploads },
       { id: "data/nodes", label: "Upload nodes", view: nodesView },
-      { id: "data/map", label: "Map", view: DATA_VIEWS.map },
+      { id: "data/map", label: "Map", view: mapView },
       { id: "data/export", label: "Export", view: DATA_VIEWS.export },
       { id: "data/audit", label: "Audit log", view: DATA_VIEWS.audit },
     ],
@@ -1152,7 +1153,8 @@ async function routeTo(main, navEl) {
     render(page, result);
   }
   if (!current()) return;
-  main.focus({ preventScroll: false });
+  // A view may have put the focus on one of its own controls on purpose.
+  if (!page.contains(document.activeElement)) main.focus({ preventScroll: false });
   document.title = "The Cookie Jar — " + route.label;
 }
 

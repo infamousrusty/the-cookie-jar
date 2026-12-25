@@ -139,6 +139,8 @@ export const ERRORS = {
   invalid_address: "That device address is not valid.",
   invalid_note: "A note can hold at most 2,000 characters of text.",
   invalid_map_excluded: "The map setting was not understood.",
+  invalid_area: "That part of the map was not understood.",
+  invalid_zoom: "That zoom level is not allowed.",
   missing_field: "Part of the change was missing.",
   unknown_field: "Part of the change was not understood.",
   invalid_json: "The request was not understood.",
@@ -369,9 +371,9 @@ export function saveAsFile(filename, text) {
 }
 
 /** A table from column headings and rows of cells (nodes or text). */
-export function table(headings, rows, caption) {
+export function table(headings, rows, caption, cls) {
   return h("div", { class: "table-wrap" }, [
-    h("table", { class: "table" }, [
+    h("table", { class: "table" + (cls ? " " + cls : "") }, [
       caption ? h("caption", { class: "sr-only", text: caption }) : null,
       h("thead", {}, [h("tr", {}, headings.map((title) => h("th", { text: title, attrs: { scope: "col" } })))]),
       h("tbody", {}, rows.map((cells) => h("tr", {}, cells.map((cell) => h("td", {}, [cell]))))),

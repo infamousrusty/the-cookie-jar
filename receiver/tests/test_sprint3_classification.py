@@ -188,7 +188,8 @@ def test_profiles_sessions_and_enrichment_backfill_preserve_annotations(tmp_path
     )
     with db._connect() as connection:
         connection.execute("DROP INDEX IF EXISTS idx_obs_device")
-        connection.execute("DROP INDEX IF EXISTS idx_obs_device_key")
+        connection.execute("DROP INDEX IF EXISTS idx_obs_address")
+        connection.execute("DROP INDEX IF EXISTS idx_obs_opted_out")
         connection.execute("DROP INDEX IF EXISTS idx_obs_vendor")
         connection.execute("DROP INDEX IF EXISTS idx_obs_cell")
         for column in sprint3_columns:
@@ -212,5 +213,5 @@ def test_profiles_sessions_and_enrichment_backfill_preserve_annotations(tmp_path
     assert record["review_status"] == "interesting"
     assert record["map_excluded"] == 1
     assert db.map_sessions_sync()["total"] == 1
-    points = db.map_points_sync(since="2026-10-12", until="2026-10-12")
-    assert points["total"] == 1  # one record is intentionally map-excluded
+    on_map = db.map_summary_sync(since="2026-10-12", until="2026-10-12")
+    assert on_map["total"] == 1  # one record is intentionally map-excluded

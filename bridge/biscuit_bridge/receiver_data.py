@@ -34,7 +34,13 @@ MIN_RSSI = -200.0
 MAX_RSSI = 50.0
 MAX_PAGE = 1_000_000
 MAX_SESSIONS = 500
-MAX_MAP_POINTS = 5000
+# One view of the map: at most this many single observations, else counts.
+MAX_MAP_POINTS = 2000
+MAX_MAP_CELLS = 4000
+MAX_MAP_TRACKS = 20
+MAX_TRACK_VERTICES = 2000
+MIN_ZOOM = 1
+MAX_ZOOM = 19
 MAX_SAVED_SEARCHES = 50
 MAX_SEARCH_NAME = 64
 PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
@@ -310,6 +316,26 @@ def _rssi(params: dict[str, str], key: str) -> str | None:
     return raw
 
 
+def _degrees(params: dict[str, str], key: str, limit: int) -> str:
+    raw = params.get(key, "")
+    if not re.fullmatch(r"-?\d{1,3}(\.\d{1,6})?", raw) or not -limit <= float(raw) <= limit:
+        raise _refuse("invalid_area")
+    return raw
+
+
+def _area(params: dict[str, str]) -> dict[str, str]:
+    """The view's rectangle. ``west`` above ``east`` crosses the 180th meridian."""
+    area = {
+        "south": _degrees(params, "south", 90),
+        "west": _degrees(params, "west", 180),
+        "north": _degrees(params, "north", 90),
+        "east": _degrees(params, "east", 180),
+    }
+    if float(area["south"]) >= float(area["north"]) or float(area["west"]) == float(area["east"]):
+        raise _refuse("invalid_area")
+    return area
+
+
 def _text(params: dict[str, str], key: str) -> str | None:
     value = params.get(key, "")
     if len(value) > MAX_QUERY_LENGTH or not value.isprintable():
@@ -422,10 +448,33 @@ def observation_filters(params: Mapping[str, str]) -> dict[str, str]:
     )
 
 
-def map_filters(params: Mapping[str, str]) -> dict[str, str]:
-    """The map's filters: the shared ones and a point limit (positions are implied)."""
-    checked = _single(params, _SHARED_FILTERS | {"limit"})
-    return _keep(limit=_int(checked, "limit", 1, MAX_MAP_POINTS), **_shared(checked))
+_AREA_FILTERS = frozenset({"south", "west", "north", "east"})
+
+
+def map_summary_filters(params: Mapping[str, str]) -> dict[str, str]:
+    """The map's filters: the shared ones, since a position is implied."""
+    return _keep(**_shared(_single(params, _SHARED_FILTERS)))
+
+
+def map_view_filters(params: Mapping[str, str]) -> dict[str, str]:
+    """One view: its rectangle, its zoom and how many single observations to take."""
+    checked = _single(params, _SHARED_FILTERS | _AREA_FILTERS | {"zoom", "limit"})
+    zoom = _int(checked, "zoom", MIN_ZOOM, MAX_ZOOM)
+    if zoom is None:
+        raise _refuse("invalid_zoom")
+    return _keep(
+        **_area(checked),
+        zoom=zoom,
+        limit=_int(checked, "limit", 1, MAX_MAP_POINTS),
+        **_shared(checked),
+    )
+
+
+def map_track_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(params, _SHARED_FILTERS | _AREA_FILTERS | {"limit"})
+    return _keep(
+        **_area(checked), limit=_int(checked, "limit", 1, MAX_MAP_TRACKS), **_shared(checked)
+    )
 
 
 def saved_filters(raw: object) -> dict[str, str]:
@@ -656,18 +705,102 @@ def _position(point: Mapping[str, Any]) -> bool:
     )
 
 
-def project_map(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Map points: the drawn fields only, and only points with a real position."""
-    items = raw.get("items")
-    if not isinstance(items, list) or not isinstance(raw.get("truncated"), bool):
+def project_map_view(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """One view of the map: single observations or counts, never both.
+
+    Single observations carry the drawn fields only. Anything without a real
+    position is left out, so the page never has to place it. An answer with
+    more than a view can hold is refused whole: cut short, it would show less
+    than ``in_view`` says without a word.
+    """
+    cells, items = raw.get("cells"), raw.get("items")
+    in_view = _whole(raw.get("in_view"))
+    if isinstance(cells, list) and items is None:
+        if len(cells) > MAX_MAP_CELLS:
+            raise ReceiverUnavailable("receiver_bad_response")
+        return {
+            "cells": [
+                {
+                    "latitude": cell["latitude"],
+                    "longitude": cell["longitude"],
+                    "count": _whole(cell.get("count")),
+                    "radio_types": _counts(cell.get("radio_types")),
+                }
+                for cell in cells
+                if isinstance(cell, Mapping) and _position(cell)
+            ],
+            "in_view": in_view,
+        }
+    if not isinstance(items, list) or cells is not None or len(items) > MAX_MAP_POINTS:
         raise ReceiverUnavailable("receiver_bad_response")
-    points = [project_row(entry, MAP_FIELDS) for entry in items[:MAX_MAP_POINTS]]
+    if not isinstance(raw.get("truncated"), bool):
+        raise ReceiverUnavailable("receiver_bad_response")
+    points = [project_row(entry, MAP_FIELDS) for entry in items]
     return {
         "items": [point for point in points if _position(point)],
-        "total": _whole(raw.get("total")),
-        "limit": _whole(raw.get("limit")),
+        "in_view": in_view,
         "truncated": raw["truncated"],
     }
+
+
+def project_map_summary(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """How much the map can show, and the rectangle to fit it in."""
+    total, bounds = _whole(raw.get("total")), raw.get("bounds")
+    if bounds is None:
+        return {"total": total, "bounds": None}
+    if not isinstance(bounds, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    corners = [
+        {"latitude": bounds.get(lat), "longitude": bounds.get(lon)}
+        for lat, lon in (("south", "west"), ("north", "east"))
+    ]
+    if not all(_position(corner) for corner in corners):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "total": total,
+        "bounds": {key: bounds[key] for key in ("south", "west", "north", "east")},
+    }
+
+
+def _segment(raw: object) -> list[list[float]]:
+    if not isinstance(raw, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    vertices = []
+    for vertex in raw:
+        if not isinstance(vertex, list) or len(vertex) != 2:
+            raise ReceiverUnavailable("receiver_bad_response")
+        if not _position({"latitude": vertex[0], "longitude": vertex[1]}):
+            raise ReceiverUnavailable("receiver_bad_response")
+        vertices.append([vertex[0], vertex[1]])
+    return vertices
+
+
+def project_map_tracks(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Drives as lines: which upload, when it arrived, how far, and the line itself."""
+    items = raw.get("items")
+    if not isinstance(items, list) or not isinstance(raw.get("more"), bool):
+        raise ReceiverUnavailable("receiver_bad_response")
+    if len(items) > MAX_MAP_TRACKS:
+        raise ReceiverUnavailable("receiver_bad_response")
+    drives = []
+    for entry in items:
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("segments"), list):
+            raise ReceiverUnavailable("receiver_bad_response")
+        upload_id = entry.get("upload_id")
+        if not isinstance(upload_id, str) or not _UPLOAD_ID.fullmatch(upload_id):
+            raise ReceiverUnavailable("receiver_bad_response")
+        segments = [_segment(segment) for segment in entry["segments"][:MAX_TRACK_VERTICES]]
+        if sum(len(segment) for segment in segments) > MAX_TRACK_VERTICES:
+            raise ReceiverUnavailable("receiver_bad_response")
+        drives.append(
+            {
+                "upload_id": upload_id,
+                "received_at": scalar(entry.get("received_at"), 40),
+                "distance_m": _whole(entry.get("distance_m")),
+                "segments": segments,
+            }
+        )
+    return {"items": drives, "more": raw["more"]}
 
 
 def project_search(raw: object) -> dict[str, Any]:

@@ -30,6 +30,7 @@ Home-Assistant-independent and importable with no network or event loop:
 | `lookup_lists.py` | Validation of administrator-managed enrichment lists |
 | `exports.py` | CSV / JSON / KML serialisation with formula-injection mitigation |
 | `events.py` | Pseudonymous first-seen device-event payloads (HMAC-keyed) |
+| `map_layers.py` | What the map is made of: the names left off it, the counting grid, drives as lines |
 | `models.py`, `saved_searches.py` | Canonical records and bounded saved-search filters |
 
 Review findings fixed in this layer:
@@ -40,7 +41,7 @@ Review findings fixed in this layer:
   `database.ingest_upload_sync` accepts those records instead of parsing again.
 - **S2** (the device half) — telling whether a device has been seen before
   used to read every device in the index on each upload. It is now one probe
-  of an index per device in the upload (`idx_obs_device_key`), and the
+  of an index per device in the upload (`idx_obs_address`), and the
   statement is bound to that index, so it fails instead of reading the table
   if the index is ever missing. A device is the technology plus the address
   with surrounding white space removed and letters lowered. Nothing about a
@@ -276,9 +277,11 @@ owner-only and has no other authentication; the bridge is its only client.
 | `GET observations`, `GET observations/<id>`, `PATCH observations/<id>` | Search and filters; one record with its original row; review state, note (2000 characters) and map exclusion, all three required, audited |
 | `GET devices`, `GET devices/profile` | One row per address; every sighting of one address |
 | `GET sessions`, `GET audit` | Upload sessions; the audit trail, paged |
-| `GET map/points` | Positioned observations for the map, newest first, at most 5,000: id, time, radio, detection, address, name, signal, position, review state; the total and whether it was cut. The observation filters apply, less paging and `has_gps` |
+| `GET map/summary` | How many observations the filters leave on the map, and the rectangle they lie in. The observation filters apply to all three map routes, less paging and `has_gps` |
+| `GET map/view` | One view: `south`, `west`, `north`, `east` (degrees; `west` above `east` crosses the 180th meridian) and `zoom` (1 to 19), all required. `items` (id, time, radio, detection, address, name, signal, position, review state) if at most `limit` (2,000) are in it, else `cells`: counts by area and technology. `in_view` is always everything that matches |
+| `GET map/tracks` | The newest drives (10, at most 20) with a match in the same rectangle, each as line segments with its upload, time and length in metres; `more` if there are others. An upload that stays within about 100 m is not a drive. One such question is answered at a time |
 | `GET searches`, `POST searches`, `PUT searches/<id>`, `DELETE searches/<id>` | Saved searches (`searches.py`): a name of 1 to 64 printable characters, unique ignoring case, and the observation filters (text values, checked as a live request), at most 50. Kept in `saved_searches.json` (mode 0600, atomic writes); entries are checked again when read and skipped if they fail; a file that cannot be read is answered 500 `searches_unreadable` and never overwritten |
-| `POST export` | Body `{"format": "csv"\|"json"\|"kml", "profile": "share_safe"\|"evidence", "coordinate_decimals": 0-2 (share-safe only, default 2), "filters": {…}, "confirm": "evidence" (evidence only)}`. The matching observations, newest first, at most 10,000. Share-safe replaces addresses, network names and mobile cell identities with `REDACTED`, drops notes and altitude and rounds positions; evidence is the data as captured. Headers `X-Export-Sha256`, `X-Export-Rows`, `X-Export-Matched`. The audit row (`data_exported` / `evidence_exported`, with the SHA-256, filters and actor) is written first; if it cannot be, nothing is returned (500 `audit_not_written`) |
+| `POST export` | Body `{"format": "csv"\|"json"\|"kml", "profile": "share_safe"\|"evidence", "coordinate_decimals": 0-2 (share-safe only, default 2), "filters": {…}, "confirm": "evidence" (evidence only)}`. The matching observations, newest first, at most 10,000. Share-safe replaces addresses, network names and mobile cell identities with `REDACTED`, drops notes and altitude, rounds positions and leaves out networks whose name asks not to be mapped (`_nomap`, `_optout`), with every record of their address; evidence is the data as captured. Headers `X-Export-Sha256`, `X-Export-Rows`, `X-Export-Matched`. The audit row (`data_exported` / `evidence_exported`, with the SHA-256, filters and actor) is written first; if it cannot be, nothing is returned (500 `audit_not_written`) |
 | `GET lookups`, `POST lookups`, `PUT lookups/<id>`, `DELETE lookups/<id>` | Lookup lists (`lookups.py`): the built-in ones and those added. Add takes a name, a kind, an HTTPS address on `raw.githubusercontent.com`, `gist.githubusercontent.com` or `github.com`, and the file's SHA-256 (`expected_sha256`, required). The file is fetched once with no redirects, at most 4 MiB after decompression, 30 s, no environment proxy; a digest that differs is 409 `lookup_pin_mismatch` and nothing changes. Update takes a new SHA-256 for the same address; remove needs `{"confirm": "<id>"}`. At most 16, kept in `lookup_lists.json` (mode 0600, atomic) and applied under the upload lock; each change audited |
 | `GET signatures` | The classification rules in the order they are tried (at most 500 shown) with where each came from, the fingerprint of the lookup data in use and its counts, and the lookup data sets that have labelled observations |
 
