@@ -17,7 +17,7 @@ from biscuit_bridge.parser import APObservation, BTObservation, parse_line
 
 SALT = bytes(range(16))
 MAC = "AA:BB:CC:11:22:33"
-SYNTHETIC = r"[0-9A-F][26AE](?::[0-9A-F]{2}){5}"
+SYNTHETIC = r"[0-9a-f][26ae](?::[0-9a-f]{2}){5}"
 NAME = r"name-[0-9a-f]{6}"
 
 
@@ -106,6 +106,24 @@ def test_a_record_keeps_only_the_numbers_its_format_has(line, expected):
     assert result.reasons == ("number",)
 
 
+@pytest.mark.parametrize(
+    ("tail", "expected"),
+    [
+        ("BLE,,SF=01", "BLE,,SF=01"),
+        ("BLE,4C000F05A1,SF=2f", "BLE,0000000000,SF=2f"),
+    ],
+)
+def test_a_bluetooth_record_with_a_family_hint_is_recognised(tail, expected):
+    result = redact(f"DATA:BT:x,{MAC},-62,{tail}")
+    assert re.fullmatch(rf"DATA:BT:{NAME},{SYNTHETIC},-62,{expected}", result.text), result.text
+    assert not result.flagged
+
+
+def test_only_a_family_hint_in_its_own_form_is_kept():
+    for tail in ("BLE,SF=0123", "BLE,SF=01,SF=Ann", "BLE,XX=01"):
+        assert redact(f"DATA:BT:x,{MAC},-62,{tail}").flagged
+
+
 @pytest.mark.parametrize("name", ["\t", "\u2028", "\x85", " \t "])
 def test_a_name_of_white_space_is_a_name(name):
     text = redact(f"DATA:AP:{name},{MAC},6,-50,OPEN").text
@@ -153,7 +171,14 @@ def test_the_same_address_has_one_stand_in_within_a_capture_and_another_in_the_n
     assert first.redact(line) != second.redact(line)
     # Case and separator do not make it a different device.
     dashed = first.redact(f"DATA:STA:{MAC.lower().replace(':', '-')}").text
-    assert dashed.upper().replace("-", ":") == first.redact(line).text
+    assert dashed.replace("-", ":") == first.redact(line).text
+
+
+@pytest.mark.parametrize("address", [MAC, MAC.lower(), "00:11:22:33:44:55"])
+def test_a_stand_in_does_not_tell_whether_the_address_had_letters(address):
+    for _ in range(20):
+        text = redact(f"DATA:STA:{address},{address},6,-50").text.removeprefix("DATA:STA:")
+        assert text == text.lower()
 
 
 def test_a_redacted_record_still_parses_as_the_same_kind():

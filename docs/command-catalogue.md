@@ -89,9 +89,12 @@ the Biscuit, then disconnects.
 
 `scan_ping` `scan_arp` `scan_ports` `scan_ssh` `scan_telnet` — all `active`.
 
-### Wardriving (active + GPS logging)
+### Wardriving (active)
 
 `wardrive` `btwardrive` `flockwardrive` `btflockwardrive` `wardriveall`.
+
+The records carry no position: in the vendor's own set-up the phone app adds it.
+A Biscuit driven from Home Assistant therefore lists what it hears, but not where.
 
 ### Bluetooth Scanning (default surface)
 

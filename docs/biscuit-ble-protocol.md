@@ -19,12 +19,10 @@ these commands are **confirmed**, not inferred. This supersedes the earlier
 - Project firmware analysis (`firmware/c5-eval/`) for the complementary
   inter-MCU UART telemetry frames.
 
-> Note: `codehedge.github.io` may be outside this environment's network
-> allow-list; the wiki's own Commands Reference page could not be fetched from
-> the build container. The command set below is the documented core confirmed
-> by the reference client. Additional documented commands, if any, should be
-> added here once the wiki page is reachable (e.g. via the device/browser) —
-> we do **not** guess them.
+> The command set below is the core this build started with. The wiki's
+> Commands Reference and Wardrive Integration pages document more commands and
+> records; [the command catalogue](command-catalogue.md) has those the app
+> offers. We do **not** guess any.
 
 ## GATT
 
@@ -55,7 +53,8 @@ Grammar: `CMD:<command>:[param=value,...]` (line-delimited text).
 |---|---|---|
 | `CMD:scanap:` | Wi-Fi AP scan (dual-band 2.4/5 GHz) | `DATA:AP:SSID,BSSID,Channel,RSSI,Security` |
 | `CMD:scanall:` | Wi-Fi APs **and** stations | `DATA:AP:...` and `DATA:STA:...` |
-| `CMD:sniffbt:type=all` | Bluetooth scan (BLE + Classic) | `DATA:BT:Name,MAC,RSSI,Type[,PayloadHex]` |
+| `CMD:sniffbt:type=all` | Bluetooth scan (BLE + Classic) | `DATA:BT:Name,MAC,RSSI,Type[,PayloadHex][,SF=XX]` |
+| `CMD:wardrive:` | Wi-Fi APs, repeated until stopped (2.4 GHz only in the vendor's docs; a dual-band device also reported 5 GHz) | `DATA:AP:...`, without any position |
 | `CMD:stopscan:` | Stop the current scan | `RSP:stopscan:OK`, then `STATUS:1:Ready` |
 
 Band labelling: channels in 32–177 are treated as 5 GHz, otherwise 2.4 GHz
@@ -66,7 +65,7 @@ Band labelling: channels in 32–177 are treated as 5 GHz, otherwise 2.4 GHz
 | Prefix | Meaning | Parsed as |
 |---|---|---|
 | `DATA:AP:` | Wi-Fi AP record | `APObservation` |
-| `DATA:STA:` | Wi-Fi station record (field semantics not fixed in the public docs) | `STAObservation` (raw fields + best-effort MAC/RSSI) |
+| `DATA:STA:Station,BSSID,Channel,RSSI` | Wi-Fi station heard with an access point (the vendor's layout, confirmed on a device) | `STAObservation` |
 | `DATA:BT:` | Bluetooth device record | `BTObservation` (optional PayloadHex) |
 | `RSP:<cmd>:<result>` | Command acknowledgement | `RspFrame` |
 | `STATUS:<code>:<text>` | Device status | `StatusFrame` |

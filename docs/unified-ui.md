@@ -244,6 +244,9 @@ a serial cable, and has the two everyday scans and Stop at the top.
 - **From memory.** The list is held where the Biscuit is connected, 500 devices
   at most, and is neither written nor published. A device is dropped half an hour
   after it was last heard, and **Clear list** drops all of them.
+- **A Wi-Fi client says where it is**: its channel, and the network it was last
+  heard with, by name when that network is in the list. A client right beside the
+  Biscuit can read slightly above 0 dBm.
 - **The privacy options hold**, those of whatever holds the connection. Bluetooth
   devices and Wi-Fi clients are listed under the identifier `mac_mode` gives them,
   and `min_rssi` leaves out here what it leaves out elsewhere. For a Biscuit

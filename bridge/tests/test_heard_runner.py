@@ -79,6 +79,36 @@ def test_randomised_addresses_are_left_out_when_the_operator_says_so(cfg):
     assert len(heard(runner)) == 3
 
 
+class StationPublisher(StubPublisher):
+    """Keeps what goes out about Wi-Fi stations."""
+
+    def __init__(self) -> None:
+        self.stations: list[tuple] = []
+
+    def publish_sta(self, *args) -> None:
+        self.stations.append(args)
+
+
+def test_a_station_is_published_under_the_id_the_list_shows(cfg):
+    publisher = StationPublisher()
+    runner = Runner(cfg, publisher)
+    runner._on_line(f"DATA:STA:{FIXED},{RANDOM},36,2")
+    [item] = heard(runner)
+    [(obs, display_id)] = publisher.stations
+    assert display_id == item["id"] != FIXED
+    assert (obs.bssid, obs.channel, obs.rssi) == (RANDOM, 36, 2)
+    assert (item["network"], item["channel"], item["rssi"]) == (RANDOM, 36, 2)
+
+
+def test_a_dropped_or_unnamed_station_is_counted_but_not_published(cfg):
+    cfg.privacy.drop_randomised = True
+    publisher = StationPublisher()
+    runner = Runner(cfg, publisher)
+    runner._on_line(f"DATA:STA:{RANDOM},{FIXED},6,-50")
+    runner._on_line("DATA:STA:something,else")
+    assert (publisher.stations, heard(runner), runner.counts["sta"]) == ([], [], 2)
+
+
 @pytest.mark.parametrize(("mode", "shown"), [(MacMode.RAW, FIXED), (MacMode.TRUNCATED, "00:11:22")])
 def test_the_mac_mode_decides_what_is_shown(cfg, mode, shown):
     cfg.privacy.mac_mode = mode

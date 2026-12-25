@@ -61,7 +61,10 @@ under the identifier `mac_mode` gives them: a keyed hash by default. The address
 itself is used only to find the entry again, as a hash under a random key that
 lives as long as the table. That key is why two devices of one vendor stay two
 entries when `mac_mode` is `truncated`. Access points are listed with their
-BSSID, as in the integration's "Last access point" and the MQTT topic.
+BSSID, as in the integration's "Last access point" and the MQTT topic. A Wi-Fi
+client's entry also names the BSSID it was last heard with, so the list says who
+was on which network: under the pseudonym, for the same 30 minutes, in memory
+only.
 Sightings weaker than `min_rssi` are left out where they are left out of the
 counts. The options are those of whatever holds the connection: the integration
 entry's for a Biscuit behind Home Assistant, the app's for its own Bluetooth or

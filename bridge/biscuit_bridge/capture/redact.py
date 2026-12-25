@@ -82,6 +82,9 @@ _PART = re.compile(
 # holding a comma, or something that looks like an address, stays in the name.
 _NAMED_RECORD = re.compile(rf"(DATA:(AP|BT):)(.*),({_MAC}),(.*)", re.DOTALL)
 _PAYLOAD = re.compile(r"(.*,)((?:[0-9A-Fa-f]{2})+)", re.DOTALL)
+# After the payload: a bit mask of the kinds of advertisement the device takes
+# it for (Apple, Fast Pair, a spam preset). It says nothing about whose it is.
+_FAMILY_HINT = re.compile(r"(.*)(,SF=[0-9A-Fa-f]{2})", re.DOTALL)
 
 # The numbers a record's format gives a meaning, at the start of what follows
 # its address, or of the whole line. No other number is ever kept.
@@ -90,8 +93,7 @@ _KNOWN_NUMBERS = {
     "BT": re.compile(r"-?[0-9]{1,3}(?=,)"),  # signal
 }
 _KNOWN_LINE = re.compile(r'STATUS:[0-9]{1,3}(?=:)|\{"v":[0-9]{1,3}(?=[,}])')
-# Its fields are not documented, beyond addresses and what can only be a signal
-# strength and a channel after them.
+# Station, access point, channel, signal. Shorter records are accepted too.
 _STATION = re.compile(rf"(DATA:STA:{_MAC}(?:,{_MAC})?)((?:,-?[0-9]{{1,3}}){{1,2}})")
 _COMMAND = re.compile(r"CMD:([A-Za-z0-9_]+):(.*)", re.DOTALL)
 
@@ -175,10 +177,13 @@ class Redactor:
         if (record := _NAMED_RECORD.fullmatch(line)) is not None:
             prefix, kind, name, mac, tail = record.groups()
             text = f"{prefix}{self._name(name)},{self._mac(mac)},"
-            payload = ""
-            if kind == "BT" and (found := _PAYLOAD.fullmatch(tail)) is not None:
-                tail, payload = found[1], "0" * len(found[2])
-            text += self._after(_KNOWN_NUMBERS[kind], tail, reasons) + payload
+            payload = hint = ""
+            if kind == "BT":
+                if (found := _FAMILY_HINT.fullmatch(tail)) is not None:
+                    tail, hint = found.groups()
+                if (found := _PAYLOAD.fullmatch(tail)) is not None:
+                    tail, payload = found[1], "0" * len(found[2])
+            text += self._after(_KNOWN_NUMBERS[kind], tail, reasons) + payload + hint
         elif (station := _STATION.fullmatch(line)) is not None:
             text = self._parts(station[1], reasons) + station[2]
         else:
@@ -257,12 +262,15 @@ class Redactor:
         )
 
     def _mac(self, address: str) -> str:
-        """A synthetic address: unicast and locally administered, so no vendor's."""
+        """A synthetic address: unicast and locally administered, so no vendor's.
+
+        Always in lower case. Following the case of the original would tell
+        whether that has letters in it.
+        """
         octets = bytearray(self._digest("mac", address.upper().replace("-", ":")))
         octets[0] = (octets[0] & 0xFE) | 0x02
-        template = "%02x" if any(ch in "abcdef" for ch in address) else "%02X"
         separators = re.findall("[:-]", address)
-        parts = [template % octets[i % len(octets)] for i in range(len(separators) + 1)]
+        parts = [f"{octets[i % len(octets)]:02x}" for i in range(len(separators) + 1)]
         return parts[0] + "".join(s + p for s, p in zip(separators, parts[1:], strict=True))
 
     def _digest(self, kind: str, value: str) -> bytes:

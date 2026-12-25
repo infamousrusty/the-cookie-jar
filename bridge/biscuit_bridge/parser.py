@@ -14,8 +14,8 @@ VERIFIED protocol (from those sources):
   Commands:  CMD:<command>:[param=value,...]
   Responses stream back as line-delimited text with these prefixes:
     DATA:AP:SSID,BSSID,Channel,RSSI,Security
-    DATA:STA:<fields>                       (station records; fields per firmware)
-    DATA:BT:Name,MAC,RSSI,Type[,PayloadHex]
+    DATA:STA:Station,BSSID,Channel,RSSI
+    DATA:BT:Name,MAC,RSSI,Type[,PayloadHex][,SF=XX]
     RSP:<command>:<result>                  (e.g. RSP:stopscan:OK)
     STATUS:<code>:<text>                    (e.g. STATUS:1:Ready)
     ERROR:<text>
@@ -53,8 +53,18 @@ def _utcnow_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
+def _band(channel: int) -> str:
+    return "5GHz" if channel in FIVE_GHZ_CHANNELS else "2.4GHz"
+
+
+def _valid_channel(channel: int) -> bool:
+    return 0 <= channel <= 255  # one octet on the air
+
+
 def _valid_rssi(rssi: int) -> bool:
-    return -120 <= rssi <= 0
+    # A transmitter right beside the antenna reads a little above 0 dBm. The
+    # upper bound is the one the observation contract has.
+    return -120 <= rssi <= 20
 
 
 @dataclass(frozen=True)
@@ -82,22 +92,27 @@ class APObservation:
 
     @property
     def band(self) -> str:
-        return "5GHz" if self.channel in FIVE_GHZ_CHANNELS else "2.4GHz"
+        return _band(self.channel)
 
 
 @dataclass(frozen=True)
 class STAObservation:
-    """A Wi-Fi station record from scanall.
+    """A Wi-Fi station (client) record from scanall.
 
-    The public protocol documents that ``scanall`` emits ``DATA:STA:`` records
-    but does not fix their field semantics, so we preserve the raw fields and
-    only best-effort extract a MAC and RSSI for filtering. Do not over-interpret.
+    The layout is the vendor's documented one, and what a real device prints.
+    Firmware that prints something else is allowed for: what cannot be read is
+    ``None``.
     """
 
-    fields: tuple[str, ...]
     mac: str | None = None
+    bssid: str | None = None  # the access point it was heard talking to
+    channel: int | None = None
     rssi: int | None = None
     observed_at: str = field(default_factory=_utcnow_iso)
+
+    @property
+    def band(self) -> str:
+        return "" if self.channel is None else _band(self.channel)
 
 
 @dataclass(frozen=True)
@@ -246,7 +261,7 @@ def _parse_ap_record(payload: str) -> ParseResult:
         channel = int(chan_s)
     except ValueError:
         return Unknown(line="DATA:AP:" + payload, reason="bad_channel")
-    if not 0 <= channel <= 255:  # one octet on the air
+    if not _valid_channel(channel):
         return Unknown(line="DATA:AP:" + payload, reason="bad_channel")
     try:
         rssi = int(rssi_s)
@@ -264,21 +279,45 @@ def _parse_ap_record(payload: str) -> ParseResult:
     )
 
 
+def _whole(text: str) -> int | None:
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
 def _parse_sta_record(payload: str) -> ParseResult:
-    fields = tuple(p.strip() for p in payload.split(","))
+    # Station,BSSID,Channel,RSSI. A field that cannot be read is left out
+    # instead of losing the station.
+    fields = [p.strip() for p in payload.split(",")]
     if not any(fields):
         return Unknown(line="DATA:STA:" + payload, reason="empty")
+    if len(fields) < 4 or not _MAC_RE.match(fields[0]):
+        return _parse_other_sta_record(fields)
+    station, bssid, channel, rssi = fields[0], fields[1], _whole(fields[2]), _whole(fields[3])
+    return STAObservation(
+        mac=station.upper(),
+        bssid=bssid.upper() if _is_one_device(bssid) else None,
+        channel=channel if channel is not None and _valid_channel(channel) else None,
+        rssi=rssi if rssi is not None and _valid_rssi(rssi) else None,
+    )
+
+
+def _parse_other_sta_record(fields: list[str]) -> STAObservation:
+    """A station record in another layout: only what can be told without its order."""
     mac = next((f.upper() for f in fields if _MAC_RE.match(f)), None)
-    rssi = None
-    for f in fields:
-        try:
-            v = int(f)
-        except ValueError:
-            continue
-        if _valid_rssi(v):
-            rssi = v
-            break
-    return STAObservation(fields=fields, mac=mac, rssi=rssi)
+    # Only below zero, where a number cannot be a channel.
+    numbers = (n for n in map(_whole, fields) if n is not None)
+    rssi = next((n for n in numbers if n < 0 and _valid_rssi(n)), None)
+    return STAObservation(mac=mac, rssi=rssi)
+
+
+def _is_one_device(address: str) -> bool:
+    """Whether an address is one device's, not a group's, a broadcast or all zeros."""
+    if not _MAC_RE.match(address):
+        return False
+    octets = bytes.fromhex(address.replace(":", ""))
+    return not octets[0] & 1 and any(octets)
 
 
 def _parse_rsp(payload: str) -> ParseResult:
