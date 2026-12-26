@@ -89,7 +89,9 @@ flowchart LR
 1. For the `ble` transport the HA host needs a working Bluetooth adapter.
    Without one the app runs and shows the `BLE-01` set-up finding.
 2. [Add this repository to the app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar)
-   and install **The Cookie Jar**. `addon/README.md` has the other ways.
+   and install **The Cookie Jar**. `addon/README.md` has the other ways. On Home
+   Assistant 2026.3 or earlier, switch on **Advanced mode** in your user profile
+   first: its store does not list an experimental app otherwise.
 3. Choose how the app reaches its MQTT broker with the `mqtt_connection`
    option. Until you do, the app runs, connects to nothing and shows the
    choice on a **Set-up needed** card.
@@ -174,11 +176,18 @@ Scanning works immediately. **Offensive countermeasures** require the
   Configure** → turn on *Enable attack commands* → you are shown the terms of
   use for your region. Enter who is accepting and tick accept. This records a
   permanent, auditable acceptance for that device.
-- **Add-on:** run
-  `python -m biscuit_bridge.accept_terms --accept --by "<name/role>"` inside the
-  add-on, then set `[attacks].enabled = true`.
+- **App, on its own Bluetooth:** not possible yet. The app has no step that shows
+  the terms and records the acceptance, so every offensive command is refused
+  there (`terms_not_accepted`), whatever `attacks_enabled` says. Scanning is not
+  affected. A Biscuit that needs them is reached through the integration.
+- **Standalone bridge, from a checkout of this repository:** in `bridge/`, with
+  the bridge's own configuration and environment, run
+  `python -m biscuit_bridge.accept_terms --config bridge.toml --accept --by "<name/role>"`,
+  then set `[attacks].enabled = true`.
 
 After that, every offensive command still needs its per-command confirmation.
+What the commands are, and which of them the interlocks do not cover, is in
+[what the commands can do](command-catalogue.md#what-the-commands-can-do).
 
 ## 6. Verify health (avoid misconfiguration)
 
