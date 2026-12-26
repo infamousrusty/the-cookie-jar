@@ -279,6 +279,19 @@ def test_what_the_biscuit_refuses_is_named_with_the_reason(tmp_path):
     assert more.endswith(" Not listened for: AirTags.")
 
 
+def test_what_another_scan_hears_as_well_is_not_called_missing(tmp_path):
+    one, both = _say(
+        tmp_path,
+        """[[1], [1, 2]].map((turns) => refusedText({
+          ...rota,
+          turns: [["probes"], ["networks", "airtag"], ["networks", "flock"]],
+          refused: turns.map((turn) => ({ turn, why: "NOT_TAKEN" })),
+        }, titles))""".replace("NOT_TAKEN", NOT_TAKEN),
+    )
+    assert one.startswith("Not listened for: AirTags. ")
+    assert both.startswith("Not listened for: Networks, AirTags, flock. ")
+
+
 @pytest.mark.parametrize(
     ("why", "words"),
     [

@@ -166,6 +166,8 @@ class Runner:
         self._queue: asyncio.Queue[
             tuple[dict, str, Callable[[], str] | None, asyncio.Future[str] | None]
         ] = asyncio.Queue()
+        # Those outcomes that somebody waits for now.
+        self._awaited: set[asyncio.Future[str]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ble: BiscuitBleClient | None = None
         self._stop = asyncio.Event()
@@ -216,11 +218,18 @@ class Runner:
         ``objection`` is asked when the turn of the command comes, which can be
         after a connect or a Stop that waited before it. The command is refused
         with the code it gives, "" being none. A caller that stops waiting
-        before that takes the command back.
+        before that takes the command back. When the bridge ends, the outcome is
+        ``LINK_LOST``, at once: the end waits for whoever waits here.
         """
+        if self._stop.is_set():
+            return LINK_LOST
         outcome: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-        await self._queue.put((payload, FROM_INTERFACE, objection, outcome))
-        return await outcome
+        self._awaited.add(outcome)
+        try:
+            await self._queue.put((payload, FROM_INTERFACE, objection, outcome))
+            return await outcome
+        finally:
+            self._awaited.discard(outcome)
 
     def doing(self) -> dict[str, Any]:
         """What the connected Biscuit was last told to do (``scan_state``)."""
@@ -335,6 +344,9 @@ class Runner:
         for t in (*tasks, self._requested_search, self._searching):
             if t is not None:
                 t.cancel()
+        for outcome in self._awaited:
+            if not outcome.done():
+                outcome.set_result(LINK_LOST)
         await self._teardown()
         return self._loops.exit_code
 

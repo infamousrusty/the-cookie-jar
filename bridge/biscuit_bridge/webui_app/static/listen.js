@@ -50,13 +50,18 @@ export function roundTexts({ rota }, titles) {
 
 /**
  * What nobody listens for although it was chosen, and why; "" for nothing. An
- * empty list would else read as "there is none of these here".
+ * empty list would else read as "there is none of these here". What a scan that
+ * does run hears as well is not among it.
  */
 export function refusedText(rota, titles) {
   if (!rota || rota.ended) return "";
+  const missing = new Set(rota.refused.map(({ turn }) => turn));
+  const heard = new Set(rota.turns.filter((_, turn) => !missing.has(turn)).flat());
   const why = new Map();
-  for (const { turn, why: code } of rota.refused) why.set(code, [...(why.get(code) || []), ...rota.turns[turn]]);
-  return [...why].map(([code, ids]) => ["Not listened for: " + listed(ids, titles) + ".", reasonText(code)].filter(Boolean).join(" ")).join(" ");
+  for (const { turn, why: code } of rota.refused) {
+    why.set(code, new Set([...(why.get(code) || []), ...rota.turns[turn].filter((id) => !heard.has(id))]));
+  }
+  return [...why].map(([code, ids]) => ["Not listened for: " + listed([...ids], titles) + ".", reasonText(code)].filter(Boolean).join(" ")).join(" ");
 }
 
 const ENDED = {

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from biscuit_bridge import heard
 from biscuit_bridge.catalogue import INDEX
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -97,6 +98,7 @@ NOT_TRUE = [
     r"non-root(, hardened)? runtime",
     r"passive commands only",
     r"this repository is private|this private repo",
+    r"documented commands only|only the documented command set|undocumented commands are",
 ]
 PAGES = [
     *ROOT.glob("*.md"),
@@ -119,3 +121,16 @@ def test_a_claim_that_is_not_true_does_not_come_back(claim):
         and re.search(claim, " ".join(page.read_text(encoding="utf-8").split()), re.IGNORECASE)
     ]
     assert not found, f"{claim!r}: not true of this project, or it needs other words"
+
+
+@pytest.mark.parametrize(
+    "page", ["docs/legal-compliance.md", "docs/security.md", "docs/unified-ui.md"]
+)
+def test_how_much_the_live_list_holds_is_what_the_pages_say(page):
+    text = " ".join((ROOT / page).read_text(encoding="utf-8").split())
+    said = re.search(r"\b500 devices.*?(\d+) entries of disconnect frames", text)
+    assert said, f"{page} does not say how much the live list holds"
+    assert sorted(map(int, re.findall(r"\b\d+\b", said.group()))) == sorted(
+        (heard.MAX_ENTRIES, heard.MAX_FOUND, heard.MAX_SEARCHED, heard.MAX_DISCONNECTS)
+    )
+    assert re.search(r"\bthree\b[^.|]{0,40}\bnames\b", text) and heard.MAX_ASKS == 3

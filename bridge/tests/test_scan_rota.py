@@ -28,7 +28,7 @@ from biscuit_bridge.catalogue import INDEX
 from biscuit_bridge.commands import CommandError
 from biscuit_bridge.config import BridgeConfig
 from biscuit_bridge.ha_devices import HaDevicesError
-from biscuit_bridge.runner import OVER_MQTT, Runner
+from biscuit_bridge.runner import LINK_LOST, OVER_MQTT, Runner
 from biscuit_bridge.scan_rota import (
     ENDED_FOR_SECONDS,
     PATIENCE_SECONDS,
@@ -997,6 +997,29 @@ def test_turns_belong_to_the_biscuit_that_was_connected_when_they_began():
         assert {address for address, _key in runner.sent} == {first}
 
     run(scenario)
+
+
+def test_a_local_scan_is_tried_again_only_while_the_link_holds():
+    async def scenario(rota):
+        runner = FakeRunner()
+        await rota.start("local", LocalLine(runner), THREE, TURN)
+        runner.error = "connect_timeout"
+        await until(lambda: rota.status("local")["waiting"])
+        due = rota.status("local")["next"]
+        tried = len(runner.sent)
+        await until(lambda: len(runner.sent) >= tried + 2)
+        assert (rota.status("local")["next"], rota.status("local")["ended"]) == (due, "")
+        assert {key for _address, key in runner.sent[tried:]} == {KEYS[due]}
+        runner.error = ""  # the adapter answers again: the turns go on from there
+        await until(lambda: rota.status("local")["now"] == due)
+        runner.error, runner.last_error = "not_connected", LINK_LOST
+        await until(lambda: rota.status("local")["ended"])
+        assert rota.status("local")["ended"] == LINK_LOST
+        tried = len(runner.sent)
+        await settle()
+        assert len(runner.sent) == tried
+
+    run(scenario, retry_seconds=0.001)
 
 
 def test_what_is_said_of_turns_is_said_of_their_biscuit_only():

@@ -67,19 +67,20 @@ them. The page says it above the topics.
 same time: 60 seconds unless the operator chooses otherwise, from 15 to 300. The
 app runs them, so they go on when the page is closed.
 
-**When a scan does not start.** One that is refused, by the app's own checks or
-by the Biscuit (`RSP:<command>:ERROR`, looked for three seconds after each
-start), is passed over; after three refusals in a row the turns end. The page
-names what nobody listens for and says why, until that scan runs: an empty list
-would else read as "there is none of this here". When the Biscuit is out of range or
-Home Assistant does not answer, the same scan is tried again, at growing
-intervals of up to a minute, for half an hour: as long as the list remembers a
-device. On the app's own Bluetooth nothing is tried again. Turns belong to the
-link they began on, and end when it is gone, at the next change of turn at the
-latest: only the operator, or an automation, connects there again, and what the
-Biscuit was told in between is not known. Why turns ended is said for twelve hours,
-long enough for somebody who left them running overnight, with a button that
-starts the same choice again. It stays there when that does not work at once.
+**When a scan does not start.** One that is refused, by the app's own checks or by
+the Biscuit (`RSP:<command>:ERROR`, looked for three seconds after each start), is
+passed over; after three refusals in a row the turns end. The page names what nobody
+listens for and says why, until that scan runs: an empty list would else read as
+"there is none of this here". When the Biscuit is out of range or Home Assistant
+does not answer, the same scan is tried again, at growing intervals of up to a
+minute, for half an hour: as long as the list remembers a device. On the app's own
+Bluetooth it is tried again only for as long as the link holds, for example when the
+adapter refused it or did not answer in time. Turns belong to the link they began
+on, and end when it is gone, at the next change of turn at the latest: only the
+operator, or an automation, connects there again, and what the Biscuit was told in
+between is not known. Why turns ended is said for twelve hours, long enough for
+somebody who left them running overnight, with a button that starts the same choice
+again. It stays there when that does not work at once.
 
 **Whoever acts last wins.** Any command for that Biscuit that goes through the
 app ends its turns. Stop does so even when it cannot be delivered, because Home

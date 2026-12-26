@@ -32,6 +32,7 @@ from biscuit_bridge.runner import (
     BLUETOOTH_NOT_USABLE,
     DISCOVERY_BACKOFF_MAX,
     INTERNAL_ERROR,
+    LINK_LOST,
     Runner,
 )
 
@@ -636,3 +637,30 @@ def test_what_stands_against_a_command_is_asked_when_its_turn_comes(tmp_path):
         assert len(client.sent) == 3
 
     _carry_out(runner, scenario)
+
+
+def test_nobody_is_left_waiting_when_the_bridge_ends(tmp_path):
+    """The page's request would hold up the end of the app until it gives up by itself."""
+    runner, _ = _runner(tmp_path)
+    runner.cfg.transport = "uart"  # no search for Biscuits runs beside it
+    scan = {"command": "run", "key": "sniffbt_all"}
+
+    async def go():
+        client = _SlowClient()
+        runner._ble = client  # type: ignore[assignment]
+        running = asyncio.create_task(runner.run())
+        await asyncio.sleep(0)
+        written = asyncio.create_task(runner.carry_out(scan))
+        await _settle()
+        queued = asyncio.create_task(runner.carry_out(scan))
+        await _settle()
+        assert not written.done()
+        async with asyncio.timeout(5):
+            runner.stop()
+            assert await running == 0
+            assert (await written, await queued) == (LINK_LOST, LINK_LOST)
+            # Nobody is there any more to carry out what comes after that.
+            assert await runner.carry_out(scan) == LINK_LOST
+        assert client.sent == []
+
+    asyncio.run(go())
