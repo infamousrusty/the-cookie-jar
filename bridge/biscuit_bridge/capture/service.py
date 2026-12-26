@@ -74,8 +74,12 @@ class CaptureSource(Protocol):
     def lines(self) -> AsyncIterator[RawLine]:
         """The lines, ending when the source is stopped or has reached a limit."""
 
-    async def stop(self) -> None:
-        """Take no more lines. ``lines`` still gives those already taken."""
+    async def stop(self, *, now: bool = False) -> None:
+        """Come to an end. ``lines`` still gives what was already taken.
+
+        A source may take a few seconds more to record how the device stops,
+        but not when it is to be ``now``.
+        """
 
     async def close(self) -> None:
         """Drop every raw line the source holds and undo what ``start`` began."""
@@ -120,6 +124,7 @@ class CaptureService:
         self._ended = ""
         self._released = True
         self._deadline = 0.0
+        self._stopping = False
         self._ready_at = 0.0
 
     def status(self) -> dict[str, object]:
@@ -136,6 +141,8 @@ class CaptureService:
             # False when the source could not be closed: whatever it had running
             # on the device may still be.
             "released": self._released,
+            # The time is up or a stop was asked for; the last lines are awaited.
+            "ending": running and (self._stopping or now >= self._deadline),
             "seconds_left": max(0, round(self._deadline - now)) if running else None,
             "expires_in": max(0, round(self._ready_at + self._retention - now)) if ready else None,
         }
@@ -156,16 +163,21 @@ class CaptureService:
             raise
         self._source = source
         self._state = State.RUNNING
+        self._stopping = False
         self._deadline = self._clock() + seconds
         self._task = asyncio.create_task(self._run(source, seconds, lines))
 
-    async def stop(self) -> None:
-        """End a running capture and wait until it can be reviewed."""
+    async def stop(self, *, now: bool = False) -> None:
+        """End a running capture and wait until it can be reviewed.
+
+        ``now`` leaves out what the source would still record of the end.
+        """
         task, source = self._task, self._source
         if self._state is not State.RUNNING or task is None or source is None:
             return
+        self._stopping = True
         try:
-            await source.stop()
+            await source.stop(now=now)
         except Exception as exc:
             # It cannot be told to stop, so stop listening to it.
             log.warning("capture source did not stop: %s", type(exc).__name__)
@@ -209,7 +221,7 @@ class CaptureService:
 
     async def aclose(self) -> None:
         """Stop and discard everything; the app is shutting down."""
-        await self.stop()
+        await self.stop(now=True)
         self._discard()
 
     # -- internals -------------------------------------------------------------
