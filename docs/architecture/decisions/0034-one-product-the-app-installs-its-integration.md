@@ -80,7 +80,9 @@ installer, to the files it installs or to where it records the outcome. So by wa
 of these files a taken-over bridge, interface or receiver can at most have the
 image's own integration installed again, or taken away. Of the host's system bus,
 which the app has for the host's Bluetooth adapter, the profile allows Bluetooth
-only.
+only. The upload receiver, which reads files from the network, has a child
+profile as well, with its own files, its port and no more, and is started without
+the Supervisor's token in its environment.
 
 **The restart** is offered, not taken: Home Assistant loads integrations when it
 starts, and only the person knows when it may be away for a minute. The app

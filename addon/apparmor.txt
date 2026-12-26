@@ -10,6 +10,10 @@
 # is closed to every process in the container, root included, and that one
 # program has a profile of its own with those three paths (ADR-0034).
 #
+# The upload receiver has one too. It is the part that reads files from the
+# network, and it has no business with the app's settings and passwords, with
+# the token for Home Assistant or with the host's Bluetooth.
+#
 # The rest keeps what a taken-over process could do small: it may write to the
 # app's data and to temporary folders only, never to a program, a library or the
 # integration's files in the image. That last part is what makes the first hold:
@@ -43,8 +47,8 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
   # Being stopped from outside, and s6 signalling its own.
   signal (receive) peer=unconfined,
   signal (receive) peer={runc,crun},
-  signal (send, receive) peer=*the_cookie_jar{,//integration},
-  ptrace (read, readby) peer=*the_cookie_jar{,//integration},
+  signal (send, receive) peer=*the_cookie_jar{,//integration,//receiver},
+  ptrace (read, readby) peer=*the_cookie_jar{,//integration,//receiver},
 
   # The image: read all of it, run the programs in it.
   /{,**} r,
@@ -81,6 +85,7 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
   # With a clean environment (the capital C), so that nothing the caller sets
   # is taken over by the program's loader.
   /usr/local/bin/install-integration Cx -> integration,
+  /usr/local/bin/wardrive-receiver Cx -> receiver,
 
   profile integration flags=(attach_disconnected,mediate_deleted) {
     #include <abstractions/base>
@@ -112,5 +117,40 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
     /homeassistant/custom_components/ rw,
     /homeassistant/custom_components/the_cookie_jar/{,**} rw,
     /homeassistant/.the_cookie_jar-install/{,**} rw,
+  }
+
+  profile receiver flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+
+    # Its port, and the socket that the app's interface reaches it through.
+    network inet stream,
+    network unix stream,
+    unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, setopt, shutdown),
+
+    signal (receive) peer=unconfined,
+    signal (receive) peer={runc,crun},
+    signal (receive) peer=*the_cookie_jar,
+    ptrace (readby) peer=*the_cookie_jar,
+
+    # A certificate's key may belong to the app that fetched it.
+    capability dac_override,
+
+    # The program, its interpreter and its packages. No other program: neither
+    # a shell nor the installer.
+    /usr/local/bin/wardrive-receiver r,
+    /usr/local/bin/python3* rmix,
+    /{,usr/,usr/local/}lib/{,**} rm,
+    /etc/ld-musl-*.path r,
+    /etc/ssl/{,**} r,
+    /app/ r,
+    /app/wardrive_receiver/{,**} r,
+    deny /{app,usr}/**/__pycache__/{,**} w,
+
+    # Its settings, its archive and index, and the certificates. Not the app's
+    # options, which hold the broker's password.
+    /data/receiver.toml r,
+    /data/receiver/{,**} rwk,
+    /ssl/{,**} r,
+    /run/wardrive-receiver/{,**} rw,
   }
 }

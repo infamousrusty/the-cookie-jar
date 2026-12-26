@@ -56,7 +56,7 @@ known-first-party = ["biscuit_bridge", "wardrive_receiver"]
 # ---------------------------------------------------------------------------
 [tool.mypy]
 python_version = "3.12"
-files = ["bridge/biscuit_bridge", "receiver/wardrive_receiver", "addon/install_integration.py"]
+files = ["bridge/biscuit_bridge", "receiver/wardrive_receiver", "addon/install_integration.py", "addon/start_receiver.py"]
 warn_unused_ignores = true
 warn_redundant_casts = true
 warn_return_any = true

@@ -131,6 +131,13 @@ with its own risks in section 4.
   (`scripts/addon_smoke.sh`, section 5; ADR-0034). That container has no system
   bus: the rules for Bluetooth were tried by hand, against a real bus with a
   stand-in for BlueZ.
+- **The upload receiver is confined by itself** — it is the part that reads files
+  from the network. It gets no environment but a home and the time zone, so not
+  the Supervisor's token, and runs in a profile of its own: its settings, its
+  archive, the certificates and its port. It can open neither the app's options,
+  its keys, another process's environment nor the host's system bus, and can start
+  no other program (`addon/start_receiver.py`; tried in `scripts/addon_smoke.sh`,
+  section 4).
 - **The integration is installed whole or not at all** — compared by SHA-256,
   written beside the old copy, checked, and put in place with one rename. A copy
   that somebody else installed is never changed. The installer follows no link in

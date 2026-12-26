@@ -147,6 +147,9 @@ kernel:
   came of it.
 - Of the host's system bus, which the app has for the host's Bluetooth adapter,
   the profile allows Bluetooth and no other service.
+- The upload receiver, once you switch it on, has rules of its own: it reaches its
+  own settings and archive and `/ssl`, and none of the app's options, keys and
+  tokens.
 
 What is left:
 

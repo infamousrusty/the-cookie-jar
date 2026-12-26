@@ -44,6 +44,7 @@ REPO = Path(__file__).resolve().parents[2]
 ADDON = REPO / "addon"
 RUN_SH = ADDON / "run.sh"
 RECEIVER_SH = ADDON / "receiver.sh"
+START_RECEIVER = ADDON / "start_receiver.py"
 S6 = ADDON / "s6-overlay"
 SERVICE = S6 / "s6-rc.d" / "receiver"
 
@@ -251,6 +252,7 @@ def test_the_bridge_stays_the_main_program_and_the_receiver_is_a_service():
     assert "ENTRYPOINT" not in DOCKERFILE  # the base image's s6 init
     assert "COPY rootfs/wardrive_receiver/ ./wardrive_receiver/" in DOCKERFILE
     assert "COPY run.sh receiver.sh /" in DOCKERFILE
+    assert "COPY start_receiver.py /usr/local/bin/wardrive-receiver\n" in DOCKERFILE
     assert "COPY s6-overlay/ /etc/s6-overlay/" in DOCKERFILE
 
 
@@ -922,25 +924,25 @@ RECEIVER_SOCKET = "/run/wardrive-receiver/admin.sock"
 
 @pytest.fixture
 def receiver(tmp_path):
-    """Run addon/receiver.sh against a temporary /data with a stand-in python3.
+    """Run addon/receiver.sh against a temporary /data with a stand-in receiver.
 
     Returns ``run(options) -> (completed_process, started | None)``, where
-    ``started`` holds the argv and working directory the receiver would get.
+    ``started`` holds the arguments, the working directory and the environment
+    the receiver would get.
     ``run.cert`` and ``run.key`` are files that exist, for the TLS options.
     """
     for tool in ("bash", "jq"):
         assert shutil.which(tool), f"{tool} is required to test addon/receiver.sh"
 
     data = tmp_path / "data"
-    app = tmp_path / "app"
-    bin_dir = tmp_path / "bin"
-    for directory in (data, app, bin_dir):
-        directory.mkdir()
+    data.mkdir()
     record = tmp_path / "started.json"
-    stub = bin_dir / "python3"
+    stub = tmp_path / "wardrive-receiver"
     stub.write_text(
-        "#!/bin/sh\n"
-        'jq -n --arg argv "$*" --arg cwd "$(pwd)" \'{argv: $argv, cwd: $cwd}\' > "$RECORD"\n',
+        f"#!{sys.executable} -I\n"
+        "import json, os, sys\n"
+        "started = {'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': dict(os.environ)}\n"
+        f"open({str(record)!r}, 'w', encoding='utf-8').write(json.dumps(started))\n",
         encoding="utf-8",
     )
     stub.chmod(0o755)
@@ -948,10 +950,14 @@ def receiver(tmp_path):
     cert.write_text("certificate\n", encoding="utf-8")
     key.write_text("key\n", encoding="utf-8")
     env = {
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "PATH": os.environ["PATH"],
         "COOKIE_JAR_DATA_DIR": str(data),
-        "COOKIE_JAR_APP_DIR": str(app),
-        "RECORD": str(record),
+        "COOKIE_JAR_RECEIVER": str(stub),
+        "TZ": "Europe/London",
+        # What the container has and the receiver must not get.
+        "SUPERVISOR_TOKEN": "supervisor-token",
+        "HASSIO_TOKEN": "supervisor-token",
+        "PYTHONPATH": str(tmp_path),
     }
 
     def run(options: dict | None):
@@ -969,7 +975,7 @@ def receiver(tmp_path):
         started = json.loads(record.read_text(encoding="utf-8")) if record.exists() else None
         return proc, started
 
-    run.data, run.app, run.cert, run.key = data, app, cert, key
+    run.data, run.cert, run.key = data, cert, key
     return run
 
 
@@ -1008,9 +1014,9 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
     )
     assert proc.returncode == 0, proc.stderr
     rendered = receiver.data / "receiver.toml"
-    assert started["argv"] == f"-m wardrive_receiver serve --config {rendered}"
-    # s6 starts a service in its service directory; the package is in /app.
-    assert started["cwd"] == str(receiver.app)
+    assert started["argv"] == ["serve", "--config", str(rendered)]
+    # s6 starts a service in its own service directory.
+    assert started["cwd"] == "/"
     assert stat.S_IMODE(rendered.stat().st_mode) == 0o600
 
     cfg = receiver_settings.load(rendered)
@@ -1027,6 +1033,38 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
     assert cfg.storage.retention_days == 30
     # Where run.sh tells the admin UI to look.
     assert str(cfg.admin.socket) == RECEIVER_SOCKET
+
+
+def test_the_receiver_is_given_no_environment_but_a_home_and_the_time_zone(receiver):
+    # Above all not the Supervisor's token: it opens the app's and Home
+    # Assistant's programming interfaces, and this is the part that reads files
+    # from the network.
+    proc, started = receiver(_receiver_options(receiver))
+    assert proc.returncode == 0, proc.stderr
+    given = {name: value for name, value in started["env"].items() if name != "LC_CTYPE"}
+    assert given == {"HOME": "/", "TZ": "Europe/London"}
+
+
+def test_the_receivers_program_is_the_package_and_nothing_the_caller_names(tmp_path):
+    source = START_RECEIVER.read_text(encoding="utf-8")
+    # By its path, for apparmor.txt, and isolated: no PYTHON* variable and no
+    # module from the current directory.
+    assert source.startswith("#!/usr/local/bin/python3 -I\n")
+    assert 'sys.path.append("/app")' in source
+
+    # Run against the repository's copy of the package.
+    here = tmp_path / "wardrive-receiver"
+    here.write_text(source.replace('"/app"', repr(str(REPO / "receiver"))), encoding="utf-8")
+    missing = tmp_path / "missing.toml"
+    asked = subprocess.run(
+        [sys.executable, "-I", str(here), "serve", "--config", str(missing)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert (asked.returncode, asked.stdout) == (2, "")
+    assert asked.stderr == f"error: configuration file not found: {missing}\n"
 
 
 @pytest.mark.parametrize(

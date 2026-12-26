@@ -23,7 +23,8 @@
 #      log, survives a restart with the same hash key, and goes offline cleanly
 #      on stop. The upload receiver must stay off by default; switched on, it
 #      must issue a node token through the UI, accept an upload over TLS with
-#      it, come back after being killed, and shut down cleanly. Then the
+#      it, come back after being killed, and shut down cleanly. It must have
+#      nothing of the app's secrets, nor be able to read them. Then the
 #      first install: the manifest's defaults with nothing in /ssl must leave
 #      the app running and asking how to reach the broker, not stopped. Last,
 #      the stock install (ADR-0014): the `homeassistant` profile against a
@@ -304,6 +305,8 @@ if [ -z "${shipped}" ] || [ "${shipped}" != "${source_tree}" ]; then
 fi
 [ "$(in_image sha256sum /usr/local/bin/install-integration | cut -d' ' -f1)" = "$(sha256sum "${repo}/addon/install_integration.py" | cut -d' ' -f1)" ] ||
   fail "the shipped installer is not addon/install_integration.py"
+[ "$(in_image sha256sum /usr/local/bin/wardrive-receiver | cut -d' ' -f1)" = "$(sha256sum "${repo}/addon/start_receiver.py" | cut -d' ' -f1)" ] ||
+  fail "the program that starts the receiver is not addon/start_receiver.py"
 pass "shipped integration is byte-identical to custom_components/the_cookie_jar ($(wc -l <<<"${shipped}") files)"
 
 # ---------------------------------------------------------------------------
@@ -429,9 +432,9 @@ cp "${certs}/receiver.crt" "${certs}/receiver.key" "${work}/ssl/"
 chmod -R a+rX "${work}/ssl"
 
 # No --init: the manifest sets `init: false`, so the image's own s6 is PID 1.
-start_app() {
+start_app() { # [docker run arguments]
   docker run -d --name "${app}" --platform "${platform}" --network "${net}" \
-    "${fewer[@]}" "${confined[@]}" -v "${work}/data:/data" -v "${work}/ssl:/ssl:ro" "${image}" >/dev/null
+    "${fewer[@]}" "${confined[@]}" "$@" -v "${work}/data:/data" -v "${work}/ssl:/ssl:ro" "${image}" >/dev/null
 }
 start_app
 
@@ -594,7 +597,10 @@ jq '.receiver_enabled = true | .receiver_tls_cert = "/ssl/receiver.crt" | .recei
     | .mqtt_connection = "tls"' \
   "${work}/data/options.json" >"${work}/options.next"
 cat "${work}/options.next" >"${work}/data/options.json"
-start_app
+# With a token, as the Supervisor gives every app one: the receiver must not
+# have it (below).
+not_for_the_receiver="$(openssl rand -hex 32)"
+start_app -e "SUPERVISOR_TOKEN=${not_for_the_receiver}"
 wait_for "the node to report online beside the receiver" status_is online
 link_is '{"profile":"tls","tier":"tls-mutual","shared_account":false}' ||
   fail "the tls profile does not report a mutual-TLS connection"
@@ -625,6 +631,41 @@ wait_for "the receiver to answer the admin UI" receiver_ready
 [ "$(receiver_view | jq -c '[.status.sources, (.sources | length)]')" = "[0,0]" ] ||
   fail "a new receiver does not start empty"
 pass "the receiver runs as a second service and the admin UI reaches it"
+
+# The part that reads files from the network has none of the app's secrets: not
+# in its environment, and by its profile not by asking for them either.
+# shellcheck disable=SC2016 # expanded by the shell inside the container
+receiver_pid="$(docker exec "${app}" sh -c 'for p in /proc/[0-9]*; do
+    if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "wardrive-receive[r] serve"; then echo "${p#/proc/}"; fi
+  done')"
+[[ "${receiver_pid}" =~ ^[0-9]+$ ]] || fail "not one process, but: '${receiver_pid}' runs as the receiver"
+[ "$(docker exec "${app}" cat /run/s6/container_environment/SUPERVISOR_TOKEN)" = "${not_for_the_receiver}" ] ||
+  fail "the container has no token: the checks below would show nothing"
+docker exec "${app}" cat "/proc/${receiver_pid}/environ" | tr '\0' '\n' >"${work}/receiver.env"
+grep -q -x "HOME=/" "${work}/receiver.env" || fail "the receiver's environment cannot be read"
+if grep -v -x -E "HOME=/|(TZ|LC_CTYPE)=.*" "${work}/receiver.env" >&2; then
+  fail "the receiver's environment holds more than it needs (above)"
+fi
+if [ "${#confined[@]}" -gt 0 ]; then
+  [ "$(docker exec "${app}" cat "/proc/${receiver_pid}/attr/current")" = "${profile}//receiver (enforce)" ] ||
+    fail "the receiver does not run in its own profile"
+  nothing_refused
+  # It says why it cannot take a file for its configuration: that it may not
+  # read it, or that it is not one. The second is what the same program says in
+  # the app's own profile, so the file is there to be read.
+  for secret in /data/options.json /data/mac_hash.key /run/s6/container_environment/SUPERVISOR_TOKEN /proc/1/environ; do
+    docker exec "${app}" python3 /usr/local/bin/wardrive-receiver serve --config "${secret}" >"${work}/asked" 2>&1 || true
+    if ! grep -q "cannot read configuration ${secret}: " "${work}/asked" || grep -q "Permission denied" "${work}/asked"; then
+      fail "${secret} cannot be read at all: the check that follows would show nothing"
+    fi
+    docker exec "${app}" env -i HOME=/ /usr/local/bin/wardrive-receiver serve --config "${secret}" >"${work}/asked" 2>&1 || true
+    grep -q "cannot read configuration ${secret}: .*Permission denied" "${work}/asked" ||
+      fail "the receiver's profile lets it read ${secret}: $(cut -c1-60 "${work}/asked")"
+  done
+  refused_so_far="$(refusals | wc -l)"
+  pass "the receiver runs in a profile of its own and cannot read the options, a key or the token"
+fi
+pass "the receiver has neither the Supervisor's token nor anything else in its environment"
 
 # The bridge reads the receiver's counters and publishes them for Home
 # Assistant: through the same per-node broker rules as everything else, so
@@ -674,7 +715,7 @@ pass "receiver state is private (receiver.toml 600, /data/receiver 700)"
 # from matching the shell that runs it.)
 # shellcheck disable=SC2016 # expanded by the shell inside the container
 docker exec "${app}" sh -c 'for p in /proc/[0-9]*; do
-    if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "wardrive_receive[r] serve"; then kill -9 "${p#/proc/}"; fi
+    if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "wardrive-receive[r] serve"; then kill -9 "${p#/proc/}"; fi
   done'
 receiver_down_seen() { # to a file first, as above: `grep -q` and pipefail
   docker logs "${app}" >"${work}/supervision.log" 2>&1

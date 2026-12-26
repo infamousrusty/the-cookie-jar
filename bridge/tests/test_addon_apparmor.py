@@ -3,9 +3,11 @@
 The app is given Home Assistant's whole configuration folder, passwords and
 sign-in tokens included, because the Supervisor maps it whole or not at all.
 ``addon/apparmor.txt`` closes it again to every process but the integration's
-installer, and opens three paths to that one. These tests read the rules, so
-that a change which widens them has to change a test too. That a kernel holds
-the app to them is checked on the built image (``scripts/addon_smoke.sh``).
+installer, and opens three paths to that one. The upload receiver, which reads
+files from the network, has a profile of its own as well. These tests read the
+rules, so that a change which widens them has to change a test too. That a
+kernel holds the app to them is checked on the built image
+(``scripts/addon_smoke.sh``).
 """
 
 from __future__ import annotations
@@ -29,8 +31,9 @@ def _rules(text: str) -> list[str]:
     return [line.rstrip(",") for line in lines if line and not re.match(r"#(?!include)", line)]
 
 
-_main, _, _child = TEXT.partition("  profile integration ")
-APP, INSTALLER = _rules(_main), _rules(_child)
+_main, _, _children = TEXT.partition("  profile integration ")
+_installer, _, _receiver = _children.partition("  profile receiver ")
+APP, INSTALLER, RECEIVER = _rules(_main), _rules(_installer), _rules(_receiver)
 _PATH_RULE = re.compile(r"(deny )?((?:/|@\{PROC\})\S*) ([rwaklmixCUPcup]+)(?: -> \S+)?$")
 
 
@@ -45,16 +48,17 @@ def test_there_is_one_profile_with_the_apps_name():
     # one line that begins with "profile".
     top_level = re.findall(r"^profile (\S+)", TEXT, flags=re.MULTILINE)
     assert top_level == [SLUG]
-    assert re.findall(r"^ +profile (\S+)", TEXT, flags=re.MULTILINE) == ["integration"]
+    assert re.findall(r"^ +profile (\S+)", TEXT, flags=re.MULTILINE) == ["integration", "receiver"]
 
 
 def test_every_line_is_understood_here():
     # Otherwise the tests below would pass by not seeing a rule.
     other = re.compile(
-        r"#include|network$|unix$|dbus \(|capability \w+$|signal \(|ptrace \(read|deny mount$|"
+        r"#include|network$|network (?:inet|unix) stream$|unix(?: \([a-z, ]+\))?$|dbus \(|"
+        r"capability \w+$|signal \(|ptrace \(read|deny mount$|"
         r"profile the_cookie_jar |flags=|\}$"
     )
-    for rule in APP + INSTALLER:
+    for rule in APP + INSTALLER + RECEIVER:
         assert _PATH_RULE.match(rule) or other.match(rule), rule
 
 
@@ -105,11 +109,44 @@ def test_only_the_installer_says_what_came_of_it():
     assert opened["/run/the-cookie-jar/{,**}"] == "rw"
 
 
-def test_only_the_installers_own_path_leads_to_its_profile():
+def test_the_receiver_reaches_its_own_files_and_nothing_else_of_the_apps():
+    allowed = {path: perms for deny, path, perms in _paths(RECEIVER) if not deny}
+    assert {path: perms for path, perms in allowed.items() if set(perms) & set("wakl")} == {
+        "/data/receiver/{,**}": "rwk",
+        "/run/wardrive-receiver/{,**}": "rw",
+    }
+    # Not the options, which hold the broker's password, not the folder s6 keeps
+    # the Supervisor's token in, and not another process's environment.
+    assert [path for path in allowed if path.startswith(("/data", "/run", "@"))] == [
+        "/data/receiver.toml",
+        "/data/receiver/{,**}",
+        "/run/wardrive-receiver/{,**}",
+    ]
+    assert not [path for path in allowed if "homeassistant" in path or path.startswith("/{,**}")]
+
+
+def test_the_receiver_runs_no_program_and_reaches_no_bus():
+    assert [path for deny, path, perms in _paths(RECEIVER) if "x" in perms and not deny] == [
+        "/usr/local/bin/python3*"
+    ]
+    assert not [rule for rule in RECEIVER if rule.startswith("dbus")]
+    assert [rule for rule in RECEIVER if rule.startswith("network")] == [
+        "network inet stream",
+        "network unix stream",
+    ]
+    # Signals and tracing are one-way: the app may stop it, not the reverse.
+    outgoing = re.compile(r"(signal|ptrace) \([a-z, ]*(send|read)\b")
+    assert not [rule for rule in RECEIVER if outgoing.match(rule)]
+
+
+def test_only_a_programs_own_path_leads_to_its_profile():
     entries = [rule for rule in APP if "->" in rule]
     # A capital C: with an environment the caller has not prepared.
-    assert entries == ["/usr/local/bin/install-integration Cx -> integration"]
-    assert not [rule for rule in APP + INSTALLER if "change_profile" in rule]
+    assert entries == [
+        "/usr/local/bin/install-integration Cx -> integration",
+        "/usr/local/bin/wardrive-receiver Cx -> receiver",
+    ]
+    assert not [rule for rule in APP + INSTALLER + RECEIVER if "change_profile" in rule]
     assert not [perms for deny, _, perms in _paths(APP) if not deny and set(perms) & set("uUpP")]
 
 
@@ -137,9 +174,10 @@ def test_the_app_has_no_capability_it_has_no_use_for():
         "setgid",
         "setuid",
     }
-    assert [rule for rule in INSTALLER if rule.startswith("capability")] == [
-        "capability dac_override"
-    ]
+    for child in (INSTALLER, RECEIVER):
+        assert [rule for rule in child if rule.startswith("capability")] == [
+            "capability dac_override"
+        ]
 
 
 @pytest.mark.skipif(
@@ -155,4 +193,4 @@ def test_the_profile_compiles():
         check=False,
     )
     assert compiled.returncode == 0, compiled.stderr
-    assert compiled.stdout.split() == [SLUG, f"{SLUG}//integration"]
+    assert compiled.stdout.split() == [SLUG, f"{SLUG}//integration", f"{SLUG}//receiver"]

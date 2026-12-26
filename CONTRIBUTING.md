@@ -22,7 +22,7 @@ whatever Python the current Home Assistant release ships.
 ruff check addon bridge custom_components scripts receiver tests           # lint
 ruff format --check addon bridge custom_components scripts receiver tests  # formatting
 mypy                                         # type analysis (bridge, receiver, installer)
-bandit -r addon/install_integration.py bridge/biscuit_bridge custom_components/the_cookie_jar -c pyproject.toml
+bandit -r addon/install_integration.py addon/start_receiver.py bridge/biscuit_bridge custom_components/the_cookie_jar -c pyproject.toml
 pytest --cov                                 # unit tests + coverage gate (MQTT tests need mosquitto installed)
 yamllint --strict .                          # YAML
 npx --yes markdownlint-cli2 "**/*.md"        # Markdown (or use your editor plug-in)
