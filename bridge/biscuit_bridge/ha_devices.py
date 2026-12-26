@@ -112,7 +112,7 @@ _MAX_NETWORK = 32
 _REF = re.compile(r"[0-9a-f]{16}")
 _FRAME_KINDS = ("beacons", "probes", "deauths", "data", "eapol")
 # What an integration that does not say so can listen for and show: those
-# before 1.0.0-alpha.9 knew these scans, and dropped the results of the others.
+# before 1.0.0-alpha.10 knew these scans, and dropped the results of the others.
 _TOPICS_BEFORE = frozenset(
     {"networks", "clients", "bluetooth", "airtag", "flipper", "skimmer", "axon", "meshtastic"}
 )
