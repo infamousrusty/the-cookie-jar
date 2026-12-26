@@ -24,24 +24,31 @@ background and retried with back-off, at start as well as after a loss, so the
 bridge (BLE control, the web UI) keeps running and joins the broker when it
 appears. While there is no connection nothing is queued: state that matters is
 retained on the broker and published again in full on every connect.
+
+The command topic is an untrusted input: whoever may publish there chooses the
+bytes. ``read_command`` decides what is a command, before anything else sees
+the message.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import socket
 import ssl
 import threading
+from collections import Counter
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, NoReturn
 
 import paho.mqtt.client as mqtt
 
 from . import receiver_entities, supervisor
 from .access import IpNetwork
+from .commands import CommandError
 from .config import BridgeConfig
 from .parser import APObservation, BTObservation, STAObservation, Telemetry
 from .preflight import (
@@ -73,6 +80,89 @@ MAX_QUEUED_MESSAGES = 256
 OFFLINE_PUBLISH_TIMEOUT = 2.0
 # Longest socket error text carried into a log line.
 SOCKET_ERROR_MAX_LENGTH = 200
+
+# Longest message taken as a command, in bytes. The longest frame a Biscuit is
+# sent is 2,048 characters (catalogue.MAX_COMMAND_LEN); this is that frame with
+# as much again for the JSON around it and for escaped characters.
+MAX_COMMAND_BYTES = 4096
+# Deepest nesting taken in a command. A command is a flat object, so this is
+# room to spare. It is checked before the message is decoded, so that the
+# decoder only ever sees shallow text.
+MAX_COMMAND_DEPTH = 8
+
+# Why a message on the command topic was refused: the ``error`` of its answer.
+RETAINED = "retained_not_accepted"
+TOO_LONG = "command_too_long"
+NOT_JSON = "invalid_json"
+NOT_AN_OBJECT = "payload_not_object"
+_REFUSED_BECAUSE = {
+    RETAINED: (
+        "it is a retained message, which the broker would deliver again at every "
+        "connection; publish commands without the retain flag, and remove this one "
+        "by publishing an empty retained message to the same topic"
+    ),
+    TOO_LONG: f"it is longer than {MAX_COMMAND_BYTES} bytes",
+    NOT_JSON: "it is not JSON text a command could be",
+    NOT_AN_OBJECT: "it is JSON, but not an object",
+}
+
+
+def _nests_deeper(text: str, limit: int) -> bool:
+    """Whether brackets outside strings nest deeper than ``limit``."""
+    depth = 0
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > limit:
+                return True
+        elif char in "]}":
+            depth -= 1
+    return False
+
+
+def _finite(number: str) -> float:
+    value = float(number)
+    if not math.isfinite(value):
+        raise ValueError("out of range")
+    return value
+
+
+def _not_json(constant: str) -> NoReturn:
+    """NaN and Infinity: Python's decoder takes them, JSON does not have them."""
+    raise ValueError(constant)
+
+
+def read_command(message: bytes | bytearray) -> dict[str, Any]:
+    """The command in a message from the broker: a small JSON object.
+
+    Raises ``CommandError`` with a short code for anything else, and nothing
+    but that, whatever the bytes are. What the object asks for is not judged
+    here; that is ``commands.plan()``.
+    """
+    if len(message) > MAX_COMMAND_BYTES:
+        raise CommandError(TOO_LONG)
+    try:
+        text = message.decode("utf-8")
+        if _nests_deeper(text, MAX_COMMAND_DEPTH):
+            raise CommandError(NOT_JSON)
+        command = json.loads(text, parse_float=_finite, parse_constant=_not_json)
+    except CommandError:
+        raise
+    except ValueError:  # not UTF-8, not JSON, or a number no float can hold
+        raise CommandError(NOT_JSON) from None
+    if not isinstance(command, dict):
+        raise CommandError(NOT_AN_OBJECT)
+    return command
 
 
 def slugify(value: str) -> str:
@@ -124,6 +214,18 @@ class _Client(mqtt.Client):
         except OSError as err:
             self.last_connect_error = describe_connect_error(err)
             raise
+
+    def _handle_connack(self) -> mqtt.MQTTErrorCode:
+        # A broker that does not take MQTT 3.1.1 has refused the connection, and
+        # that is reported and tried again later like every other refusal. paho
+        # would connect again with 3.1 instead, from inside this handler, where
+        # an attempt that fails ends the network thread. It has nothing older
+        # to turn to for a client that speaks 3.1 already.
+        self._protocol = mqtt.MQTTv31
+        try:
+            return super()._handle_connack()
+        finally:
+            self._protocol = mqtt.MQTTv311
 
     def _prepare(self) -> None:
         try:
@@ -195,7 +297,11 @@ class MqttPublisher:
         self._client = _Client(
             mqtt.CallbackAPIVersion.VERSION2,
             client_id=f"biscuit-bridge-{slugify(cfg.node.node_id)}",
-            protocol=mqtt.MQTTv5,
+            # Not MQTT 5. The bridge uses nothing it adds, and to a client of
+            # 3.1.1 the broker does not pass on the properties that whoever
+            # published a message had put beside it. The client library would
+            # read those by itself, before any check here.
+            protocol=mqtt.MQTTv311,
         )
         self._client.will_set(self.status_topic, "offline", qos=1, retain=True)
         self._client.reconnect_delay_set(RECONNECT_MIN_DELAY, RECONNECT_MAX_DELAY)
@@ -235,6 +341,9 @@ class MqttPublisher:
         # connection that ended before any answer from one already reported.
         self._refused = False
         self._socket_error = ""
+        # Messages on the command topic that were not taken as commands, by
+        # reason. Written on paho's network thread.
+        self.refused_commands: Counter[str] = Counter()
 
     def set_command_handler(self, handler) -> None:
         self._on_command = handler
@@ -464,13 +573,48 @@ class MqttPublisher:
             )
 
     def _handle_message(self, client, userdata, msg):
-        if self._on_command is None:
+        try:
+            self._take_command(msg)
+        except Exception:
+            # Nothing may leave this callback: paho ends its network thread on
+            # an exception, and with it the connection and every retry.
+            log.exception("a message on the command topic could not be handled")
+
+    def _take_command(self, msg: mqtt.MQTTMessage) -> None:
+        """Hand a command over, or refuse the message and say why."""
+        if not msg.payload:
+            # How a retained message is removed from a topic. Not a command.
             return
         try:
-            payload = json.loads(msg.payload.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            payload = {"raw": msg.payload[:128].decode("latin-1", "replace")}
-        self._on_command(payload)
+            # The flag is set only on what the broker had kept from before this
+            # subscription. It would come back at every connection, so it is
+            # not something asked for now, and it is not even read.
+            if msg.retain:
+                raise CommandError(RETAINED)
+            command = read_command(msg.payload)
+        except CommandError as refusal:
+            self._refuse_command(str(refusal))
+            return
+        if self._on_command is not None:
+            self._on_command(command)
+
+    def _refuse_command(self, reason: str) -> None:
+        """Count, log and answer a message that is not a command.
+
+        The log says why, never what was in it, and thins out as the count
+        grows (1st, 2nd, 4th, 8th ...), so that a client that keeps sending
+        cannot fill it.
+        """
+        self.refused_commands[reason] += 1
+        count = self.refused_commands[reason]
+        log.log(
+            logging.WARNING if count & (count - 1) == 0 else logging.DEBUG,
+            "refused a message on the command topic: %s (%s, %d since the start)",
+            _REFUSED_BECAUSE[reason],
+            reason,
+            count,
+        )
+        self.publish_command_result({"ok": False, "command": None, "error": reason})
 
     # -- publishing --------------------------------------------------------
 
