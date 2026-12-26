@@ -80,6 +80,11 @@ BLUETOOTH_NOT_USABLE = "BLE-01"
 # Discovery that keeps failing is retried less and less often, up to this.
 DISCOVERY_BACKOFF_MAX = 900.0
 
+# How long letting go of the Biscuit may take when the app stops. A call to the
+# host's Bluetooth service has no time limit of its own, and the Supervisor ends
+# the container after ten seconds.
+RELEASE_TIMEOUT = 5.0
+
 
 def _bluetooth_finding(code: str) -> Finding:
     """What to do about a host whose Bluetooth the BLE transport cannot use.
@@ -308,9 +313,15 @@ class Runner:
             self._receiver.restate()
 
     async def _teardown(self) -> None:
-        if self._ble is not None:
-            await self._ble.disconnect()
-        self.pub.disconnect()
+        """Let go of the Biscuit, then of the broker. Neither may hold up the end."""
+        try:
+            if self._ble is not None:
+                async with asyncio.timeout(RELEASE_TIMEOUT):
+                    await self._ble.disconnect()
+        except Exception as exc:
+            log.warning("the Biscuit was not released cleanly: %r", exc)
+        finally:
+            self.pub.disconnect()
 
     # -- loops -----------------------------------------------------------
 

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -41,7 +42,7 @@ import ssl
 import threading
 from collections import Counter
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, NoReturn
 
 import paho.mqtt.client as mqtt
 
@@ -130,6 +131,18 @@ def _nests_deeper(text: str, limit: int) -> bool:
     return False
 
 
+def _finite(number: str) -> float:
+    value = float(number)
+    if not math.isfinite(value):
+        raise ValueError("out of range")
+    return value
+
+
+def _not_json(constant: str) -> NoReturn:
+    """NaN and Infinity: Python's decoder takes them, JSON does not have them."""
+    raise ValueError(constant)
+
+
 def read_command(message: bytes | bytearray) -> dict[str, Any]:
     """The command in a message from the broker: a small JSON object.
 
@@ -143,10 +156,10 @@ def read_command(message: bytes | bytearray) -> dict[str, Any]:
         text = message.decode("utf-8")
         if _nests_deeper(text, MAX_COMMAND_DEPTH):
             raise CommandError(NOT_JSON)
-        command = json.loads(text)
+        command = json.loads(text, parse_float=_finite, parse_constant=_not_json)
     except CommandError:
         raise
-    except ValueError:  # not UTF-8, not JSON
+    except ValueError:  # not UTF-8, not JSON, or a number no float can hold
         raise CommandError(NOT_JSON) from None
     if not isinstance(command, dict):
         raise CommandError(NOT_AN_OBJECT)
@@ -273,7 +286,11 @@ class MqttPublisher:
         self._client = _Client(
             mqtt.CallbackAPIVersion.VERSION2,
             client_id=f"biscuit-bridge-{slugify(cfg.node.node_id)}",
-            protocol=mqtt.MQTTv5,
+            # Not MQTT 5. The bridge uses nothing it adds, and to a client of
+            # 3.1.1 the broker does not pass on the properties that whoever
+            # published a message had put beside it. The client library would
+            # read those by itself, before any check here.
+            protocol=mqtt.MQTTv311,
         )
         self._client.will_set(self.status_topic, "offline", qos=1, retain=True)
         self._client.reconnect_delay_set(RECONNECT_MIN_DELAY, RECONNECT_MAX_DELAY)

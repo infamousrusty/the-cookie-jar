@@ -29,6 +29,8 @@ from pathlib import Path
 
 import paho.mqtt.client as mqtt
 import pytest
+from paho.mqtt.packettypes import PacketTypes
+from paho.mqtt.properties import Properties
 
 from biscuit_bridge import mqtt_publisher, preflight, supervisor
 from biscuit_bridge.config import BridgeConfig
@@ -141,7 +143,7 @@ class Observer:
     def __init__(self, port: int) -> None:
         self.messages: list[tuple[str, str, bool]] = []
         self._lock = threading.Lock()
-        self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+        self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv311)
         self._client.username_pw_set(USER, PASSWORD)
         self._client.on_connect = lambda client, *_: client.subscribe("#", qos=1)
         self._client.on_message = self._record
@@ -927,7 +929,12 @@ NOT_COMMANDS = {
     "null": ("null", "payload_not_object"),
     "true": ("true", "payload_not_object"),
     "a string": ('"x"', "payload_not_object"),
-    "not a number": ("NaN", "payload_not_object"),
+    "not a number": ('{"command": "ping", "x": NaN}', "invalid_json"),
+    "infinity": ('{"command": "set_min_rssi", "value": -Infinity}', "invalid_json"),
+    "a number too large for a float": (
+        '{"command": "set_min_rssi", "value": 1e999}',
+        "invalid_json",
+    ),
     "half an object": ("{", "invalid_json"),
     "words": ("stop", "invalid_json"),
     "not UTF-8": (b"\xff\xfe{}", "invalid_json"),
@@ -1054,6 +1061,62 @@ def test_a_command_the_broker_has_kept_is_not_carried_out(broker, tmp_path, capl
     finally:
         publisher.disconnect()
         observer.close()
+
+
+def _properties(**values) -> Properties:
+    properties = Properties(PacketTypes.PUBLISH)
+    for name, value in values.items():
+        setattr(properties, name, value)
+    return properties
+
+
+@pytest.mark.parametrize(
+    ("properties", "retain"),
+    [
+        (_properties(UserProperty=("a", "\ufeff")), True),
+        (_properties(ResponseTopic="\ufeff"), True),
+        (_properties(ContentType="\ufeff"), False),
+        (_properties(UserProperty=[("", "")] * 95_000), False),
+    ],
+    ids=["user property", "response topic", "content type", "very many"],
+)
+def test_what_a_publisher_puts_beside_a_command_does_not_reach_the_bridge(
+    broker, tmp_path, caplog, properties, retain
+):
+    """MQTT 5 properties are the publisher's choice too, and no check of ours sees them."""
+    broker.start()
+    publisher = MqttPublisher(_config(broker.port, tmp_path))
+    received = []
+    publisher.set_command_handler(received.append)
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+    client.username_pw_set(USER, PASSWORD)
+    client.connect("127.0.0.1", broker.port)
+    client.loop_start()
+    observer = Observer(broker.port)
+    try:
+
+        def send(payload: str, **options) -> None:
+            info = client.publish(publisher.cmd_topic, payload, qos=1, **options)
+            info.wait_for_publish(5)
+            assert info.is_published()
+
+        if retain:
+            # Kept by the broker, so it is there at every connection.
+            send('{"command": "get_status"}', retain=True, properties=properties)
+        publisher.connect()
+        _takes_commands(observer, publisher)
+        if not retain:
+            send('{"command": "get_status"}', properties=properties)
+        send('{"command": "ping"}')
+        _eventually(lambda: {"command": "ping"} in received, timeout=10)
+        assert received == [*([] if retain else [{"command": "get_status"}]), {"command": "ping"}]
+        assert publisher.refused_commands["retained_not_accepted"] == int(retain)
+        assert "connection lost" not in caplog.text
+    finally:
+        publisher.disconnect()
+        observer.close()
+        client.disconnect()
+        client.loop_stop()
 
 
 def test_a_fault_while_a_command_is_handed_over_does_not_end_the_connection(

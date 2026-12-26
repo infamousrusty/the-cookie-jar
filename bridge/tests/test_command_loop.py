@@ -297,6 +297,32 @@ def test_a_command_loop_that_ends_twice_stops_the_bridge(runner, quick, monkeypa
     assert "Start the app again" in last.getMessage() and "Watchdog" in last.getMessage()
 
 
+class Stuck(Link):
+    """A link that does not come back from the host's Bluetooth service."""
+
+    async def disconnect(self) -> None:
+        await asyncio.Event().wait()
+
+
+class Refused(Link):
+    async def disconnect(self) -> None:
+        raise OSError("org.bluez.Error.Failed")
+
+
+@pytest.mark.parametrize("link", [Stuck(), Refused()], ids=["never answers", "fails"])
+def test_a_biscuit_that_cannot_be_released_does_not_hold_up_the_end(
+    runner, quick, monkeypatch, caplog, link
+):
+    monkeypatch.setattr(runner_module, "RELEASE_TIMEOUT", 0.05)
+    _fail_once(monkeypatch, runner._queue, "get", RuntimeError("fault"), times=2)
+    let_go = []
+    monkeypatch.setattr(runner.pub, "disconnect", lambda: let_go.append(True), raising=False)
+    runner._ble = link
+    assert asyncio.run(asyncio.wait_for(runner.run(), 5)) == EXIT_LOOP_ENDED
+    assert let_go == [True]
+    assert "not released cleanly" in caplog.text
+
+
 def test_the_process_exits_with_the_code_that_says_so(tmp_path, quick, monkeypatch):
     async def ends(_self):
         raise RuntimeError("fault")
