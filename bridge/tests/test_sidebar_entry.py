@@ -165,9 +165,10 @@ def test_the_bridge_offers_it_at_start_only_when_configured(monkeypatch, done, c
         def __init__(self, *_a, **_k) -> None:
             pass
 
-        async def run(self) -> None:
+        async def run(self) -> int:
             if configured:
                 await asyncio.to_thread(offered.wait, 5)
+            return 0
 
     monkeypatch.setattr(entry_point, "offer_sidebar_entry", record)
     monkeypatch.setattr(entry_point, "Runner", FakeRunner)

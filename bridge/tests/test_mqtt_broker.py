@@ -29,6 +29,8 @@ from pathlib import Path
 
 import paho.mqtt.client as mqtt
 import pytest
+from paho.mqtt.packettypes import PacketTypes
+from paho.mqtt.properties import Properties
 
 from biscuit_bridge import mqtt_publisher, preflight, supervisor
 from biscuit_bridge.config import BridgeConfig
@@ -141,7 +143,7 @@ class Observer:
     def __init__(self, port: int) -> None:
         self.messages: list[tuple[str, str, bool]] = []
         self._lock = threading.Lock()
-        self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+        self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv311)
         self._client.username_pw_set(USER, PASSWORD)
         self._client.on_connect = lambda client, *_: client.subscribe("#", qos=1)
         self._client.on_message = self._record
@@ -163,8 +165,12 @@ class Observer:
         with self._lock:
             return {topic for topic, _, _ in self.messages}
 
-    def publish(self, topic: str, payload: str) -> None:
-        self._client.publish(topic, payload, qos=1).wait_for_publish(5)
+    def all(self, topic: str) -> list[str]:
+        with self._lock:
+            return [payload for seen, payload, _ in self.messages if seen == topic]
+
+    def publish(self, topic: str, payload: str | bytes, *, retain: bool = False) -> None:
+        self._client.publish(topic, payload, qos=1, retain=retain).wait_for_publish(5)
 
     def close(self) -> None:
         self._client.disconnect()
@@ -400,6 +406,35 @@ def test_wrong_credentials_are_reported_and_the_node_never_shows_online(broker, 
     finally:
         publisher.disconnect()
         observer.close()
+
+
+def test_a_broker_that_refuses_the_protocol_version_is_tried_again(broker, tmp_path, caplog):
+    """One failed attempt like any other, also where nothing listens a moment later."""
+    caplog.set_level(logging.DEBUG, logger="biscuit_bridge.mqtt")
+    publisher = MqttPublisher(_config(broker.port, tmp_path))
+    listener = socket.create_server(("127.0.0.1", broker.port))
+    publisher.connect()
+    try:
+        for attempt in (1, 2):
+            with listener:
+                listener.settimeout(10)
+                connection, _ = listener.accept()
+            with connection:
+                asked = connection.recv(1024)
+                assert asked[2:9] == b"\x00\x04MQTT\x04", "asked with MQTT 3.1.1"
+                connection.sendall(b"\x20\x02\x00\x01")  # refused: this protocol version
+            _eventually(
+                lambda n=attempt: caplog.text.count("Unsupported protocol version") >= n,
+                10,
+                "the refusal to be logged",
+            )
+            if attempt == 1:
+                listener = socket.create_server(("127.0.0.1", broker.port))
+        broker.start()
+        _eventually(lambda: publisher.is_connected, 15, "the connection to a sound broker")
+    finally:
+        listener.close()
+        publisher.disconnect()
 
 
 # -- the broker Home Assistant announces ----------------------------------------------
@@ -891,20 +926,265 @@ def test_switching_the_receiver_off_withdraws_everything_it_had_retained(broker,
     assert after[publisher.status_topic] == "online"
 
 
-def test_a_command_that_is_not_json_is_handed_over_as_bounded_text(broker, tmp_path):
+# -- what arrives on the command topic -------------------------------------------------
+#
+# Whoever may publish there chooses the bytes. The rule under test: whatever they
+# are, the commands behind them are still taken, over MQTT and from the interface.
+
+
+class Link:
+    """Stands in for the Bluetooth link: records the frames a Biscuit would get."""
+
+    is_connected = True
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def send(self, frame: str) -> None:
+        self.sent.append(frame)
+
+    async def disconnect(self) -> None:
+        self.is_connected = False
+
+
+def _takes_commands(observer: Observer, publisher: MqttPublisher, *, connection: int = 1) -> None:
+    """Wait until the broker has the bridge's subscription to the command topic.
+
+    ``is_connected`` is a moment too early. The discovery configurations are
+    sent right after the subscription, and a broker works in order.
+    """
+    topic = f"homeassistant/sensor/biscuit_{publisher.cfg.node.node_id}/scan/config"
+    _eventually(lambda: len(observer.all(topic)) >= connection, message="the subscription")
+
+
+def _nested(depth: int) -> str:
+    return '{"command": ' + "[" * depth + "]" * depth + "}"
+
+
+NOT_COMMANDS = {
+    "a number": ("1", "payload_not_object"),
+    "a long number": ("1" * 4096, "payload_not_object"),
+    "an array": ("[]", "payload_not_object"),
+    "null": ("null", "payload_not_object"),
+    "true": ("true", "payload_not_object"),
+    "a string": ('"x"', "payload_not_object"),
+    "not a number": ('{"command": "ping", "x": NaN}', "invalid_json"),
+    "infinity": ('{"command": "set_min_rssi", "value": -Infinity}', "invalid_json"),
+    "a number too large for a float": (
+        '{"command": "set_min_rssi", "value": 1e999}',
+        "invalid_json",
+    ),
+    "half an object": ("{", "invalid_json"),
+    "words": ("stop", "invalid_json"),
+    "not UTF-8": (b"\xff\xfe{}", "invalid_json"),
+    "nested just too deep": (_nested(8), "invalid_json"),
+    "nested as deep as fits": (_nested(2000), "invalid_json"),
+    "brackets only, as many as fit": ("[" * 4096, "invalid_json"),
+    "100 kB of brackets": ("[" * 100_000, "command_too_long"),
+    "one byte too long": (
+        json.dumps({"command": "ping", "note": "x" * (4097 - 31)}),
+        "command_too_long",
+    ),
+    "5 KiB of valid JSON": (
+        json.dumps({"command": "ping", "note": "x" * 5120}),
+        "command_too_long",
+    ),
+}
+
+
+@pytest.mark.parametrize(("message", "reason"), NOT_COMMANDS.values(), ids=NOT_COMMANDS.keys())
+def test_what_is_not_a_command_is_refused_and_the_next_one_is_taken(
+    broker, tmp_path, caplog, message, reason
+):
+    test_utils = pytest.importorskip("aiohttp.test_utils")
+    from biscuit_bridge.webui import build_app
+
+    broker.start()
+    cfg = _config(broker.port, tmp_path)
+    publisher = MqttPublisher(cfg)
+    runner = Runner(cfg, publisher)
+    link = Link()
+    answers = f"{publisher.cmd_topic}/result"
+
+    async def scenario():
+        running = asyncio.create_task(runner.run())
+        observer = await asyncio.to_thread(Observer, broker.port)
+        interface = test_utils.TestClient(test_utils.TestServer(build_app(runner)))
+        await interface.start_server()
+        try:
+            await asyncio.to_thread(_takes_commands, observer, publisher)
+            runner._ble = link  # type: ignore[assignment]
+            await asyncio.to_thread(observer.publish, publisher.cmd_topic, message)
+            await asyncio.to_thread(observer.publish, publisher.cmd_topic, '{"command":"ping"}')
+            await asyncio.to_thread(
+                _eventually, lambda: '"command": "ping"' in (observer.latest(answers) or "")
+            )
+            stop = await interface.post(
+                "/app/api/control/devices/local/command",
+                json={"command": "run", "key": "stopscan"},
+                headers={"X-Cookie-Jar-Request": "1"},
+            )
+            assert stop.status == 202
+            await asyncio.to_thread(_eventually, lambda: link.sent == ["CMD:stopscan:"])
+            assert publisher._client._thread.is_alive()
+            await asyncio.to_thread(_eventually, lambda: len(observer.all(answers)) == 3)
+            return observer.all(answers)
+        finally:
+            await interface.close()
+            runner.stop()
+            exit_code = await running
+            await asyncio.to_thread(observer.close)
+            assert not exit_code
+
+    refusal, ping, stopped = [json.loads(answer) for answer in asyncio.run(scenario())]
+    assert refusal == {"ok": False, "command": None, "error": reason}
+    assert ping["ok"] is True and stopped["sent"] == "CMD:stopscan:"
+    assert publisher.refused_commands == {reason: 1}
+    lines = [r.getMessage() for r in caplog.records if "refused a message" in r.getMessage()]
+    assert len(lines) == 1 and reason in lines[0]
+    # Neither the log nor the answer repeats what was sent.
+    assert "xxxx" not in caplog.text and "[[[[" not in caplog.text
+
+
+def test_a_command_of_the_longest_kind_is_taken(broker, tmp_path):
     broker.start()
     publisher = MqttPublisher(_config(broker.port, tmp_path))
     received = []
     publisher.set_command_handler(received.append)
     publisher.connect()
-    _eventually(lambda: publisher.is_connected)
+    observer = Observer(broker.port)
+    # As long as is allowed, to the byte, and as deep.
+    longest = {"command": "run", "key": "x", "note": "[{" * 1000 + '"\\', "deep": [[[[[[[]]]]]]]}
+    longest["pad"] = "x" * (4096 - len(json.dumps({**longest, "pad": ""})))
+    try:
+        assert len(json.dumps(longest)) == 4096
+        _takes_commands(observer, publisher)
+        observer.publish(publisher.cmd_topic, json.dumps(longest))
+        _eventually(lambda: received == [longest])
+        assert not publisher.refused_commands
+    finally:
+        publisher.disconnect()
+        observer.close()
+
+
+def test_a_command_the_broker_has_kept_is_not_carried_out(broker, tmp_path, caplog):
+    """A retained message comes back at every connection: it is not asked for now."""
+    broker.start()
+    observer = Observer(broker.port)
+    cfg = _config(broker.port, tmp_path)
+    topic = MqttPublisher(cfg).cmd_topic
+    observer.publish(topic, '{"command": "ping"}', retain=True)
+
+    publisher = MqttPublisher(cfg)
+    received = []
+    publisher.set_command_handler(received.append)
+    publisher.connect()
+    try:
+        # At the start, and again after a lost connection.
+        _eventually(lambda: publisher.refused_commands["retained_not_accepted"] == 1)
+        publisher._client.socket().shutdown(socket.SHUT_RDWR)
+        _eventually(lambda: publisher.refused_commands["retained_not_accepted"] == 2)
+        assert received == []
+        assert "publish commands without the retain flag" in caplog.text
+        assert json.loads(observer.latest(f"{topic}/result")) == {
+            "ok": False,
+            "command": None,
+            "error": "retained_not_accepted",
+        }
+
+        # An empty retained message removes it, and is not a command either.
+        observer.publish(topic, "", retain=True)
+        observer.publish(topic, '{"command": "get_status"}')
+        _eventually(lambda: received == [{"command": "get_status"}])
+        publisher._client.socket().shutdown(socket.SHUT_RDWR)
+        _takes_commands(observer, publisher, connection=3)
+        observer.publish(topic, '{"command": "ping"}')
+        _eventually(lambda: received == [{"command": "get_status"}, {"command": "ping"}])
+        assert sum(publisher.refused_commands.values()) == 2
+    finally:
+        publisher.disconnect()
+        observer.close()
+
+
+def _properties(**values) -> Properties:
+    properties = Properties(PacketTypes.PUBLISH)
+    for name, value in values.items():
+        setattr(properties, name, value)
+    return properties
+
+
+@pytest.mark.parametrize(
+    ("properties", "retain"),
+    [
+        (_properties(UserProperty=("a", "\ufeff")), True),
+        (_properties(ResponseTopic="\ufeff"), True),
+        (_properties(ContentType="\ufeff"), False),
+        (_properties(UserProperty=[("", "")] * 95_000), False),
+    ],
+    ids=["user property", "response topic", "content type", "very many"],
+)
+def test_what_a_publisher_puts_beside_a_command_does_not_reach_the_bridge(
+    broker, tmp_path, caplog, properties, retain
+):
+    """MQTT 5 properties are the publisher's choice too, and no check of ours sees them."""
+    broker.start()
+    publisher = MqttPublisher(_config(broker.port, tmp_path))
+    received = []
+    publisher.set_command_handler(received.append)
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+    client.username_pw_set(USER, PASSWORD)
+    client.connect("127.0.0.1", broker.port)
+    client.loop_start()
     observer = Observer(broker.port)
     try:
+
+        def send(payload: str, **options) -> None:
+            info = client.publish(publisher.cmd_topic, payload, qos=1, **options)
+            info.wait_for_publish(5)
+            assert info.is_published()
+
+        if retain:
+            # Kept by the broker, so it is there at every connection.
+            send('{"command": "get_status"}', retain=True, properties=properties)
+        publisher.connect()
+        _takes_commands(observer, publisher)
+        if not retain:
+            send('{"command": "get_status"}', properties=properties)
+        send('{"command": "ping"}')
+        _eventually(lambda: {"command": "ping"} in received, timeout=10)
+        assert received == [*([] if retain else [{"command": "get_status"}]), {"command": "ping"}]
+        assert publisher.refused_commands["retained_not_accepted"] == int(retain)
+        assert "connection lost" not in caplog.text
+    finally:
+        publisher.disconnect()
+        observer.close()
+        client.disconnect()
+        client.loop_stop()
+
+
+def test_a_fault_while_a_command_is_handed_over_does_not_end_the_connection(
+    broker, tmp_path, caplog
+):
+    broker.start()
+    publisher = MqttPublisher(_config(broker.port, tmp_path))
+    received = []
+
+    def handler(command):
+        if not received:
+            received.append("fault")
+            raise RuntimeError("the loop is gone")
+        received.append(command)
+
+    publisher.set_command_handler(handler)
+    publisher.connect()
+    observer = Observer(broker.port)
+    try:
+        _takes_commands(observer, publisher)
         observer.publish(publisher.cmd_topic, '{"command": "ping"}')
-        observer.publish(publisher.cmd_topic, "x" * 5000)
-        _eventually(lambda: len(received) == 2)
-        assert received[0] == {"command": "ping"}
-        assert received[1] == {"raw": "x" * 128}
+        observer.publish(publisher.cmd_topic, '{"command": "ping"}')
+        _eventually(lambda: received == ["fault", {"command": "ping"}])
+        assert publisher._client._thread.is_alive()
+        assert "could not be handled" in caplog.text and "the loop is gone" in caplog.text
     finally:
         publisher.disconnect()
         observer.close()
@@ -936,6 +1216,21 @@ def test_failures_are_logged_when_they_are_news_and_thinned_when_they_are_not(tm
     publisher._note_failure("gaierror: Name or service not known")
     assert caplog.records[0].levelname == "WARNING"
     assert "attempt 10" in caplog.text and "127.0.0.1:1" in caplog.text
+
+
+def test_refusals_are_all_counted_and_logged_less_and_less(tmp_path, caplog):
+    publisher = MqttPublisher(_config(1, tmp_path))
+    caplog.set_level(logging.DEBUG, logger="biscuit_bridge.mqtt")
+    for _ in range(9):
+        publisher._refuse_command("invalid_json")
+    publisher._refuse_command("command_too_long")
+    assert publisher.refused_commands == {"invalid_json": 9, "command_too_long": 1}
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    # The 1st, 2nd, 4th and 8th of one kind, and the first of another.
+    assert [line.rsplit("(", 1)[1] for line in warned] == [
+        *(f"invalid_json, {n} since the start)" for n in (1, 2, 4, 8)),
+        "command_too_long, 1 since the start)",
+    ]
 
 
 @pytest.mark.parametrize(

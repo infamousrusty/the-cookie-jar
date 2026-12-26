@@ -544,6 +544,25 @@ attack_refused as_ha ||
   fail "an attack command over MQTT was not refused on the tls profile: $(cat "${work}/attack.result")"
 pass "an attack command sent over MQTT is refused on the tls profile too (rule 7)"
 
+# What is not a command is refused with a code, and the command behind it is
+# taken. The bridge's own tests cover this in detail; here it runs with the
+# interpreter and the settings of this image.
+brackets() { head -c "$1" /dev/zero | tr '\0' '['; }
+not_commands=('1' '[]' 'null' '{' "$(brackets 4096)" "$(brackets 100000)")
+as_ha mosquitto_sub -t "biscuit/${node}/cmd/result" -C 7 -W 60 >"${work}/intake.result" 2>/dev/null &
+intake_sub=$!
+sleep 3
+for message in "${not_commands[@]}" '{"command":"ping"}'; do
+  as_ha mosquitto_pub -t "biscuit/${node}/cmd" -m "${message}" -q 1
+done
+wait "${intake_sub}" || true
+jq -s -e '
+  [.[:-1][].error] == ["payload_not_object", "payload_not_object", "payload_not_object",
+                       "invalid_json", "invalid_json", "command_too_long"]
+  and .[-1].ok and .[-1].command == "ping"' "${work}/intake.result" >/dev/null ||
+  fail "the command intake did not answer as documented: $(head -c 2000 "${work}/intake.result")"
+pass "what is not a command is refused with a code, and the next command is taken"
+
 receiver_ready() { [ "$(receiver_view | jq -r '.reachable')" = "true" ]; }
 wait_for "the receiver to answer the admin UI" receiver_ready
 [ "$(receiver_view | jq -c '[.status.sources, (.sources | length)]')" = "[0,0]" ] ||
