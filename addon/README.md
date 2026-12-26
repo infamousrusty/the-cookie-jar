@@ -258,11 +258,13 @@ different matter: the app keeps trying and logs the cause
 
 ### If the app stops straight after starting
 
-Only a setting the app cannot run with at all stops it, and the Log tab says
+A setting the app cannot run with at all stops it, and the Log tab says
 which on one line. A line that begins `run.sh: error:` names an option of the
 wrong type or a missing options file. A line with `configuration error:` comes
 from the bridge and names its own setting, for example a `transport` that is
-neither `ble` nor `uart`. Correct the option and start the app again.
+neither `ble` nor `uart`. Correct the option and start the app again. A line that
+says that a part the app cannot do without ended again is a fault in the app and
+not a setting: see `APP-01` above.
 
 ### The upload receiver
 

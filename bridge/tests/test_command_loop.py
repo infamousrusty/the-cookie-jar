@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import given
@@ -375,6 +376,31 @@ def test_a_supporting_loop_is_started_again_and_never_stops_the_bridge(
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("part", ["_forget_loop", "receiver"])
+def test_each_other_loop_is_kept_running_too(runner, quick, monkeypatch, part):
+    starts = []
+
+    async def loop():
+        starts.append(None)
+        if len(starts) > 1:
+            await asyncio.Event().wait()
+
+    if part == "receiver":
+        runner._receiver = SimpleNamespace(run=loop, restate=lambda: None)
+    else:
+        monkeypatch.setattr(runner, part, loop)
+
+    async def go():
+        running = asyncio.create_task(runner.run())
+        await _until(lambda: len(starts) == 2, "the second start")
+        (finding,) = runner.state_snapshot()["setup"]
+        assert finding["code"] == LOOP_ENDED
+        runner.stop()
+        assert await running == 0
+
+    asyncio.run(go())
+
+
 def test_stopping_the_bridge_is_not_a_loop_that_ended(runner, caplog):
     async def go():
         running = asyncio.create_task(runner.run())
@@ -454,6 +480,12 @@ def test_an_essential_loop_gets_one_new_start_in_fifteen_minutes(monkeypatch):
     assert loops.exit_code == EXIT_LOOP_ENDED
 
 
+def test_an_essential_loop_that_ends_again_just_before_that_stops_the_bridge(monkeypatch):
+    loops, clock = _keep(monkeypatch, [0.0, 898.0], essential=True)
+    assert clock.slept == [1]
+    assert loops.exit_code == EXIT_LOOP_ENDED
+
+
 def test_the_finding_goes_away_once_the_loop_has_run_for_a_while(monkeypatch):
     loops, clock = _keep(monkeypatch, [0.0], essential=False)
     finding = loops.finding()
@@ -501,8 +533,8 @@ def test_a_flat_object_is_read_as_it_is(command):
     assert read_command(json.dumps(command).encode()) == command
 
 
-def test_no_message_can_use_up_the_stack_of_a_small_thread():
-    """The app's image gives a thread 1 MiB. Run apart: a failure ends the process."""
+def test_a_message_is_judged_the_same_on_a_small_thread():
+    """Read on a thread as small as those of the app's image, in a process of its own."""
     script = (
         "import threading\n"
         "from biscuit_bridge.commands import CommandError\n"

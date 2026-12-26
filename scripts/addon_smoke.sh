@@ -546,7 +546,7 @@ pass "an attack command sent over MQTT is refused on the tls profile too (rule 7
 
 # What is not a command is refused with a code, and the command behind it is
 # taken. The bridge's own tests cover this in detail; here it runs with the
-# stack size and the interpreter of this image.
+# interpreter and the settings of this image.
 brackets() { head -c "$1" /dev/zero | tr '\0' '['; }
 not_commands=('1' '[]' 'null' '{' "$(brackets 4096)" "$(brackets 100000)")
 as_ha mosquitto_sub -t "biscuit/${node}/cmd/result" -C 7 -W 60 >"${work}/intake.result" 2>/dev/null &

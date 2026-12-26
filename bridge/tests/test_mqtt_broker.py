@@ -942,6 +942,10 @@ NOT_COMMANDS = {
     "nested as deep as fits": (_nested(2000), "invalid_json"),
     "brackets only, as many as fit": ("[" * 4096, "invalid_json"),
     "100 kB of brackets": ("[" * 100_000, "command_too_long"),
+    "one byte too long": (
+        json.dumps({"command": "ping", "note": "x" * (4097 - 31)}),
+        "command_too_long",
+    ),
     "5 KiB of valid JSON": (
         json.dumps({"command": "ping", "note": "x" * 5120}),
         "command_too_long",

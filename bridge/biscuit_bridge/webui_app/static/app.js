@@ -109,7 +109,7 @@ const DEFAULT_ROUTE = "overview";
 // Views
 // ---------------------------------------------------------------------------
 
-// Which part of the app a set-up finding stops, by the start of its code.
+// What a set-up finding means for the app, by the start of its code.
 const FINDING_STOPS = [
   ["MQTT-", "Stops: publishing to an MQTT broker"],
   ["BLE-", "Stops: this app's own Bluetooth"],
@@ -133,7 +133,7 @@ function setupCard(findings) {
     h("h2", { class: "setup-title", id: "setup-title", text: "Set-up needed" }),
     note,
     h("div", { attrs: { role: "alert", "aria-labelledby": "setup-title" } }, [
-      h("p", { class: "setup-lead", text: "The app is running. What is listed here stops only the part it names, until it is resolved." }),
+      h("p", { class: "setup-lead", text: "The app is running. What is listed here affects only the part it names." }),
       h(
         "ul",
         { class: "setup-list" },

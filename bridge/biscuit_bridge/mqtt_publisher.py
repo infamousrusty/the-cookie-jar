@@ -86,9 +86,8 @@ SOCKET_ERROR_MAX_LENGTH = 200
 # as much again for the JSON around it and for escaped characters.
 MAX_COMMAND_BYTES = 4096
 # Deepest nesting taken in a command. A command is a flat object, so this is
-# room to spare. It is checked before the message is decoded: Python's JSON
-# decoder follows brackets on the C stack, and a thread in the app's image has
-# 1 MiB of it, less than the decoder's own limit needs.
+# room to spare. It is checked before the message is decoded, so that the
+# decoder only ever sees shallow text.
 MAX_COMMAND_DEPTH = 8
 
 # Why a message on the command topic was refused: the ``error`` of its answer.
