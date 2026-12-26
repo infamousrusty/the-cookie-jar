@@ -71,7 +71,7 @@ class Loops:
             return None
         return Finding(
             LOOP_ENDED,
-            f"a fault in the app ended a part of it, which was started again: {', '.join(names)}",
+            f"a fault in the app ended a part of it, which it starts again: {', '.join(names)}",
             "Nothing is needed if this goes away by itself within 15 minutes. If it stays or "
             "comes back, restart the app and report it with the app's log, which has the cause",
             rechecked=True,
