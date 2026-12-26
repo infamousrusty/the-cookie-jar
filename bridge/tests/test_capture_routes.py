@@ -21,6 +21,7 @@ from test_ha_devices import DEVICE_ID, WRITE, run  # noqa: E402
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEADER  # noqa: E402
 from biscuit_bridge.capture import CaptureService  # noqa: E402
 from biscuit_bridge.capture.biscuit import SCANS, BiscuitCapture  # noqa: E402
+from biscuit_bridge.capture.service import MAX_LINES  # noqa: E402
 from biscuit_bridge.catalogue import INDEX  # noqa: E402
 from biscuit_bridge.config import load  # noqa: E402
 from biscuit_bridge.ha_devices import CAPTURE_PAGE, HaDevicesError  # noqa: E402
@@ -133,7 +134,7 @@ def test_a_capture_from_start_to_download(caplog):
             "type": "biscuit_recon/capture/start",
             "device_id": DEVICE_ID,
             "seconds": 30,
-            "lines": 2000,
+            "lines": 5000,
         }
         _, status = await call("POST", "/stop")
         assert (status["state"], status["ended"]) == ("ready", "stopped")
@@ -166,6 +167,27 @@ def test_a_capture_from_start_to_download(caplog):
     assert "capture stopped by" in caplog.text
     assert "capture discarded by" in caplog.text
     assert "Smith" not in caplog.text
+
+
+def test_the_longest_capture_can_be_reviewed_and_downloaded_whole():
+    line = "DATA:BT:,AA:BB:CC:11:22:33,-50,BLE"
+
+    async def scenario(fake, call):
+        window = Window(fake, *[line] * MAX_LINES)
+        window.running, window.reason = False, "cap_reached"
+        await call("POST", "/start", START)
+        status = {"state": "running"}
+        while status["state"] == "running":
+            await asyncio.sleep(0.01)
+            _, status = await call("GET", "")
+        assert (status["ended"], status["lines"]) == ("cap_reached", MAX_LINES)
+        resp, text = await call("POST", "/download", {"include": list(range(MAX_LINES))})
+        assert resp.status == 200
+        rows = text.splitlines()
+        assert rows[1] == "# 5000 of 5000 lines, cut short at the size limit"
+        assert len(rows) == MAX_LINES + 3
+
+    serve(scenario)
 
 
 def test_only_an_administrator_may_use_it():
@@ -227,7 +249,7 @@ def test_nothing_works_unless_the_operator_turned_it_on(tmp_path, monkeypatch):
         ("/start", {**START, "scan": "atk_rickroll"}, 400, "bad_request"),
         ("/download", {"include": "all"}, 400, "bad_selection"),
         ("/download", {"include": [True]}, 400, "bad_selection"),
-        ("/download", {"include": [0] * 2001}, 400, "bad_selection"),
+        ("/download", {"include": [0] * (MAX_LINES + 1)}, 400, "bad_selection"),
         ("/download", {"include": [0]}, 409, "not_ready"),
     ],
 )

@@ -220,15 +220,21 @@ def _parse_json_frame(text: str) -> ParseResult:
 
 
 def _parse_bt_record(payload: str) -> ParseResult:
-    # Documented order is positional: Name,MAC,RSSI,Type[,PayloadHex].
-    parts = payload.split(",")
+    # Name,MAC,RSSI,Type[,PayloadHex][,SF=XX]. A device may put anything in its
+    # name, commas and addresses included, and nothing after the address looks
+    # like one. So the last address is the device's, and the name is all before it.
+    parts = [p.strip() for p in payload.split(",")]
     if len(parts) < 4:
         return Unknown(line="DATA:BT:" + payload, reason="too_few_fields")
-    name, mac, rssi_s, dev_type = (p.strip() for p in parts[:4])
-    payload_hex = parts[4].strip() if len(parts) >= 5 and parts[4].strip() else None
-
-    if not _MAC_RE.match(mac):
+    at = next((i for i in range(len(parts) - 1, 0, -1) if _MAC_RE.match(parts[i])), 0)
+    if at == 0:
         return Unknown(line="DATA:BT:" + payload, reason="bad_mac")
+    if len(parts) - at < 3:
+        return Unknown(line="DATA:BT:" + payload, reason="too_few_fields")
+    name = ",".join(payload.split(",")[:at]).strip()
+    mac, rssi_s, dev_type = parts[at : at + 3]
+    payload_hex = parts[at + 3] or None if len(parts) > at + 3 else None
+
     try:
         rssi = int(rssi_s)
     except ValueError:

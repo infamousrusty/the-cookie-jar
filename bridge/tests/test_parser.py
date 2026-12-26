@@ -72,12 +72,35 @@ def test_crlf_and_whitespace_tolerated():
         ("DATA:BT:name,00:11:22:33:44:55,30,BLE", "rssi_out_of_range"),
         ("DATA:BT:name,00:11:22:33:44:55,-50,", "empty_type"),
         ("DATA:BT:onlyonefield", "too_few_fields"),
+        # No name field at all, and a record that ends before its type.
+        ("DATA:BT:00:11:22:33:44:55,-50,BLE,0201", "bad_mac"),
+        ("DATA:BT:a,b,00:11:22:33:44:55,-50", "too_few_fields"),
     ],
 )
 def test_malformed_bt_records(line, reason):
     r = parse_line(line)
     assert isinstance(r, Unknown)
     assert r.reason == reason
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Smith, kitchen",
+        ",",
+        "a,,b,",
+        # A name made to look like a record of another device.
+        "x,AA:BB:CC:DD:EE:FF,-10,BLE",
+    ],
+)
+@pytest.mark.parametrize(
+    ("tail", "payload_hex"), [("", None), (",0201", "0201"), (",,SF=01", None), (",02,SF=01", "02")]
+)
+def test_bt_name_with_commas_is_read_whole(name, tail, payload_hex):
+    r = parse_line(f"DATA:BT:{name},00:11:22:33:44:55,-50,BLE{tail}")
+    assert isinstance(r, BTObservation)
+    assert (r.name, r.mac, r.rssi) == (name, "00:11:22:33:44:55", -50)
+    assert (r.dev_type, r.payload_hex) == ("BLE", payload_hex)
 
 
 # -- Wi-Fi AP records (DATA:AP:SSID,BSSID,Channel,RSSI,Security) ------------

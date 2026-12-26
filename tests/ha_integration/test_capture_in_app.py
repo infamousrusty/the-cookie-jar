@@ -16,11 +16,14 @@ import pytest
 from homeassistant.setup import async_setup_component
 from test_websocket import add_entry, device_id
 
+from custom_components.biscuit_recon import capture
+
 BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 if str(BRIDGE) not in sys.path:
     sys.path.insert(0, str(BRIDGE))
 
 from biscuit_bridge.capture import CaptureError, CaptureService  # noqa: E402
+from biscuit_bridge.capture import service as app_limits  # noqa: E402
 from biscuit_bridge.capture.biscuit import BiscuitCapture  # noqa: E402
 from biscuit_bridge.ha_devices import HaDevices, HaDevicesError  # noqa: E402
 
@@ -88,6 +91,12 @@ async def test_what_a_biscuit_sends_reaches_the_operator_redacted(hass, link, ap
         assert entry.runtime_data.capture.status()["lines"] == 0
     finally:
         await capture.aclose()
+
+
+def test_the_integration_gives_what_the_app_may_ask_for():
+    assert app_limits.MAX_SECONDS <= capture.MAX_SECONDS
+    assert app_limits.MAX_LINES <= capture.MAX_LINES
+    assert app_limits.MAX_BYTES <= capture.MAX_BYTES
 
 
 async def test_a_scan_ends_with_the_capture_that_started_it(hass, link, app_client):

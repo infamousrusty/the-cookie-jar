@@ -86,13 +86,14 @@ _PAYLOAD = re.compile(r"(.*,)((?:[0-9A-Fa-f]{2})+)", re.DOTALL)
 # it for (Apple, Fast Pair, a spam preset). It says nothing about whose it is.
 _FAMILY_HINT = re.compile(r"(.*)(,SF=[0-9A-Fa-f]{2})", re.DOTALL)
 
-# The numbers a record's format gives a meaning, at the start of what follows
-# its address, or of the whole line. No other number is ever kept.
+# What a record's format gives a meaning, at the start of what follows its
+# address, or of the whole line: numbers, and the reply that a scan has started,
+# whose words are known only there. No other number is ever kept.
 _KNOWN_NUMBERS = {
     "AP": re.compile(r"[0-9]{1,3},-?[0-9]{1,3}(?=,)"),  # channel, signal
     "BT": re.compile(r"-?[0-9]{1,3}(?=,)"),  # signal
 }
-_KNOWN_LINE = re.compile(r'STATUS:[0-9]{1,3}(?=:)|\{"v":[0-9]{1,3}(?=[,}])')
+_KNOWN_LINE = re.compile(r'STATUS:[0-9]{1,3}(?::Scan started)?(?=:)|\{"v":[0-9]{1,3}(?=[,}])')
 # Station, access point, channel, signal. Shorter records are accepted too.
 _STATION = re.compile(rf"(DATA:STA:{_MAC}(?:,{_MAC})?)((?:,-?[0-9]{{1,3}}){{1,2}})")
 _COMMAND = re.compile(r"CMD:([A-Za-z0-9_]+):(.*)", re.DOTALL)
