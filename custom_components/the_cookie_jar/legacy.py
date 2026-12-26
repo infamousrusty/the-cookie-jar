@@ -29,6 +29,7 @@ import logging
 from typing import TypedDict
 
 from homeassistant.config_entries import SOURCE_BLUETOOTH, ConfigEntry
+from homeassistant.const import ATTR_RESTORED
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
@@ -138,6 +139,11 @@ def async_adopt(hass: HomeAssistant, entry: ConfigEntry) -> None:
         and not registry.async_get_entity_id(entity.domain, entry.domain, entity.unique_id)
     ]
     for entity in stranded:
+        state = hass.states.get(entity.entity_id)
+        if state is not None and state.attributes.get(ATTR_RESTORED):
+            # "Unavailable", which Home Assistant writes at its start for an entity
+            # that no integration has. Earlier releases then refuse to move it.
+            hass.states.async_remove(entity.entity_id)
         registry.async_update_entity_platform(
             entity.entity_id, entry.domain, new_config_entry_id=entry.entry_id
         )

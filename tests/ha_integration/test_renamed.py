@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from fakes import ADDRESS
 from harness import (
+    OLDEST,
     MockConfigEntry,
     MockModule,
     MockPlatform,
@@ -68,7 +69,13 @@ class OldSensor(SensorEntity):
     def __init__(self, address: str, suffix: str) -> None:
         self._attr_unique_id = f"{address}_{suffix}"
         self._attr_name = f"Kitchen {suffix}"
-        self._attr_device_info = DeviceInfo(identifiers={(LEGACY_DOMAIN, address)}, name="Kitchen")
+        self._attr_device_info = DeviceInfo(
+            identifiers={(LEGACY_DOMAIN, address)},
+            connections={("bluetooth", address)},
+            name="Kitchen",
+            manufacturer="BiscuitProject",
+            model="Biscuit (BLE)",
+        )
 
 
 class OldFlow(ConfigFlow):
@@ -204,17 +211,30 @@ async def test_an_entity_id_that_was_taken_since_is_not_taken_back(hass, link, o
 async def test_only_this_biscuits_entities_are_adopted(hass, link, old_integration):
     first, second = old_entry(hass), old_entry(hass, OTHER)
     await load(hass, first)
-    foreign = er.async_get(hass).async_get_or_create("sensor", "elsewhere", f"{ADDRESS}_scan")
-    er.async_get(hass).async_remove(foreign.entity_id)
+    entities, devices = er.async_get(hass), dr.async_get(hass)
+    # Another integration's: one like ours, and one that no Biscuit ever had.
+    for name in ("scan", "mood"):
+        foreign = entities.async_get_or_create("sensor", "elsewhere", f"{ADDRESS}_{name}")
+        entities.async_remove(foreign.entity_id)
+    theirs = MockConfigEntry(domain="elsewhere")
+    theirs.add_to_hass(hass)
+    device = devices.async_get_or_create(
+        config_entry_id=theirs.entry_id, identifiers={("elsewhere", ADDRESS)}
+    )
+    devices.async_update_device(device.id, name_by_user="Somebody else's")
     await delete(hass, first)
     await delete(hass, second)
-    await claim(hass, link)
-    left = {(key[1], key[2]) for key in er.async_get(hass).deleted_entities}
+    ours = await claim(hass, link)
+    left = {(key[1], key[2]) for key in entities.deleted_entities}
     assert left == {
         ("elsewhere", f"{ADDRESS}_scan"),
+        ("elsewhere", f"{ADDRESS}_mood"),
         (LEGACY_DOMAIN, f"{OTHER}_scan"),
         (LEGACY_DOMAIN, f"{OTHER}_ap"),
     }
+    assert entity_id(hass, DOMAIN, "scan") and not entity_id(hass, DOMAIN, "mood")
+    (device,) = dr.async_entries_for_config_entry(devices, ours.entry_id)
+    assert device.name_by_user is None
 
 
 async def open_take_over(hass, source=SOURCE_USER):
@@ -275,7 +295,11 @@ async def test_a_biscuit_in_the_old_integration_is_taken_over_as_it_is(
         {label},
     )
     # What it reports itself is there as well, not only what was kept.
-    assert device.manufacturer
+    assert device.sw_version == "v1.7.52"
+    # What was kept is used once: a later start leaves alone what was set since.
+    devices.async_update_device(device.id, name_by_user="In the shed")
+    assert await hass.config_entries.async_reload(after.entry_id)
+    assert devices.async_get(device.id).name_by_user == "In the shed"
     assert "did not let go" not in caplog.text
 
 
@@ -477,6 +501,25 @@ async def test_a_take_over_that_was_cut_off_is_finished_at_the_next_start(
     assert {entity.platform for entity in entities.entities.values()} == {DOMAIN}
 
 
+async def test_a_biscuit_claimed_right_after_a_start_gets_what_a_power_cut_left(
+    hass, link, old_integration
+):
+    """Deleted in Biscuit Recon, and the power went before its entities were gone.
+
+    Home Assistant has called them unavailable by then, and clears them ten seconds
+    after its start.
+    """
+    before = old_entry(hass)
+    await load(hass, before)
+    registry, scan = er.async_get(hass), entity_id(hass, LEGACY_DOMAIN, "scan")
+    after = await cut_off(hass, before)
+    registry.async_get(scan).write_unavailable_state(hass)
+    assert hass.states.get(scan).state == "unavailable"
+    await load(hass, after)
+    assert registry.async_get(scan).platform == DOMAIN
+    assert hass.states.get(scan).state == "idle"
+
+
 async def test_one_that_was_disabled_and_cut_off_is_enabled(hass, link, old_integration):
     before = old_entry(hass)
     await load(hass, before)
@@ -586,7 +629,17 @@ async def test_nothing_is_adopted_from_an_entry_that_is_still_there(hass, link, 
         assert entity_id(hass, LEGACY_DOMAIN, name)
         assert entity_id(hass, DOMAIN, name)
     (device,) = dr.async_entries_for_config_entry(devices, ours.entry_id)
-    assert device.name_by_user is None
+    if OLDEST:
+        # One device for both there: they report the same Bluetooth address.
+        assert device.id == old_device.id
+    else:
+        assert device.name_by_user is None
+    # When the old one goes nothing is left to adopt: ours has it all by now.
+    await delete(hass, before)
+    assert await hass.config_entries.async_reload(ours.entry_id)
+    entities = er.async_entries_for_config_entry(er.async_get(hass), ours.entry_id)
+    unique_ids = [entity.unique_id for entity in entities]
+    assert len(unique_ids) == len(set(unique_ids)) > 2
 
 
 async def test_the_device_is_taken_over_before_the_connection_is_tried(
