@@ -185,7 +185,7 @@ multi-device or multi-firmware work must split it.
 
 | Component | Dependency | Constraint |
 | --- | --- | --- |
-| bridge | `paho-mqtt>=2.1,<3`, `bleak>=0.22,<1`, `aiohttp>=3.9,<4`, `pyserial>=3.5,<4` | Ranges in `bridge/requirements.txt`; image installs the hashed lock. `bleak 0.22.3` declares `requires-python <3.14` (roadmap row) |
+| bridge | `paho-mqtt>=2.1,<3`, `bleak>=3.1,<4`, `aiohttp>=3.9,<4`, `pyserial>=3.5,<4` | Ranges in `bridge/requirements.txt`; image installs the hashed lock. |
 | receiver | `aiohttp>=3.14.4,<4` | Security floor (idle-connection close) |
 | integration | `bleak-retry-connector>=3.5.0`, HA `bluetooth_adapters` | HA Core provides `bleak`/`habluetooth` |
 | image | `ghcr.io/home-assistant/base-python:3.13-alpine3.24-2026.11.1@sha256:e14a…` | Digest-pinned; Dependabot docker ecosystem |
