@@ -37,6 +37,7 @@ from .core.catalogue import BT_SCAN_TYPES, INDEX, STOP_COMMANDS
 from .core.commands import CommandError, plan
 from .core.heard import EXPIRE_EVERY_SECONDS
 from .core.identity import MacMode, generate_key_hex, key_from_hex
+from .entity import entry_for_device
 from .legacy import async_adopt, async_close_old_discoveries
 from .legal_store import AcceptanceLedger
 from .websocket import async_register as _async_register_websocket
@@ -202,15 +203,11 @@ async def _async_audit(
 
 
 def _entry_for_device(hass: HomeAssistant, device_id: str) -> ConfigEntry:
-    dev_reg = dr.async_get(hass)
-    device = dev_reg.async_get(device_id)
-    if device is None:
+    if dr.async_get(hass).async_get(device_id) is None:
         raise HomeAssistantError("unknown device")
-    for entry_id in device.config_entries:
-        entry = hass.config_entries.async_get_entry(entry_id)
-        if entry and entry.domain == DOMAIN:
-            return entry
-    raise HomeAssistantError("device is not a Biscuit")
+    if (entry := entry_for_device(hass, device_id)) is None:
+        raise HomeAssistantError("device is not a Biscuit")
+    return entry
 
 
 async def _async_send(conn: BiscuitConnection, command: str, ble_command: str) -> None:

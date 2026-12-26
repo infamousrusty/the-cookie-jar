@@ -1,11 +1,27 @@
-"""What every entity of one Biscuit has in common: the device it belongs to."""
+"""The device that a Biscuit is in Home Assistant."""
 
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity import DeviceInfo
 
 from .const import CONF_FIRMWARE, CONF_SERIAL, DOMAIN
+
+
+@callback
+def entry_for_device(hass: HomeAssistant, device_id: str) -> ConfigEntry | None:
+    """The Biscuit that this device is, set up or not; ``None`` for any other device."""
+    registry = dr.async_get(hass)
+    # Asked by entry: how a device names its own differs between releases.
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if any(
+            device.id == device_id
+            for device in dr.async_entries_for_config_entry(registry, entry.entry_id)
+        ):
+            return entry
+    return None
 
 
 def biscuit_device_info(entry: ConfigEntry, address: str) -> DeviceInfo:

@@ -63,6 +63,7 @@ from .capture import DEFAULT_LINES, DEFAULT_SECONDS, FETCH_LIMIT, CaptureBusy
 from .const import CONF_ADDRESS, CONF_FIRMWARE, DOMAIN, OPT_ATTACKS_ENABLED
 from .coordinator import BiscuitConnection
 from .core import handshake
+from .entity import entry_for_device
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -206,13 +207,8 @@ def ws_devices(
 
 
 def _entry_for_device(hass: HomeAssistant, device_id: str) -> ConfigEntry | None:
-    device = dr.async_get(hass).async_get(device_id)
-    if device is None:
-        return None
-    for entry in _loaded_entries(hass):
-        if entry.entry_id in device.config_entries:
-            return entry
-    return None
+    entry = entry_for_device(hass, device_id)
+    return entry if entry in _loaded_entries(hass) else None
 
 
 def _refusal(exc: HomeAssistantError) -> tuple[str, str]:
