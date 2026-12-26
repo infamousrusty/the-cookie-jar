@@ -116,17 +116,23 @@ jobs:
     # architectures. Nothing is pushed from this workflow: the release workflow
     # runs the same action and pushes the build it has just tested
     # (release-please.yml, job `addon-image`).
+    #
+    # Each architecture on a machine of its own: the app's AppArmor profile goes
+    # by the names of programs, and under emulation every program is the
+    # emulator. The job names are required checks; they do not name the machine.
     name: Add-on image (${{ matrix.arch }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
             platform: linux/amd64
+            runner: ubuntu-latest
           - arch: aarch64
             platform: linux/arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

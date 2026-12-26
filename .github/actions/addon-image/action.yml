@@ -17,6 +17,9 @@
 #
 # The caller checks out the commit to build and, for a push, logs in to the
 # registry first. This action never sees a registry credential as an input.
+#
+# The caller runs it on a machine of the architecture it builds for. Nothing is
+# emulated, so the app is tested under its AppArmor profile on each.
 name: Add-on image
 description: Build, test and scan the add-on image for one architecture; optionally push the tested build by digest.
 
@@ -53,15 +56,6 @@ runs:
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: "3.12"
-
-    # arm64 is emulated. The binfmt image runs privileged to register the
-    # emulator, so it is pinned by tag and digest like every other dependency.
-    - name: Set up QEMU (arm64 emulation)
-      if: ${{ inputs.arch != 'amd64' }}
-      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-      with:
-        image: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-        platforms: arm64
 
     # A BuildKit container builder: it can attach provenance and SBOM manifests
     # and push by digest, which the Docker engine's built-in builder cannot.

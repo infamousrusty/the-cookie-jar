@@ -94,6 +94,10 @@ work="$(mktemp -d)"
 # way this does. Loaded further down; empty options until then.
 profile="smoke$$_the_cookie_jar"
 confined=()
+# Home Assistant installs made with Supervisor 2026.12 or later start apps
+# without these four of Docker's default capabilities; earlier ones keep them.
+# The app has to do without.
+fewer=(--cap-drop AUDIT_WRITE --cap-drop MKNOD --cap-drop NET_RAW --cap-drop SETFCAP)
 
 pass() { echo "ok    $*"; }
 fail() {
@@ -153,6 +157,7 @@ confine() {
   if [ "${here}" != "${platform}" ]; then
     # Emulated, every program is the emulator to the kernel, whose rules go by
     # the program's name.
+    [ "${GITHUB_ACTIONS:-}" != "true" ] || fail "${platform} has to be tested on a machine of its own"
     echo "note  the app runs without its AppArmor profile: ${platform} is emulated here"
   elif [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" != "Y" ] ||
     ! command -v apparmor_parser >/dev/null; then
@@ -426,7 +431,7 @@ chmod -R a+rX "${work}/ssl"
 # No --init: the manifest sets `init: false`, so the image's own s6 is PID 1.
 start_app() {
   docker run -d --name "${app}" --platform "${platform}" --network "${net}" \
-    "${confined[@]}" -v "${work}/data:/data" -v "${work}/ssl:/ssl:ro" "${image}" >/dev/null
+    "${fewer[@]}" "${confined[@]}" -v "${work}/data:/data" -v "${work}/ssl:/ssl:ro" "${image}" >/dev/null
 }
 start_app
 
@@ -727,7 +732,7 @@ chmod a+rx "${work}/first-ssl"
 supervisor_token="$(openssl rand -hex 32)"
 start_first() {
   docker run -d --name "${app}" --platform "${platform}" --network "${net}" \
-    -e "SUPERVISOR_TOKEN=${supervisor_token}" "${confined[@]}" \
+    -e "SUPERVISOR_TOKEN=${supervisor_token}" "${fewer[@]}" "${confined[@]}" \
     -v "${work}/first-data:/data" -v "${work}/first-ssl:/ssl:ro" \
     -v "${work}/homeassistant:/homeassistant" "${image}" >/dev/null
 }
