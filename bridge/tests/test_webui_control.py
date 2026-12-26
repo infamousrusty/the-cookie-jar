@@ -20,6 +20,7 @@ import pytest
 aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
+from hearing import hear  # noqa: E402
 
 from biscuit_bridge import __version__  # noqa: E402
 from biscuit_bridge.access import (  # noqa: E402
@@ -206,7 +207,7 @@ def test_every_control_route_is_in_the_list_above():
 
 def test_every_control_route_refuses_a_non_administrator():
     runner, ha = StubRunner(), FakeHa()
-    runner.heard.bluetooth(BTObservation("02:00:00:00:00:01", -50, "BLE", "Phone"), "x")
+    hear(runner.heard, BTObservation("02:00:00:00:00:01", -50, "BLE", "Phone"), "x")
 
     async def body(client):
         answers = []
@@ -339,7 +340,7 @@ LOCAL_HEARD = "/app/api/control/devices/local/heard"
 
 def _heard_runner() -> StubRunner:
     runner = StubRunner()
-    runner.heard.bluetooth(BTObservation("02:00:00:00:00:01", -50, "BLE", "Phone"), "shown-id")
+    hear(runner.heard, BTObservation("02:00:00:00:00:01", -50, "BLE", "Phone"), "shown-id")
     runner.heard_from = "AA:BB:CC:00:00:01"
     runner.connected = "AA:BB:CC:00:00:01"
     runner.scan_state = "sniffbt_all"

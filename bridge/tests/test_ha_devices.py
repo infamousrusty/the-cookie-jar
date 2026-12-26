@@ -25,6 +25,7 @@ import pytest
 aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
+from hearing import hear  # noqa: E402
 
 from biscuit_bridge import __version__, handshake  # noqa: E402
 from biscuit_bridge.catalogue import INDEX, STOP_COMMANDS  # noqa: E402
@@ -1160,19 +1161,21 @@ def test_what_a_biscuit_heard_is_asked_for_by_device():
 def test_the_list_as_the_shared_table_writes_it_arrives_whole():
     """What the table says and what this client lets through are kept in step here."""
     table = HeardTable()
-    table.access_point(APObservation("Home", "66:55:44:33:22:11", 36, -50, "[WPA2_PSK]"))
+    hear(table, APObservation("Home", "66:55:44:33:22:11", 36, -50, "[WPA2_PSK]"))
     tag = BTObservation("02:00:00:00:00:01", -60, "BLE", "Speaker")
-    table.bluetooth(tag, "shown", looked_for="airtag")
-    table.station(
-        STAObservation(mac="02:00:00:00:00:02", bssid="66:55:44:33:22:11", channel=36, rssi=2),
+    hear(table, tag, "shown", looked_for="airtag")
+    hear(
+        table,
+        STAObservation("02:00:00:00:00:02", "66:55:44:33:22:11", channel=36, rssi=2),
         "other",
     )
     for name in ("Home", "Work", "Hotel"):
-        table.probe(ProbeObservation("02:00:00:00:00:02", name, 6, -70), "other")
+        hear(table, ProbeObservation("02:00:00:00:00:02", name, 6, -70), "other")
     for what in DETECTIONS:
-        table.detection(Detection(what, "02:00:00:00:00:03", -40, "Name", "why", 11), "found")
+        hear(table, Detection(what, "02:00:00:00:00:03", -40, "Name", "why", 11), "found")
     for _ in range(11):  # enough of them to be called many
-        table.disconnect(
+        hear(
+            table,
             DisconnectObservation(
                 "66:55:44:33:22:11", "66:55:44:33:22:11", "deauth", True, channel=36, rssi=-55
             ),

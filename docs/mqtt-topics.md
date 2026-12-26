@@ -8,7 +8,7 @@ Authoritative topic layout for the fleet. All topics are rooted at
 | Topic | Dir | QoS | Retain | Payload |
 |---|---|---|---|---|
 | `biscuit/<node_id>/status` | node→HA | 1 | yes | `online` / `offline` (LWT sets `offline`) |
-| `biscuit/<node_id>/telemetry` | node→HA | 0 | yes | JSON: link + MCU health (`c5Connected`, `wroomHeap`, `c5Heap`, `temperatureC`, …) |
+| `biscuit/<node_id>/telemetry` | node→HA | 0 | yes | JSON: link + MCU health (`c5Connected`, `wroomHeap`, `c5Heap`, `temperatureC` and four more, see below) |
 | `biscuit/<node_id>/observation/bt` | node→HA | 0 | no | JSON: one BLE/Classic observation |
 | `biscuit/<node_id>/observation/ap` | node→HA | 0 | no | JSON: one Wi-Fi AP observation |
 | `biscuit/<node_id>/observation/sta` | node→HA | 0 | no | JSON: one Wi-Fi station observation |
@@ -70,6 +70,15 @@ only as the privacy mode shows it, and not at all when `drop_randomised` applies
 to it. Up to 1.0.0-alpha.8 this payload held the raw address (`mac`) and the raw
 record (`fields`) in every mode.
 
+### What holds for all three
+
+- Nothing weaker than `min_rssi` is published. Up to 1.0.0-alpha.9 this did not hold
+  for access points.
+- Names are at most 64 printable characters. Unless the privacy mode is `raw`, an
+  address in the name of a Bluetooth device is replaced by `(address)`.
+- What may leave, and how each kind of device is named, is one table:
+  [what leaves of what a scan hears](security.md#what-leaves-of-what-a-scan-hears).
+
 ### Not published
 
 Probe requests, disconnect frames, detections (Flock cameras, Pineapples,
@@ -94,7 +103,9 @@ shown in the app's Live results only, and so is every single beacon of
 
 ### Telemetry payload
 
-Passed through from the node's `{"v":1,...}` frame, e.g.:
+From the node's `{"v":1,...}` frame. These are all the fields there are; one that is
+missing in the frame, or holds something else than a number, a word or true and false,
+is left out, and so is every other field:
 
 ```json
 {"v":1,"c5Connected":true,"wroomHeap":41200,"c5Heap":98300,"temperatureC":41,"wroomCpuMhz":160,"c5CpuMhz":240,"c5State":"ready"}

@@ -1,6 +1,6 @@
 """Guard: the integration's vendored core must stay byte-identical to the bridge.
 
-The shared core (parser, catalogue, commands and the rest below) has a single source of
+The shared core (parser, catalogue, commands and the rest) has a single source of
 truth in bridge/biscuit_bridge/. The HA custom integration vendors copies under
 custom_components/the_cookie_jar/core/ (it must be self-contained). This test
 fails if they drift, so changes can't silently diverge. Re-sync with
@@ -8,35 +8,28 @@ scripts/sync_core.sh.
 """
 
 import pathlib
+import re
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 SRC = REPO / "bridge" / "biscuit_bridge"
 VENDORED = REPO / "custom_components" / "the_cookie_jar" / "core"
 
-CORE_MODULES = [
-    "audit.py",
-    "parser.py",
-    "catalogue.py",
-    "commands.py",
-    "handshake.py",
-    "heard.py",
-    "identity.py",
-    "legal.py",
-    "onboarding.py",
-    "scans.py",
-    "scan_state.py",
-    "stream.py",
-]
-
 
 def test_vendored_core_matches_bridge():
-    # Every one of them, so that a module that is vendored later is compared as well.
-    vendored = {path.name for path in VENDORED.glob("*.py")} - {"__init__.py"}
-    assert vendored == set(CORE_MODULES), "run scripts/sync_core.sh, or list the new module here"
-    for m in CORE_MODULES:
-        src = (SRC / m).read_bytes()
-        dst = (VENDORED / m).read_bytes()
-        assert src == dst, f"{m} drifted; run scripts/sync_core.sh"
+    """Every file there, not a list kept by hand: a new one is held to it from the start."""
+    modules = sorted(path.name for path in VENDORED.glob("*.py") if path.name != "__init__.py")
+    assert {"catalogue.py", "commands.py", "identity.py", "parser.py"} <= set(modules)
+    for name in modules:
+        assert (SRC / name).read_bytes() == (VENDORED / name).read_bytes(), (
+            f"{name} drifted; run scripts/sync_core.sh"
+        )
+
+
+def test_the_script_copies_every_file_of_the_core():
+    script = (REPO / "scripts" / "sync_core.sh").read_text(encoding="utf-8")
+    [copied] = re.findall(r"^for f in (.*); do$", script, re.MULTILINE)
+    present = {path.name for path in VENDORED.glob("*.py")} - {"__init__.py"}
+    assert set(copied.split()) == present
 
 
 def test_vendored_terms_match_source():

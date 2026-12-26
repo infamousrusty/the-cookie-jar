@@ -172,10 +172,6 @@ class DisconnectObservation:
     def band(self) -> str:
         return "" if self.channel is None else _band(self.channel)
 
-    def shown_id(self, hide: Callable[[str], str]) -> str:
-        """The sender as it may be shown: a network's own address, or a device's hidden."""
-        return self.source if self.source == self.bssid else hide(self.source)
-
 
 # What a ``Detection`` can be of.
 PWNAGOTCHI = "pwnagotchi"
@@ -205,10 +201,6 @@ class Detection:
     @property
     def band(self) -> str:
         return "" if self.channel is None else _band(self.channel)
-
-    def shown_id(self, hide: Callable[[str], str]) -> str:
-        """An access point's address as it is, like any other's; whatever else it is, hidden."""
-        return self.mac if self.what == PINEAPPLE else hide(self.mac)
 
 
 @dataclass(frozen=True)

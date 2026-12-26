@@ -51,24 +51,26 @@ from .const import (
     UPDATE_COOLDOWN_SECONDS,
 )
 from .core.heard import HeardTable
-from .core.identity import MIN_KEY_BYTES, MacMode, device_words, pseudonymise
+from .core.identity import MIN_KEY_BYTES, MacMode, device_words
 from .core.onboarding import extract_firmware, extract_serial
 from .core.parser import (
     BISCUIT_ERROR,
     BISCUIT_REFUSED,
-    APObservation,
-    BTObservation,
-    Detection,
-    DisconnectObservation,
     ErrorFrame,
     FrameCounts,
-    ProbeObservation,
     RspFrame,
-    STAObservation,
     TimeRequest,
     parse_line,
 )
 from .core.scan_state import ScanState
+from .core.sighting import (
+    ACCESS_POINT,
+    BLUETOOTH,
+    OBSERVATIONS,
+    Observation,
+    Policy,
+    sighting,
+)
 from .core.stream import TIME_SYNC_MIN_INTERVAL, LineAssembler, MinInterval
 
 _LOGGER = logging.getLogger(__name__)
@@ -231,9 +233,6 @@ class BiscuitConnection:
             raise ValueError(f"hashed MAC mode needs a secret key of >= {MIN_KEY_BYTES} bytes")
         self.hass = hass
         self.address = address
-        self.mac_mode = mac_mode
-        self.mac_hash_key = mac_hash_key
-        self.min_rssi = min_rssi
 
         self._client = None
         # Serialises connect and disconnect: a command and the set-up both
@@ -266,6 +265,12 @@ class BiscuitConnection:
         # What it has heard lately, for the app's live list (ADR-0028). Memory
         # only, gone with this connection when the entry is unloaded.
         self.heard = HeardTable()
+        self._policy = Policy(
+            mac_mode=mac_mode,
+            mac_hash_key=mac_hash_key,
+            min_rssi=min_rssi,
+            ref_key=self.heard.ref_key,
+        )
         self.last_bt: dict | None = None
         self.last_ap: dict | None = None
         # A code, for the entities. What the Biscuit said about it is for the
@@ -519,39 +524,8 @@ class BiscuitConnection:
 
     def _handle_line(self, line: str) -> None:
         result = parse_line(line)
-        if isinstance(result, BTObservation):
-            if result.rssi < self.min_rssi:
-                return
-            display_id = self._shown_id(result.mac)
-            self.counts["bt"] += 1
-            self.heard.bluetooth(
-                result, display_id, looked_for=self.scan.looked_for(result.dev_type)
-            )
-            self.last_bt = {
-                "id": display_id,
-                "name": result.name,
-                "rssi": result.rssi,
-                "type": result.dev_type,
-            }
-        elif isinstance(result, APObservation):
-            self.counts["ap"] += 1
-            self.heard.access_point(result)
-            self.last_ap = {
-                "ssid": result.ssid,
-                "bssid": result.bssid,
-                "channel": result.channel,
-                "band": result.band,
-                "rssi": result.rssi,
-                "security": result.security,
-            }
-        elif isinstance(result, STAObservation):
-            if result.rssi is not None and result.rssi < self.min_rssi:
-                return
-            self.counts["sta"] += 1
-            if result.mac:
-                self.heard.station(result, self._shown_id(result.mac))
-        elif isinstance(result, ProbeObservation | DisconnectObservation | Detection):
-            self._note_live_only(result)
+        if isinstance(result, OBSERVATIONS):
+            self._note(result)
         elif isinstance(result, FrameCounts):
             self.heard.count_frames(result)
         elif isinstance(result, RspFrame):
@@ -580,19 +554,19 @@ class BiscuitConnection:
         said = self.last_error in (BISCUIT_REFUSED, BISCUIT_ERROR) and self._said
         return said or self.last_error
 
-    def _shown_id(self, mac: str) -> str:
-        return pseudonymise(mac, self.mac_mode, self.mac_hash_key)
-
-    def _note_live_only(self, obs: ProbeObservation | DisconnectObservation | Detection) -> None:
-        """What the app's live list shows and no entity does."""
-        if obs.rssi is not None and obs.rssi < self.min_rssi:
+    def _note(self, obs: Observation) -> None:
+        """An observation, to wherever it may go: what may be known of it decides ``sighting``."""
+        seen = sighting(obs, self._policy)
+        if seen is None:
             return
-        if isinstance(obs, ProbeObservation):
-            self.heard.probe(obs, self._shown_id(obs.mac))
-        elif isinstance(obs, DisconnectObservation):
-            self.heard.disconnect(obs, obs.shown_id(self._shown_id))
-        else:
-            self.heard.detection(obs, obs.shown_id(self._shown_id))
+        self.heard.note(seen, looked_for=self.scan.looked_for(seen.detail))
+        if seen.live_only:
+            return
+        self.counts[seen.kind] += 1
+        if seen.kind == BLUETOOTH:
+            self.last_bt = seen.published()
+        elif seen.kind == ACCESS_POINT:
+            self.last_ap = seen.published()
 
     async def _send_time_sync(self) -> None:
         now = datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")

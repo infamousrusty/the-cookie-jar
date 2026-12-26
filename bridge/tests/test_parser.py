@@ -397,24 +397,6 @@ def test_the_band_of_what_was_overheard_follows_its_channel(channel, band):
         assert parse_line("DATA:" + record).band == band
 
 
-def hide(address: str) -> str:
-    return "hidden " + address[-2:]
-
-
-def test_a_disconnect_shows_a_network_and_hides_a_device():
-    """A frame from a network has the network's own address as its sender."""
-    from_network = parse_line(f"DATA:DEAUTH:{NETWORK},{STATION},{NETWORK},6,-60,deauth")
-    from_device = parse_line(f"DATA:DEAUTH:{STATION},{NETWORK},{NETWORK},6,-60,disassoc")
-    assert from_network.shown_id(hide) == NETWORK.upper()
-    assert from_device.shown_id(hide) == "hidden 0A"
-
-
-@pytest.mark.parametrize("kind", ["PWN", "PINE", "FLOCK", "FLOCKSIG", "META", "NYANBOX", "BISCUIT"])
-def test_a_detection_is_hidden_unless_it_is_an_access_point(kind):
-    shown = parse_line(f"DATA:{kind}:{RECORDS[kind]}").shown_id(hide)
-    assert shown == (STATION.upper() if kind == "PINE" else "hidden 0A")
-
-
 @pytest.mark.parametrize("family", ["AIRTAG", "FMNA", "DULT", "airtag"])
 @pytest.mark.parametrize("rest", ["", ",1"])
 def test_a_find_my_tracker_is_a_bluetooth_device_of_its_family(family, rest):

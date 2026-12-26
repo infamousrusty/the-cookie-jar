@@ -18,10 +18,10 @@ The entries are personal data, and are treated as such:
   any other device, and the frames that disconnect have places of their own
   (``MAX_FOUND``, ``MAX_SEARCHED``, ``MAX_DISCONNECTS``), so that a street full
   of phones does not push out the one camera;
-* a Bluetooth device, a Wi-Fi client or a detection is shown under the
-  identifier the operator's MAC mode gives it, which the caller passes in. The
-  address itself is used only to find its entry again, as a hash under a key
-  that lives as long as the table, and is not kept;
+* it takes sightings only (``sighting.py``), which name a Bluetooth device, a
+  Wi-Fi client or a detection as the operator's MAC mode does. The address itself
+  does not come here: an entry is found again by a hash of it, under a key that
+  lives as long as the table;
 * a client that asks for networks by name gives away where its owner has been.
   Only the last ``MAX_ASKS`` names are kept with it, each for ``KEEP_SECONDS``
   after it was last asked for, however long the client itself stays;
@@ -29,8 +29,8 @@ The entries are personal data, and are treated as such:
   device", never the address. Who sent one is kept for a minute more, as such a
   hash, to tell how many came at once.
 
-Names come from other people's radios: they are cut to a length and to
-printable characters here, and are still untrusted text to whatever shows them.
+Names come from other people's radios. They arrive cut to a length and to
+printable characters, and are still untrusted text to whatever shows them.
 
 Pure, apart from the clock. Safe to use from the serial reader's thread and the
 event loop at once.
@@ -38,7 +38,6 @@ event loop at once.
 
 from __future__ import annotations
 
-import hashlib
 import secrets
 import threading
 import time
@@ -47,24 +46,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .parser import (
-    DETECTIONS,
-    PWNAGOTCHI,
-    APObservation,
-    BTObservation,
-    Detection,
-    DisconnectObservation,
-    FrameCounts,
-    ProbeObservation,
-    STAObservation,
-)
+from .parser import DETECTIONS, FrameCounts
+from .sighting import BLUETOOTH, DISCONNECT, FOUND, Sighting
 
-BLUETOOTH = "bt"
-ACCESS_POINT = "ap"
-STATION = "sta"
-FOUND = "find"  # something a scan was looking for; ``what`` says which
-KINDS = (BLUETOOTH, ACCESS_POINT, STATION, FOUND)
-DISCONNECT = "disconnect"
 FINDS = (*DETECTIONS, DISCONNECT)
 
 # What an entry's place in the table is taken from.
@@ -78,12 +62,6 @@ MAX_SEARCHED = 100
 MAX_DISCONNECTS = 50
 KEEP_SECONDS = 1800.0
 EXPIRE_EVERY_SECONDS = 60.0
-# A network name is at most 32 bytes. A Bluetooth name can be longer, and the
-# first part of it is what an operator recognises it by.
-_MAX_NAME = 64
-_MAX_DETAIL = 64
-# A network name is at most 32 bytes on the air.
-_MAX_NETWORK = 32
 MAX_ASKS = 3
 # Frames that disconnect are counted by the minute: a network sends a few now
 # and then, and many at once are how an attack looks. To the vendor, that is
@@ -91,12 +69,6 @@ MAX_ASKS = 3
 _BURST_SECONDS = 60.0
 MANY_DISCONNECTS = 10
 _MAX_BURST = 200
-# ``detail`` of a client that was heard asking for a network.
-ASKED = "asked"
-
-
-def _printable(text: str, limit: int) -> str:
-    return "".join(ch for ch in text if ch.isprintable()).strip()[:limit]
 
 
 @dataclass(slots=True)
@@ -136,7 +108,9 @@ class HeardTable:
             raise ValueError("max_entries must be at least 1")
         self._keep = keep_seconds
         self._clock = clock
-        self._key = secrets.token_bytes(16)
+        # What the references of the sightings for this table are made with
+        # (``sighting.Policy``): they mean nothing in another one.
+        self.ref_key = secrets.token_bytes(16)
         self._places = {
             _DEVICES: max_entries,
             _FOUND: MAX_FOUND,
@@ -153,94 +127,84 @@ class HeardTable:
 
     # -- reports ----------------------------------------------------------------
 
-    def bluetooth(self, obs: BTObservation, shown_id: str, *, looked_for: str = "") -> None:
-        """A Bluetooth device. ``looked_for``: the topic (``scans``) that it was found for."""
-        self._note(
-            BLUETOOTH,
-            obs.mac,
-            shown_id,
-            obs.name or obs.identifier,
-            obs.dev_type,
-            rssi=obs.rssi,
-            found_by=looked_for,
-        )
+    def note(self, seen: Sighting, *, looked_for: str = "") -> None:
+        """Add one sighting to the entry of its device.
 
-    def access_point(self, obs: APObservation) -> None:
-        self._note(
-            ACCESS_POINT,
-            obs.bssid,
-            obs.bssid,
-            obs.ssid,
-            obs.security,
-            rssi=obs.rssi,
-            channel=obs.channel,
-            band=obs.band,
-        )
-
-    def station(self, obs: STAObservation, shown_id: str) -> None:
-        """A Wi-Fi client. One reported without an address cannot be told apart: left out."""
-        if obs.mac:
-            self._note(
-                STATION,
-                obs.mac,
-                shown_id,
-                "",
-                "",
-                rssi=obs.rssi,
-                channel=obs.channel,
-                band=obs.band,
-                network=obs.bssid or "",
-            )
-
-    def probe(self, obs: ProbeObservation, shown_id: str) -> None:
-        """A Wi-Fi client asking for a network: the client's entry, and what it asked for."""
-        self._note(
-            STATION,
-            obs.mac,
-            shown_id,
-            "",
-            ASKED,
-            rssi=obs.rssi,
-            channel=obs.channel,
-            band=obs.band,
-            asks=obs.ssid,
-        )
-
-    def detection(self, obs: Detection, shown_id: str) -> None:
-        # Every Pwnagotchi sends from the same address and is known by its name.
-        one = f"{obs.mac}>{obs.name}" if obs.what == PWNAGOTCHI else obs.mac
-        self._note(
-            FOUND,
-            one,
-            shown_id,
-            obs.name,
-            obs.detail,
-            what=obs.what,
-            rssi=obs.rssi,
-            channel=obs.channel,
-            band=obs.band,
-        )
-
-    def disconnect(self, obs: DisconnectObservation, shown_id: str) -> None:
-        """Frames that tell devices to leave a network: an entry for each sender and network.
-
-        ``shown_id`` is the sender's. Those for everyone and those for one device
-        are told apart, since only the first are always worth a look.
+        One without an ``id`` is of a device that cannot be told from another, or
+        that nothing may be known of: left out. ``looked_for`` is the topic
+        (``scans``) that the scan was for when the sighting came. It says something
+        about a Bluetooth device only: whatever else is found says itself what it is.
         """
-        to = "all" if obs.to_all else "one"
-        self._note(
-            FOUND,
-            f"{obs.source}>{obs.bssid}>{to}",
-            shown_id,
-            "",
-            f"{obs.frame} {to}",
-            what=DISCONNECT,
-            rssi=obs.rssi,
-            channel=obs.channel,
-            band=obs.band,
-            network=obs.bssid,
-            sender=obs.source,
-        )
+        if not seen.id:
+            return
+        ref = seen.ref
+        found_by = looked_for if seen.kind == BLUETOOTH else ""
+        place = _DEVICES
+        if seen.sender:
+            place = _DISCONNECTS
+        elif seen.kind == FOUND:
+            place = _FOUND
+        elif found_by:
+            place = _SEARCHED
+        name, asks, rssi = seen.name or seen.identifier, seen.asks, seen.rssi
+        with self._lock:
+            now = self._clock()
+            # First, so that a device heard again after its time is a new entry
+            # and does not bring its old name and signal back.
+            self._expire(now)
+            burst = self._burst(seen.sender, now) if seen.sender else 0
+            if burst <= MANY_DISCONNECTS:
+                burst = 0
+            entry = self._entries.get(ref)
+            if entry is None:
+                self._make_room(place)
+                self._entries[ref] = _Entry(
+                    ref=ref,
+                    kind=seen.kind,
+                    what=seen.what,
+                    shown_id=seen.id,
+                    name=name,
+                    detail=seen.detail,
+                    channel=seen.channel,
+                    band=seen.band,
+                    network=seen.network,
+                    asks=((asks, now),) if asks else (),
+                    found_by=found_by,
+                    burst=burst,
+                    burst_at=now,
+                    place=place,
+                    rssi=rssi,
+                    best=rssi,
+                    seen=1,
+                    first=now,
+                    last=now,
+                )
+                return
+            # A device does not say its name every time; keep the one it gave.
+            entry.name = name or entry.name
+            entry.detail = seen.detail or entry.detail
+            entry.shown_id = seen.id
+            if seen.channel is not None:
+                entry.channel, entry.band = seen.channel, seen.band
+            entry.network = seen.network or entry.network
+            if asks:
+                others = (one for one in self._still_asked(entry, now) if one[0] != asks)
+                entry.asks = ((asks, now), *others)[:MAX_ASKS]
+            if rssi is not None:
+                entry.rssi = rssi
+                entry.best = rssi if entry.best is None else max(entry.best, rssi)
+            if place != _DEVICES and entry.place == _DEVICES:
+                # Heard before, and now found by a scan that was looking for it.
+                self._make_room(place)
+                entry.place = place
+            entry.found_by = found_by or entry.found_by
+            if burst:
+                same = now - entry.burst_at < _BURST_SECONDS
+                entry.burst = max(entry.burst, burst) if same else burst
+                entry.burst_at = now
+            entry.seen += 1
+            entry.last = now
+            self._entries.move_to_end(ref)
 
     def count_frames(self, counts: FrameCounts) -> None:
         """The Biscuit's own totals since its scan began; each report replaces the last."""
@@ -312,10 +276,6 @@ class HeardTable:
 
     # -- internals ----------------------------------------------------------------
 
-    def _ref(self, text: str) -> str:
-        message = text.encode("utf-8", "surrogatepass")
-        return hashlib.blake2b(message, key=self._key, digest_size=8).hexdigest()
-
     def _newest(self, limit: int) -> list[_Entry]:
         newest = list(reversed(self._entries.values()))
         first = [e.ref for e in newest if e.place != _DEVICES][:limit]
@@ -340,100 +300,13 @@ class HeardTable:
 
     def _burst(self, sender: str, now: float) -> int:
         """How many frames that disconnect came from ``sender`` within a minute, with this one."""
-        who = self._ref(sender)
         self._forget_disconnects(now)
-        self._disconnects.append((now, who))
-        return sum(1 for _, by in self._disconnects if by == who)
+        self._disconnects.append((now, sender))
+        return sum(1 for _, by in self._disconnects if by == sender)
 
     def _forget_disconnects(self, now: float) -> None:
         while self._disconnects and now - self._disconnects[0][0] >= _BURST_SECONDS:
             self._disconnects.popleft()
-
-    def _note(
-        self,
-        kind: str,
-        address: str,
-        shown_id: str,
-        name: str,
-        detail: str,
-        *,
-        rssi: int | None,
-        channel: int | None = None,
-        band: str = "",
-        network: str = "",
-        what: str = "",
-        asks: str = "",
-        found_by: str = "",
-        sender: str = "",
-    ) -> None:
-        ref = self._ref(f"{kind}{what}:{address.upper()}")
-        place = _DEVICES
-        if sender:
-            place = _DISCONNECTS
-        elif kind == FOUND:
-            place = _FOUND
-        elif found_by:
-            place = _SEARCHED
-        name, detail = _printable(name, _MAX_NAME), _printable(detail, _MAX_DETAIL)
-        asks = _printable(asks, _MAX_NETWORK)
-        with self._lock:
-            now = self._clock()
-            # First, so that a device heard again after its time is a new entry
-            # and does not bring its old name and signal back.
-            self._expire(now)
-            burst = self._burst(sender, now) if sender else 0
-            if burst <= MANY_DISCONNECTS:
-                burst = 0
-            entry = self._entries.get(ref)
-            if entry is None:
-                self._make_room(place)
-                self._entries[ref] = _Entry(
-                    ref=ref,
-                    kind=kind,
-                    what=what,
-                    shown_id=shown_id,
-                    name=name,
-                    detail=detail,
-                    channel=channel,
-                    band=band,
-                    network=network,
-                    asks=((asks, now),) if asks else (),
-                    found_by=found_by,
-                    burst=burst,
-                    burst_at=now,
-                    place=place,
-                    rssi=rssi,
-                    best=rssi,
-                    seen=1,
-                    first=now,
-                    last=now,
-                )
-                return
-            # A device does not say its name every time; keep the one it gave.
-            entry.name = name or entry.name
-            entry.detail = detail or entry.detail
-            entry.shown_id = shown_id
-            if channel is not None:
-                entry.channel, entry.band = channel, band
-            entry.network = network or entry.network
-            if asks:
-                others = (one for one in self._still_asked(entry, now) if one[0] != asks)
-                entry.asks = ((asks, now), *others)[:MAX_ASKS]
-            if rssi is not None:
-                entry.rssi = rssi
-                entry.best = rssi if entry.best is None else max(entry.best, rssi)
-            if place != _DEVICES and entry.place == _DEVICES:
-                # Heard before, and now found by a scan that was looking for it.
-                self._make_room(place)
-                entry.place = place
-            entry.found_by = found_by or entry.found_by
-            if burst:
-                same = now - entry.burst_at < _BURST_SECONDS
-                entry.burst = max(entry.burst, burst) if same else burst
-                entry.burst_at = now
-            entry.seen += 1
-            entry.last = now
-            self._entries.move_to_end(ref)
 
     def _frame_counts(self, now: float) -> dict[str, Any] | None:
         if self._frames is None:

@@ -96,7 +96,7 @@ async def cooldown(hass) -> None:
 async def test_set_up_creates_a_secret_key_once_and_keeps_it(hass, link, entry):
     key = entry.data[CONF_MAC_HASH_KEY]
     assert len(bytes.fromhex(key)) == 32
-    assert entry.runtime_data.mac_hash_key == bytes.fromhex(key)
+    assert entry.runtime_data._policy.mac_hash_key == bytes.fromhex(key)
 
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()

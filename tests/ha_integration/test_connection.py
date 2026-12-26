@@ -8,8 +8,10 @@ Biscuit sends, and the connection's life cycle never leaves a client behind
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -37,6 +39,9 @@ AP_LINE = b"DATA:AP:Home,10:20:30:40:50:60,6,-50,WPA2\n"
 
 DEVICE = "02:00:00:00:00:01"
 NETWORK = "02:00:00:00:00:AA"
+# One record of each kind, shared with the bridge's tests/test_sighting.py.
+_FIXTURES = Path(__file__).resolve().parents[2] / "bridge" / "tests" / "fixtures"
+SAMPLES = json.loads((_FIXTURES / "observations.v1.json").read_text(encoding="utf-8"))
 EVERYONE = "FF:FF:FF:FF:FF:FF"
 # What the live list shows and nothing else does, each sent by DEVICE at %s dBm.
 LIVE_ONLY = {
@@ -98,7 +103,7 @@ def test_hashed_mode_without_a_usable_key_is_refused_at_set_up(hass, key):
 
 @pytest.mark.parametrize("mode", [MacMode.RAW, MacMode.TRUNCATED])
 def test_modes_that_do_not_hash_need_no_key(hass, mode):
-    assert BiscuitConnection(hass, ADDRESS, mac_mode=mode).mac_mode is mode
+    assert BiscuitConnection(hass, ADDRESS, mac_mode=mode)._policy.mac_mode is mode
 
 
 # -- notify path: content -----------------------------------------------------
@@ -159,7 +164,9 @@ def heard(conn) -> list[dict]:
 
 @pytest.mark.parametrize("kind", ["AP", "BEACON"])
 async def test_a_beacon_is_an_access_point_like_one_from_a_scan(hass, link, kind):
-    conn = await connected(hass, link, min_rssi=-50)
+    conn = await connected(hass, link, min_rssi=-60)
+    link.client.send(f"DATA:{kind}:Far,{NETWORK},36,-61,[WPA2_PSK]\n".encode())
+    assert (conn.counts, conn.last_ap, heard(conn)) == ({}, None, [])
     link.client.send(f"DATA:{kind}:Example,{NETWORK},36,-60,[WPA2_PSK]\n".encode() * 2)
     assert conn.counts == {"ap": 2}
     assert conn.last_ap == {
@@ -209,6 +216,22 @@ async def test_what_only_the_live_list_shows_is_not_counted_and_reaches_no_entit
     assert len(heard(conn)) == 1
     assert (conn.counts, conn.last_bt, conn.last_ap) == ({}, None, None)
     assert conn.line_errors == 0
+
+
+@pytest.mark.parametrize("name", SAMPLES["records"])
+async def test_the_entities_get_what_the_documentation_says(hass, link, name):
+    """The last column of the table in docs/security.md; the bridge's tests hold the others."""
+    conn = await connected(hass, link)
+    link.client.send(SAMPLES["records"][name].encode() + b"\n")
+    assert len(heard(conn)) == 1
+    assert bool(conn.last_bt or conn.last_ap) is (name in SAMPLES["entities"])
+    assert SAMPLES["device"] not in f"{conn.last_bt} {conn.last_ap}"
+
+
+async def test_an_address_in_a_device_s_name_reaches_neither_the_list_nor_an_entity(hass, link):
+    conn = await connected(hass, link)
+    link.client.send(f"DATA:BT:Tag {DEVICE.replace(':', '-')},{DEVICE},-60,BLE\n".encode())
+    assert conn.last_bt["name"] == "Tag (address)" == heard(conn)[0]["name"]
 
 
 @pytest.mark.parametrize("mode", MacMode)
@@ -302,19 +325,19 @@ async def test_a_newline_free_flood_is_dropped_and_the_stream_recovers(hass, lin
 
 async def test_a_line_that_cannot_be_processed_does_not_abort_the_batch(hass, link, caplog):
     conn = await connected(hass, link)
-    real = coordinator.pseudonymise
+    real = coordinator.sighting
 
-    def faulty(mac, mode, key):
-        if mac.startswith("DE:AD"):
+    def faulty(obs, policy):
+        if getattr(obs, "mac", "").startswith("DE:AD"):
             raise RuntimeError("boom")
-        return real(mac, mode, key)
+        return real(obs, policy)
 
-    coordinator.pseudonymise, restore = faulty, coordinator.pseudonymise
+    coordinator.sighting, restore = faulty, coordinator.sighting
     try:
         with caplog.at_level(logging.WARNING, logger=coordinator.__name__):
             link.client.send(b"DATA:BT:Bad,DE:AD:00:00:00:01,-60,BLE\n" + BT_LINE + AP_LINE)
     finally:
-        coordinator.pseudonymise = restore
+        coordinator.sighting = restore
     assert conn.line_errors == 1
     assert (conn.counts["bt"], conn.counts["ap"]) == (1, 1)  # the rest of the batch
     [record] = [r for r in caplog.records if "could not process" in r.message]
@@ -328,7 +351,7 @@ async def test_processing_failures_are_logged_at_a_bounded_rate(hass, link, cloc
     def always_fails(*_args):
         raise RuntimeError("boom")
 
-    coordinator.pseudonymise, restore = always_fails, coordinator.pseudonymise
+    coordinator.sighting, restore = always_fails, coordinator.sighting
     try:
         with caplog.at_level(logging.WARNING, logger=coordinator.__name__):
             for _ in range(500):
@@ -339,7 +362,7 @@ async def test_processing_failures_are_logged_at_a_bounded_rate(hass, link, cloc
             link.client.send(BT_LINE)
             assert sum("could not process" in r.message for r in caplog.records) == 2
     finally:
-        coordinator.pseudonymise = restore
+        coordinator.sighting = restore
 
 
 async def test_entity_updates_are_coalesced_while_notifications_stream_in(hass, link):
