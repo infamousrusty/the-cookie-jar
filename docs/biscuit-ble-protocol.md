@@ -74,8 +74,9 @@ Band labelling: channels in 32–177 are treated as 5 GHz, otherwise 2.4 GHz
 
 ## What this build maps
 
-Home Assistant / the add-on UI issue high-level commands that the bridge
-translates to the confirmed `CMD:` strings:
+Home Assistant and the app's interface issue high-level commands that the bridge
+translates to the confirmed `CMD:` strings. These are the short names for
+scanning:
 
 | HA command | Biscuit CMD |
 |---|---|
@@ -84,12 +85,15 @@ translates to the confirmed `CMD:` strings:
 | `start_bt_scan` | `CMD:sniffbt:type=all` |
 | `stop_scan` | `CMD:stopscan:` |
 
+Every other documented command is run by its key in the
+[command catalogue](command-catalogue.md). That includes attack commands, which
+are off by default and gated
+([what the commands can do](command-catalogue.md#what-the-commands-can-do)).
+
 ## Deliberately NOT mapped (no guessing)
 
-The firmware carries more capability than the documented BLE surface exposes —
-GPS/GPX logging, 802.15.4 (Zigbee/Thread/Meshtastic) scanning, and offensive
-modes (deauth, beacon spam, spoofing, foxhunt). These are **not** part of the
-documented integration protocol, so the bridge does not emit commands for them.
-They remain future work pending a documented/confirmed command for each. BLE and
-Classic (including Meshtastic/Axon-classified) devices are still observed via
+The firmware carries more capability than its documented commands expose:
+GPS/GPX logging and 802.15.4 (Zigbee/Thread) scanning. The bridge sends nothing
+for them until a documented, confirmed command exists for each. BLE and Classic
+(including Meshtastic/Axon-classified) devices are still observed via
 `sniffbt:type=all`; Wi-Fi covers both bands via `scanap`/`scanall`.

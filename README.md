@@ -35,7 +35,9 @@ proxy that allows active connections:
 1. [Add this repository to the app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar),
    install **The Cookie Jar** and start it. It adds itself to the sidebar and
    starts with the host from then on. It also puts its integration into Home
-   Assistant, which is the part that holds the Bluetooth connection.
+   Assistant, which is the part that holds the Bluetooth connection. On Home
+   Assistant 2026.3, switch on **Advanced mode** in your user profile first: its
+   store does not list an experimental app otherwise.
 2. Open **The Cookie Jar** in the sidebar, then **Devices**, and press **Restart
    Home Assistant**. Home Assistant loads the integration when it starts.
 3. Back in the app, press **Add your Biscuit**
@@ -65,7 +67,7 @@ date ([ADR-0034](docs/architecture/decisions/0034-one-product-the-app-installs-i
 | Reach a Biscuit with the host's own adapter | yes | with an adapter |
 | Scan, and run the documented commands | **Devices**, **Live results** | buttons and actions of the Biscuit's device |
 | See what a Biscuit hears, as it hears it | **Live results** | the last one heard, as a sensor |
-| Attack commands on your own equipment, behind [three interlocks](docs/legal-interlock.md) | **Devices** | actions |
+| Attack commands on your own equipment, behind [three interlocks](docs/legal-interlock.md) | **Devices**, for a Biscuit that the integration holds | actions |
 | Automations, dashboards, history | | entities and actions |
 | Wardrive uploads, observations, map, export | yes ([receiver](receiver/README.md)) | counters, and an event for a new device if you want it |
 | Publish over MQTT, for a fleet or other software | yes ([topics](docs/mqtt-topics.md)) | entities by MQTT discovery |
@@ -98,22 +100,28 @@ command grammar and its sources.
 
 ## Design principles
 
-- **Security-first.** No broker connection without verified TLS unless you choose
-  one, credentials and access rules per node, and an app that the kernel confines
-  ([`docs/security.md`](docs/security.md)). The Biscuit ESP-NOW mesh's shared
-  static key is **not** used as a trust boundary; every node is treated as an
-  untrusted host.
-- **Data minimisation by default.** MAC hashing/truncation, RSSI floor, short
-  retention — observations are personal data.
-- **Honest about unknowns.** The bridge emits only the Biscuit's *documented*
-  BLE commands. Firmware functions outside that surface (GPS/GPX, 802.15.4,
-  offensive modes) are not driven from here — no guessed frames.
+- **Security-first.** TLS with verification to your own broker, credentials and
+  access rules per node, and an app that the kernel confines. Plain MQTT is used
+  only where you choose it, inside the host or on the local network, and is shown
+  as such ([security](docs/security.md)). The Biscuit ESP-NOW mesh's shared static
+  key is **not** used as a trust boundary; every node is treated as an untrusted
+  host.
+- **Data minimisation by default.** The addresses of Bluetooth devices and Wi-Fi
+  clients are hashed, weak signals dropped, and retention is short: observations
+  are personal data ([what is stored](docs/legal-compliance.md)).
+- **Documented commands only.** Nothing but the firmware's own documented
+  commands is sent, with every argument checked. **They include attacks**, which
+  are off by default and need three separate steps; some other commands transmit
+  too. Read [what the commands can do](docs/command-catalogue.md#what-the-commands-can-do)
+  before you connect a Biscuit.
 
 ## Status
 
-An alpha series: read the [release notes](CHANGELOG.md) before an update. In use
-and tested are the app, its integration, the Bluetooth route through proxies, the
-upload receiver and the map; [`docs/testing.md`](docs/testing.md) lists what is
-tested and how. What comes next is on the [roadmap](docs/ROADMAP.md). Still open on
-hardware: a claim by a provisioned serial number, and the ESP32-C5 as an ESPHome
-node.
+Pre-release (alpha), built and tested without a real Biscuit in the loop: read the
+[release notes](CHANGELOG.md) before an update. The automated tests cover the
+bridge and its interface, the upload receiver, the integration inside a real Home
+Assistant core and how the app installs it, and the app's image against a real
+broker ([testing](docs/testing.md)). Still open on hardware: a run from end to end
+with a Biscuit on the app's own Bluetooth, a claim by a provisioned serial number,
+and the ESP32-C5 as an ESPHome node. What comes next is on the
+[roadmap](docs/ROADMAP.md).

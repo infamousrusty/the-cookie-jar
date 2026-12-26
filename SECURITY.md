@@ -180,8 +180,10 @@ in the current setup are recorded here rather than left implicit:
   assigns a host port. Once published it is reachable by whoever can reach
   that port: it has no cap on simultaneous connections, so an internet-facing
   deployment needs a reverse proxy in front (`addon/README.md`).
-- **Vendor firmware is untrusted** — `firmware/c5-eval/` holds vendor artefacts,
-  not our source, and is excluded from scanning.
+- **Vendor firmware is untrusted** — `firmware/c5-eval/` holds our written
+  analysis of it and the checksums of the files that were read. The firmware
+  images themselves are not in this repository. The folder is excluded from
+  linting and from code scanning.
 
 ## Hardening checklist (requires repository-owner action)
 
@@ -211,5 +213,4 @@ owner must configure (cannot be set from a pull request):
       its brand images in `custom_components/the_cookie_jar/brand/` (the HACS
       `brands` check runs in CI).
 
-The unticked items are sequenced in the [roadmap](docs/ROADMAP.md) under the
-go-public entry.
+The unticked item is on the [roadmap](docs/ROADMAP.md), under "Later".

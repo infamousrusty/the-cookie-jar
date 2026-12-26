@@ -58,7 +58,8 @@ with `bluetooth_proxy: active: true`, and add it to Home Assistant.
 1. [Add this repository to the app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar),
    install **The Cookie Jar** and start it. `addon/README.md` has the other ways.
    The first time it runs it adds itself to the sidebar and puts its integration
-   into Home Assistant.
+   into Home Assistant. On Home Assistant 2026.3, switch on **Advanced mode** in
+   your user profile first: its store does not list an experimental app otherwise.
 2. Open **The Cookie Jar** in the sidebar and choose **Devices**. It says that
    Home Assistant has to restart, which is when it loads an integration. Press
    **Restart Home Assistant**, and press again to confirm. That takes a minute or
@@ -242,11 +243,18 @@ Scanning works immediately. **Offensive countermeasures** require the
   Jar → Configure** → turn on *Enable attack commands* → you are shown the terms of
   use for your region. Enter who is accepting and tick accept. This records a
   permanent, auditable acceptance for that device.
-- **A Biscuit on the app's own Bluetooth:** run
-  `python -m biscuit_bridge.accept_terms --accept --by "<name/role>"` inside the
-  app's container, then set the app's option `attacks_enabled`.
+- **App, on its own Bluetooth:** not possible yet. The app has no step that shows
+  the terms and records the acceptance, so every offensive command is refused
+  there (`terms_not_accepted`), whatever `attacks_enabled` says. Scanning is not
+  affected. A Biscuit that needs them is reached through the integration.
+- **Standalone bridge, from a checkout of this repository:** in `bridge/`, with
+  the bridge's own configuration and environment, run
+  `python -m biscuit_bridge.accept_terms --config bridge.toml --accept --by "<name/role>"`,
+  then set `[attacks].enabled = true`.
 
 After that, every offensive command still needs its per-command confirmation.
+What the commands are, and which of them the interlocks do not cover, is in
+[what the commands can do](command-catalogue.md#what-the-commands-can-do).
 
 ## 6. Verify health (avoid misconfiguration)
 

@@ -5,7 +5,9 @@
 name: The Cookie Jar
 version: "1.0.0-alpha.8" # x-release-please-version
 slug: the_cookie_jar
-# Shown as a badge in the app store. It goes with the first stable release.
+# Shown as a badge in the app store. Home Assistant 2026.3 lists an app that is
+# not stable only for a user who has Advanced mode on; the install steps say so.
+# It goes with the first stable release.
 stage: experimental
 # Releases that ask something of the person who updates: one that changes an
 # option, a name or a topic they may have built on. Coming from this version, the
@@ -14,6 +16,7 @@ stage: experimental
 # BREAKING CHANGES section in the changelog is listed, which a test sees to
 # (docs/security/governance.md, section 4c).
 breaking_versions:
+  - "1.0.0-alpha.9"
   - "1.0.0-alpha.10"
 description: >-
   Connect to Biscuit devices over BLE, scan, publish to MQTT, and optionally
@@ -52,10 +55,11 @@ host_dbus: true
 # Biscuits behind Home Assistant's Bluetooth proxies are connected to Home
 # Assistant (The Cookie Jar integration), not to this app. The app reaches
 # them through Core's WebSocket API via the Supervisor's proxy, with the token
-# the Supervisor issues to this container; the integration's own interlocks
-# decide what may run (ADR-0016). It also asks there which version of the
-# integration is loaded, and restarts Home Assistant when an administrator
-# presses for it (ADR-0034). This does not change the app's security rating.
+# the Supervisor issues to this container. It can send every command of the
+# catalogue; the integration checks each one, attack commands against their three
+# interlocks (ADR-0016). It also asks there which version of the integration is
+# loaded, and restarts Home Assistant when an administrator presses for it
+# (ADR-0034). This does not change the app's security rating.
 homeassistant_api: true
 
 # The optional UART passive-tap transport needs a serial device; uncomment to

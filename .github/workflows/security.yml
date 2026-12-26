@@ -1,12 +1,9 @@
 # Stage 05/06: security analysis independent of functional testing.
 # Priority 1 baseline: secret scanning (Gitleaks) + Python SAST (Bandit).
 #
-# NOTE: this repository is private. Uploading SARIF to GitHub code scanning,
-# CodeQL, native secret scanning and the Dependency Review Action all require
-# GitHub Advanced Security on private repos. These gate via tool exit codes and
-# retained artefacts instead, which work without GHAS. CodeQL/Semgrep and
-# code-scanning integration are added in the Priority 2 follow-up and/or once
-# GHAS is enabled or the repository is made public (see SECURITY.md).
+# These gate by the tools' exit codes and keep their reports as artefacts, which
+# works whether or not the repository is public. CodeQL and the Dependency Review
+# Action, which need a public repository, have workflows of their own.
 name: Security
 
 on:

@@ -21,7 +21,9 @@ to verify one.
 1. [Add this repository to your app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar).
    By hand: **Settings**, **App store**, **Repositories** in the three-dot menu,
    `https://github.com/infamousrusty/the-cookie-jar`.
-2. Install **The Cookie Jar** from the new repository's section and start it.
+2. Install **The Cookie Jar** from the new repository's section and start it. On
+   Home Assistant 2026.3, switch on **Advanced mode** in your user profile first:
+   its store does not list an experimental app otherwise.
 3. Open it. Under **Devices** it says what is left to do: restart Home Assistant,
    which loads the integration, and add your Biscuit. See
    [The Home Assistant integration](#the-home-assistant-integration).
@@ -300,13 +302,13 @@ update moves an install to plain MQTT.
 | `mqtt_ca_cert` | For `tls`: the CA certificate that signed the broker's certificate. Default `/ssl/mqtt-ca.crt`. Until the file is there the app runs without a broker connection and says so (see below) |
 | `mqtt_client_cert` / `mqtt_client_key` | Optional. This node's certificate and key under `/ssl`, for a broker that requires mutual TLS. Set both or neither; the key must not be passphrase-protected |
 | `integration` | What the app does with its Home Assistant integration: `install` (default), `leave` or `remove`. See [The Home Assistant integration](#the-home-assistant-integration) |
-| `mac_mode` | `raw` / `hashed` (default) / `truncated` data-minimisation mode |
+| `mac_mode` | `raw` / `hashed` (default) / `truncated` data-minimisation mode for the addresses of Bluetooth devices and Wi-Fi clients. Access points always keep theirs |
 | `mac_hash_key` | Optional. See below. Masked in the UI |
 | `min_rssi` | RSSI floor (dBm) |
 | `drop_randomised` | Drop randomised (locally administered) MAC addresses. For a Biscuit on this app's own Bluetooth or cable; the integration has no such option |
 | `ble_discover_interval` | Seconds between device re-scans |
 | `legal_region` | Terms variant for this node: `uk_eu`, `us` or `international` (default). A country code or locale is accepted |
-| `attacks_enabled` | Master switch for offensive commands. Off by default; each use still needs the recorded terms acceptance and a per-invocation confirmation |
+| `attacks_enabled` | Master switch for offensive commands on this app's own Bluetooth. Off by default. **It has no effect yet**: the app cannot record the acceptance of the terms, so these commands stay refused (`terms_not_accepted`). For a Biscuit the integration reaches, the integration's own options apply |
 | `capture_enabled` | Off by default. When on, an administrator can record up to 2 minutes of what a Biscuit sends, under **Capture** in the app, to share for decoder development. Names, addresses and positions are replaced before anything is shown; nothing is written to disk |
 | `receiver_enabled` | Run the upload receiver. Off by default. See below |
 | `receiver_tls_cert` / `receiver_tls_key` | The certificate (full chain) and key the upload port serves, under `/ssl`. Defaults `/ssl/fullchain.pem` and `/ssl/privkey.pem`, where the Let's Encrypt app writes them |

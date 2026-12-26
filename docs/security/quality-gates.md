@@ -90,8 +90,7 @@ node:
   weekly Dependabot (now with a 7-day cooldown). Toolchain findings are still
   visible in the job log and triaged; they are not silently dropped.
 
-If GitHub Advanced Security is enabled (or the repo made public), the
-Dependency Review Action adds a third, PR-diff gate on top of this.
+The Dependency Review Action adds a third, PR-diff gate on top of this.
 
 > **Why the OSV-Scanner CLI, not the two marketplace OSV actions.** Upstream
 > OSV-Scanner ships two reusable workflows — `osv-scanner-reusable.yml` (full
@@ -102,11 +101,8 @@ Dependency Review Action adds a third, PR-diff gate on top of this.
 > runs on `pull_request`, weekly `schedule`, and `push` to `main` — and adds two
 > things the stock workflows do not: a **digest-pinned** binary (not just a
 > ref-pinned action) and **risk tiering** (blocking on shipped deps, advisory on
-> the toolchain). The stock workflows also upload SARIF via
-> `github/codeql-action/upload-sarif`, which needs **code scanning (GHAS on a
-> private repo)** and so would not work here anyway. **Do not enable the two
-> marketplace OSV actions** — they would duplicate coverage, add an extra
-> supply-chain dependency to pin, and partly no-op on this private repo. Because
+> the toolchain). **Do not enable the two marketplace OSV actions** — they would
+> duplicate coverage and add an extra supply-chain dependency to pin. Because
 > OSV runs as a CLI download (`curl`), it is **not** a `uses:` action and needs
 > **no entry in the Actions allow-list** (§1b of the setup walkthrough).
 
@@ -127,22 +123,17 @@ Dependency Review Action adds a third, PR-diff gate on top of this.
 | Parser fuzzing (Hypothesis, in CI) | ✅ active |
 | Deeper fuzzing (Atheris harness) | ✅ scaffolded (run locally / isolated runner) |
 | SBOM (CycloneDX + SPDX) + SHA256 checksums | ✅ in release pipeline |
-| SLSA build provenance attestation | ⏳ gated — activates when public (see note) |
+| SLSA build provenance attestation | ✅ in release pipeline since the repository became public (see note) |
 | Add-on image: push by digest, keyless signature verified in the pipeline, BuildKit provenance + SBOM in the signed index | ✅ in release pipeline; a release whose manifest names the image is held as a draft unless `PUBLISH_ADDON_IMAGE` is `true` ([image publishing](image-publishing.md)) |
-| CodeQL / code-scanning SARIF | ⏳ gated — activates when public / GHAS on |
-| Dependency Review Action | ⏳ gated — activates when public / GHAS on |
+| CodeQL / code-scanning SARIF | ✅ active since the repository became public |
+| Dependency Review Action | ✅ active since the repository became public |
 
-> **Build provenance is gated on repository visibility.** GitHub artifact
-> attestations (`actions/attest-build-provenance`) are **not available for
-> user-owned private repositories** — the attestation API returns *"Feature not
-> available for user-owned private repositories"* and fails the step. So the
-> provenance step in `release-please.yml` is gated with
-> `if: ${{ !github.event.repository.private }}`, the same visibility gate used
-> for CodeQL and the Dependency Review Action. This is a **private-phase
-> residual**, not a design gap: every release still ships both SBOMs
-> (CycloneDX + SPDX) and SHA256 checksums, and the SLSA provenance attestation
-> returns automatically once the repo goes public (or moves to an org on a plan
-> that supports private-repo attestations). The job's `id-token: write` and
-> `attestations: write` permissions are retained for that transition.
+> **Three controls depend on the repository being public.** GitHub offers artifact
+> attestations (`actions/attest-build-provenance`), CodeQL and the Dependency
+> Review Action to a user-owned repository only while it is public. Their jobs
+> carry `if: ${{ !github.event.repository.private }}`, were skipped until
+> 14 December 2026 and have run since. Should the repository ever become private
+> again, they are skipped without a failure: every release would then still ship
+> both SBOMs (CycloneDX + SPDX) and SHA256 checksums, and no attestation.
 
 See `SECURITY.md` for the owner-action hardening checklist.

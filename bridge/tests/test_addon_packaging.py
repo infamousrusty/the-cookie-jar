@@ -328,6 +328,22 @@ def test_manifest_identity_and_init():
     assert MANIFEST["init"] is False
 
 
+def test_the_store_shows_a_pre_release_as_experimental():
+    # And a stable release not: the key goes with the first one.
+    assert Version(MANIFEST["version"]).is_prerelease == (
+        MANIFEST.get("stage", "stable") == "experimental"
+    )
+
+
+def test_breaking_versions_are_written_as_this_project_writes_versions():
+    # The Supervisor reads the list of the installed release, so a typing mistake
+    # would show only after the release that carries it.
+    listed = MANIFEST["breaking_versions"]
+    assert listed and len(set(listed)) == len(listed)
+    for version in listed:
+        assert re.fullmatch(r"\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?", version), version
+
+
 def test_manifest_names_the_published_image():
     # The Supervisor pulls <image>:<version>. One multi-arch name, no
     # per-architecture placeholder, and no tag or digest: the tag is `version`.
@@ -409,9 +425,8 @@ def test_a_release_with_breaking_changes_is_not_installed_by_itself():
     # than was expected (docs/security/governance.md, section 4c).
     listed = MANIFEST["breaking_versions"]
     assert _breaking_releases((REPO / "CHANGELOG.md").read_text(encoding="utf-8")) <= set(listed)
-    # The first of them: the integration's new name, put in place by the app.
-    assert listed[0].startswith("1.0.0-alpha.")
-    assert len(set(listed)) == len(listed)
+    # The integration's new name, put in place by the app.
+    assert "1.0.0-alpha.10" in listed
 
 
 def test_breaking_releases_are_found_as_release_please_writes_them():

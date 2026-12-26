@@ -41,14 +41,47 @@ scoped engagement.
 
 | Principle | How the project supports it |
 |---|---|
-| **Data minimisation** | MAC handling modes — `raw` / `hashed` / `truncated` (`bridge/biscuit_bridge/identity.py`); RSSI floor to drop far-field noise; option to drop randomised MACs; GPS can be disabled per node. |
-| **Storage limitation** | `recorder.purge_keep_days` + a nightly `recorder.purge_entities` automation; observation topics excluded from long-term statistics. |
-| **Security** | TLS, per-node credentials and ACLs, non-root runtime — see `security.md`. |
+| **Data minimisation** | `mac_mode` for the addresses of Bluetooth devices and Wi-Fi clients: `raw` / `hashed` / `truncated` (`bridge/biscuit_bridge/identity.py`). Access points keep their address and network name. RSSI floor to drop far-field noise; option to drop randomised MACs; GPS can be disabled per node. |
+| **Storage limitation** | Uploads are deleted after `receiver_retention_days` (14 by default) while the receiver runs. In Home Assistant, the example configuration sets `recorder.purge_keep_days`, excludes the last-Bluetooth and last-access-point sensors from history and purges them every night; an install without it keeps what the recorder's own default says. See the table below. |
+| **Security** | TLS to your own broker, per-node credentials and ACLs, access through Home Assistant's own sign-in — see `security.md`. |
 | **Pseudonymisation** | Keyed BLAKE2b hashing; rotate the key to break linkability across periods. |
 | **Purpose limitation** | Topic/entity schema surfaces only observation metadata, not payload content. |
 
 Default posture out of the box: `mac_mode = hashed`, `min_rssi = -95`,
-`purge_keep_days = 7`. Tighten these to your actual purpose and retention need.
+`purge_keep_days = 7` (in the example configuration). Tighten these to your actual
+purpose and retention need.
+
+### What is stored, where and for how long
+
+"The app" is The Cookie Jar's app; "the integration" is its other half, which runs
+inside Home Assistant (`the_cookie_jar`). Observations are what a Biscuit hears
+around it.
+
+| What | Where | How long | Who can read it | How it is deleted |
+|---|---|---|---|---|
+| Live results: names, identifiers as `mac_mode` says, network addresses, signal | Memory of the app, and of the integration for the Biscuits it reaches | Half an hour after a device was last heard, at most 500 devices | Administrators of Home Assistant | By itself; at a restart |
+| Raw lines of a capture, for a Biscuit the integration reaches | Memory of the integration. The app replaces names, addresses and positions in each line as it reads it, and keeps only that version, in its memory | Until the window is cleared, or 3 minutes after it ends; the app's version until it is discarded, or 15 minutes | Administrators of Home Assistant. `capture_enabled` switches the app's side only | By itself; at a restart |
+| The Biscuits you added: name, address, serial number, firmware version, region of the terms | Home Assistant's configuration folder | Until the entry is removed. Home Assistant keeps the address in its registries for 30 days more | Users of Home Assistant (name, address, serial number); administrators, the rest | Remove the entry |
+| Observations over MQTT (`observation/…`): Bluetooth devices and Wi-Fi clients as `mac_mode` says, access points with their address and network name as heard | Not kept by the broker: delivered once | None there; every subscriber keeps what it wants | Whoever may read the node's topics | Nothing to delete at the broker |
+| State over MQTT (`devices`, `connected`, `scan`, `telemetry`, counters of the receiver): Biscuits in range with name and address | Broker, as retained messages | Until replaced | Whoever may read the node's topics | An empty retained message to the topic |
+| "Last observation" and other sensors, the opt-in "New device seen" events, and the actions that were run, with their arguments | Home Assistant's recorder database | `recorder.purge_keep_days` (Home Assistant's default is 10 days) | Users of Home Assistant who can see the entity | `recorder.purge_entities`, or by age |
+| Original uploads: whole wardrive files with addresses, network names, positions and times | `/data/receiver/archive` in the app | `receiver_retention_days`, 14 by default, 1 to 365. One that could not be read is set aside for 14 more days. **Only while the receiver runs**: when it is switched off, or cannot start, nothing is deleted | Administrators, in the app; every download is audited | By age, or one upload under **Data**, which also needs the receiver to run: delete what you do not want to keep before you switch it off. The database copy is overwritten |
+| The index of those uploads, with reviews and notes | `/data/receiver/wardrive.sqlite3` | As long as the upload it came from | Administrators, in the app | With the upload |
+| Saved searches, whose text can be an address or a network name, and added lookup lists | `saved_searches.json` and `lookup_lists.json` in `/data/receiver` | Until deleted | Administrators, in the app | In the app |
+| Audit trail of the receiver: who did what with the data, with the Home Assistant user id, and for an export the filters it used, which can hold an address or a network name | The same database as the index | No limit | Administrators, in the app | Not offered; it goes with the app's data |
+| Exports | Not kept by the app: they go to the browser that asked | As long as that file is kept | Whoever holds the file | By whoever holds it |
+| Audit log of commands (attack, capture and managing commands, with the Biscuit's address and their arguments as they were given, so treat it as confidential) and the record of accepted terms, with the name given | `/data/biscuit-audit.log` and `biscuit-acceptance.jsonl` in the app; the same names in Home Assistant's configuration folder for the integration | No limit | Whoever can read those folders | By hand |
+| Log of the app, and Home Assistant's own log for the integration: Biscuit addresses in connection messages, the audit lines again, and the record of accepted terms | Home Assistant host | As the host or Home Assistant rotates its logs | Administrators of Home Assistant | By the host or Home Assistant |
+| Upload nodes: names, and tokens as SHA-256 digests | `/data/receiver/sources.json` | Until the node is revoked | Administrators, in the app (never the token) | In the app |
+| Settings of the app, with the broker's address and account; its password is in `options.json` | `/data/options.json`, `/data/bridge.toml`, `/data/receiver.toml` | Until changed | Administrators of Home Assistant | With the app |
+| Keys for the pseudonyms | `/data/mac_hash.key`, or the option `mac_hash_key`; `/data/receiver` for first-seen events; the integration's configuration entry | Until deleted or changed | Whoever can read those folders | Delete the file or change `mac_hash_key`; for the integration, remove the Biscuit and add it again. Earlier pseudonyms can then no longer be linked to new ones |
+
+**Backups.** A full backup of Home Assistant contains the app's `/data` and the
+configuration folder, and the recorder database unless its history is left out.
+So it holds everything above that is on disk, for as long as the backup is kept.
+Deleting an upload does not take it out of a backup. Uninstalling the app deletes
+its `/data` and leaves the integration, its files, the recorder and the broker as
+they are ([how to take the integration away first](../addon/README.md#the-home-assistant-integration)).
 
 ## 4. Before you deploy — checklist
 
@@ -74,7 +107,8 @@ The Biscuit firmware includes offensive capabilities (deauthentication, beacon/
 probe/BLE spam, "evil portal" captive-portal credential capture, karma). This
 build catalogues and can forward those documented commands, **gated** behind a
 master switch, an explicit per-invocation confirmation, and mandatory audit
-logging (see `command-catalogue.md`). The gating and logging are safety and
+logging (see `command-catalogue.md`, which also lists the commands that transmit
+without this gate). The gating and logging are safety and
 accountability controls — **they are not authorisation**.
 
 Use offensive commands **only** on equipment you own or are **explicitly

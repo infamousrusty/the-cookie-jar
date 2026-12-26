@@ -6,9 +6,11 @@ A **Home Assistant OS (HAOS)** instance acts as the controller/coordinator for a
 fleet of **Biscuit-family nodes** operating as remotely controlled recon
 satellites. Nodes observe their RF environment (BLE/Classic Bluetooth, Wi-Fi,
 GPS) and report observations and health to HAOS; HAOS issues commands to nodes.
-All node↔controller traffic runs over an **authenticated, encrypted transport**
-(MQTT over TLS, or ESPHome's encrypted native API) — never over the Biscuit
-ESP-NOW mesh's shared static key.
+Node↔controller traffic runs over an **authenticated, encrypted transport**
+(MQTT over TLS, or ESPHome's encrypted native API) unless the operator chooses
+otherwise: plain MQTT inside the Home Assistant host or on the local network is
+possible, and is shown as such ([security](security.md)). It never runs over the
+Biscuit ESP-NOW mesh's shared static key.
 
 > **Future direction.** The planned extension into a multi-firmware platform
 > (serial transports, further firmware adapters, live persistence, static
@@ -163,9 +165,10 @@ Design decisions trace back to the firmware analysis in
 - Board pin-outs (LED/GPS/UART pins are compile-time constants). Confirm from
   the board schematic before wiring; the ESPHome `substitutions` carry
   placeholders.
-- Whether undocumented firmware functions (GPS/GPX, 802.15.4, offensive modes)
-  are reachable over the BLE surface — not emitted until a documented command
-  exists for each.
+- Whether undocumented firmware functions (GPS/GPX, 802.15.4) are reachable over
+  the BLE surface. None is sent until a documented command exists for it. Attack
+  commands are documented, and are part of the catalogue
+  ([what the commands can do](command-catalogue.md#what-the-commands-can-do)).
 
 ## 4. Data flow
 
