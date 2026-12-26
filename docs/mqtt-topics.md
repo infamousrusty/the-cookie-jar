@@ -55,11 +55,20 @@ in `truncated` mode it is the OUI only. See `legal-compliance.md`.
 ### Wi-Fi station observation payload
 
 ```json
-{ "mac": "11:22:33:44:55:66", "rssi": -60, "fields": ["…"], "ts": "…" }
+{
+  "id": "a1b2c3d4e5f6…",         // pseudonymised, as for Bluetooth
+  "bssid": "AA:BB:CC:00:11:22",   // access point it was heard with, or null
+  "channel": 6,                   // or null
+  "band": "2.4GHz",               // or "" without a channel
+  "rssi": -60,                    // or null; slightly above 0 right beside the device
+  "ts": "2026-12-13T07:00:00.000+00:00"
+}
 ```
 
-Station field semantics are not fixed in the public protocol, so the raw
-`fields` are preserved and `mac`/`rssi` are best-effort.
+A station is usually somebody's phone or laptop, so its address is published
+only as the privacy mode shows it, and not at all when `drop_randomised` applies
+to it. Up to 1.0.0-alpha.8 this payload held the raw address (`mac`) and the raw
+record (`fields`) in every mode.
 
 ### Devices / connection / scan state
 
