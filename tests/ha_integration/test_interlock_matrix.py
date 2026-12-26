@@ -16,20 +16,20 @@ from pathlib import Path
 import pytest
 from conftest import REPO
 from fakes import ADDRESS
+from harness import MockConfigEntry
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-import custom_components.biscuit_recon as integration
-from custom_components.biscuit_recon import button
-from custom_components.biscuit_recon.const import (
+import custom_components.the_cookie_jar as integration
+from custom_components.the_cookie_jar import button
+from custom_components.the_cookie_jar.const import (
     AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
     DOMAIN,
     OPT_ATTACKS_ENABLED,
     OPT_REGION,
 )
-from custom_components.biscuit_recon.legal_store import AcceptanceLedger
+from custom_components.the_cookie_jar.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
@@ -108,7 +108,7 @@ async def _door(hass, hass_ws_client, entry, door: str) -> Door:
     async def through_the_app(key: str, args: str, confirm: str) -> str:
         await client.send_json_auto_id(
             {
-                "type": "biscuit_recon/command",
+                "type": "the_cookie_jar/command",
                 "device_id": device.id,
                 "key": key,
                 "args": args,

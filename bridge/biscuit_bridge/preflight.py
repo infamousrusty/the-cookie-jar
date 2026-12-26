@@ -101,7 +101,7 @@ OFFICIAL_PROVIDER = "core_mosquitto"
 
 @dataclass(frozen=True)
 class Finding:
-    """One thing that stops the broker connection.
+    """One thing that stops a part of the app, or weakens it.
 
     ``problem`` says what was checked and what is wrong, naming the setting and
     its value. ``fix`` is the single action that resolves it. Neither ever

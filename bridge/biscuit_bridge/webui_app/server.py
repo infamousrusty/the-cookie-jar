@@ -62,7 +62,9 @@ from ..capture.service import MAX_LINES, MAX_SECONDS
 from ..catalogue import CATALOGUE
 from ..commands import CONN_COMMANDS, CommandError, plan
 from ..ha_devices import (
+    APP_OUTDATED,
     HEARD_LIMIT,
+    INTEGRATION_MISSING,
     INTEGRATION_OUTDATED,
     MAX_ARGS,
     HaDevices,
@@ -84,6 +86,7 @@ from .changes import Changelog
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
 
+    from ..ha_setup import HaSetup
     from ..runner import Runner
 
 log = logging.getLogger("biscuit_bridge.webui_app")
@@ -477,8 +480,10 @@ _HA_STATUS = {
     "ha_device_not_found": 404,
     "capture_busy": 409,
     "command_refused": 422,
+    "restart_refused": 409,
     "integration_missing": 503,
     "integration_outdated": 503,
+    "app_outdated": 503,
     "ha_unauthorized": 503,
     "ha_unavailable": 503,
     "biscuit_unreachable": 504,
@@ -491,6 +496,7 @@ _ON_RECORD_IN_HA = frozenset({"command_refused", "biscuit_unreachable"})
 _NEVER_ARRIVED = {
     "bad_request": "(refused)",
     "integration_outdated": "(refused)",
+    "app_outdated": "(refused)",
     "integration_missing": "(not sent)",
     "ha_device_not_found": "(not sent)",
     "ha_unauthorized": "(not sent)",
@@ -504,7 +510,9 @@ _TURN_SECONDS = range(15, 301)
 _MAX_TOPICS_TEXT = 512
 
 
-def _control_routes(runner: Runner, ha: HaDevices | None, rota: ScanRota) -> list[web.RouteDef]:
+def _control_routes(
+    runner: Runner, ha: HaDevices | None, ha_setup: HaSetup | None, rota: ScanRota
+) -> list[web.RouteDef]:
     """The Devices view: Biscuits on this app's Bluetooth and behind Home Assistant.
 
     Full control on both paths, the same a Biscuit gets through the integration
@@ -519,6 +527,10 @@ def _control_routes(runner: Runner, ha: HaDevices | None, rota: ScanRota) -> lis
     for the live list (ADR-0028). It is personal data: administrators only,
     never cached, and held in memory at its source.
 
+    ``setup`` in the list says what is left to do before Home Assistant can
+    reach a Biscuit (ADR-0034). One such step is offered here, a restart of
+    Home Assistant, to an administrator who confirms it.
+
     ``scan`` starts what it takes to hear the topics it is given: one scan, or
     several that take turns (``scan_rota``, ADR-0035). It takes topics, never a
     command, and no topic is an attack. Any other command to the same Biscuit
@@ -528,23 +540,31 @@ def _control_routes(runner: Runner, ha: HaDevices | None, rota: ScanRota) -> lis
     def answer(data: dict[str, Any], status: int = 200) -> web.Response:
         return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
 
-    # What the Biscuits behind Home Assistant are called, by their name in the rota.
-    names: dict[str, str] = {}
+    # The name and the address of the Biscuits behind Home Assistant, by their name in the rota.
+    seen: dict[str, tuple[str, str]] = {}
 
     def taking_turns(listed: list[dict[str, Any]]) -> list[dict[str, str]]:
         """The Biscuits that scans take turns on, and that Home Assistant does not list now.
 
-        The turns wait for it here, and it must be possible to stop them.
+        The turns wait for it here, and it must be possible to stop them. They
+        do not wait for one that is listed under another id: The Cookie Jar has
+        taken it over from Biscuit Recon, and the old id does not come back. Why
+        they ended, there or before, is then said of the new one.
         """
-        running = [target for target in rota.running() if target != _LOCAL]
-        for gone in names.keys() - set(running):
-            del names[gone]
-        names.update({_through_ha(device["device_id"]): device["name"] for device in listed})
-        missing = set(running) - {_through_ha(device["device_id"]) for device in listed}
+        now = {_through_ha(device["device_id"]): device for device in listed}
+        there = {device["address"]: target for target, device in now.items() if device["address"]}
+        for target in rota.remembered():
+            _, address = seen.get(target, ("", ""))
+            if target not in now and address in there:
+                rota.renamed(target, there[address])
+        for gone in seen.keys() - set(rota.remembered()):
+            del seen[gone]
+        seen.update({target: (device["name"], device["address"]) for target, device in now.items()})
+        waiting = [t for t in rota.running() if t != _LOCAL and t not in now]
+        names = {target: seen.get(target, ("", "")) for target in waiting}
         return [
-            {"device_id": target.removeprefix(_through_ha("")), "name": names.get(target, "")}
-            for target in running
-            if target in missing
+            {"device_id": target.removeprefix(_through_ha("")), "name": name, "address": address}
+            for target, (name, address) in names.items()
         ]
 
     def local_turns() -> dict[str, Any] | None:
@@ -562,12 +582,23 @@ def _control_routes(runner: Runner, ha: HaDevices | None, rota: ScanRota) -> lis
             except HaDevicesError as err:
                 remote.update(reachable=False, error=err.code, devices=[])
             remote["taking_turns"] = taking_turns(remote["devices"])
+            if ha_setup is not None and remote.get("error", "") in (
+                "",
+                INTEGRATION_MISSING,
+                INTEGRATION_OUTDATED,
+                APP_OUTDATED,
+            ):
+                try:
+                    remote["setup"] = await ha_setup.next_step(
+                        found=remote["reachable"], biscuits=len(remote["devices"])
+                    )
+                except HaDevicesError as err:
+                    # The list stands by itself; the next request asks again.
+                    log.debug("what is left to set up is not known: %s", err.code)
         local_rota = local_turns()
         return answer(
             {
-                # This app's version, which the integration is released with:
-                # the view names it when Home Assistant's copy is missing or
-                # older, so the operator knows which one to install.
+                # This app's version, which its integration has too.
                 "version": __version__,
                 "local": _local_devices(runner, bool(local_rota and local_rota["ended"])),
                 "homeassistant": remote,
@@ -577,6 +608,24 @@ def _control_routes(runner: Runner, ha: HaDevices | None, rota: ScanRota) -> lis
                 ],
             }
         )
+
+    async def restart(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        if ha is None:
+            return answer({"error": "ha_not_enabled"}, 404)
+        try:
+            body = await _json_object(request, frozenset({"confirm"}))
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        if body.get("confirm") != "restart":
+            return answer({"error": "bad_request"}, 400)
+        log.info("restarting Home Assistant, as asked for in the interface")
+        try:
+            await ha.restart()
+        except HaDevicesError as err:
+            return answer({"error": err.code}, _HA_STATUS.get(err.code, 502))
+        return answer({"restarting": True})
 
     async def remote_command(request: web.Request) -> web.StreamResponse:
         if (refused := _not_admin(request)) is not None:
@@ -733,6 +782,7 @@ def _control_routes(runner: Runner, ha: HaDevices | None, rota: ScanRota) -> lis
 
     return [
         web.get("/api/control/devices", devices),
+        web.post("/api/control/homeassistant/restart", restart),
         web.get("/api/control/scans/plan", scan_plan),
         web.post("/api/control/devices/ha/{device_id}/command", remote_command),
         web.post("/api/control/devices/ha/{device_id}/scan", remote_scan),
@@ -1269,6 +1319,7 @@ def build_shell_app(
     map_settings: MapSettings | None = None,
     changelog: Changelog | None = None,
     capture: CaptureService | None = None,
+    ha_setup: HaSetup | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -1284,6 +1335,7 @@ def build_shell_app(
     policy's ``img-src``. ``changelog`` is the release notes source; by
     default the copy staged into the image (ADR-0017). ``capture`` records a
     Biscuit's lines, or is ``None`` where the operator has not turned that on.
+    ``ha_setup`` knows what is left to do in Home Assistant (ADR-0034).
     """
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
@@ -1320,7 +1372,7 @@ def build_shell_app(
                 receiver_admin,
                 lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
             ),
-            *_control_routes(runner, ha_devices, rota),
+            *_control_routes(runner, ha_devices, ha_setup, rota),
             *_data_routes(receiver_admin),
             *_capture_routes(capture, ha_devices, rota),
             # Static assets under a dedicated, non-root prefix so they never

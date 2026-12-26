@@ -7,14 +7,17 @@
 // and copied while a scan is running. Names come from other people's radios
 // and are only ever set as text.
 
-import { api, button, ERRORS, field, formatNumber, h, integrationHelp, once, release, render, select, updateHelp, viewHeader } from "./ui.js";
-import { ageText, DEVICES_ROUTE, linkState, liveRoute, localProblem, refusalText, remoteProblem, scanLabel, signalText } from "./biscuits.js";
+import { api, button, ERRORS, field, formatNumber, h, once, release, render, select, setText, viewHeader } from "./ui.js";
+import { setupHint } from "./setup.js";
+import { ageText, DEVICES_ROUTE, linkState, liveRoute, localProblem, remoteProblem, scanLabel, signalText, whyRefused } from "./biscuits.js";
 import { aboutText, isOf, KINDS, kindText, unnamedText } from "./heard.js";
 import { endedText, listenPicker, nothingYetText, refusedText, rotaText, roundSeconds, roundTexts } from "./listen.js";
 
 const REFRESH_MS = 2000;
 // The Biscuits themselves (names, links) change seldom: every fifth round.
 const BISCUITS_EVERY = 5;
+// The integration in Home Assistant and this app do not go together: it is not used.
+const APART = new Set(["integration_outdated", "app_outdated"]);
 // A device not heard for this long is shown as quiet. A Biscuit that scans Wi-Fi
 // reports a network once or twice a minute, and a client many times.
 const QUIET_SECONDS = { ap: 180, bt: 60, sta: 60, find: 180 };
@@ -75,12 +78,12 @@ function listBiscuits(data) {
   const found = [];
   const remote = data.homeassistant || {};
   for (const d of remote.devices || []) {
-    found.push({ target: "ha:" + d.device_id, name: d.name, link: linkState(d), commands: true, topics: d.topics });
+    found.push({ target: "ha:" + d.device_id, name: d.name, address: d.address, link: linkState(d), commands: true, topics: d.topics });
   }
   // Home Assistant is starting, say. The turns wait for it in the app, and it
   // must be possible to stop them meanwhile.
   for (const d of remote.taking_turns || []) {
-    found.push({ target: "ha:" + d.device_id, name: d.name || "Biscuit", link: NOT_CONNECTED, commands: true, topics: (data.topics || []).map((topic) => topic.id) });
+    found.push({ target: "ha:" + d.device_id, name: d.name || "Biscuit", address: d.address, link: NOT_CONNECTED, commands: true, topics: (data.topics || []).map((topic) => topic.id) });
   }
   const local = data.local || {};
   if (local.transport === "uart") {
@@ -99,10 +102,6 @@ function pathOf(target) {
   return target === "local"
     ? "api/control/devices/local"
     : "api/control/devices/ha/" + encodeURIComponent(target.slice("ha:".length));
-}
-
-function setText(el, text) {
-  if (el.textContent !== text) el.textContent = text;
 }
 
 /** One device's row: `el`, and `update(item, about, quiet)` which changes only what is different. */
@@ -232,17 +231,18 @@ export async function liveView(main, params) {
   let wanted = params.get("device") || "";
   let target = wanted;
   let known = []; // the Biscuits last listed
-  let version = "";
   let summaries = new Map(); // what each catalogue command does, by key
   let topics = []; // everything that can be listened for
   let heard = null; // the last answer about `target`
   let heardAt = 0; // when the list in it was as it is
+  let failing = ""; // why it cannot be asked for now, as a code
   let missingSince = null; // when Home Assistant turned out to have no integration for them
   const orders = new Map(); // by Biscuit: a number for the last thing that was asked of it
   let answers = 0; // how many requests to change something have been answered
   let failed = ""; // the Biscuit that is shown, when the last of them came to nothing
   let said = { text: "", target: "", name: "" }; // under the buttons, and of which Biscuit
   let lastSaid = ""; // what it last reported to have gone wrong
+  const addresses = new Map(); // by Biscuit: the device it is, whatever Home Assistant calls it
   let paused = false;
   let round = 0;
   let timer = null;
@@ -267,12 +267,7 @@ export async function liveView(main, params) {
   // Why a command came to nothing is known only after it was sent.
   const trouble = announced();
 
-  /** Why this Biscuit did not take it, with what to do when the integration is older than the app. */
-  function whyNot(r, biscuit) {
-    const behind = Boolean(biscuit && biscuit.topics) && biscuit.topics.length < topics.length;
-    const unheardOf = ["unknown_key", "unknown_param", "bad_value"].includes(r.reason);
-    return refusalText(r) + (behind && unheardOf ? " " + updateHelp(version) : "");
-  }
+  const whyNot = (r, biscuit) => whyRefused(r, biscuit && biscuit.topics, topics);
 
   /** Nothing of what was said before holds any more: the operator does something else. */
   function quiet() {
@@ -418,6 +413,7 @@ export async function liveView(main, params) {
   function turnTo(next) {
     target = next;
     heard = null;
+    failing = "";
     lastSaid = "";
     [...scans.children, again, clear].forEach(release);
   }
@@ -439,11 +435,9 @@ export async function liveView(main, params) {
   function complain(r) {
     // It was there a moment ago, so nothing is to be installed.
     const starting = r.code === "integration_missing" && isStarting();
-    // The words for an outdated integration say what to do about it.
-    const more = starting ? " If Home Assistant is starting, this passes by itself. What is shown may be out of date."
-      : r.code === "integration_missing" ? " " + integrationHelp(version)
-      : r.code === "integration_outdated" || !known.length ? "" : " What is shown may be out of date.";
-    setText(problem, r.error + more);
+    setText(problem, r.error
+      + (starting ? " If Home Assistant is starting, this passes by itself." : "")
+      + (heard ? " What is shown may be out of date." : ""));
   }
 
   const current = () => known.find((b) => b.target === target);
@@ -482,7 +476,7 @@ export async function liveView(main, params) {
     }
     scans.hidden = choice.el.hidden = !biscuit.commands;
     if (biscuit.commands) {
-      choice.offer(target, topics, biscuit.topics, version);
+      choice.offer(target, topics, biscuit.topics);
       if (heard) choice.reflect(heard.rota);
     }
     drawTurns();
@@ -513,7 +507,7 @@ export async function liveView(main, params) {
     turns.hidden = !text;
     const rota = heard && heard.rota;
     setText(missing, refusedText(rota, choice.titles()));
-    setText(over, heard ? endedText(heard) : "");
+    setText(over, heard ? endedText(heard, failing) : "");
     setText(overSince, rota && rota.ended ? "That was " + (rota.ended_age < 90 ? "just now" : ageText(rota.ended_age)) + "." : "");
     ended.classList.toggle("notice", Boolean(over.textContent));
     const { commands, topics: able } = current();
@@ -582,17 +576,36 @@ export async function liveView(main, params) {
     const remote = data.homeassistant || {};
     const local = data.local || {};
     const unreachable = remote.enabled && !remote.reachable;
+    const hint = setupHint(remote.setup, data.version);
     render(nothing, [
       h("h2", { class: "card-title", text: "No Biscuit to listen to" }),
       h("p", { text: "Connect a Biscuit first: through Home Assistant and a Bluetooth proxy, or to this app's own Bluetooth." }),
-      unreachable ? h("p", { class: "notice", text: ERRORS[remote.error] || ERRORS.ha_unavailable }) : null,
-      unreachable && remote.error === "integration_missing" ? h("p", { class: "muted", text: integrationHelp(version) }) : null,
+      hint || unreachable ? h("p", { class: "notice", text: hint || ERRORS[remote.error] || ERRORS.ha_unavailable }) : null,
       local.problem && !(remote.devices || []).length ? h("p", { class: "muted", text: "This app's own Bluetooth: " + localProblem(local.problem) }) : null,
       h("div", { class: "row" }, [h("a", { class: "btn", href: DEVICES_ROUTE, text: "Open Devices" })]),
     ]);
   }
 
   // -- asking ---------------------------------------------------------------------
+
+  /**
+   * Stay with the Biscuit that is wanted when Home Assistant has it under another
+   * id now: The Cookie Jar has taken it over from Biscuit Recon (ADR-0034).
+   */
+  function follow(found) {
+    found.filter((b) => b.address).forEach((b) => addresses.set(b.target, b.address));
+    const address = addresses.get(wanted);
+    if (!address || found.some((b) => b.target === wanted)) return;
+    const same = found.find((b) => b.address === address);
+    if (!same) return;
+    const before = wanted;
+    wanted = same.target;
+    known = known.filter((b) => b.target !== before);
+    if (said.target === before) said = { ...said, target: wanted };
+    if (failed === before) failed = wanted;
+    choice.renamed(before, wanted);
+    history.replaceState(null, "", liveRoute(wanted));
+  }
 
   async function askBiscuits() {
     const r = await api("GET", "api/control/devices");
@@ -601,18 +614,19 @@ export async function liveView(main, params) {
       complain(r);
       return;
     }
-    version = r.data.version || "";
     summaries = new Map((r.data.catalogue || []).map((c) => [c.key, c.summary]));
     topics = r.data.topics || [];
     const remote = r.data.homeassistant || {};
     const found = listBiscuits(r.data);
+    follow(found);
     const missing = remote.error === "integration_missing";
     // Those whose scans take turns are waited for by the app, and for longer.
     if (!missing) missingSince = null;
     else if (missingSince === null || (remote.taking_turns || []).length) missingSince = Date.now();
     // Home Assistant not answering says nothing about its Biscuits: keep them.
     // Nor does it for a while when it has no integration for them: it had, and is starting.
-    const unknown = remote.enabled && !remote.reachable && (!missing || isStarting());
+    // That the integration it has and this app do not go together is an answer.
+    const unknown = remote.enabled && !remote.reachable && (missing ? isStarting() : !APART.has(remote.error));
     // Nor does the page turn away from one that it still says it could not stop.
     const kept = known.filter((b) => b.target !== "local" && (unknown || b.target === failed) && !found.some((f) => f.target === b.target));
     if (missing || remote.reachable) kept.forEach((b) => { b.link = NOT_CONNECTED; });
@@ -653,6 +667,9 @@ export async function liveView(main, params) {
     if (!main.isConnected || asked !== target || before !== answers) return;
     const now = Date.now();
     if (!r.ok) {
+      // Whether there are Biscuits to listen to at all is then the question, once.
+      if (APART.has(r.code) && r.code !== failing) round = 0;
+      failing = r.code || "";
       // The turns are the app's own: that is known all the same.
       if (r.data && (r.data.rota || (heard && r.data.rota === null))) {
         heard = { ...(heard || NOTHING_HEARD), rota: r.data.rota };
@@ -668,6 +685,7 @@ export async function liveView(main, params) {
       draw();
       return;
     }
+    failing = "";
     setText(problem, "");
     // Paused holds the list still, not what the Biscuit is doing.
     const { connected, scan_state, scan_known, problem: reported, rota } = r.data;

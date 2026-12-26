@@ -55,3 +55,6 @@ This refines ADR-0004; it does not supersede it.
 
 - `custom_components/biscuit_recon/`, `scripts/sync_core.sh`
 - [Unified add-on UI](../../unified-ui.md)
+- Refined by
+  [ADR-0034](0034-one-product-the-app-installs-its-integration.md): the integration
+  is called The Cookie Jar (`the_cookie_jar`), and the app installs it.

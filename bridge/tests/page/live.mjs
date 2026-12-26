@@ -48,6 +48,7 @@ export const app = {
   heard: { a: heard(), b: heard() }, // or { status, ...answer } for a failure
   refusal: null, // the answer to the next writes, as { status, error, reason }
   slow: {}, // by Biscuit: a promise that the answers to its writes wait for
+  listed: 0, // how often the page has asked for the Biscuits
 };
 export const sent = [];
 
@@ -57,6 +58,7 @@ async function answer(method, path, body) {
     return { turns: url.searchParams.get("listen").split(",").map((id) => [id]) };
   }
   if (method === "GET" && url.pathname.endsWith("/control/devices")) {
+    app.listed += 1;
     return { version: app.version, topics: TOPICS, catalogue: [], homeassistant: app.homeassistant, local: app.local };
   }
   const [, id, what] = /\/devices\/(?:ha\/)?([a-z]+)\/(.*)$/.exec(url.pathname);

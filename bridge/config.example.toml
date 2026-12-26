@@ -90,6 +90,6 @@ acceptance_log = "/config/biscuit-acceptance.jsonl"
 
 [node]
 node_id = "node-01"
-name = "Biscuit Recon Node 01"
+name = "Cookie Jar Node 01"
 discovery_prefix = "homeassistant"
 base_topic = "biscuit"

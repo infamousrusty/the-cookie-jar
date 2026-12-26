@@ -1,0 +1,112 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "claim": {
+        "title": "Claim Biscuit \"{name}\"",
+        "description": "To add this Biscuit ({address}), enter the details shown on its page in the Biscuit app, then disconnect the app (only one connection at a time). Home Assistant connects and verifies them against the device.\n\n- Firmware version is always required (e.g. v1.7.52).\n- Serial number: enter it if the device has one. If the app shows \"Not provisioned\" (common on DIY units), tick \"Claim by MAC\" instead and leave the serial blank.\n\nThe BLE MAC above identifies the endpoint.",
+        "data": {
+          "firmware": "Firmware version (required)",
+          "serial": "Serial number",
+          "claim_by_mac": "Claim by MAC (device has no real serial)"
+        }
+      },
+      "take_over": {
+        "title": "Take over \"{name}\" from Biscuit Recon",
+        "description": "This Biscuit ({address}) is set up in Biscuit Recon, the name this integration had before. Submit to move it to The Cookie Jar.\n\nIts entities keep their ids and history, and its options, name and area stay.\n\nTwo things have to be chosen again in automations and scripts that use them: the Biscuit where it is picked as a device, and actions that begin with biscuit_recon, which now begin with the_cookie_jar."
+      },
+      "leftover": {
+        "title": "Remove \"{name}\" from Biscuit Recon",
+        "description": "This Biscuit ({address}) is in The Cookie Jar, and in Biscuit Recon as well, the name this integration had before. It accepts one connection, so the two get in each other's way. Submit to remove it from Biscuit Recon. The Cookie Jar keeps it as it is."
+      },
+      "user": {
+        "title": "Add your Biscuit",
+        "description": "Choose a Biscuit that Home Assistant knows of, or enter its Bluetooth address, which the Biscuit app shows on the device's page. A new Biscuit has to be switched on, and disconnected from the app.",
+        "data": {
+          "address": "Biscuit or Bluetooth address"
+        }
+      }
+    },
+    "error": {
+      "firmware_required": "Enter the firmware version shown in the Biscuit app (e.g. v1.7.52).",
+      "firmware_mismatch": "The firmware version did not match the one the device reports. Check the version in the Biscuit app.",
+      "firmware_unavailable": "Connected, but the device did not expose a readable firmware version, so it cannot be verified. See docs/onboarding.md.",
+      "serial_required": "Enter the device serial number, or tick \"Claim by MAC\" if the device has no real serial.",
+      "serial_mismatch": "The serial did not match the one the device reports. Check the serial in the Biscuit app and that you are claiming the right device.",
+      "serial_unavailable": "Connected, but the device did not expose a readable serial. If the app shows \"Not provisioned\", tick \"Claim by MAC\" instead.",
+      "not_seen": "No Bluetooth adapter or proxy in Home Assistant can hear this Biscuit right now. Check the address, that the Biscuit is powered and in range, and that the phone app is disconnected, then try again.",
+      "not_connectable": "Home Assistant can hear this Biscuit, but only through a Bluetooth scanner that cannot open connections (a passive proxy). Enable active connections on an ESPHome Bluetooth proxy in range (bluetooth_proxy: active: true) or add a Bluetooth adapter, then try again. The Home Assistant log names the scanner.",
+      "cannot_connect": "A connectable adapter/proxy can hear the Biscuit, but the connection failed. Make sure the phone app is disconnected (the Biscuit accepts one connection at a time) and the proxy has a free connection slot, then try again. The Home Assistant log has the reason."
+    },
+    "abort": {
+      "already_configured": "This Biscuit is already configured.",
+      "already_in_progress": "Another dialog for this Biscuit is open already. Finish or close that one.",
+      "leftover_removed": "The Biscuit is no longer in Biscuit Recon. The Cookie Jar has it."
+    },
+    "create_entry": {
+      "taken_over": "The Cookie Jar has the Biscuit now. When no Biscuit is left in Biscuit Recon, remove Biscuit Recon itself: [how]({guide})."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Biscuit options",
+        "description": "Offensive commands are gated by three interlocks: a one-time terms acceptance (per device), this master switch, and a per-command confirmation. Enabling attacks here will require you to read and accept the terms of use for your region if you have not already.",
+        "data": {
+          "attacks_enabled": "Enable attack commands (authorised use only)",
+          "region": "Legal region (terms of use)",
+          "mac_mode": "MAC handling (data minimisation)",
+          "min_rssi": "RSSI floor (dBm)"
+        }
+      },
+      "terms": {
+        "title": "Terms of use — offensive countermeasures ({region})",
+        "description": "First-run legal acknowledgement for device {device} (terms version {version}). Read the terms below in full. Enter who is accepting and tick the box to record a permanent, auditable acceptance. This is required once before attack commands can be armed for this device; the per-command confirmation still applies every time.\n\n---\n\n{terms}",
+        "data": {
+          "accepted_by": "Accepted by (your name / role)",
+          "accept": "I have read and accept these terms of use"
+        }
+      }
+    },
+    "error": {
+      "must_accept": "You must tick the box to accept the terms before attack commands can be enabled.",
+      "accepted_by_required": "Enter who is accepting the terms (a name or role), for the audit record.",
+      "terms_hash_mismatch": "The terms text does not match its verified version and cannot be accepted. This is a packaging error — do not edit the terms files in place.",
+      "ledger_unusable": "Your acceptance could not be recorded, so attack commands stay off. The acceptance record (biscuit-acceptance.jsonl in the Home Assistant configuration folder) is damaged or cannot be written. The Home Assistant log names the reason. Do not edit the file: move it aside, keeping it as the record of earlier acceptances, and accept the terms again."
+    }
+  },
+  "services": {
+    "run_command": {
+      "name": "Run Biscuit command",
+      "description": "Run a documented Biscuit command by catalogue key, with optional name=value arguments validated against that command's allowed parameters."
+    },
+    "start_bt_scan": {
+      "name": "Start Bluetooth scan",
+      "description": "Start a passive Bluetooth scan, optionally narrowed to one device family.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The Biscuit device to scan with."
+        },
+        "type": {
+          "name": "Scan type",
+          "description": "Which Bluetooth devices to scan for."
+        }
+      }
+    },
+    "stop_scan": {
+      "name": "Stop scan",
+      "description": "Stop the current scan on a Biscuit."
+    }
+  },
+  "issues": {
+    "app_older": {
+      "title": "The Cookie Jar app is too old for its integration",
+      "description": "The app is version {app} and the integration version {integration}, which does not work with that app any more. Update the app under Settings > Apps > The Cookie Jar."
+    },
+    "app_newer": {
+      "title": "The Cookie Jar's integration is older than the app",
+      "description": "The integration is version {integration} and the app version {app}. The app brings the integration of its own version, and Home Assistant loads it at its next restart. If you look after the integration yourself, update it where you installed it."
+    }
+  }
+}

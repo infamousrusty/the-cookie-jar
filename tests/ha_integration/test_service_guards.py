@@ -8,20 +8,21 @@ import json
 from contextlib import nullcontext
 from pathlib import Path
 
+import attr
 import pytest
 from fakes import ADDRESS
+from harness import OLDEST, MockConfigEntry
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.biscuit_recon.const import (
+from custom_components.the_cookie_jar.const import (
     AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
     DOMAIN,
     OPT_ATTACKS_ENABLED,
     OPT_REGION,
 )
-from custom_components.biscuit_recon.legal_store import AcceptanceLedger
+from custom_components.the_cookie_jar.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
@@ -58,6 +59,17 @@ def someone_elses_device(hass) -> str:
     return device.id
 
 
+@pytest.mark.skipif(OLDEST, reason="this release has not split the devices yet")
+async def test_the_id_from_before_home_assistant_split_the_device_still_works(hass, link, entry):
+    """What an automation names, written while the old integration had the Biscuit too."""
+    before = "a" * 32
+    device = dr.async_get(hass)._devices.data.get(biscuit_device(hass, entry))
+    dr.async_get(hass)._devices[device.id] = attr.evolve(device, composite_device_id=before)
+    data = {"device_id": before}
+    await hass.services.async_call(DOMAIN, "stop_scan", data, blocking=True)
+    assert link.client.writes
+
+
 @pytest.mark.parametrize("service", ["run_command", "stop_scan"])
 async def test_a_device_id_home_assistant_does_not_know_is_refused(hass, link, entry, service):
     data = {"device_id": "no-such-device"} | (
@@ -73,7 +85,7 @@ async def test_another_integrations_device_is_refused(hass, link, entry, service
     data = {"device_id": someone_elses_device(hass)} | (
         {"key": "scan_all"} if service == "run_command" else {}
     )
-    with pytest.raises(HomeAssistantError, match="not a Biscuit Recon device"):
+    with pytest.raises(HomeAssistantError, match="not a Biscuit"):
         await hass.services.async_call(DOMAIN, service, data, blocking=True)
     assert link.client.writes == []
 

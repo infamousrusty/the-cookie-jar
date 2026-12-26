@@ -18,7 +18,7 @@ from biscuit_bridge.capture import biscuit as app_source
 from biscuit_bridge.capture import service as app_limits
 from biscuit_bridge.capture.biscuit import BiscuitCapture
 from biscuit_bridge.ha_devices import HaDevicesError
-from custom_components.biscuit_recon import capture as integration_limits
+from custom_components.the_cookie_jar import capture as integration_limits
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 

@@ -27,10 +27,10 @@ from biscuit_bridge.scan_rota import (
     ScanRota,
 )
 from biscuit_bridge.scans import SCANS, TOPIC_IDS
-from custom_components import biscuit_recon
-from custom_components.biscuit_recon.const import DOMAIN, OPT_ATTACKS_ENABLED, OPT_REGION
-from custom_components.biscuit_recon.core.catalogue import INDEX
-from custom_components.biscuit_recon.legal_store import AcceptanceLedger
+from custom_components import the_cookie_jar
+from custom_components.the_cookie_jar.const import DOMAIN, OPT_ATTACKS_ENABLED, OPT_REGION
+from custom_components.the_cookie_jar.core.catalogue import INDEX
+from custom_components.the_cookie_jar.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
@@ -426,7 +426,7 @@ async def test_an_attack_does_not_outlive_the_options_it_was_checked_against(
     waiting, go_on = threading.Event(), threading.Event()
     owner, name = {
         "terms": (AcceptanceLedger, "is_accepted"),
-        "record": (biscuit_recon, "_append_audit_line"),
+        "record": (the_cookie_jar, "_append_audit_line"),
     }[held]
     does = getattr(owner, name)
 
@@ -471,14 +471,14 @@ async def test_an_attack_that_is_on_record_as_not_sent_is_not_sent(hass, link, m
     device, key = device_id(hass, entry), "atk_rickroll"
     assert await hass.config_entries.async_unload(entry.entry_id)
     waiting, go_on = threading.Event(), threading.Event()
-    append = biscuit_recon._append_audit_line
+    append = the_cookie_jar._append_audit_line
 
     def slowly(*args) -> None:
         waiting.set()
         assert go_on.wait(5)
         append(*args)
 
-    monkeypatch.setattr(biscuit_recon, "_append_audit_line", slowly)
+    monkeypatch.setattr(the_cookie_jar, "_append_audit_line", slowly)
     try:
         call = {"device_id": device, "key": key, "confirm": key}
         attack = hass.async_create_task(

@@ -23,9 +23,9 @@ for folder in (REPO / "bridge", REPO):
 from fakes import FakeClock, FakeLink  # noqa: E402
 from homeassistant.setup import async_setup_component  # noqa: E402
 
-import custom_components.biscuit_recon  # noqa: E402, F401
+import custom_components.the_cookie_jar  # noqa: E402, F401
 from biscuit_bridge.ha_devices import HaDevices  # noqa: E402
-from custom_components.biscuit_recon import coordinator  # noqa: E402
+from custom_components.the_cookie_jar import coordinator  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

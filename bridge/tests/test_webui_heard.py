@@ -247,7 +247,7 @@ def test_the_line_about_the_running_scans(tmp_path):
     [
         ("biscuit_unreachable", "Home Assistant could not reach that Biscuit."),
         ("ha_unavailable", "Home Assistant is not answering."),
-        ("integration_missing", "integration is not installed"),
+        ("integration_missing", "has not loaded The Cookie Jar's integration"),
         (NOT_TAKEN, "The Biscuit answered that it does not run it."),
         ("unknown_param", "does not take one of those arguments"),
         ("something_new", ""),
@@ -313,7 +313,10 @@ def test_why_the_turns_ended_is_said(tmp_path, why, words):
     )
     assert (going_on, none) == ("", "")
     assert text.startswith("The scans no longer take turns. " + words)
-    # Nobody is sent to connect to a Biscuit that is connected.
+    # Nobody is sent to connect to a Biscuit that is connected, or told that
+    # Home Assistant does not answer when it does again.
+    if why == "ha_unavailable":
+        words = "The app could not use the Biscuit through Home Assistant for a while."
     assert there.startswith("The scans no longer take turns. " + words)
     assert ("Connect to it again" in text, "Connect" in there) == (why == "link_lost", False)
 

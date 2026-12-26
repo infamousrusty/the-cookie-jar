@@ -1,15 +1,16 @@
-# Home Assistant test harness for the biscuit_recon integration
-# (tests/ha_integration). Kept apart from requirements-dev.txt because it pins
-# its own pytest and brings a full Home Assistant core.
+# The current Home Assistant and its test harness, for the integration's tests
+# (tests/ha_integration). Kept apart from requirements-dev.txt because the
+# harness pins its own pytest and a full Home Assistant core of its own version
+# (Python 3.14). Home Assistant publishes it, since 2026.11.
 #
-# The harness pins one Home Assistant release (0.13.375 -> 2026.10.4, Python
-# >= 3.14). Home Assistant installs component requirements at run time, so the
-# Bluetooth stack is not a dependency of this package: install it afterwards at
-# the versions that release pins, with scripts/ha_test_requirements.py.
+# The integration is tested on the oldest release it supports as well
+# (requirements-ha-test-min.txt). Home Assistant installs what its components
+# need at run time, so neither harness brings the whole Bluetooth stack (this one
+# has what its own fixtures use, as an extra): scripts/ha_test_env.sh makes an
+# environment from one of the two files, with it.
 #
-#   pip install -r requirements-ha-test.txt
-#   python scripts/ha_test_requirements.py > ha-components.txt
-#   pip install -r ha-components.txt
-#   pytest -c tests/ha_integration/pytest.ini tests/ha_integration
+#   scripts/ha_test_env.sh requirements-ha-test.txt .venv-ha
+#   .venv-ha/bin/pytest -c tests/ha_integration/pytest.ini tests/ha_integration
 
-pytest-homeassistant-custom-component==0.13.375
+pytest-homeassistant[bluetooth]==2026.12.3
+pytest-cov==7.1.0

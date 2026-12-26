@@ -1,0 +1,9 @@
+# The oldest Home Assistant that the project supports, 2026.3.4, and its test
+# harness. Used like requirements-ha-test.txt, which has the current one.
+#
+# The release is promised in hacs.json and addon/config.yaml: change all three
+# together (tests/ha_integration/test_harness.py compares them). From 2026.11 on
+# the package is pytest-homeassistant, whose version is Home Assistant's.
+# Dependabot leaves this file alone (.github/dependabot.yml).
+
+pytest-homeassistant-custom-component==0.13.320

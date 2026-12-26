@@ -16,17 +16,21 @@ import pytest
 
 import biscuit_bridge.webui_app as webui_app
 
-_UI_JS = Path(webui_app.__file__).parent / "static" / "ui.js"
+_STATIC = Path(webui_app.__file__).parent / "static"
 _NODE = shutil.which("node")
 
-# Just enough of a document for ``h`` and ``button``.
+# Just enough of a document for ``h`` and what is made with it.
 _DOCUMENT = """
-class FakeElement {
-  constructor() {
+globalThis.Node = class {};
+class FakeElement extends Node {
+  constructor(tag) {
+    super();
+    this.tag = tag;
     this.attributes = new Map();
     this.listeners = [];
     this.textContent = "";
     this.className = "";
+    this.children = [];
     const classes = new Set();
     this.classList = {
       add: (name) => classes.add(name),
@@ -38,29 +42,34 @@ class FakeElement {
   getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
   removeAttribute(name) { this.attributes.delete(name); }
   addEventListener(_type, listener) { this.listeners.push(listener); }
-  append() {}
+  append(...nodes) { this.children.push(...nodes); }
   click() { for (const listener of this.listeners) listener({ currentTarget: this }); }
 }
-globalThis.document = { createElement: () => new FakeElement() };
+globalThis.document = { createElement: (tag) => new FakeElement(tag) };
 """
 
 
-def _run(tmp_path: Path, script: str) -> None:
+def run_js(
+    tmp_path: Path, script: str, imports: str = 'import { confirmButton } from "./ui.js";'
+) -> None:
+    """Run ``script`` in Node beside the interface's own modules, as shipped."""
     if _NODE is None:
         # The app's image and a developer's machine may have no Node. GitHub's
         # runners do, and there this must never pass by being skipped.
         # (``addon_smoke.sh`` sets CI, not GITHUB_ACTIONS, in the image.)
         assert os.environ.get("GITHUB_ACTIONS") != "true", "Node is missing: not tested"
         pytest.skip("Node is not installed")
-    # A module by its extension: the shipped file sits in no npm package.
-    shutil.copyfile(_UI_JS, tmp_path / "ui.mjs")
-    test = tmp_path / "test.mjs"
+    for path in _STATIC.glob("*.js"):
+        shutil.copyfile(path, tmp_path / path.name)
+    # The shipped files sit in no npm package; here Node has to be told.
+    (tmp_path / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+    test = tmp_path / "test.js"
     test.write_text(
         'import assert from "node:assert/strict";\n'
         'import { mock } from "node:test";\n'
-        'import { confirmButton } from "./ui.mjs";\n'
+        + imports
         + _DOCUMENT
-        + 'mock.timers.enable({ apis: ["setTimeout"] });\n'
+        + 'mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000_000 });\n'
         + "const settle = () => new Promise((resolve) => setImmediate(resolve));\n"
         + script,
         encoding="utf-8",
@@ -72,7 +81,7 @@ def _run(tmp_path: Path, script: str) -> None:
 
 
 def test_every_run_takes_its_own_two_clicks(tmp_path):
-    _run(
+    run_js(
         tmp_path,
         """
         let runs = 0;
@@ -93,7 +102,7 @@ def test_every_run_takes_its_own_two_clicks(tmp_path):
 
 
 def test_an_action_that_failed_has_to_be_confirmed_again(tmp_path):
-    _run(
+    run_js(
         tmp_path,
         """
         process.on("unhandledRejection", () => {});
@@ -112,7 +121,7 @@ def test_an_action_that_failed_has_to_be_confirmed_again(tmp_path):
 
 
 def test_it_ignores_clicks_while_its_action_is_running(tmp_path):
-    _run(
+    run_js(
         tmp_path,
         """
         let runs = 0;
@@ -133,7 +142,7 @@ def test_it_ignores_clicks_while_its_action_is_running(tmp_path):
 
 
 def test_it_disarms_by_itself_and_when_told_to(tmp_path):
-    _run(
+    run_js(
         tmp_path,
         """
         let runs = 0;

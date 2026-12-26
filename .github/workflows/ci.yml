@@ -47,10 +47,10 @@ jobs:
           pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt
 
       - name: Ruff lint
-        run: ruff check bridge custom_components scripts receiver tests
+        run: ruff check addon bridge custom_components scripts receiver tests
 
       - name: Ruff format check
-        run: ruff format --check bridge custom_components scripts receiver tests
+        run: ruff format --check addon bridge custom_components scripts receiver tests
 
       - name: Type analysis (mypy)
         run: mypy
@@ -78,10 +78,10 @@ jobs:
       - name: Vendored core is in sync
         run: |
           bash scripts/sync_core.sh
-          if ! git diff --quiet -- custom_components/biscuit_recon/core; then
+          if ! git diff --quiet -- custom_components/the_cookie_jar/core; then
             echo "::error::Vendored core drifted from bridge/biscuit_bridge/." \
                  "Run scripts/sync_core.sh and commit the result."
-            git --no-pager diff -- custom_components/biscuit_recon/core
+            git --no-pager diff -- custom_components/the_cookie_jar/core
             exit 1
           fi
 

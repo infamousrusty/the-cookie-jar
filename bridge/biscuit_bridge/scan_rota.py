@@ -48,6 +48,7 @@ from weakref import WeakValueDictionary
 
 from .ble_transport import BLUETOOTH_CODES, CONNECT_TIMEOUT
 from .ha_devices import (
+    APP_OUTDATED,
     BAD_REQUEST,
     CAPTURE_BUSY,
     COMMAND_REFUSED,
@@ -91,7 +92,14 @@ INTERNAL = INTERNAL_ERROR
 
 # The app's own checks, or the integration's, said no to a command.
 _CHECKS = frozenset(
-    {COMMAND_REFUSED, BAD_REQUEST, CAPTURE_BUSY, INTEGRATION_OUTDATED, "already_running"}
+    {
+        COMMAND_REFUSED,
+        BAD_REQUEST,
+        CAPTURE_BUSY,
+        INTEGRATION_OUTDATED,
+        APP_OUTDATED,
+        "already_running",
+    }
 )
 _REFUSED = _CHECKS | {NOT_TAKEN, INTERNAL}
 # With these a command was not sent, so what the Biscuit is doing has not changed.
@@ -355,10 +363,10 @@ class ScanRota:
         rota = self._rotas.get(target)
         if rota is None or rota.whose.upper() != whose.upper():
             return None
-        now = self._clock()
-        if rota.ended and now - rota.ended_at >= ENDED_FOR_SECONDS:
+        if self._is_old(rota):
             del self._rotas[target]
             return None
+        now = self._clock()
         chosen = frozenset(rota.chosen)
         return {
             "chosen": list(rota.chosen),
@@ -401,6 +409,26 @@ class ScanRota:
             if rota.task is not None and not rota.ended
         ]
 
+    def remembered(self) -> list[str]:
+        """Those, and the ones whose turns have ended by themselves lately."""
+        for target in [target for target, rota in self._rotas.items() if self._is_old(rota)]:
+            del self._rotas[target]
+        return [target for target, rota in self._rotas.items() if rota.task is not None]
+
+    def renamed(self, old: str, new: str) -> None:
+        """The Biscuit has another name from now on.
+
+        Its turns end: they go on over the connection of before. What was chosen
+        is kept under the new name, to be listened for again, unless something
+        was asked of the Biscuit by that name already.
+        """
+        rota = self._rotas.pop(old, None)
+        if rota is None:
+            return
+        if not rota.ended:
+            self._finish(rota, RESTARTED)
+        self._rotas.setdefault(new, rota)
+
     async def aclose(self) -> None:
         """End all turns; the app is shutting down."""
         tasks = [rota.task for rota in self._rotas.values() if rota.task is not None]
@@ -410,6 +438,10 @@ class ScanRota:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     # -- internals -------------------------------------------------------------
+
+    def _is_old(self, rota: _Rota) -> bool:
+        """Whether its turns ended so long ago that nobody has to know why."""
+        return bool(rota.ended) and self._clock() - rota.ended_at >= ENDED_FOR_SECONDS
 
     def _lock(self, target: str) -> asyncio.Lock:
         lock = self._locks.get(target)

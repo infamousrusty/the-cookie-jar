@@ -12,17 +12,21 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
+import voluptuous as vol
 from bleak.backends.device import BLEDevice
 from fakes import ADDRESS, Scanner
+from harness import MockConfigEntry
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_USER
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.biscuit_recon.config_flow import canonical_address
-from custom_components.biscuit_recon.const import (
+from custom_components.the_cookie_jar import config_flow
+from custom_components.the_cookie_jar.config_flow import canonical_address
+from custom_components.the_cookie_jar.const import (
     CONF_ADDRESS,
     CONF_CLAIM_BY_MAC,
     CONF_FIRMWARE,
@@ -35,7 +39,7 @@ from custom_components.biscuit_recon.const import (
     SETTINGS_CHAR,
     STATUS_CHAR,
 )
-from custom_components.biscuit_recon.coordinator import (
+from custom_components.the_cookie_jar.coordinator import (
     BiscuitUnreachableError,
     Reachability,
     async_probe_device,
@@ -43,7 +47,7 @@ from custom_components.biscuit_recon.coordinator import (
 
 FIRMWARE = "v1.7.52"
 SERIAL = "BSK-0001"
-FLOW_LOGGER = "custom_components.biscuit_recon.config_flow"
+FLOW_LOGGER = "custom_components.the_cookie_jar.config_flow"
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
@@ -126,6 +130,54 @@ async def test_a_configured_biscuit_cannot_be_added_again_in_another_spelling(ha
     assert result["reason"] == "already_configured"
 
 
+# -- the list of known Biscuits ---------------------------------------------------
+
+
+def heard(address: str, name: str, uuid: str = SERVICE_UUID):
+    return SimpleNamespace(address=address, name=name, service_uuids=[uuid])
+
+
+async def choices(hass, *infos):
+    """The addresses offered while Home Assistant hears ``infos``, and the default."""
+    with patch.object(config_flow, "async_discovered_service_info", return_value=infos):
+        result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    ((marker, field),) = result["data_schema"].schema.items()
+    default = None if marker.default is vol.UNDEFINED else marker.default()
+    if field is str:
+        return None, default
+    assert field.config["custom_value"] is True  # any address can still be entered
+    return {o["value"]: o["label"] for o in field.config["options"]}, default
+
+
+async def test_biscuits_that_are_heard_are_offered_by_name(hass, link):
+    other = "11:22:33:44:55:66"
+    offered, default = await choices(
+        hass, heard(ADDRESS, "Kitchen"), heard(other, ""), heard("01:02:03:04:05:06", "TV", "abcd")
+    )
+    assert offered == {ADDRESS: f"Kitchen ({ADDRESS})", other: f"Biscuit ({other})"}
+    assert default is None
+
+
+async def test_the_only_biscuit_is_chosen_already_and_an_added_one_is_not_offered(hass, link):
+    other = "11:22:33:44:55:66"
+    MockConfigEntry(domain=DOMAIN, unique_id=ADDRESS).add_to_hass(hass)
+    offered, default = await choices(hass, heard(ADDRESS, "Kitchen"), heard(other, "Shed"))
+    assert offered == {other: f"Shed ({other})"} and default == other
+
+
+async def test_with_nothing_heard_the_address_is_typed(hass, link):
+    assert await choices(hass) == (None, None)
+
+
+async def test_a_biscuit_that_was_chosen_keeps_its_name(hass, link):
+    link.readable = {DIS_FIRMWARE_CHAR: FIRMWARE.encode()}
+    with patch.object(
+        config_flow, "async_discovered_service_info", return_value=[heard(ADDRESS, "Kitchen")]
+    ):
+        flow_id = await start_claim(hass)
+    assert (await submit_claim(hass, flow_id))["title"] == "Kitchen"
+
+
 # -- not connecting: three causes, three messages ---------------------------------
 
 
@@ -182,7 +234,7 @@ async def test_a_claim_can_be_retried_once_the_proxy_offers_connections(hass, li
 @pytest.mark.parametrize("key", ["not_seen", "not_connectable", "cannot_connect"])
 def test_every_connection_error_has_a_message_in_both_string_files(key):
     """An error key with no string is shown to the user as the bare key."""
-    root = Path(__file__).resolve().parents[2] / "custom_components" / "biscuit_recon"
+    root = Path(__file__).resolve().parents[2] / "custom_components" / "the_cookie_jar"
     for name in ("strings.json", "translations/en.json"):
         errors = json.loads((root / name).read_text(encoding="utf-8"))["config"]["error"]
         assert errors.get(key), f"{name}: {key}"
@@ -255,27 +307,52 @@ async def test_a_missing_factor_is_refused_before_connecting(hass, link, claim, 
     assert link.establishing == 0
 
 
-async def test_a_discovered_biscuit_goes_to_the_claim_step(hass, link):
-    info = BluetoothServiceInfoBleak(
+def discovery(address: str = ADDRESS) -> BluetoothServiceInfoBleak:
+    """An advertisement of a Biscuit, as the Bluetooth integration passes it on."""
+    return BluetoothServiceInfoBleak(
         name="Cookie C5",
-        address=ADDRESS,
+        address=address,
         rssi=-61,
         manufacturer_data={0xFFFF: b"BS\x05"},
         service_data={},
         service_uuids=[SERVICE_UUID],
         source="AA:BB:CC:00:00:09",
-        device=BLEDevice(ADDRESS, "Cookie C5", {}),
+        device=BLEDevice(address, "Cookie C5", {}),
         advertisement=None,
         connectable=True,
         time=0.0,
         tx_power=None,
     )
+
+
+def offers(hass) -> list[tuple[str, str]]:
+    """The dialogs that are open for a Biscuit: which integration's, and its address."""
+    return [
+        (flow["handler"], flow["context"].get("unique_id"))
+        for flow in hass.config_entries.flow.async_progress()
+        if flow["context"]["source"] == SOURCE_BLUETOOTH
+    ]
+
+
+async def test_a_discovered_biscuit_goes_to_the_claim_step(hass, link):
     result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=info
+        DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=discovery()
     )
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "claim"
     assert result["description_placeholders"] == {"name": "Cookie C5", "address": ADDRESS}
+
+
+async def test_a_biscuit_that_is_also_discovered_can_be_chosen(hass, link):
+    """Home Assistant discovers most Biscuits before anybody presses "add"."""
+    await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=discovery()
+    )
+    link.readable = {DIS_FIRMWARE_CHAR: FIRMWARE.encode()}
+    result = await submit_claim(hass, await start_claim(hass))
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    # The dialog of the discovery has nothing left to ask.
+    assert not offers(hass)
 
 
 # -- where the probe reads the identity from ---------------------------------------
