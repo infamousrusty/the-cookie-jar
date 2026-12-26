@@ -5,12 +5,17 @@ the broader ``args`` allow-list that keeps an operator from morphing one
 command into another or injecting into the BLE frame).
 """
 
+from pathlib import Path
+
 import pytest
+import yaml
 
 from biscuit_bridge.catalogue import BT_SCAN_TYPES, INDEX, build_cmd
 from biscuit_bridge.commands import CommandError, plan
 
-# -- sniffbt type={all,airtag,flipper,flock,axon,meshtastic} ---------------
+# -- sniffbt type=<one of BT_SCAN_TYPES> ------------------------------------
+
+INTEGRATION = Path(__file__).resolve().parents[2] / "custom_components" / "biscuit_recon"
 
 
 @pytest.mark.parametrize("bt_type", sorted(BT_SCAN_TYPES))
@@ -49,6 +54,13 @@ def test_start_bt_scan_rejects_undocumented_type():
 def test_bt_scan_type_source_is_shared():
     # The two scan paths read the same allow-list, so they cannot drift.
     assert INDEX["sniffbt"].params[0].allowed == BT_SCAN_TYPES
+
+
+def test_the_home_assistant_action_offers_every_type_and_no_other():
+    services = yaml.safe_load((INTEGRATION / "services.yaml").read_text("utf-8"))
+    field = services["start_bt_scan"]["fields"]["type"]
+    assert sorted(field["selector"]["select"]["options"]) == sorted(BT_SCAN_TYPES)
+    assert field["default"] in BT_SCAN_TYPES
 
 
 # -- argument allow-list: no injection, no command-morphing ----------------
@@ -236,8 +248,50 @@ def _attack(key, args=""):
     )
 
 
-def test_packet_statistics_command():
-    assert plan({"command": "run", "key": "packetcount"}).ble_command == "CMD:packetcount:"
+@pytest.mark.parametrize(
+    ("key", "frame"), [("packetcount", "CMD:packetcount:"), ("sniff_pwn", "CMD:sniffpwn:")]
+)
+def test_a_scan_that_records_no_frame_is_not_audited(key, frame):
+    p = plan({"command": "run", "key": key})
+    assert (p.ble_command, p.audit, p.is_attack) == (frame, False, False)
+
+
+# -- a capture that sends deauthentication frames is an attack --------------
+
+DEAUTH_CAPTURES = {"sniff_pmkid_d": "CMD:sniffpmkid:-d", "sniff_pmkid_dl": "CMD:sniffpmkid:-d -l"}
+
+
+@pytest.mark.parametrize("key", DEAUTH_CAPTURES)
+def test_a_capture_that_disconnects_devices_runs_as_an_attack(key):
+    p = _attack(key)
+    assert (p.ble_command, p.bucket) == (DEAUTH_CAPTURES[key], "attack")
+    assert p.is_attack and p.audit
+
+
+@pytest.mark.parametrize("key", DEAUTH_CAPTURES)
+@pytest.mark.parametrize(
+    ("missing", "error"),
+    [
+        ({"terms_accepted": False}, "terms_not_accepted"),
+        ({"attacks_enabled": False}, "attacks_disabled"),
+        ({"confirm": ""}, "attack_requires_confirm"),
+        ({"confirm": "sniff_pmkid"}, "attack_requires_confirm"),
+    ],
+)
+def test_a_capture_that_disconnects_devices_needs_every_interlock(key, missing, error):
+    given = {"terms_accepted": True, "attacks_enabled": True, "confirm": key} | missing
+    payload = {"command": "run", "key": key, "confirm": given.pop("confirm")}
+    with pytest.raises(CommandError) as ei:
+        plan(payload, **given)
+    assert str(ei.value) == error
+
+
+@pytest.mark.parametrize(
+    ("key", "args"), [("sniff_pmkid", ""), ("sniff_pmkid_channels", "channels=6")]
+)
+def test_a_capture_that_only_listens_is_audited_and_no_attack(key, args):
+    p = plan({"command": "run", "key": key, "args": args})
+    assert (p.audit, p.is_attack) == (True, False)
 
 
 def test_flocksig_requires_all_three_args():

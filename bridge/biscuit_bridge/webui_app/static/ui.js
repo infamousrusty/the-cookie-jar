@@ -74,6 +74,12 @@ export function integrationHelp(version) {
     + " The integration is what holds the Bluetooth link when a Biscuit is reached through a proxy.";
 }
 
+/** What to do about an integration that has the Biscuit and is older than the app. */
+export function updateHelp(version) {
+  return "Update this app's integration in Home Assistant"
+    + (version ? " to version " + version : "") + " and restart Home Assistant.";
+}
+
 export function placeholder(text) {
   return h("p", { class: "placeholder", text });
 }
@@ -110,7 +116,7 @@ export const ERRORS = {
   integration_missing:
     "The Biscuit Recon integration is not installed or not loaded in Home Assistant, or is older than this app.",
   integration_outdated:
-    "The Biscuit Recon integration in Home Assistant is older than this app and cannot list what a Biscuit hears.",
+    "The Biscuit Recon integration in Home Assistant is older than this app and does not know this yet. Update it to the app's version, then restart Home Assistant.",
   ha_unauthorized: "Home Assistant refused this app's access.",
   ha_unavailable: "Home Assistant is not answering.",
   ha_bad_response: "Home Assistant gave an answer this page does not understand.",
@@ -218,7 +224,7 @@ export async function api(method, path, body) {
   // A refusal may name a specific reason token (e.g. the interlock that
   // stopped an attack); the Devices view words it from that.
   const reason = typeof data.reason === "string" ? data.reason : "";
-  return { ok: false, code, reason, error: errorText(code, resp.status) };
+  return { ok: false, code, reason, error: errorText(code, resp.status), data };
 }
 
 // A file name the server offered: plain characters only, or none at all.
@@ -286,13 +292,22 @@ export function button(label, onClick, cls) {
  * have to find their place again after every command.
  */
 export async function once(el, work) {
-  if (el.getAttribute("aria-disabled") === "true") return;
+  if (busy.has(el)) return;
+  const run = {};
+  busy.set(el, run);
   el.setAttribute("aria-disabled", "true");
   try {
     await work();
   } finally {
-    el.removeAttribute("aria-disabled");
+    if (busy.get(el) === run) release(el);
   }
+}
+const busy = new WeakMap();
+
+/** The button is about something else from now on, and does not wait for what it started. */
+export function release(el) {
+  busy.delete(el);
+  el.removeAttribute("aria-disabled");
 }
 
 // How long a confirm button stays armed.

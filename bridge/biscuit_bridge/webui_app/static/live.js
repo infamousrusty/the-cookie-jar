@@ -1,5 +1,5 @@
 // "Live results": what a Biscuit has heard in the last half hour, one row for
-// each access point, Bluetooth device or Wi-Fi client (ADR-0028).
+// each access point, Bluetooth device, Wi-Fi client or detection (ADR-0028).
 //
 // The list lives in memory where the Biscuit is connected (Home Assistant, or
 // this app) and nowhere else: nothing here is saved. This page asks for it
@@ -7,30 +7,39 @@
 // and copied while a scan is running. Names come from other people's radios
 // and are only ever set as text.
 
-import { api, button, ERRORS, field, formatNumber, h, integrationHelp, once, render, select, viewHeader } from "./ui.js";
-import { DEVICES_ROUTE, linkState, liveRoute, localProblem, refusalText, scanLabel, signalText } from "./biscuits.js";
+import { api, button, ERRORS, field, formatNumber, h, integrationHelp, once, release, render, select, updateHelp, viewHeader } from "./ui.js";
+import { ageText, DEVICES_ROUTE, linkState, liveRoute, localProblem, refusalText, remoteProblem, scanLabel, signalText } from "./biscuits.js";
+import { aboutText, isOf, KINDS, kindText, unnamedText } from "./heard.js";
+import { endedText, listenPicker, nothingYetText, refusedText, rotaText, roundSeconds, roundTexts } from "./listen.js";
 
 const REFRESH_MS = 2000;
 // The Biscuits themselves (names, links) change seldom: every fifth round.
 const BISCUITS_EVERY = 5;
 // A device not heard for this long is shown as quiet. A Biscuit that scans Wi-Fi
 // reports a network once or twice a minute, and a client many times.
-const QUIET_SECONDS = { ap: 180, bt: 60, sta: 60 };
+const QUIET_SECONDS = { ap: 180, bt: 60, sta: 60, find: 180 };
 
-const KINDS = [
-  ["ap", "Access points", "Access point"],
-  ["bt", "Bluetooth", "Bluetooth"],
-  ["sta", "Wi-Fi clients", "Wi-Fi client"],
+// The everyday choices of what to listen for. One scan hears each of them.
+const EVERYDAY = [
+  ["Scan Wi-Fi", ["networks", "clients"]],
+  ["Scan Bluetooth", ["bluetooth"]],
+  ["Scan both", ["networks", "bluetooth"]],
 ];
-const KIND_LABEL = Object.fromEntries(KINDS.map(([kind, , one]) => [kind, one]));
-// A client never says a name; its row is headed by its identifier instead.
-const UNNAMED = { ap: "Hidden network", bt: "No name given" };
-// The everyday scans, by catalogue key: the button, and the words while it runs.
-const SCANS = [
-  ["scan_all", "Scan Wi-Fi", "scanning Wi-Fi"],
-  ["sniffbt_all", "Scan Bluetooth", "scanning Bluetooth"],
-];
+const TURN_SECONDS = 60; // of no account for a single scan
+// The words for those scans when they were started somewhere else, by catalogue key.
+const SCANNING = {
+  scan_all: "scanning Wi-Fi",
+  sniffbt_all: "scanning Bluetooth",
+  wardriveall: "scanning Wi-Fi and Bluetooth",
+};
 const STOP = "stopscan";
+// The parts of the list, for when one of them had to make room (`full`).
+const PLACES = {
+  devices: "devices",
+  found: "detections",
+  searched: "devices that a search reported",
+  disconnects: "disconnect frames",
+};
 
 const WEAKEST = -999;
 const strength = (item) => (item.rssi === null ? WEAKEST : item.rssi);
@@ -41,21 +50,47 @@ const SORTS = [
   ["name", "Name", (a, b) => Number(!a.name) - Number(!b.name) || a.name.localeCompare(b.name)],
 ];
 
-/** Every Biscuit whose list can be shown, as {target, name, link, commands}. */
+// For so long, Home Assistant without its integration is taken to be starting.
+const STARTING_MS = 600000;
+
+const NOT_CONNECTED = ["not connected", "warn"];
+// Home Assistant says with these that it holds no link to that Biscuit.
+const UNLINKED = ["integration_missing", "ha_device_not_found"];
+// What is known of a Biscuit's list as long as only its turns are.
+const NOTHING_HEARD = { items: [], total: 0, full: [], keep_seconds: 0, frames: null, connected: false, scan_state: "idle", scan_known: false, problem: "" };
+
+/** That list, some seconds later: nothing in it was heard just now, and what is old is forgotten. */
+function aged(answer, seconds) {
+  const later = (age) => (age === null ? null : age + seconds);
+  const items = answer.items.map((item) => ({ ...item, first_age: later(item.first_age), last_age: later(item.last_age), burst_age: later(item.burst_age) }))
+    .filter((item) => item.last_age < answer.keep_seconds);
+  return {
+    ...answer, items, total: answer.total - (answer.items.length - items.length),
+    frames: answer.frames && { ...answer.frames, age: later(answer.frames.age) },
+  };
+}
+
+/** Every Biscuit whose list can be shown, as {target, name, link, commands, topics}. */
 function listBiscuits(data) {
   const found = [];
-  for (const d of (data.homeassistant || {}).devices || []) {
-    found.push({ target: "ha:" + d.device_id, name: d.name, link: linkState(d), commands: true });
+  const remote = data.homeassistant || {};
+  for (const d of remote.devices || []) {
+    found.push({ target: "ha:" + d.device_id, name: d.name, link: linkState(d), commands: true, topics: d.topics });
+  }
+  // Home Assistant is starting, say. The turns wait for it in the app, and it
+  // must be possible to stop them meanwhile.
+  for (const d of remote.taking_turns || []) {
+    found.push({ target: "ha:" + d.device_id, name: d.name || "Biscuit", link: NOT_CONNECTED, commands: true, topics: (data.topics || []).map((topic) => topic.id) });
   }
   const local = data.local || {};
   if (local.transport === "uart") {
     // The app only listens on a cable, so there is no link to report.
     found.push({ target: "local", name: "Biscuit on a serial cable", link: null, commands: false });
   } else if (local.connected) {
-    found.push({ target: "local", name: local.connected, link: ["connected", "ok"], commands: true });
+    found.push({ target: "local", name: local.connected, link: ["connected", "ok"], commands: true, topics: local.topics });
   } else if (local.heard_from) {
     // Its list outlives the connection, for as long as anything is in it.
-    found.push({ target: "local", name: local.heard_from, link: ["not connected", "warn"], commands: false });
+    found.push({ target: "local", name: local.heard_from, link: NOT_CONNECTED, commands: false });
   }
   return found;
 }
@@ -66,29 +101,11 @@ function pathOf(target) {
     : "api/control/devices/ha/" + encodeURIComponent(target.slice("ha:".length));
 }
 
-function ageText(seconds) {
-  if (seconds < 5) return "now";
-  if (seconds < 90) return Math.round(seconds) + " s ago";
-  return Math.round(seconds / 60) + " min ago";
-}
-
-/** An access point's security as the Biscuit gives it ("[WPA2_PSK]"), in words. */
-function detailText(item) {
-  return item.detail.replace(/[[\]]+/g, " ").replace(/_/g, " ").trim();
-}
-
-/** The network a client is on: by its name where that is in the list (`names`, by address), or else by its address. */
-function networkText(item, names) {
-  // An older integration does not say it.
-  if (!item.network) return "";
-  return "On " + (names.get(item.network.toUpperCase()) || item.network);
-}
-
 function setText(el, text) {
   if (el.textContent !== text) el.textContent = text;
 }
 
-/** One device's row: `el`, and `update(item, about)` which changes only what is different. */
+/** One device's row: `el`, and `update(item, about, quiet)` which changes only what is different. */
 function deviceRow() {
   const name = h("div", { class: "live-name" });
   const id = h("div", { class: "muted mono" });
@@ -111,13 +128,15 @@ function deviceRow() {
   ]);
   return {
     el,
-    update(item, about) {
-      const client = item.kind === "sta";
-      setText(name, item.name || (client ? item.id : UNNAMED[item.kind]));
-      name.classList.toggle("muted", !item.name && !client);
-      name.classList.toggle("mono", client);
-      setText(id, client ? "" : item.id);
-      setText(kind, KIND_LABEL[item.kind]);
+    update(item, about, quiet) {
+      // What never says a name is headed by its identifier instead.
+      const unnamed = unnamedText(item);
+      const byId = !item.name && !unnamed;
+      setText(name, item.name || unnamed || item.id);
+      name.classList.toggle("muted", !item.name && !byId);
+      name.classList.toggle("mono", byId);
+      setText(id, byId ? "" : item.id);
+      setText(kind, kindText(item));
       setText(detail, about);
       setText(channel, item.channel === null ? "" : "Channel " + item.channel);
       setText(band, item.band);
@@ -127,12 +146,12 @@ function deviceRow() {
       setText(best, item.best === null || item.best === item.rssi ? "" : "best " + item.best);
       setText(last, ageText(item.last_age));
       setText(seen, item.seen === 1 ? "once" : formatNumber(item.seen) + " times");
-      el.classList.toggle("live-quiet", item.last_age > QUIET_SECONDS[item.kind]);
+      el.classList.toggle("live-quiet", quiet);
     },
   };
 }
 
-/** The table of heard devices: `el`, and `show(items, about)` in the order given, with what `about` says of each. */
+/** The table of heard devices: `el`, and `show(items, about, quiet)` in the order given, with what those two say of each. */
 function deviceTable() {
   const body = h("tbody", { attrs: { role: "rowgroup" } });
   const heading = (text) => h("th", { text, attrs: { scope: "col", role: "columnheader" } });
@@ -155,7 +174,7 @@ function deviceTable() {
     return Boolean(selection) && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(body);
   }
 
-  function show(items, about) {
+  function show(items, about, quiet) {
     const wanted = new Set(items.map((item) => item.ref));
     for (const [ref, row] of rows) {
       if (!wanted.has(ref)) {
@@ -173,7 +192,7 @@ function deviceTable() {
         row = deviceRow();
         rows.set(item.ref, row);
       }
-      row.update(item, about(item));
+      row.update(item, about(item), quiet(item));
       if (still && fresh) body.append(row.el);
       else if (!still && body.children[index] !== row.el) body.insertBefore(row.el, body.children[index] || null);
     });
@@ -200,7 +219,7 @@ function kindFilter(onChange) {
     chosen: () => chosen,
     update(items) {
       for (const o of options) {
-        const count = o.kind ? items.filter((item) => item.kind === o.kind).length : items.length;
+        const count = o.kind ? items.filter((item) => isOf(o.kind, item)).length : items.length;
         setText(o.el, o.text + " " + formatNumber(count));
       }
     },
@@ -215,7 +234,15 @@ export async function liveView(main, params) {
   let known = []; // the Biscuits last listed
   let version = "";
   let summaries = new Map(); // what each catalogue command does, by key
+  let topics = []; // everything that can be listened for
   let heard = null; // the last answer about `target`
+  let heardAt = 0; // when the list in it was as it is
+  let missingSince = null; // when Home Assistant turned out to have no integration for them
+  const orders = new Map(); // by Biscuit: a number for the last thing that was asked of it
+  let answers = 0; // how many requests to change something have been answered
+  let failed = ""; // the Biscuit that is shown, when the last of them came to nothing
+  let said = { text: "", target: "", name: "" }; // under the buttons, and of which Biscuit
+  let lastSaid = ""; // what it last reported to have gone wrong
   let paused = false;
   let round = 0;
   let timer = null;
@@ -226,29 +253,104 @@ export async function liveView(main, params) {
   const link = h("span", { class: "pill", attrs: { hidden: true } });
   const scan = h("span", { class: "pill", attrs: { hidden: true } });
   const note = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
-  const problem = h("p", { class: "notice", attrs: { role: "status", hidden: true } });
-  const say = (text) => { note.textContent = text || ""; };
-  const instead = h("p", { class: "notice", attrs: { role: "status", hidden: true } });
+  // A notice is on the page before it says anything: a screen reader announces
+  // a change of its text, and not always one that appears with its text.
+  const announced = () => h("p", { class: "notice", attrs: { role: "status" } });
+  const problem = announced();
+  const drawNote = () => setText(note, (said.text && said.target !== target ? said.name + ": " : "") + said.text);
+  /** Say it under the buttons, with the name of the Biscuit it is about whenever another one is shown. */
+  function say(text, { target: about, name } = current() || { target, name: "" }) {
+    said = { text, target: about, name };
+    drawNote();
+  }
+  const instead = announced();
   // Why a command came to nothing is known only after it was sent.
-  const trouble = h("p", { class: "notice", attrs: { role: "status", hidden: true } });
+  const trouble = announced();
 
-  const run = (key) => async (event) => {
-    const el = event.currentTarget;
-    await once(el, async () => {
-      say("");
-      // Acting on the Biscuit that is shown is choosing it.
-      const asked = wanted = target;
-      const command = asked === "local" ? { command: "run", key, args: "", confirm: "" } : { key, args: "", confirm: "" };
-      const r = await api("POST", pathOf(asked) + "/command", command);
-      if (asked !== target) return;
-      if (!r.ok) say(refusalText(r));
-      await refresh();
+  /** Why this Biscuit did not take it, with what to do when the integration is older than the app. */
+  function whyNot(r, biscuit) {
+    const behind = Boolean(biscuit && biscuit.topics) && biscuit.topics.length < topics.length;
+    const unheardOf = ["unknown_key", "unknown_param", "bad_value"].includes(r.reason);
+    return refusalText(r) + (behind && unheardOf ? " " + updateHelp(version) : "");
+  }
+
+  /** Nothing of what was said before holds any more: the operator does something else. */
+  function quiet() {
+    say("");
+    choice.quiet();
+    failed = "";
+  }
+
+  /**
+   * Ask something of the Biscuit that is shown; resolves, once that is
+   * answered, to whether it was taken, and is what the operator last wanted of
+   * the page. Why it was not is said in the words of `why`, and by `tell`
+   * while that Biscuit is shown.
+   */
+  async function ask(path, body, tell = say, why = whyNot) {
+    quiet();
+    // Acting on the Biscuit that is shown is choosing it.
+    const asked = wanted = target;
+    const biscuit = current();
+    const order = {};
+    orders.set(asked, order);
+    const r = await api("POST", pathOf(asked) + path, body);
+    answers += 1;
+    // Something else was asked of it meanwhile, and that is what counts now.
+    if (orders.get(asked) !== order) return false;
+    // Another one can be shown by now, and that this one was not stopped is news all the same.
+    if (asked !== target) {
+      if (!r.ok) say(why(r, biscuit), biscuit);
+      return false;
+    }
+    if (!r.ok) {
+      failed = asked;
+      tell(why(r, biscuit));
+    }
+    // What became of the turns is in the answer. The rest is asked for now, which
+    // can take long: no button waits for that.
+    const rota = r.ok ? r.data.rota || null : r.data && r.data.rota;
+    if (rota !== undefined && (heard || rota)) {
+      heard = { ...(heard || NOTHING_HEARD), rota };
+      drawBiscuit();
+      draw();
+    }
+    refresh();
+    return r.ok;
+  }
+  const listen = (ids, seconds, tell) => ask("/scan", { listen: ids, seconds }, tell);
+  const pressed = (work) => (event) => once(event.currentTarget, work);
+  function stop() {
+    const turning = Boolean(heard) && roundSeconds(heard.rota) > 0;
+    return ask("/command", { ...(target === "local" ? { command: "run" } : {}), key: STOP, args: "", confirm: "" }, say, (r, biscuit) => {
+      // The turns end in the app, whether or not the Biscuit can be told.
+      const over = turning && Boolean(r.data) && r.data.rota === null;
+      return (over ? "No more scans are started, but the Biscuit could not be told to stop the one it runs. "
+        : "The Biscuit could not be told to stop. ") + whyNot(r, biscuit);
     });
-  };
+  }
   const scans = h("div", { class: "actions" }, [
-    ...SCANS.map(([key, text]) => button(text, run(key), "secondary")),
-    button("Stop", run(STOP), "secondary"),
+    ...EVERYDAY.map(([text, ids]) => button(text, pressed(() => listen(ids, TURN_SECONDS)), "secondary")),
+    button("Stop", pressed(stop), "secondary"),
   ]);
+  const turns = h("p", { class: "live-turns", attrs: { hidden: true } });
+  const missing = announced();
+  // Announced, unlike the line above, which counts down, and unlike its age.
+  const over = h("span", { attrs: { role: "status" } });
+  const overSince = h("span", { class: "muted" });
+  const again = button("Listen again", () => once(again, async () => {
+    const { chosen, seconds } = heard.rota;
+    if (!(await listen(chosen, seconds))) return;
+    // The button goes with what it was about, unless the operator went before it.
+    const active = document.activeElement;
+    if (active === again || active === document.body) choice.focus();
+  }), "secondary");
+  const ended = h("div", { class: "live-ended" }, [h("p", {}, [over, " ", overSince]), again]);
+  // The picker says itself why a start came to nothing, unless it was folded meanwhile.
+  const choice = listenPicker(
+    (ids, seconds, tell) => listen(ids, seconds, (text) => (choice.el.open ? tell : say)(text)),
+    () => { wanted = target; },
+  );
   const cable = h("p", { class: "muted", attrs: { hidden: true } });
   const devices = h("a", { class: "text-link", href: DEVICES_ROUTE, text: "All commands and settings" });
 
@@ -265,15 +367,17 @@ export async function liveView(main, params) {
     if (!paused) refresh();
   }, "secondary");
   const clear = button("Clear list", () => once(clear, async () => {
-    say("");
+    quiet();
     const asked = wanted = target;
+    const biscuit = current();
     const r = await api("POST", pathOf(asked) + "/heard/clear", {});
-    if (asked !== target) return;
-    if (!r.ok) say(r.error);
-    else if (heard) heard = { ...heard, items: [], total: 0, crowded_out: 0 };
+    answers += 1;
+    if (!r.ok) say(r.error, biscuit);
+    else if (asked === target && heard) heard = { ...heard, items: [], total: 0, full: [], frames: null };
     draw();
   }), "secondary");
   const list = deviceTable();
+  const frames = h("p", { attrs: { hidden: true } });
   const empty = h("p", { class: "placeholder" });
   const extent = h("p", { class: "muted" });
 
@@ -282,14 +386,19 @@ export async function liveView(main, params) {
     h("div", { class: "live-biscuit" }, [pickerField, link, scan]),
     instead,
     scans,
-    cable,
+    turns,
+    missing,
+    ended,
     note,
     trouble,
+    choice.el,
+    cable,
     devices,
   ]);
   const results = h("div", { class: "card", attrs: { hidden: true } }, [
     kinds.el,
     h("div", { class: "live-tools" }, [field("Search", search), field("Sort by", order), pause, clear]),
+    frames,
     list.el,
     empty,
     extent,
@@ -305,10 +414,18 @@ export async function liveView(main, params) {
     h("p", { class: "muted", text: "This is kept in memory only, and a device is forgotten half an hour after it was last heard. What a scan hears can be personal data: use it only within an authorised scope." }),
   ]);
 
-  picker.addEventListener("change", () => {
-    target = wanted = picker.value;
+  /** Show another Biscuit. Its buttons do not wait for what was asked of the one before. */
+  function turnTo(next) {
+    target = next;
     heard = null;
-    say("");
+    lastSaid = "";
+    [...scans.children, again, clear].forEach(release);
+  }
+
+  picker.addEventListener("change", () => {
+    turnTo(picker.value);
+    wanted = target;
+    quiet();
     // The address says which Biscuit is shown, without a visit to a new page.
     history.replaceState(null, "", liveRoute(target));
     drawBiscuit();
@@ -318,24 +435,25 @@ export async function liveView(main, params) {
 
   // -- drawing --------------------------------------------------------------------
 
-  /** Show a notice, or none for "". The same words again are not said again. */
-  function notice(el, text) {
-    setText(el, text);
-    el.hidden = !text;
-  }
-
   /** Say what keeps the page from being current; once, not on every round. */
   function complain(r) {
-    const help = r.code === "integration_outdated" || r.code === "integration_missing";
-    notice(problem, r.error + (help ? " " + integrationHelp(version) : known.length ? " What is shown may be out of date." : ""));
+    // It was there a moment ago, so nothing is to be installed.
+    const starting = r.code === "integration_missing" && isStarting();
+    // The words for an outdated integration say what to do about it.
+    const more = starting ? " If Home Assistant is starting, this passes by itself. What is shown may be out of date."
+      : r.code === "integration_missing" ? " " + integrationHelp(version)
+      : r.code === "integration_outdated" || !known.length ? "" : " What is shown may be out of date.";
+    setText(problem, r.error + more);
   }
 
   const current = () => known.find((b) => b.target === target);
+  const isStarting = () => missingSince === null || Date.now() - missingSince < STARTING_MS;
 
   /** What the Biscuit is doing, in words where there are any. */
-  function doing(state) {
-    const everyday = SCANS.find(([key]) => key === state);
-    if (everyday) return everyday[2];
+  function doing(state, rota) {
+    if (roundSeconds(rota)) return "taking turns";
+    if (rota && !rota.ended && state !== "idle") return "listening";
+    if (Object.hasOwn(SCANNING, state)) return SCANNING[state];
     return summaries.has(state) ? "running " + summaries.get(state) : scanLabel(state);
   }
 
@@ -349,45 +467,93 @@ export async function liveView(main, params) {
       picker.dataset.shape = shape;
     }
     picker.value = target;
-    notice(instead, wanted === target ? "" : "The Biscuit shown here before is not available at the moment. This is " + biscuit.name + ".");
+    setText(instead, wanted === target ? "" : "The Biscuit shown here before is not available at the moment. This is " + biscuit.name + ".");
     link.hidden = !biscuit.link;
     if (biscuit.link) {
       setText(link, biscuit.link[0]);
       link.className = "pill " + biscuit.link[1];
     }
-    scan.hidden = !biscuit.link || !heard;
+    const takingTurns = Boolean(heard) && roundSeconds(heard.rota) > 0;
+    // Nothing is said of a Biscuit that has not been told anything since it was connected to.
+    scan.hidden = !biscuit.link || !heard || !(heard.scan_known || takingTurns);
     if (heard) {
-      setText(scan, doing(heard.scan_state));
-      scan.className = "pill" + (heard.scan_state === "idle" ? "" : " ok");
+      setText(scan, doing(heard.scan_state, heard.rota));
+      scan.className = "pill" + (heard.scan_state === "idle" && !takingTurns ? "" : " ok");
     }
-    scans.hidden = !biscuit.commands;
+    scans.hidden = choice.el.hidden = !biscuit.commands;
+    if (biscuit.commands) {
+      choice.offer(target, topics, biscuit.topics, version);
+      if (heard) choice.reflect(heard.rota);
+    }
+    drawTurns();
     cable.hidden = biscuit.commands;
     setText(cable, biscuit.link
       ? "Connect to this Biscuit again under Devices to scan with it."
       : "A cable carries no commands: start scans on the Biscuit itself.");
-    const reported = (heard && heard.problem) || "";
-    notice(trouble, !reported || reported.startsWith("discover: ") ? ""
-      : target === "local" ? localProblem(reported) : "The Biscuit reported an error: " + reported);
+    const rota = heard && heard.rota;
+    // The app takes it back with the next command. What a Biscuit said when it
+    // refused a scan holds for as long as the others take turns without that one.
+    const refusing = rota && !rota.ended && rota.refused.length > 0;
+    const reported = lastSaid = (heard && heard.problem) || (refusing ? lastSaid : "");
+    // Said once when it is also why the turns ended.
+    setText(trouble, reported.startsWith("discover: ") || (rota && rota.ended === reported) ? ""
+      : target === "local" ? localProblem(reported) : remoteProblem(reported));
+  }
+
+  /** What has its turn, in a place as high as the longest text of the round: the list below stays still. */
+  function drawTurns() {
+    const text = heard ? rotaText(heard, choice.titles()) : "";
+    const all = heard ? roundTexts(heard, choice.titles()) : [];
+    const shape = JSON.stringify(all);
+    if (!turns.firstChild || turns.dataset.shape !== shape) {
+      render(turns, [h("span"), ...all.map((each) => h("span", { class: "live-turn-room", text: each, attrs: { "aria-hidden": "true" } }))]);
+      turns.dataset.shape = shape;
+    }
+    setText(turns.firstChild, text);
+    turns.hidden = !text;
+    const rota = heard && heard.rota;
+    setText(missing, refusedText(rota, choice.titles()));
+    setText(over, heard ? endedText(heard) : "");
+    setText(overSince, rota && rota.ended ? "That was " + (rota.ended_age < 90 ? "just now" : ageText(rota.ended_age)) + "." : "");
+    ended.classList.toggle("notice", Boolean(over.textContent));
+    const { commands, topics: able } = current();
+    // Not for what this Biscuit's side of the app cannot do (any more): the list would stay empty.
+    again.hidden = !over.textContent || !commands || !rota.chosen.every((id) => able.includes(id));
   }
 
   /** What a row says about its device, for the search to look in. */
   function wordsOf(item, about) {
-    return [item.name || UNNAMED[item.kind] || "", item.id, about, item.detail, KIND_LABEL[item.kind]];
+    return [item.name || unnamedText(item), item.id, about, item.detail, kindText(item)];
+  }
+
+  /** The Biscuit's own count of what is in the air, or "" when it has not been asked for one. */
+  function framesText(counts) {
+    if (!counts) return "";
+    const some = [["beacons", "beacons"], ["probes", "probe requests"], ["deauths", "disconnect frames"], ["data", "data frames"], ["eapol", "handshake frames"]];
+    return "Frames counted since that scan began: " + some.map(([key, words]) => formatNumber(counts[key]) + " " + words).join(", ")
+      + (counts.weakest === null ? "" : ", at " + counts.weakest + " to " + counts.strongest + " dBm")
+      + " (" + ageText(counts.age) + ").";
   }
 
   function draw() {
     const items = heard ? heard.items : [];
     kinds.update(items);
     const names = new Map(items.filter((item) => item.kind === "ap").map((item) => [item.id.toUpperCase(), item.name]));
-    const about = (item) => (item.kind === "sta" ? networkText(item, names) : detailText(item));
+    const titles = new Map(topics.map((topic) => [topic.id, topic.title]));
+    const about = (item) => aboutText(item, names, titles);
+    // What has its turn only now and then is not quiet between two of them.
+    const round = roundSeconds(heard && heard.rota);
+    const quiet = (item) => item.last_age > QUIET_SECONDS[item.kind] + round;
     const words = search.value.trim().toLowerCase();
     const shown = items.filter((item) =>
-      (!kinds.chosen() || item.kind === kinds.chosen())
+      (!kinds.chosen() || isOf(kinds.chosen(), item))
       && (!words || wordsOf(item, about(item)).some((text) => text.toLowerCase().includes(words))));
     const compare = SORTS.find(([value]) => value === order.value)[2];
     // Equal ones keep one order from round to round, instead of trading places.
     shown.sort((a, b) => compare(a, b) || a.ref.localeCompare(b.ref));
-    list.show(shown, about);
+    list.show(shown, about, quiet);
+    setText(frames, framesText(heard && heard.frames));
+    frames.hidden = !frames.textContent;
 
     empty.hidden = !heard || shown.length > 0;
     if (heard) {
@@ -395,16 +561,16 @@ export async function liveView(main, params) {
         ? "Nothing in the list matches."
         : paused
           ? "Nothing in the list. Resume to see what the Biscuit hears."
-          : heard.scan_state !== "idle"
-            ? "Listening. What the Biscuit hears appears here within seconds."
-            : "Nothing heard yet." + (current().commands ? " Start a scan above." : ""));
+          : (heard.scan_known && heard.scan_state !== "idle") || round
+            ? nothingYetText(heard)
+            : (heard.frames ? "No devices heard yet." : "Nothing heard yet.") + (current().commands ? " Start a scan above." : ""));
       const parts = [];
       if (paused) parts.push("Paused: the list is not being updated.");
       if (heard.total > items.length) {
-        parts.push("Showing the " + formatNumber(items.length) + " heard most recently, of " + formatNumber(heard.total) + ".");
+        parts.push("Showing " + formatNumber(items.length) + " of " + formatNumber(heard.total) + ": what was found, and the devices heard most recently.");
       }
-      if (heard.crowded_out) {
-        parts.push("The list is full: " + formatNumber(heard.crowded_out) + " heard longest ago made room for newer ones.");
+      if (heard.full.length) {
+        parts.push("There is no room for more " + heard.full.map((place) => PLACES[place]).join(", or ") + ": those heard longest ago made way for newer ones.");
       }
       setText(extent, parts.join(" "));
     } else {
@@ -437,27 +603,30 @@ export async function liveView(main, params) {
     }
     version = r.data.version || "";
     summaries = new Map((r.data.catalogue || []).map((c) => [c.key, c.summary]));
+    topics = r.data.topics || [];
     const remote = r.data.homeassistant || {};
     const found = listBiscuits(r.data);
+    const missing = remote.error === "integration_missing";
+    // Those whose scans take turns are waited for by the app, and for longer.
+    if (!missing) missingSince = null;
+    else if (missingSince === null || (remote.taking_turns || []).length) missingSince = Date.now();
     // Home Assistant not answering says nothing about its Biscuits: keep them.
-    // That it has no integration for them is an answer.
-    known = remote.enabled && !remote.reachable && remote.error !== "integration_missing"
-      ? [...known.filter((b) => b.target !== "local"), ...found]
-      : found;
+    // Nor does it for a while when it has no integration for them: it had, and is starting.
+    const unknown = remote.enabled && !remote.reachable && (!missing || isStarting());
+    // Nor does the page turn away from one that it still says it could not stop.
+    const kept = known.filter((b) => b.target !== "local" && (unknown || b.target === failed) && !found.some((f) => f.target === b.target));
+    if (missing || remote.reachable) kept.forEach((b) => { b.link = NOT_CONNECTED; });
+    known = [...kept, ...found];
     const before = target;
-    if (wanted !== target && known.some((b) => b.target === wanted)) {
-      target = wanted;
-      heard = null;
-    }
+    if (wanted !== target && known.some((b) => b.target === wanted)) turnTo(wanted);
     if (!current()) {
       // The one asked for is not there (any more): one that is connected, or any.
       const next = known.find((b) => b.link && b.link[1] === "ok") || known[0];
-      target = next ? next.target : "";
+      turnTo(next ? next.target : "");
       wanted = wanted || target;
-      heard = null;
     }
     if (target !== before) {
-      say("");
+      drawNote();
       draw(); // nothing of the other one's list stays under this one's name
     }
     loading.hidden = true;
@@ -466,7 +635,7 @@ export async function liveView(main, params) {
     if (known.length) {
       drawBiscuit();
     } else {
-      notice(problem, "");
+      setText(problem, "");
       const shape = JSON.stringify([r.data.homeassistant, r.data.local]);
       if (nothing.dataset.shape !== shape) {
         drawNothing(r.data);
@@ -477,16 +646,37 @@ export async function liveView(main, params) {
 
   async function askHeard() {
     const asked = target;
+    const before = answers;
     const r = await api("GET", pathOf(asked) + "/heard");
-    // Another Biscuit was chosen while this was on its way.
-    if (!main.isConnected || asked !== target) return;
+    // Another Biscuit was chosen while this was on its way, or this one was
+    // told something: the page has asked again since.
+    if (!main.isConnected || asked !== target || before !== answers) return;
+    const now = Date.now();
     if (!r.ok) {
+      // The turns are the app's own: that is known all the same.
+      if (r.data && (r.data.rota || (heard && r.data.rota === null))) {
+        heard = { ...(heard || NOTHING_HEARD), rota: r.data.rota };
+      }
+      if (heard && !paused) {
+        heard = aged(heard, (now - heardAt) / 1000);
+        heardAt = now;
+      }
+      // Without a link nobody knows what it does.
+      if (heard && UNLINKED.includes(r.code)) heard = { ...heard, connected: false, scan_known: false };
       complain(r);
+      drawBiscuit();
+      draw();
       return;
     }
-    notice(problem, "");
+    setText(problem, "");
     // Paused holds the list still, not what the Biscuit is doing.
-    heard = paused && heard ? { ...heard, scan_state: r.data.scan_state, problem: r.data.problem } : r.data;
+    const { connected, scan_state, scan_known, problem: reported, rota } = r.data;
+    if (paused && heard) {
+      heard = { ...heard, connected, scan_state, scan_known, problem: reported, rota };
+    } else {
+      heard = r.data;
+      heardAt = now;
+    }
     drawBiscuit();
     draw();
   }

@@ -66,6 +66,12 @@ start_bt_scan:
             - flock
             - axon
             - meshtastic
+            - findmy
+            - samsung
+            - meta
+            - nyanbox
+            - biscuit
+            - ibeacon
 
 stop_scan:
   name: Stop scan

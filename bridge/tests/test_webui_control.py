@@ -13,6 +13,7 @@ Self-contained style: an aiohttp TestServer inside ``asyncio.run``.
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,9 +23,12 @@ from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
 from biscuit_bridge import __version__  # noqa: E402
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, WRITE_HEADER  # noqa: E402
+from biscuit_bridge.catalogue import INDEX  # noqa: E402
+from biscuit_bridge.ha_devices import HaDevicesError  # noqa: E402
 from biscuit_bridge.heard import HeardTable  # noqa: E402
 from biscuit_bridge.parser import BTObservation  # noqa: E402
 from biscuit_bridge.receiver_admin import ReceiverError  # noqa: E402
+from biscuit_bridge.scans import TOPIC_IDS  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
 from biscuit_bridge.webui_app import server  # noqa: E402
 
@@ -33,15 +37,29 @@ DEVICE = "abcdef0123456789"
 
 
 class StubRunner:
-    """Enough state for the control routes; it must never be driven here."""
+    """Enough state for the control routes; it notes what it was asked to do."""
 
     def __init__(self) -> None:
         self.submitted: list[dict] = []
+        self.carried_out: list[dict] = []
+        self.refusal = ""  # the error code the next scans get
+        self.devices: list = []
         self.heard = HeardTable()
         self.heard_from = ""
         self.connected = ""
+        self.scan = SimpleNamespace(told="")  # of the present link
         self.scan_state = "idle"
+        self.problem = ""
         self.last_error = ""
+        self.audited: list[tuple[str, str]] = []
+
+    def doing(self) -> dict:
+        return {
+            "connected": True,
+            "scan_state": self.scan_state,
+            "scan_known": True,
+            "scan_told": self.scan_state,
+        }
 
     def state_snapshot(self) -> dict:
         return {
@@ -53,15 +71,21 @@ class StubRunner:
             "attacks_enabled": False,
             "terms_accepted": False,
             "devices": [],
-            "last_error": "",
         }
 
-    @property
-    def devices(self):  # pragma: no cover - not reached by a refused request
-        return ()
+    def audit_refused(self, key: str, detail: str, *, ble: str = "(refused)") -> None:
+        if key in INDEX and INDEX[key].audited:
+            self.audited.append((key, detail, ble))
 
-    async def submit_command(self, payload: dict) -> None:  # pragma: no cover
+    async def submit_command(self, payload: dict) -> None:
         self.submitted.append(payload)
+
+    async def carry_out(self, payload: dict, *, objection) -> str:
+        assert objection() == ""
+        self.carried_out.append(payload)
+        if not self.refusal:
+            self.scan_state = payload["key"]
+        return self.refusal
 
 
 class FakeHa:
@@ -71,20 +95,50 @@ class FakeHa:
         self.devices_calls = 0
         self.commands: list[tuple] = []
         self.heard_calls: list[tuple] = []
+        self.scan_state = "idle"
+        self.gated = True  # its integration knows which commands are attacks
+        self.gates_refusal: HaDevicesError | None = None  # when it has to be asked
+        self.refusal: HaDevicesError | None = None  # what the next commands get
+        self.heard_refusal: HaDevicesError | None = None  # what every question gets
+        self.reloading = False  # and lists no Biscuit meanwhile
+        self.answer_heard = asyncio.Event()
+        self.answer_heard.set()
 
     async def heard(self, device_id):
         self.heard_calls.append(("list", device_id))
-        return {"items": []}
+        answer = {
+            "items": [],
+            "connected": True,
+            "scan_state": self.scan_state,
+            "scan_known": True,
+            "scan_told": self.scan_state,
+        }
+        await self.answer_heard.wait()
+        if self.heard_refusal is not None:
+            raise self.heard_refusal
+        return answer
 
     async def heard_clear(self, device_id):
         self.heard_calls.append(("clear", device_id))
 
     async def devices(self) -> list[dict]:
         self.devices_calls += 1
+        if self.heard_refusal is not None:
+            raise self.heard_refusal
+        if self.reloading:
+            return []
         return [{"device_id": DEVICE, "name": "Biscuit", "attacks_enabled": False}]
+
+    async def gates(self, _device_id, key) -> bool:
+        if self.gates_refusal is not None and key.startswith("sniff_pmkid_d"):
+            raise self.gates_refusal
+        return self.gated
 
     async def command(self, device_id, key, *, args="", confirm=""):
         self.commands.append((device_id, key, args, confirm))
+        if self.refusal is not None:
+            raise self.refusal
+        self.scan_state = "idle" if key == "stopscan" else key
         return key
 
 
@@ -105,8 +159,11 @@ async def _serve(runner, ha, coro_fn):
 # (method, path, needs the write header) for every control route.
 _CONTROL_ROUTES = (
     ("GET", "/app/api/control/devices", False),
+    ("GET", "/app/api/control/scans/plan", False),
     ("POST", f"/app/api/control/devices/ha/{DEVICE}/command", True),
     ("POST", "/app/api/control/devices/local/command", True),
+    ("POST", f"/app/api/control/devices/ha/{DEVICE}/scan", True),
+    ("POST", "/app/api/control/devices/local/scan", True),
     # What a Biscuit has heard (ADR-0028): personal data, and emptying it.
     ("GET", f"/app/api/control/devices/ha/{DEVICE}/heard", False),
     ("POST", f"/app/api/control/devices/ha/{DEVICE}/heard/clear", True),
@@ -149,7 +206,26 @@ def test_every_control_route_refuses_a_non_administrator():
     assert ha.commands == []
     assert ha.heard_calls == []
     assert runner.submitted == []
+    assert runner.carried_out == []
     assert len(runner.heard) == 1
+
+
+def test_every_write_needs_the_header_a_cross_site_page_cannot_send():
+    runner, ha = StubRunner(), FakeHa()
+
+    async def body(client):
+        answers = []
+        for method, path, needs_write in _CONTROL_ROUTES:
+            if needs_write:
+                async with client.request(method, path, json={}) as resp:
+                    answers.append((path, resp.status, await resp.json()))
+        return answers
+
+    answers = _run(_serve(runner, ha, body))
+    assert all(
+        (status, data) == (403, {"error": "missing_request_header"}) for _p, status, data in answers
+    ), answers
+    assert ha.commands == ha.heard_calls == runner.submitted == runner.carried_out == []
 
 
 def test_an_administrator_reaches_the_devices_view():
@@ -164,7 +240,7 @@ def test_an_administrator_reaches_the_devices_view():
 
     status, data = _run(_serve(runner, ha, body))
     assert status == 200
-    assert set(data) == {"version", "local", "homeassistant", "catalogue"}
+    assert set(data) == {"version", "local", "homeassistant", "catalogue", "topics"}
     # The app's own version: the view names it when the integration in Home
     # Assistant is missing or older than the app.
     assert data["version"] == __version__
@@ -174,6 +250,11 @@ def test_an_administrator_reaches_the_devices_view():
     # The catalogue drives the view; every entry declares its attack flag.
     assert data["catalogue"]
     assert all("attack" in entry and "key" in entry for entry in data["catalogue"])
+    # And what can be listened for, in words. This app's own Biscuit takes all of it.
+    assert all(set(topic) == {"id", "radio", "title", "hint"} for topic in data["topics"])
+    assert all(topic["title"] for topic in data["topics"])
+    assert {topic["id"] for topic in data["topics"]} == TOPIC_IDS
+    assert data["local"]["topics"] == sorted(TOPIC_IDS)
 
 
 def test_a_header_free_deployment_is_let_through():
@@ -258,11 +339,31 @@ def test_the_list_of_the_local_biscuit():
     assert (item["kind"], item["id"], item["name"]) == ("bt", "shown-id", "Phone")
     assert data == {
         "total": 1,
-        "crowded_out": 0,
+        "full": [],
         "keep_seconds": 1800,
         "connected": True,
         "scan_state": "sniffbt_all",
+        "scan_known": True,
         "problem": "",
+        "frames": None,
+        "rota": None,
+    }
+
+
+def test_the_list_of_a_biscuit_in_home_assistant_is_the_same():
+    """What only the app needs, to take turns, is not for the page."""
+
+    async def body(client):
+        async with client.get(THROUGH_HA + "/heard") as resp:
+            return await resp.json()
+
+    data = _listen(body, ha=FakeHa())
+    assert data == {
+        "items": [],
+        "connected": True,
+        "scan_state": "idle",
+        "scan_known": True,
+        "rota": None,
     }
 
 
@@ -283,7 +384,7 @@ def test_an_error_is_shown_without_the_address_in_it(said, shown):
 def test_why_a_command_failed_is_said_with_the_list():
     """A local command is only queued, so its own answer cannot say it."""
     runner = _heard_runner()
-    runner.last_error = "busy with 02:00:00:00:00:01\x07" + "!" * 500
+    runner.problem = "busy with 02:00:00:00:00:01\x07" + "!" * 500
 
     async def body(client):
         async with client.get(LOCAL_HEARD) as resp:
@@ -366,3 +467,550 @@ def test_a_body_made_to_break_the_parser_is_refused(document):
             return resp.status, await resp.json()
 
     assert _run(scenario()) == (400, {"error": "invalid_json"})
+
+
+# -- listening for what the operator ticks -----------------------------------------
+
+THROUGH_HA = f"/app/api/control/devices/ha/{DEVICE}"
+LOCAL = "/app/api/control/devices/local"
+ADDRESS = "AA:BB:CC:00:00:01"
+SEVERAL = {"listen": ["frames", "probes"], "seconds": 300}
+on_both_paths = pytest.mark.parametrize("biscuit", [THROUGH_HA, LOCAL], ids=["ha", "local"])
+
+
+async def _post(client, path, body):
+    async with client.post(path, json=body, headers=WRITE) as resp:
+        assert resp.headers["Cache-Control"] == "no-store"
+        return resp.status, await resp.json()
+
+
+async def _rota(client, biscuit):
+    """What is said about the turns beside the list of this Biscuit."""
+    async with client.get(biscuit + "/heard") as resp:
+        assert resp.status == 200
+        return (await resp.json())["rota"]
+
+
+def _listen(body, *, runner=None, ha=None):
+    """Run ``body`` with a Biscuit connected on both paths."""
+    runner = runner or StubRunner()
+    runner.connected = ADDRESS
+    runner.devices = [SimpleNamespace(address=ADDRESS)]
+    return _run(_serve(runner, ha or FakeHa(), body))
+
+
+def _started(biscuit, runner, ha):
+    """The scans this Biscuit was given, as ``(key, args)``."""
+    if biscuit == THROUGH_HA:
+        assert runner.carried_out == []
+        return [(key, args) for _device, key, args, _confirm in ha.commands]
+    assert ha.commands == []
+    assert all(payload["command"] == "run" for payload in runner.carried_out)
+    return [(payload["key"], payload["args"]) for payload in runner.carried_out]
+
+
+@pytest.mark.parametrize(
+    ("listen", "answer"),
+    [
+        ("networks", (200, {"turns": [["networks"]]})),
+        # Its scan hears more than this; only what was asked for is named.
+        (
+            "probes,bluetooth,networks",
+            (200, {"turns": [["networks", "bluetooth"], ["probes"]]}),
+        ),
+        (None, (400, {"error": "bad_request"})),
+        ("", (400, {"error": "bad_request"})),
+        ("networks,", (400, {"error": "bad_request"})),
+        ("networks,atk_rickroll", (400, {"error": "bad_request"})),
+        (",".join(["networks"] * 60), (400, {"error": "bad_request"})),
+    ],
+)
+def test_the_turns_are_told_beforehand_and_nothing_is_started(listen, answer):
+    runner, ha = StubRunner(), FakeHa()
+
+    async def body(client):
+        params = {} if listen is None else {"listen": listen}
+        async with client.get("/app/api/control/scans/plan", params=params) as resp:
+            return resp.status, await resp.json()
+
+    assert _listen(body, runner=runner, ha=ha) == answer
+    assert ha.commands == runner.carried_out == runner.submitted == []
+
+
+@on_both_paths
+def test_several_scans_are_started_in_turns_and_shown_with_the_list(biscuit):
+    runner, ha = StubRunner(), FakeHa()
+
+    async def body(client):
+        listen = {"listen": ["probes", "networks", "clients"], "seconds": 300}
+        return await _post(client, biscuit + "/scan", listen), await _rota(client, biscuit)
+
+    (status, started), shown = _listen(body, runner=runner, ha=ha)
+    assert (status, set(started)) == (201, {"rota"})
+    for rota in (started["rota"], shown):
+        assert 0 < rota.pop("left") <= 300
+        assert rota == {
+            "chosen": ["networks", "clients", "probes"],
+            "turns": [["networks", "clients"], ["probes"]],
+            "now": 0,
+            "next": 1,
+            "seconds": 300,
+            "waiting": "",
+            "refused": [],
+            "ended": "",
+            "ended_age": None,
+        }
+    assert _started(biscuit, runner, ha) == [("scan_all", "")]
+
+
+@on_both_paths
+@pytest.mark.parametrize("seconds", [15, 300])
+def test_one_scan_is_started_with_its_arguments(biscuit, seconds):
+    runner, ha = StubRunner(), FakeHa()
+
+    async def body(client):
+        return await _post(client, biscuit + "/scan", {"listen": ["flipper"], "seconds": seconds})
+
+    status, data = _listen(body, runner=runner, ha=ha)
+    assert (status, data["rota"]["turns"], data["rota"]["left"]) == (201, [["flipper"]], None)
+    assert _started(biscuit, runner, ha) == [("sniffbt", "type=flipper")]
+
+
+@on_both_paths
+@pytest.mark.parametrize(
+    ("sent", "error"),
+    [
+        ({}, "bad_request"),
+        ({"seconds": 60}, "bad_request"),
+        ({"listen": [], "seconds": 60}, "bad_request"),
+        ({"listen": "networks", "seconds": 60}, "bad_request"),
+        ({"listen": {"networks": True}, "seconds": 60}, "bad_request"),
+        ({"listen": ["networks", "atk_rickroll"], "seconds": 60}, "bad_request"),
+        ({"listen": ["scan_ap"], "seconds": 60}, "bad_request"),  # a command, not a topic
+        ({"listen": ["networks", 5], "seconds": 60}, "bad_request"),
+        ({"listen": [["networks"]], "seconds": 60}, "bad_request"),
+        ({"listen": ["networks"]}, "bad_request"),
+        ({"listen": ["networks"], "seconds": None}, "bad_request"),
+        ({"listen": ["networks"], "seconds": True}, "bad_request"),
+        ({"listen": ["networks"], "seconds": "60"}, "bad_request"),
+        ({"listen": ["networks"], "seconds": 60.0}, "bad_request"),
+        ({"listen": ["networks"], "seconds": 14}, "bad_request"),
+        ({"listen": ["networks"], "seconds": 301}, "bad_request"),
+        ({"listen": ["networks"], "seconds": 60, "key": "scan_ap"}, "unknown_field"),
+    ],
+)
+def test_a_request_to_listen_that_is_not_understood_starts_nothing(biscuit, sent, error):
+    runner, ha = StubRunner(), FakeHa()
+
+    async def body(client):
+        return await _post(client, biscuit + "/scan", sent), await _rota(client, biscuit)
+
+    assert _listen(body, runner=runner, ha=ha) == ((400, {"error": error}), None)
+    assert _started(biscuit, runner, ha) == []
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status", "answer"),
+    [
+        (("ha_unavailable",), 503, {"error": "ha_unavailable"}),
+        (("ha_unauthorized",), 503, {"error": "ha_unauthorized"}),
+        (("integration_missing",), 503, {"error": "integration_missing"}),
+        (("ha_device_not_found",), 404, {"error": "ha_device_not_found"}),
+        (("biscuit_unreachable",), 504, {"error": "biscuit_unreachable"}),
+        (("ha_bad_response",), 502, {"error": "ha_bad_response"}),
+        (("bad_request", "device_id"), 400, {"error": "bad_request"}),
+        (("command_refused",), 422, {"error": "command_refused"}),
+        (
+            ("command_refused", "bad_value"),
+            422,
+            {"error": "command_refused", "reason": "bad_value"},
+        ),
+    ],
+)
+def test_a_scan_that_home_assistant_does_not_start_is_answered_like_a_command(
+    refusal, status, answer
+):
+    ha = FakeHa()
+    ha.refusal = HaDevicesError(*refusal)
+
+    async def body(client):
+        return [
+            await _post(client, THROUGH_HA + "/command", {"key": "scan_ap"}),
+            await _post(client, THROUGH_HA + "/scan", SEVERAL),
+            await _rota(client, THROUGH_HA),
+        ]
+
+    # What came to nothing also tells whether it ended any turns.
+    answer["rota"] = None
+    assert _listen(body, ha=ha) == [(status, answer), (status, answer), None]
+
+
+@pytest.mark.parametrize(
+    ("refusal", "reason"),
+    [("not_connected", "not_connected"), ("busy with 02:00:00:00:00:01", "refused")],
+)
+def test_a_local_scan_that_does_not_start_says_why_without_an_address(refusal, reason):
+    runner = StubRunner()
+    runner.refusal = refusal
+
+    async def body(client):
+        return await _post(client, LOCAL + "/scan", SEVERAL), await _rota(client, LOCAL)
+
+    expected = (422, {"error": "command_refused", "reason": reason, "rota": None})
+    assert _listen(body, runner=runner) == (expected, None)
+
+
+def test_without_home_assistant_there_is_no_biscuit_to_scan_with_there():
+    async def body(client):
+        return await _post(client, THROUGH_HA + "/scan", SEVERAL)
+
+    assert _run(_serve(StubRunner(), None, body)) == (404, {"error": "ha_not_enabled"})
+
+
+@on_both_paths
+def test_the_list_tells_that_somebody_else_took_the_biscuit(biscuit):
+    runner, ha = StubRunner(), FakeHa()
+
+    async def body(client):
+        answers = []
+        for listen in (["frames", "probes"], ["probes"]):
+            await _post(client, biscuit + "/scan", {"listen": listen, "seconds": 300})
+            assert (await _rota(client, biscuit))["ended"] == ""
+            runner.scan_state = ha.scan_state = "idle"  # stopped in Home Assistant
+            answers.append(await _rota(client, biscuit))
+        return answers
+
+    turns_ended, one_scan = _listen(body, runner=runner, ha=ha)
+    assert (turns_ended["ended"], turns_ended["chosen"]) == ("taken_over", ["probes", "frames"])
+    assert one_scan is None
+
+
+def test_an_answer_about_the_scan_before_does_not_end_the_new_turns():
+    """The page asks every few seconds, and Home Assistant takes its time."""
+    ha = FakeHa()
+
+    async def body(client):
+        await _post(client, THROUGH_HA + "/scan", {"listen": ["networks"], "seconds": 300})
+        ha.answer_heard.clear()
+        asked = asyncio.create_task(_rota(client, THROUGH_HA))
+        while not ha.heard_calls:
+            await asyncio.sleep(0.001)
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        ha.answer_heard.set()
+        return await asked
+
+    rota = _listen(body, ha=ha)
+    assert (rota["chosen"], rota["ended"]) == (["probes", "frames"], "")
+
+
+@pytest.mark.parametrize(
+    ("biscuit", "command", "status", "go_on"),
+    [
+        (THROUGH_HA, {"key": "stopscan"}, 200, False),
+        (THROUGH_HA, {"key": "scan_ap"}, 200, False),
+        (THROUGH_HA, {"key": "not a key"}, 400, True),
+        (LOCAL, {"command": "run", "key": "stopscan"}, 202, False),
+        (LOCAL, {"command": "disconnect"}, 202, False),
+        (LOCAL, {"command": "connect", "address": ADDRESS}, 202, False),
+        (LOCAL, {"command": "connect", "address": "AA:BB:CC:00:00:02"}, 404, True),
+        # The planner refuses it: the terms are not accepted.
+        (LOCAL, {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"}, 422, True),
+        # A search leaves the connected Biscuit, and its scan, alone.
+        (LOCAL, {"command": "discover"}, 202, True),
+    ],
+)
+def test_a_command_ends_the_turns_of_its_biscuit_if_it_was_sent(biscuit, command, status, go_on):
+    async def body(client):
+        for each in (THROUGH_HA, LOCAL):
+            await _post(client, each + "/scan", SEVERAL)
+        answered, _data = await _post(client, biscuit + "/command", command)
+        assert answered == status
+        return {each: await _rota(client, each) is not None for each in (THROUGH_HA, LOCAL)}
+
+    [other] = {THROUGH_HA, LOCAL} - {biscuit}
+    assert _listen(body) == {biscuit: go_on, other: True}
+
+
+@pytest.mark.parametrize(
+    ("refusal", "go_on"),
+    [
+        ("command_refused", True),
+        # Home Assistant is only starting, and would else find them going on.
+        ("integration_missing", False),
+        ("ha_device_not_found", False),
+        ("biscuit_unreachable", False),
+        ("ha_unavailable", False),
+    ],
+)
+def test_a_command_that_fails_ends_the_turns_unless_it_was_refused(refusal, go_on):
+    ha = FakeHa()
+
+    async def body(client):
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        ha.refusal = HaDevicesError(refusal)
+        await _post(client, THROUGH_HA + "/command", {"key": "stopscan"})
+        return await _rota(client, THROUGH_HA) is not None
+
+    assert _listen(body, ha=ha) is go_on
+
+
+@pytest.mark.parametrize("key", ["atk_rickroll", "sniff_pmkid_d", "sniff_pmkid_dl"])
+@pytest.mark.parametrize("confirm", [None, "", "yes", "scan_ap"])
+def test_an_attack_without_its_confirmation_goes_on_record_in_home_assistant(key, confirm):
+    """The integration refuses it and notes the attempt, and the app hides neither."""
+    ha, runner = FakeHa(), StubRunner()
+    ha.refusal = HaDevicesError("command_refused", "attack_requires_confirm")
+    sent = {"key": key} if confirm is None else {"key": key, "confirm": confirm}
+
+    async def body(client):
+        return await _post(client, THROUGH_HA + "/command", sent)
+
+    refused = {"error": "command_refused", "reason": "attack_requires_confirm", "rota": None}
+    assert _listen(body, ha=ha, runner=runner) == (422, refused)
+    assert ha.commands == [(DEVICE, key, "", confirm or "")]
+    assert runner.audited == []
+
+
+@pytest.mark.parametrize("sent", [{}, {"confirm": "yes"}, {"confirm": "sniff_pmkid_d"}])
+def test_an_attack_refused_on_the_apps_own_bluetooth_goes_on_record(sent):
+    runner = StubRunner()
+
+    async def body(client):
+        command = {"command": "run", "key": "sniff_pmkid_d", **sent}
+        return await _post(client, LOCAL + "/command", command)
+
+    status, data = _listen(body, runner=runner)
+    assert (status, data["reason"]) == (422, "terms_not_accepted")
+    assert runner.audited == [("sniff_pmkid_d", "terms_not_accepted", "(refused)")]
+    assert runner.submitted == []
+
+
+def test_the_turns_are_told_also_while_home_assistant_does_not_answer():
+    """They are the app's own, and the page must not show them as they were."""
+    ha = FakeHa()
+
+    async def body(client):
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        ha.heard_refusal = HaDevicesError("ha_unavailable")
+        answers = []
+        for _ in range(2):
+            async with client.get(THROUGH_HA + "/heard") as resp:
+                answers.append((resp.status, await resp.json()))
+            ha.refusal = HaDevicesError("ha_unavailable")
+            await _post(client, THROUGH_HA + "/command", {"key": "stopscan"})
+        return answers
+
+    (status, during), (_, stopped) = _listen(body, ha=ha)
+    assert (status, during["error"]) == (503, "ha_unavailable")
+    assert during["rota"]["chosen"] == ["probes", "frames"]
+    assert stopped == {"error": "ha_unavailable", "rota": None}
+
+
+@pytest.mark.parametrize("why", ["reloading", "integration_missing", "ha_unavailable"])
+def test_a_biscuit_that_is_not_listed_can_be_stopped_while_scans_take_turns_on_it(why):
+    """Home Assistant is starting. A page that is opened now must offer the Stop too."""
+    ha = FakeHa()
+
+    async def listed(client):
+        async with client.get("/app/api/control/devices") as resp:
+            remote = (await resp.json())["homeassistant"]
+            return [device["name"] for device in remote["devices"]], remote["taking_turns"]
+
+    async def body(client):
+        answers = [await listed(client)]
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        answers.append(await listed(client))
+        ha.reloading = why == "reloading"
+        ha.heard_refusal = None if ha.reloading else HaDevicesError(why)
+        answers.append(await listed(client))
+        await _post(client, THROUGH_HA + "/command", {"key": "stopscan"})
+        answers.append(await listed(client))
+        return answers
+
+    before, there, gone, stopped = _listen(body, ha=ha)
+    assert before == there == (["Biscuit"], [])
+    assert gone == ([], [{"device_id": DEVICE, "name": "Biscuit"}])
+    assert stopped == ([], [])
+
+
+def test_why_the_turns_ended_can_be_read_when_the_list_is_empty_again():
+    """The link was lost overnight, and what was heard is forgotten by the morning."""
+    runner = StubRunner()
+
+    async def named(client):
+        async with client.get("/app/api/control/devices") as resp:
+            return (await resp.json())["local"]["heard_from"]
+
+    async def body(client):
+        runner.heard_from = "02:00:00:00:00:01"
+        await _post(client, LOCAL + "/scan", SEVERAL)
+        answers = [await named(client)]
+        runner.scan_state = "idle"
+        assert (await _rota(client, LOCAL))["ended"] == "taken_over"
+        answers.append(await named(client))
+        await _post(client, LOCAL + "/command", {"command": "disconnect"})
+        answers.append(await named(client))
+        return answers
+
+    assert _listen(body, runner=runner) == ["", "02:00:00:00:00:01", ""]
+
+
+def test_why_the_turns_ended_is_kept_until_something_else_was_done():
+    """Nobody has to tick everything again because the first press came to nothing."""
+    ha = FakeHa()
+
+    async def body(client):
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        ha.scan_state = "idle"  # stopped in Home Assistant
+        answers = [await _rota(client, THROUGH_HA)]
+        ha.refusal = HaDevicesError("biscuit_unreachable")
+        for path, sent in (("/scan", SEVERAL), ("/command", {"key": "stopscan"})):
+            assert (await _post(client, THROUGH_HA + path, sent))[0] == 504
+            answers.append(await _rota(client, THROUGH_HA))
+        ha.refusal = None
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        answers.append(await _rota(client, THROUGH_HA))
+        ha.scan_state = "idle"
+        await _rota(client, THROUGH_HA)
+        await _post(client, THROUGH_HA + "/command", {"key": "stopscan"})
+        return [*answers, await _rota(client, THROUGH_HA)]
+
+    *over, again, stopped = _listen(body, ha=ha)
+    assert [(rota["ended"], rota["chosen"]) for rota in over] == [
+        ("taken_over", ["probes", "frames"])
+    ] * 3
+    assert (again["ended"], stopped) == ("", None)
+
+
+def test_a_scan_that_does_not_start_ends_the_turns_before_it():
+    ha = FakeHa()
+
+    async def body(client):
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        ha.refusal = HaDevicesError("biscuit_unreachable")
+        await _post(client, THROUGH_HA + "/scan", {"listen": ["networks"], "seconds": 60})
+        return await _rota(client, THROUGH_HA)
+
+    assert _listen(body, ha=ha) is None
+
+
+def test_turns_that_a_lost_connection_ended_can_go_on_when_it_is_made_again():
+    """The page says to connect again under Devices. Another Biscuit has none of it."""
+    runner = StubRunner()
+
+    async def body(client):
+        await _post(client, LOCAL + "/scan", SEVERAL)
+        runner.scan_state, runner.connected, runner.heard_from = "idle", "", ADDRESS
+        answers = [await _rota(client, LOCAL)]
+        connect = {"command": "connect", "address": ADDRESS}
+        assert (await _post(client, LOCAL + "/command", connect))[0] == 202
+        for connected in (ADDRESS, "02:00:00:00:00:77", ADDRESS):
+            runner.connected = connected
+            answers.append(await _rota(client, LOCAL))
+        await _post(client, LOCAL + "/command", {"command": "disconnect"})
+        return [*answers, await _rota(client, LOCAL)]
+
+    lost, there, other, back, let_go = _listen(body, runner=runner)
+    assert [rota["ended"] for rota in (lost, there, back)] == ["taken_over"] * 3
+    assert (other, let_go) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "ble"),
+    [
+        ("integration_missing", 503, "(not sent)"),
+        ("ha_device_not_found", 404, "(not sent)"),
+        ("ha_unauthorized", 503, "(not sent)"),
+        ("bad_request", 400, "(refused)"),
+        # It may have been sent: Home Assistant did not say.
+        ("ha_unavailable", 503, "(not confirmed)"),
+        ("ha_bad_response", 502, "(not confirmed)"),
+        # The integration had it, and has it in its own log.
+        ("biscuit_unreachable", 504, None),
+        ("command_refused", 422, None),
+    ],
+)
+@pytest.mark.parametrize("key", ["atk_rickroll", "scan_ap"])
+def test_an_attack_that_home_assistant_did_not_get_is_noted_by_the_app(key, code, status, ble):
+    ha, runner = FakeHa(), StubRunner()
+    ha.refusal = HaDevicesError(code)
+
+    async def body(client):
+        return await _post(client, THROUGH_HA + "/command", {"key": key, "confirm": key})
+
+    assert _listen(body, ha=ha, runner=runner)[0] == status
+    noted = [(key, f"{code}; device_id={DEVICE}", ble)]
+    assert runner.audited == (noted if ble and key == "atk_rickroll" else [])
+
+
+@pytest.mark.parametrize(
+    ("more", "reason"),
+    [
+        ({"args": "x" * 481}, "args_too_long"),
+        ({"args": 5}, "bad_request"),
+        ({"confirm": "x" * 65}, "bad_request"),
+    ],
+)
+@on_both_paths
+def test_an_attack_that_is_not_understood_is_noted_too(biscuit, more, reason):
+    ha, runner = FakeHa(), StubRunner()
+
+    async def body(client):
+        sent = {"key": "atk_rickroll", **more}
+        if biscuit == LOCAL:
+            sent["command"] = "run"
+        return await _post(client, biscuit + "/command", sent)
+
+    assert _listen(body, ha=ha, runner=runner) == (400, {"error": reason})
+    about = "" if biscuit == LOCAL else f"; device_id={DEVICE}"
+    assert runner.audited == [("atk_rickroll", reason + about, "(refused)")]
+    assert (ha.commands, runner.submitted) == ([], [])
+
+
+def test_an_attack_ends_the_turns_also_when_nobody_can_say_whether_it_is_known_for_one():
+    ha, runner = FakeHa(), StubRunner()
+    ha.gates_refusal = HaDevicesError("ha_unavailable")
+
+    async def body(client):
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        sent = {"key": "sniff_pmkid_d", "confirm": "sniff_pmkid_d"}
+        return await _post(client, THROUGH_HA + "/command", sent)
+
+    answered = _listen(body, ha=ha, runner=runner)
+    assert answered == (503, {"error": "ha_unavailable", "rota": None})
+    assert [key for key, *_ in runner.audited] == ["sniff_pmkid_d"]
+    assert [key for _, key, _, _ in ha.commands] == ["sniff_probe"]
+
+
+@pytest.mark.parametrize("gated", [True, False])
+def test_an_attack_needs_an_integration_that_knows_it_for_one(gated):
+    ha, runner = FakeHa(), StubRunner()
+    ha.gated = gated
+
+    async def body(client):
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        sent = {"key": "sniff_pmkid_d", "confirm": "sniff_pmkid_d"}
+        answered = await _post(client, THROUGH_HA + "/command", sent)
+        return answered, await _rota(client, THROUGH_HA) is not None
+
+    (status, data), turns_go_on = _listen(body, ha=ha, runner=runner)
+    assert status == (200 if gated else 503)
+    assert gated or (data.pop("rota")["ended"], data) == ("", {"error": "integration_outdated"})
+    noted = ("sniff_pmkid_d", f"integration_outdated; device_id={DEVICE}", "(refused)")
+    assert runner.audited == ([] if gated else [noted])
+    assert [key for _, key, _, _ in ha.commands] == ["sniff_probe", *["sniff_pmkid_d"] * gated]
+    assert turns_go_on is not gated
+
+
+def test_the_turns_end_with_the_app():
+    async def scenario():
+        async def body(client):
+            for each in (THROUGH_HA, LOCAL):
+                await _post(client, each + "/scan", SEVERAL)
+
+        await _serve(StubRunner(), FakeHa(), body)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    _run(scenario())
