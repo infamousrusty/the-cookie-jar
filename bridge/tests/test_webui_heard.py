@@ -308,12 +308,12 @@ def test_why_the_turns_ended_is_said(tmp_path, why, words):
     )
     assert (going_on, none) == ("", "")
     assert text.startswith("The scans no longer take turns. " + words)
-    # Nobody is sent to connect to a Biscuit that is connected, or told that
-    # Home Assistant does not answer when it does again.
+    # Nobody is told that Home Assistant does not answer when it does again.
     if why == "ha_unavailable":
         words = "The app could not use the Biscuit through Home Assistant for a while."
     assert there.startswith("The scans no longer take turns. " + words)
-    assert ("Connect to it again" in text, "Connect" in there) == (why == "link_lost", False)
+    # The app restores the link by itself: nobody is sent to connect.
+    assert "Connect" not in text + there
 
 
 def test_a_round_is_as_long_as_its_turns_and_has_a_text_for_each(tmp_path):

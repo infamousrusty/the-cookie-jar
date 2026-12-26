@@ -51,6 +51,7 @@
       {"command": "ping"},
       {"command": "get_status"},
       {"command": "reannounce"},
+      {"command": "release"},
       {"command": "disconnect"}
     ]
   }

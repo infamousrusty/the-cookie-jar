@@ -293,8 +293,8 @@ class FakeClient:
     first_line = ""
     is_connected = True
 
-    def __init__(self, address, on_line):
-        self.address, self.on_line = address, on_line
+    def __init__(self, address, on_line, on_lost):
+        self.address, self.on_line, self.on_lost = address, on_line, on_lost
 
     async def connect(self):
         if self.address in self.away:
@@ -518,21 +518,18 @@ def test_a_bluetooth_device_is_listed_with_the_scan_that_looked_for_it(
     asyncio.run(scenario())
 
 
-def test_a_command_that_finds_the_link_gone_says_so(cfg, ble):
-    """Nothing else notices: until then the Biscuit is shown as connected."""
+def test_a_lost_link_is_said_at_once_and_keeps_what_was_heard(cfg, ble):
 
     async def scenario():
         runner = Runner(cfg, StubPublisher())
         await runner._connect("AA:BB:CC:00:00:01")
         runner._on_line(f"DATA:BT:x,{FIXED},-60,BLE")
         runner._on_line("ERROR:wifi_busy")
-        ble.is_connected = False
-        with pytest.raises(CommandError, match="not_connected"):
-            await runner._execute({"command": "run", "key": "scan_all"})
+        runner._ble.on_lost()
         assert (runner.connected, runner.scan.key, runner.scan.known) == ("", "idle", False)
         assert runner.last_error == LINK_LOST
         assert len(runner.heard) == 1  # what it heard can still be read
-        # Asking once more changes nothing.
+        # A command changes nothing about it.
         with pytest.raises(CommandError, match="not_connected"):
             await runner._execute({"command": "run", "key": "scan_all"})
         assert runner.last_error == LINK_LOST

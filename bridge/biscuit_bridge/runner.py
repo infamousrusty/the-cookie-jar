@@ -29,6 +29,7 @@ from .acceptance import AcceptanceLedger
 from .audit import Caller
 from .ble_transport import (
     HOST_CODES,
+    LINK_LOST,
     NO_ADAPTER,
     BiscuitBleClient,
     BluetoothError,
@@ -40,6 +41,7 @@ from .commands import OTHER_BISCUIT, CommandError, catalogue_entry, normalised, 
 from .config import BridgeConfig
 from .heard import EXPIRE_EVERY_SECONDS, HeardTable
 from .identity import device_words
+from .link import RELEASE_SECONDS, LinkKeeper, RememberedLink
 from .loops import Loops, being_cancelled
 from .mqtt_publisher import NOT_AN_OBJECT, MqttPublisher
 from .parser import (
@@ -74,8 +76,8 @@ NOT_OVER_MQTT = "not_accepted_over_mqtt"
 # The error a command gets when the bridge itself is at fault. The exception's
 # text stays in the local log: it is not for whoever sent the command.
 INTERNAL_ERROR = "internal_error"
-# ``last_error`` when a command finds that the Biscuit is no longer there.
-LINK_LOST = "link_lost"
+# Why a release is refused: the app would not take the Biscuit back.
+RECONNECT_IS_OFF = "reconnect_is_off"
 # How ``last_error`` begins when it is about a search, not about a command or
 # the connected Biscuit. The Devices view reads it (``localProblem``).
 DISCOVER_FAILED = "discover: "
@@ -175,6 +177,17 @@ class Runner:
         self.devices: list[DiscoveredDevice] = []
         self.connected: str = ""
         self.scan = ScanState()
+        self.link = LinkKeeper(
+            self._open,
+            self._link_changed,
+            remembered=RememberedLink(cfg.ble.link_state),
+            restore=cfg.ble.auto_reconnect,
+        )
+        # The last link ended by itself, and nobody has asked for another since.
+        self._was_lost = False
+        # A search and a connect (which begins with one) take turns: BlueZ
+        # refuses the second search of a program with "in progress".
+        self._radio = asyncio.Lock()
         self.min_rssi: int = cfg.privacy.min_rssi
         self.counts = {"bt": 0, "ap": 0, "sta": 0}
         # What the Biscuit on this transport has heard lately, for the live
@@ -240,13 +253,18 @@ class Runner:
 
     def doing(self) -> dict[str, Any]:
         """What the connected Biscuit was last told to do (``scan_state``)."""
-        # Somebody has connected to it since, or to another: that is told too.
-        told = self.scan.told or ELSEWHERE
+        told: str | None = None
+        if self._was_lost and not self.scan.told:
+            # Also once it is restored: over this link nobody has told it anything.
+            told = LINK_LOST
+        elif self.connected:
+            # Somebody has connected to it since, or to another: that is told too.
+            told = self.scan.told or ELSEWHERE
         return {
             "connected": bool(self.connected),
             "scan_state": self.scan.key,
             "scan_known": self.scan.known,
-            "scan_told": told if self.connected else None,
+            "scan_told": told,
         }
 
     @property
@@ -262,6 +280,13 @@ class Runner:
             "transport": self.cfg.transport,
             "devices": [d.as_dict() for d in self.devices],
             "connected": self.connected,
+            "link": {
+                "state": self.link.state.value,
+                # The Biscuit that is, or should be, connected.
+                "address": self.link.address,
+                "released_for": round(self.link.released_for),
+                "restores": self.cfg.ble.auto_reconnect,
+            },
             "scan_state": self.scan.key,
             "min_rssi": self.min_rssi,
             "counts": dict(self.counts),
@@ -349,10 +374,12 @@ class Runner:
                     self._loops.keep("looking for Biscuits in range", self._discovery_loop)
                 )
             )
-            if self.cfg.ble.auto_connect:
-                await self.submit_command(
-                    {"command": "connect", "address": self.cfg.ble.auto_connect}
+            tasks.append(
+                asyncio.create_task(
+                    self._loops.keep("keeping the link to the Biscuit", self.link.run)
                 )
+            )
+            self.link.start(self.cfg.ble.auto_connect)
         await self._stop.wait()
         for t in (*tasks, self._requested_search, self._searching):
             if t is not None:
@@ -381,6 +408,7 @@ class Runner:
         """
         self.pub.publish_devices([d.as_dict() for d in self.devices])
         self.pub.publish_connected(self.connected)
+        self.pub.publish_link(self.link.state.value)
         self.pub.publish_scan_state(self.scan.key)
         if self._receiver is not None:
             self._receiver.restate()
@@ -388,8 +416,9 @@ class Runner:
     async def _teardown(self) -> None:
         """Let go of the Biscuit, then of the broker. Neither may hold up the end."""
         try:
-            if self._ble is not None:
-                async with asyncio.timeout(RELEASE_TIMEOUT):
+            async with asyncio.timeout(RELEASE_TIMEOUT):
+                await self.link.close()
+                if self._ble is not None:
                     await self._ble.disconnect()
         except Exception as exc:
             log.warning("the Biscuit was not released cleanly: %r", exc)
@@ -416,7 +445,8 @@ class Runner:
         await asyncio.shield(self._searching)
 
     async def _look(self) -> None:
-        self.devices = await discover(self.cfg.ble.discover_timeout)
+        async with self._radio:
+            self.devices = await discover(self.cfg.ble.discover_timeout)
         self._search_worked()
         self.pub.publish_devices([d.as_dict() for d in self.devices])
 
@@ -612,21 +642,18 @@ class Runner:
         if p.command == "discover":
             self._search_on_request()
         elif p.command == "connect":
-            # Not while the search just asked for still has the adapter. How it
-            # ended has been reported already.
+            # What was asked for first comes first. How that search ended has
+            # been reported already.
             if self._requested_search is not None:
                 await self._requested_search
             await self._connect(p.args["address"])
         elif p.command == "disconnect":
             await self._disconnect()
+        elif p.command == "release":
+            await self._release()
 
     async def _execute_device(self, p, caller: Caller) -> None:
         if self._ble is None or not self._ble.is_connected:
-            if self._ble is not None:
-                # The link has dropped since: say so, instead of still showing
-                # it as connected with a command that came to nothing.
-                await self._disconnect()
-                self.last_error = LINK_LOST
             if p.audit:
                 self._on_record(audit.REFUSED, p.command, caller, detail="not_connected")
             raise CommandError("not_connected")
@@ -652,7 +679,8 @@ class Runner:
                 code = exc.code if isinstance(exc, BluetoothError) else INTERNAL_ERROR
                 self._put_on_record(audit.outcome(attempt, audit.FAILED, code))
             raise
-        self._update_scan_state(p)
+        if ble is self._ble:  # else the link was lost while the command went out
+            self._update_scan_state(p)
         if attempt is not None:
             self._put_on_record(audit.outcome(attempt, audit.SENT))
         self._reply({"command": p.command}, ok=True, extra={"sent": p.shown, "attack": p.is_attack})
@@ -690,27 +718,58 @@ class Runner:
         if self.cfg.transport != "ble":
             raise CommandError("ble_transport_disabled")
         await self._disconnect()
+        await self._open(address)
+        self._reply({"command": "connect"}, ok=True, extra={"address": address})
+
+    async def _open(self, address: str) -> None:
+        """Connect to a Biscuit, by a command or to restore a link."""
 
         def on_line(line: str) -> None:
             self._list_for(address)
             self._on_line(line)
 
-        client = BiscuitBleClient(address, on_line=on_line)
-        try:
-            await client.connect()
-        except BaseException:
-            # Release whatever the attempt opened; a half-open client is not kept.
+        client = BiscuitBleClient(address, on_line=on_line, on_lost=self._link_lost)
+        async with self._radio:
             try:
-                await client.disconnect()
-            except Exception as exc:
-                log.debug("cleanup after a failed connect: %s", exc)
-            raise
+                await client.connect()
+            except BaseException as failed:
+                # Release whatever the attempt opened; a half-open client is not kept.
+                try:
+                    await client.disconnect()
+                except Exception as exc:
+                    log.debug("cleanup after a failed connect: %s", exc)
+                if isinstance(failed, BluetoothError):
+                    self.last_error = failed.code
+                    self._bluetooth_failed(failed)
+                raise
         self._list_for(address)
         self._ble = client
         self._bluetooth_works()
+        self.last_error = ""
         self.connected = address
         self.pub.publish_connected(address)
-        self._reply({"command": "connect"}, ok=True, extra={"address": address})
+        self.link.up(address)
+
+    def _link_lost(self) -> None:
+        """The connected Biscuit has gone, or has let go of the link."""
+        self._gone()
+        self._was_lost = True
+        self.last_error = LINK_LOST
+        self.link.lost()
+
+    async def _release(self) -> None:
+        """Let another program have the Biscuit for a while; the phone app, usually."""
+        if not self.connected:
+            raise CommandError("not_connected")
+        if not self.cfg.ble.auto_reconnect:
+            raise CommandError(RECONNECT_IS_OFF)
+        address = self.connected
+        await self._let_go()
+        await self.link.release(address)
+        self._reply({"command": "release"}, ok=True, extra={"seconds": round(RELEASE_SECONDS)})
+
+    def _link_changed(self) -> None:
+        self.pub.publish_link(self.link.state.value)
 
     def _list_for(self, address: str) -> None:
         """Start a new list unless it is this Biscuit's already.
@@ -723,9 +782,18 @@ class Runner:
             self.heard_from = address
 
     async def _disconnect(self) -> None:
+        """Let go of the Biscuit, and do not go back to it."""
+        await self.link.leave()
+        await self._let_go()
+
+    async def _let_go(self) -> None:
         if self._ble is not None:
             await self._ble.disconnect()
-            self._ble = None
+        self._gone()
+        self._was_lost = False
+
+    def _gone(self) -> None:
+        self._ble = None
         self.connected = ""
         # It was about the link that has just ended (or the attempt before the
         # one now starting); kept, it would read as a problem with the next.

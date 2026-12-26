@@ -542,8 +542,10 @@ takes.
 - **This app's Bluetooth.** The Biscuits the bridge's own discovery finds, the
   one it is connected to, its scan state and counts. Connect, disconnect, a
   search and every catalogue `run` go through the runner's queue and planner,
-  like every other command; the route runs only `run`, `connect`, `disconnect`
-  and `discover`, and connects only to an address the bridge has found. The
+  like every other command; the route runs only `run`, `connect`, `disconnect`,
+  `release` and `discover`, and connects only to an address the bridge has found
+  or is going back to. While a lost link is being restored, or a Biscuit is
+  released for 10 minutes, the card says so and offers to stop that. The
   bridge searches by itself every `ble_discover_interval` seconds; **Search
   now** (`discover`, on a Bluetooth bridge only) asks for a search at once. A
   search runs beside the queue, one at a time and shared by whoever asks for

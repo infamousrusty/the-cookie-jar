@@ -45,7 +45,7 @@ from .catalogue import (
 
 # HA command name -> bucket
 DEVICE_COMMANDS = {"start_wifi_scan", "start_bt_scan", "stop_scan"}
-CONN_COMMANDS = {"discover", "connect", "disconnect"}
+CONN_COMMANDS = {"discover", "connect", "disconnect", "release"}
 LOCAL_COMMANDS = {"ping", "get_status", "set_min_rssi", "reannounce"}
 # "run" executes any catalogue entry by key (incl. gated attacks).
 
@@ -390,7 +390,7 @@ def _validate_conn_args(command: str, payload: dict) -> dict:
         if not address:
             raise CommandError("missing_address")
         # Accept a BLE MAC or a platform BLE UUID (macOS). Keep it conservative.
-        if not _looks_like_ble_address(address):
+        if not looks_like_ble_address(address):
             raise CommandError("bad_address")
         return {"address": address}
     return {}
@@ -408,7 +408,7 @@ def _validate_local_args(command: str, payload: dict) -> dict:
     return {}
 
 
-def _looks_like_ble_address(addr: str) -> bool:
+def looks_like_ble_address(addr: str) -> bool:
     # Colon-separated MAC, or a dash/hex UUID (macOS CoreBluetooth identifier).
     if _MAC_RE.match(addr):
         return True

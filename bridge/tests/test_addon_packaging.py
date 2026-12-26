@@ -902,6 +902,22 @@ def test_a_bad_option_does_not_replace_a_good_configuration(launch):
     assert (launch.data / "bridge.toml").read_bytes() == good
 
 
+def test_a_lost_link_is_restored_unless_that_is_switched_off(launch, monkeypatch):
+    assert MANIFEST["options"]["ble_auto_reconnect"] is True
+    saved_before_the_option = _options()
+    del saved_before_the_option["ble_auto_reconnect"]
+    for options, expected in (
+        (saved_before_the_option, True),
+        (_options(), True),
+        (_options(ble_auto_reconnect=False), False),
+    ):
+        proc, started = launch(options)
+        assert proc.returncode == 0, proc.stderr
+        ble = _load(launch, started, monkeypatch).ble
+        assert ble.auto_reconnect is expected
+        assert ble.link_state == str(launch.data / "link.json")
+
+
 def test_missing_options_file_is_an_error(launch):
     proc, started = launch(None)
     assert proc.returncode == 1

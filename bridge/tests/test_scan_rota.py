@@ -26,7 +26,6 @@ from biscuit_bridge import scan_rota
 from biscuit_bridge.audit import INTERFACE, Caller
 from biscuit_bridge.capture import CaptureError
 from biscuit_bridge.catalogue import ATTACK, INDEX, MANAGING
-from biscuit_bridge.commands import CommandError
 from biscuit_bridge.config import BridgeConfig
 from biscuit_bridge.ha_devices import HaDevicesError
 from biscuit_bridge.runner import LINK_LOST, OVER_MQTT, Runner
@@ -1091,8 +1090,8 @@ class Connected:
     sent: ClassVar[list[str]] = []
     is_connected = True
 
-    def __init__(self, address, *, on_line) -> None:
-        pass
+    def __init__(self, address, *, on_line, on_lost) -> None:
+        self.on_lost = on_lost
 
     async def connect(self) -> None:
         return None
@@ -1177,15 +1176,83 @@ def test_a_stop_over_mqtt_holds_when_the_biscuit_is_connected_to_again(
             address = runner.connected
             await runner._execute({"command": "stop_scan"}, OVER_MQTT)
             if link_lost:
-                runner._ble.is_connected = False
-                with pytest.raises(CommandError):
-                    await runner._execute({"command": "stop_scan"}, OVER_MQTT)
+                runner._ble.on_lost()
             else:
                 await runner._execute({"command": "disconnect"}, OVER_MQTT)
             await runner._execute({"command": "connect", "address": address}, OVER_MQTT)
             await until(lambda: rota.status("local")["ended"])
             assert rota.status("local")["ended"] == "taken_over"
             assert Connected.sent == ["CMD:sniffprobe:", "CMD:stopscan:"]
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("seconds", [TURN, LONG])
+@pytest.mark.parametrize("restored", [False, True])
+def test_a_lost_link_ends_the_turns_also_when_the_app_has_restored_it(
+    tmp_path, monkeypatch, restored, seconds
+):
+    """Nobody has taken over, so that is not said, and no scan is sent over the new link."""
+
+    async def scenario(rota):
+        async with connected_runner(tmp_path, monkeypatch) as runner:
+            address = runner.connected
+            await rota.start("local", LocalLine(runner), THREE, seconds, whose=address)
+            runner._ble.on_lost()
+            if restored:
+                await runner._open(address)
+                assert runner.connected == address
+            if seconds == LONG:  # somebody looks at the page before the turn is over
+                rota.saw("local", rota.mark("local"), runner.doing()["scan_told"])
+            await until(lambda: rota.status("local", address)["ended"])
+            assert rota.status("local", address)["ended"] == LINK_LOST
+            await settle()
+            assert Connected.sent == ["CMD:sniffprobe:"]
+            if restored:  # one press goes on with them
+                await rota.start("local", LocalLine(runner), THREE, LONG)
+                assert Connected.sent == ["CMD:sniffprobe:"] * 2
+                # A Stop over MQTT is told from the lost link of before.
+                await runner._execute(STOP, OVER_MQTT)
+                assert runner.doing()["scan_told"] == "elsewhere"
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_a_scan_that_waited_while_the_link_was_lost_is_not_sent(tmp_path, monkeypatch, restored):
+    """The app had looked before that, so only the last check can tell."""
+
+    async def scenario(_rota):
+        async with connected_runner(tmp_path, monkeypatch) as runner:
+            line = LocalLine(runner)
+            address = runner.connected
+            runner._ble.on_lost()
+            if restored:
+                await runner._open(address)
+            with pytest.raises(ScanError) as failed:
+                await line.send(turns(["probes"])[0])
+            assert (failed.value.code, failed.value.reason) == ("command_refused", LINK_LOST)
+            assert Connected.sent == []
+
+    run(scenario)
+
+
+def test_a_scan_that_was_written_as_the_link_was_lost_is_not_shown_as_running(
+    tmp_path, monkeypatch
+):
+    async def loses_the_link(client, _command) -> None:
+        client.on_lost()
+
+    async def scenario(_rota):
+        async with connected_runner(tmp_path, monkeypatch) as runner:
+            monkeypatch.setattr(Connected, "send", loses_the_link)
+            await runner._execute({"command": "run", "key": "scan_all"})
+            doing = runner.doing()
+            assert (doing["connected"], doing["scan_state"], doing["scan_known"]) == (
+                False,
+                "idle",
+                False,
+            )
 
     run(scenario)
 

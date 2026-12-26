@@ -117,6 +117,7 @@ options:
   min_rssi: -95
   drop_randomised: false
   ble_discover_interval: 30
+  ble_auto_reconnect: true
   integration: "install"
   attacks_enabled: false
   capture_enabled: false
@@ -153,6 +154,8 @@ schema:
   min_rssi: int
   drop_randomised: bool
   ble_discover_interval: int
+  # Go back to the connected Biscuit when the link is lost, and after a restart.
+  ble_auto_reconnect: bool
   # The app's integration in Home Assistant: installed and kept at this app's
   # version, left to the operator, or taken away again before an uninstall.
   integration: list(install|leave|remove)

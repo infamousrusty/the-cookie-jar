@@ -9,7 +9,7 @@
 
 import { api, button, ERRORS, field, formatNumber, h, once, release, render, select, setText, viewHeader } from "./ui.js";
 import { setupHint } from "./setup.js";
-import { ageText, DEVICES_ROUTE, linkState, liveRoute, localProblem, remoteProblem, scanLabel, signalText, whyRefused } from "./biscuits.js";
+import { ageText, DEVICES_ROUTE, linkState, liveRoute, localProblem, ownLink, remoteProblem, scanLabel, signalText, whyRefused } from "./biscuits.js";
 import { aboutText, isOf, KINDS, kindText, unnamedText } from "./heard.js";
 import { endedText, listenPicker, nothingYetText, refusedText, rotaText, roundSeconds, roundTexts } from "./listen.js";
 
@@ -90,10 +90,10 @@ function listBiscuits(data) {
     // The app only listens on a cable, so there is no link to report.
     found.push({ target: "local", name: "Biscuit on a serial cable", link: null, commands: false });
   } else if (local.connected) {
-    found.push({ target: "local", name: local.connected, link: ["connected", "ok"], commands: true, topics: local.topics });
+    found.push({ target: "local", name: local.connected, link: ownLink("connected"), commands: true, topics: local.topics });
   } else if (local.heard_from) {
     // Its list outlives the connection, for as long as anything is in it.
-    found.push({ target: "local", name: local.heard_from, link: NOT_CONNECTED, commands: false });
+    found.push({ target: "local", name: local.heard_from, link: ownLink(local.link.state), commands: false });
   }
   return found;
 }

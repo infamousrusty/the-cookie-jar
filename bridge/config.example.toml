@@ -11,6 +11,8 @@ transport = "ble"
 discover_interval = 30.0    # re-scan for Biscuit devices this often (seconds)
 discover_timeout = 8.0
 # auto_connect = "AA:BB:CC:DD:EE:FF"   # optional: connect to this device on start
+auto_reconnect = true       # restore a link that is lost, and the last one after a restart
+# link_state = "/var/lib/biscuit/link.json"   # where the last one is kept; without it, nowhere
 idle_disconnect = 0.0       # 0 = keep the connection; else drop after N idle seconds
 
 [serial]                    # only used when transport = "uart"

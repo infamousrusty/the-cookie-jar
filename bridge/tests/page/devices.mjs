@@ -24,7 +24,10 @@ export const biscuit = (id, name, more = {}) => ({
 
 export const app = {
   homeassistant: { enabled: true, reachable: true, devices: [biscuit("1", "Kitchen"), biscuit("2", "Shed")] },
-  local: { transport: "serial", connected: "", devices: [], counts: { bt: 0, ap: 0, sta: 0 }, problem: "" },
+  local: {
+    transport: "serial", connected: "", devices: [], counts: { bt: 0, ap: 0, sta: 0 }, problem: "",
+    link: { state: "disconnected", address: "", released_for: 0, restores: false },
+  },
   catalogue: [
     command("scan_ap", "Wi-Fi AP scan"),
     command("stopscan", "Stop"),

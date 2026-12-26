@@ -172,6 +172,7 @@ def test_overview_projection_is_allowlisted():
             "version",
             "transport",
             "connected",
+            "link",
             "scan_state",
             "min_rssi",
             "mqtt_connected",
@@ -306,7 +307,8 @@ def test_every_bluetooth_error_code_has_words_in_the_devices_view():
         ble_transport.CONNECT_TIMEOUT,
         ble_transport.BLUETOOTH_FAILED,
         runner.INTERNAL_ERROR,
-        runner.LINK_LOST,
+        ble_transport.LINK_LOST,
+        ble_transport.COMMAND_NOT_SENT,
         audit.AUDIT_UNAVAILABLE,
     }
     source = (_STATIC / "biscuits.js").read_text(encoding="utf-8")
@@ -314,6 +316,16 @@ def test_every_bluetooth_error_code_has_words_in_the_devices_view():
     table = source[start : source.index("};", start)]
     assert set(re.findall(r"(?m)^  (\w+): \"", table)) == codes
     assert f'problem.startsWith("{runner.DISCOVER_FAILED}")' in source
+
+
+def test_every_state_of_the_link_has_words():
+    from biscuit_bridge.link import LinkState
+
+    source = (_STATIC / "biscuits.js").read_text(encoding="utf-8")
+    start = source.index("const LINK_STATES = {")
+    table = source[start : source.index("};", start)]
+    # "disconnected" is the word for everything else.
+    assert set(re.findall(r"(?m)^  (\w+): \[", table)) | {"disconnected"} == set(LinkState)
 
 
 def test_the_live_results_buttons_take_one_scan_each():

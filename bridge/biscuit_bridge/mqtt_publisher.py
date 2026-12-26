@@ -50,6 +50,7 @@ from . import __version__, receiver_entities, supervisor
 from .access import IpNetwork
 from .commands import CommandError
 from .config import BridgeConfig
+from .link import LinkState
 from .parser import Telemetry
 from .preflight import (
     BrokerNotUsable,
@@ -668,6 +669,10 @@ class MqttPublisher:
     def publish_connected(self, address: str) -> None:
         self._publish(f"{self.base}/connected", address or "", qos=1, retain=True)
 
+    def publish_link(self, state: str) -> None:
+        # state is a link.LinkState
+        self._publish(f"{self.base}/link", state, qos=1, retain=True)
+
     def publish_scan_state(self, state: str) -> None:
         # state in {"idle","wifi","bt"}
         self._publish(f"{self.base}/scan", state, qos=1, retain=True)
@@ -812,6 +817,21 @@ class MqttPublisher:
                 "unique_id": f"biscuit_{node_slug}_connected",
                 "state_topic": f"{self.base}/connected",
                 "availability_topic": self.status_topic,
+                "device": device,
+            },
+        )
+
+        # What the link to it is doing, so that an automation can tell a Biscuit
+        # that was lost from one that nobody wants.
+        self._announce(
+            f"{dp}/sensor/biscuit_{node_slug}/biscuit_link/config",
+            {
+                "name": "Biscuit link",
+                "unique_id": f"biscuit_{node_slug}_biscuit_link",
+                "state_topic": f"{self.base}/link",
+                "availability_topic": self.status_topic,
+                "device_class": "enum",
+                "options": [state.value for state in LinkState],
                 "device": device,
             },
         )

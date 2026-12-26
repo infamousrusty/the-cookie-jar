@@ -313,6 +313,7 @@ update moves an install to plain MQTT.
 | `min_rssi` | RSSI floor (dBm). What was heard more weakly is neither shown, counted nor published |
 | `drop_randomised` | Drop randomised (locally administered) MAC addresses. For a Biscuit on this app's own Bluetooth or cable; the integration has no such option |
 | `ble_discover_interval` | Seconds between device re-scans |
+| `ble_auto_reconnect` | On by default: go back to the Biscuit when its connection is lost, and after a restart. See [below](#when-the-connection-to-a-biscuit-is-lost) |
 | `legal_region` | Terms variant for this node: `uk_eu`, `us` or `international` (default). A country code or locale is accepted |
 | `attacks_enabled` | Master switch for offensive commands on this app's own Bluetooth. Off by default. **It has no effect yet**: the app cannot record the acceptance of the terms, so these commands stay refused (`terms_not_accepted`). For a Biscuit the integration reaches, the integration's own options apply |
 | `capture_enabled` | Off by default. When on, an administrator can record up to 2 minutes of what a Biscuit sends, under **Capture** in the app, to share for decoder development. Names, addresses and positions are replaced before anything is shown; nothing is written to disk |
@@ -368,6 +369,27 @@ setting names (`mqtt.ca_cert` for `mqtt_ca_cert`).
 With no finding, a broker that cannot be reached or that refuses the node is a
 different matter: the app keeps trying and logs the cause
 ([connection behaviour](../docs/mqtt-topics.md#connection-behaviour)).
+
+### When the connection to a Biscuit is lost
+
+This is about a Biscuit on the app's own Bluetooth. The app says that the link is
+gone and connects again: after a second, then less and less often, and at least
+once a minute, until the Biscuit is back. It also goes back to it after a
+restart of the app.
+
+- A scan that was running is **not** started again, and neither is an attack.
+  Start it again yourself. The Biscuit may still be at it: a Stop works as soon
+  as the link is back.
+- A Biscuit takes one connection at a time, so its phone app cannot connect
+  while this app holds the link. Under **Devices**, choose **Release for 10
+  minutes**, or **Disconnect** to let go of it for good.
+- **Disconnect** is remembered over a restart. A connection is restored only to
+  the Biscuit that you connected to yourself.
+- Switch `ble_auto_reconnect` off to have none of this: a lost link then stays
+  lost until you connect again.
+
+An automation can follow the **Biscuit link** entity: `connected`,
+`reconnecting`, `released` or `disconnected`.
 
 ### If the app stops straight after starting
 

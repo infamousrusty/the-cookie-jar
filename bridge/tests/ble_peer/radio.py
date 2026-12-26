@@ -17,7 +17,7 @@ from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.client import BaseBleakClient
 from bleak.backends.scanner import AdvertisementData, BaseBleakScanner
 from bleak.backends.service import BleakGATTService, BleakGATTServiceCollection
-from bleak.exc import BleakDeviceNotFoundError, BleakError
+from bleak.exc import BleakDBusError, BleakDeviceNotFoundError, BleakError
 from bumble.core import AdvertisingData, BaseBumbleError
 from bumble.device import Advertisement, Connection, Device, Peer
 from bumble.gatt import Characteristic
@@ -36,6 +36,11 @@ class Radio:
         self.link = LocalLink()
         self.host: Device = device("host", HOST_ADDRESS, self.link)
         self.mtu = LARGEST_MTU
+        self.searching = False
+        self.quick = False  # take it for granted that a device is in range
+        # Clients that were not told to disconnect. bleak keeps a D-Bus
+        # connection for each, also after the link has ended.
+        self.held: set[BaseBleakClient] = set()
 
     async def start(self) -> None:
         await self.host.power_on()
@@ -67,11 +72,15 @@ class _Scanner(BaseBleakScanner):
         raise NotImplementedError
 
     async def start(self) -> None:
+        if self.radio.searching:  # BlueZ allows a program one search at a time
+            raise BleakDBusError("org.bluez.Error.InProgress", ["Operation already in progress"])
+        self.radio.searching = True
         self.seen_devices = {}
         self.radio.host.on("advertisement", self._on_advertisement)
         await self.radio.host.start_scanning(active=True)
 
     async def stop(self) -> None:
+        self.radio.searching = False
         await self.radio.host.stop_scanning()
         self.radio.host.remove_listener("advertisement", self._on_advertisement)
 
@@ -121,6 +130,7 @@ class _Client(BaseBleakClient):
             connection = await host.connect(self.address)
         connection.on("disconnection", self._on_disconnection)
         self._connection = connection
+        self.radio.held.add(self)
         self._peer = Peer(connection)
         await self._peer.request_mtu(self.radio.mtu)
         await self._peer.discover_all()
@@ -128,6 +138,8 @@ class _Client(BaseBleakClient):
 
     async def _in_range(self) -> bool:
         """Like BlueZ, which connects only to a device that it has seen."""
+        if self.radio.quick:
+            return True
         found = await self.radio.scanner.discover(timeout=0.1)
         return self.address.upper() in {d.address.upper() for d in found}
 
@@ -138,6 +150,7 @@ class _Client(BaseBleakClient):
             self._disconnected_callback()
 
     async def disconnect(self) -> None:
+        self.radio.held.discard(self)
         if self._connection is not None:
             await self._connection.disconnect()
 

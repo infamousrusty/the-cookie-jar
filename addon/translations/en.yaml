@@ -95,6 +95,14 @@ configuration:
   ble_discover_interval:
     name: Device re-scan interval
     description: Seconds between scans for Biscuit devices in range.
+  ble_auto_reconnect:
+    name: Restore a lost connection
+    description: >-
+      When the connection to a Biscuit on this app's own Bluetooth is lost, or
+      the app is restarted, connect to it again. A scan that was running is not
+      started again. A Biscuit takes one connection at a time: to use its phone
+      app, choose "Release for 10 minutes" or "Disconnect" under Devices, or
+      switch this off.
   integration:
     name: Home Assistant integration
     description: >-

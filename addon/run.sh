@@ -85,6 +85,8 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "",
   "[ble]",
   "discover_interval = \(.ble_discover_interval | int)",
+  "auto_reconnect = \(.ble_auto_reconnect != false)",
+  "link_state = \("\($data_dir)/link.json" | str)",
   "",
   "[mqtt]",
   "connection = \(.mqtt_connection | profile)",

@@ -995,6 +995,7 @@ def test_why_the_turns_ended_is_not_said_twice(page):
     page("""
     app.homeassistant = { enabled: false };
     app.local = { transport: "ble", connected: "", heard_from: "02:00:00:00:00:01" };
+    app.local.link = { state: "reconnecting" };
     const over = rota(["probes", "airtag"], { ended: "link_lost", ended_age: 4000 });
     app.heard.local = heard({ connected: false, problem: "link_lost", rota: over });
     await open("local");

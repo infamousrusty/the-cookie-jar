@@ -49,6 +49,7 @@ import {
   linkState,
   liveRoute,
   localProblem,
+  ownLink,
   refusalText,
   remoteProblem,
   scanLabel,
@@ -249,7 +250,9 @@ function biscuitsCard() {
 
     if (local.transport === "ble") {
       if (local.connected) {
-        rows.push(biscuitRow(local.connected, "on this app's own Bluetooth", ["connected", "ok"], local.scan_state, local.counts));
+        rows.push(biscuitRow(local.connected, "on this app's own Bluetooth", ownLink("connected"), local.scan_state, local.counts));
+      } else if (local.link.address) {
+        rows.push(biscuitRow(local.link.address, "on this app's own Bluetooth", ownLink(local.link.state), null, local.counts));
       } else if ((local.devices || []).length) {
         notes.push(h("p", { class: "muted", text: local.devices.length + " in range of this app's own Bluetooth, not connected. Connect to one under Devices." }));
       } else if (!rows.length && local.problem) {
@@ -272,7 +275,7 @@ function biscuitsCard() {
 }
 
 function nodeCard(s) {
-  const connected = Boolean(s.connected);
+  const [link, linkClass] = ownLink(s.link);
   const blocked = brokerBlocked(s.setup);
   return [
     h("h2", { class: "card-title", text: "This node" }),
@@ -281,7 +284,8 @@ function nodeCard(s) {
       stat("Node", s.name || "—"),
       stat("Version", s.version || "—"),
       stat("Transport", s.transport || "—"),
-      stat("Own link", connected ? "connected" : "not connected", connected ? "ok" : ""),
+      // No link is nothing to warn about: the Biscuits can be behind proxies.
+      stat("Own link", link, s.link === "disconnected" ? "" : linkClass),
       stat(
         "Broker",
         s.mqtt_connected ? "connected" : blocked ? "set-up needed" : "not connected",
@@ -875,6 +879,8 @@ function localShape(local, catalogue) {
   return JSON.stringify([
     local.transport,
     local.connected,
+    local.link.state,
+    local.link.address,
     Boolean(local.attacks_enabled),
     catalogue.map((c) => c.key),
   ]);
@@ -927,6 +933,18 @@ function foundTable(id, connect) {
   return { el, update };
 }
 
+/** What the app is about to do about a Biscuit that it is not connected to now; "" for nothing. */
+function waitingText(link) {
+  if (link.state === "reconnecting") {
+    return "Connecting to " + link.address + " again. The app keeps trying by itself, at least once a minute.";
+  }
+  if (link.state === "released") {
+    const minutes = Math.max(1, Math.ceil(link.released_for / 60));
+    return link.address + " is released, so that the Biscuit's phone app or another program can use it. This app takes it back in " + (minutes === 1 ? "a minute" : minutes + " minutes") + ".";
+  }
+  return "";
+}
+
 /** The card for this app's own Bluetooth: `el`, and `update(local)` for a refresh that leaves its shape unchanged. */
 function localCard(local, catalogue, refresh, notes, kept) {
   const id = "local";
@@ -976,19 +994,31 @@ function localCard(local, catalogue, refresh, notes, kept) {
     // A search is over in seconds; do not leave the line saying otherwise.
     setTimeout(() => { if (note.text() === searching) say(""); }, SEARCH_NOTE_MS);
   }), "secondary"), id + ":discover");
+  /** A button that changes the link: `body` is the command it sends. */
+  const linkButton = (label, body) => keyed(button(label, (event) => once(event.currentTarget, async () => {
+    say("");
+    const r = await post(body);
+    if (!r.ok) say(refusalText(r));
+  }), "secondary"), id + ":" + body.command);
   if (local.connected) {
     children.push(live, liveLink("local"));
     children.push(h("div", { class: "row" }, [
-      keyed(button("Disconnect", (event) => once(event.currentTarget, async () => {
-        say("");
-        const r = await post({ command: "disconnect" });
-        if (!r.ok) say(refusalText(r));
-      }), "secondary"), id + ":disconnect"),
+      linkButton("Disconnect", { command: "disconnect" }),
+      // It takes one connection at a time, so the phone app has to wait for this one.
+      local.link.restores ? linkButton("Release for 10 minutes", { command: "release" }) : null,
       search,
     ]));
     const own = local.devices.find((d) => d.address === local.connected);
     const name = (own && own.name) || local.connected;
     children.push(...deviceControls({ ...local, name }, catalogue, run, say, id + ":" + local.connected, kept));
+  }
+  const waiting = h("p", { class: "notice", attrs: { role: "status" } });
+  if (!local.connected && local.link.address) {
+    const released = local.link.state === "released";
+    children.push(waiting, h("div", { class: "row" }, [
+      released ? linkButton("Connect now", { command: "connect", address: local.link.address }) : null,
+      linkButton(released ? "Do not take it back" : "Stop trying", { command: "disconnect" }),
+    ]));
   }
   const found = foundTable(id, async (address) => {
     say("");
@@ -1014,15 +1044,19 @@ function localCard(local, catalogue, refresh, notes, kept) {
         // Only while a rebuild is held back: never leave old figures standing.
         : h("p", { class: "notice", text: "No longer connected to " + local.connected + "." }));
     }
+    const text = waitingText(next.link);
+    if (waiting.textContent !== text) waiting.textContent = text;
     found.update(next);
     const listed = Boolean(next.connected) || next.devices.length > 0;
     // While a Biscuit is connected a failed search does not matter.
     const relevant = next.connected && next.problem.startsWith("discover: ") ? "" : next.problem;
     const words = listed ? localProblem(relevant) : "";
     if (problem.textContent !== words) problem.textContent = words;
-    none.hidden = listed;
+    problem.hidden = !words;
+    // With a Biscuit it waits for, only what is wrong is worth a line.
+    none.hidden = listed || (next.link.address && !next.problem);
     none.textContent = next.problem
-      ? "None found. " + localProblem(next.problem)
+      ? (next.link.address ? "" : "None found. ") + localProblem(next.problem)
       : "None found yet. The app keeps searching by itself; Search now looks straight away.";
   }
   update(local);

@@ -157,7 +157,8 @@ def test_the_apps_own_biscuit_is_named_too(page):
     const address = "02:00:00:00:00:0a";
     app.homeassistant = { enabled: false };
     app.local = {
-      transport: "ble", connected: address, devices: [{ address, name: "Hall", rssi: -50 }],
+      ...app.local, transport: "ble", connected: address,
+      devices: [{ address, name: "Hall", rssi: -50 }],
       scan_state: "idle", counts: { bt: 0, ap: 0, sta: 0 }, problem: "", attacks_enabled: false,
     };
     await open();
@@ -177,4 +178,30 @@ def test_the_apps_own_biscuit_is_named_too(page):
     assert.equal(run.textContent, "Run");
     assert.equal(question.textContent, "");
     assert.equal(sent.length, 1);
+    """)
+
+
+def test_a_question_ends_with_the_link_of_the_apps_own_biscuit(page):
+    page("""
+    const address = "02:00:00:00:00:0a";
+    const link = { state: "connected", address, released_for: 0, restores: true };
+    app.homeassistant = { enabled: false };
+    app.local = {
+      ...app.local, transport: "ble", connected: address, link,
+      scan_state: "idle", attacks_enabled: false,
+    };
+    await open();
+    const find = (is) => all(document.body, is)[0];
+    const start = (el) => el.dataset.focusKey === "local:" + address + ":run";
+    choose(find((el) => el.getAttribute("aria-label") === "Command"), "fw_updateall");
+    click(find(start));
+    assert.match(find(start).textContent, /^Confirm for /);
+    app.local = { ...app.local, connected: "", link: { ...link, state: "reconnecting" } };
+    await later();
+    // Restored: it has to be asked again.
+    app.local = { ...app.local, connected: address, link };
+    await later();
+    const again = find(start);
+    assert.ok(!again || !/^Confirm for /.test(again.textContent));
+    assert.deepEqual(sent, []);
     """)

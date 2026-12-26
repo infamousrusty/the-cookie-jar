@@ -125,7 +125,7 @@ class _FailingBleakClient:
         ADDRESS, f"Device with address {ADDRESS} was not found."
     )
 
-    def __init__(self, address, timeout):
+    def __init__(self, address, timeout, disconnected_callback):
         self.address = address
         self.is_connected = False
 
@@ -140,6 +140,46 @@ def test_connect_raises_a_bluetooth_error_that_keeps_the_address_out_of_the_code
         asyncio.run(client.connect())
     assert raised.value.code == DEVICE_NOT_FOUND
     assert ADDRESS not in raised.value.code
+
+
+class _DyingBleakClient:
+    """Connected, on a host whose Bluetooth service goes away."""
+
+    def __init__(self, address, timeout, disconnected_callback):
+        self.is_connected = True
+
+    async def connect(self):
+        return None
+
+    async def start_notify(self, _characteristic, _callback):
+        return None
+
+    async def write_gatt_char(self, _characteristic, data, response):
+        if not data.startswith(b"TIME:"):
+            raise EOFError
+
+    async def stop_notify(self, _characteristic):
+        raise EOFError
+
+    async def disconnect(self):
+        raise EOFError
+
+
+def test_a_host_whose_bluetooth_goes_away_during_a_command(monkeypatch, caplog):
+    monkeypatch.setattr(ble_transport, "BleakClient", _DyingBleakClient)
+    monkeypatch.setattr(ble_transport, "SETTLE_SECONDS", 0)
+
+    async def scenario():
+        client = ble_transport.BiscuitBleClient(ADDRESS, on_line=lambda _line: None)
+        await client.connect()
+        with pytest.raises(BluetoothError) as raised:
+            await client.send("CMD:stopscan:")
+        assert raised.value.code == BLUETOOTH_UNAVAILABLE
+        await client.disconnect()  # says so, and is done with it all the same
+        assert not client.is_connected
+
+    asyncio.run(scenario())
+    assert "was not released cleanly: bluetooth_unavailable" in caplog.text
 
 
 # -- the runner ----------------------------------------------------------------
@@ -296,7 +336,7 @@ class _FailingClient:
 
     instances: ClassVar[list[_FailingClient]] = []
 
-    def __init__(self, address, on_line):
+    def __init__(self, address, on_line, on_lost=None):
         self.address = address
         self.disconnected = False
         _FailingClient.instances.append(self)
@@ -412,7 +452,7 @@ class _SlowRadio:
 class _ConnectedClient:
     is_connected = True
 
-    def __init__(self, address=ADDRESS, on_line=None) -> None:
+    def __init__(self, address=ADDRESS, on_line=None, on_lost=None) -> None:
         self.sent: list[str] = []
 
     async def connect(self) -> None:
