@@ -6,7 +6,7 @@
 // what happens. The scans take turns in the app, not in this page: they go on
 // when it is closed.
 
-import { api, button, field, formatNumber, h, once, release, render, select } from "./ui.js";
+import { api, button, field, formatNumber, h, once, release, render, SEE_DEVICES, select } from "./ui.js";
 import { reasonText } from "./biscuits.js";
 
 const RADIOS = [["wifi", "Wi-Fi"], ["bluetooth", "Bluetooth"], ["both", "Wi-Fi and Bluetooth"]];
@@ -68,14 +68,19 @@ const ENDED = {
   taken_over: "The Biscuit was stopped, or given another command, from somewhere else.",
   restarted: "Home Assistant cannot say whether somebody stopped the Biscuit meanwhile, for example because it was restarted.",
 };
-// Of a connection that is there again, only that it was lost is still news.
-const LINK_ENDED = ["link_lost", "not_connected"];
+// Of a connection that is there again, only that it was lost is still news. What
+// there was to do about it has been done.
+const LOST = Object.fromEntries([
+  ...["link_lost", "not_connected"].map((code) => [code, "The connection to the Biscuit was lost."]),
+  ...["integration_missing", "integration_outdated", "app_outdated", "ha_unavailable", "ha_unauthorized", "ha_device_not_found"]
+    .map((code) => [code, "The app could not use the Biscuit through Home Assistant for a while."]),
+]);
 
 /** Why the scans no longer take turns, or "" while they do. */
 export function endedText({ rota, connected }) {
   if (!rota || !rota.ended) return "";
   return "The scans no longer take turns. " + (ENDED[rota.ended]
-    || (connected && LINK_ENDED.includes(rota.ended) ? "The connection to the Biscuit was lost." : reasonText(rota.ended))
+    || (connected && LOST[rota.ended]) || reasonText(rota.ended)
     || "The Biscuit did not take the next one.");
 }
 
@@ -236,7 +241,7 @@ export function listenPicker(start, touched) {
       .filter(([, some]) => some.length)
       .map(([name, some]) => h("fieldset", { class: "choices" }, [h("legend", { text: name }), h("div", { class: "listen-topics" }, some.map(box))])));
     older.hidden = able.length >= topics.length;
-    older.textContent = older.hidden ? "" : "Home Assistant's side is older than this app and cannot do what is greyed out. Devices says what to do.";
+    older.textContent = older.hidden ? "" : "Home Assistant's side is older than this app and cannot do what is greyed out." + SEE_DEVICES;
     tick();
     show();
   }

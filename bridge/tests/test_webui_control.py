@@ -101,6 +101,8 @@ class FakeHa:
         self.refusal: HaDevicesError | None = None  # what the next commands get
         self.heard_refusal: HaDevicesError | None = None  # what every question gets
         self.reloading = False  # and lists no Biscuit meanwhile
+        self.device_id = DEVICE  # what Home Assistant calls the Biscuit
+        self.address = ADDRESS
         self.answer_heard = asyncio.Event()
         self.answer_heard.set()
 
@@ -127,7 +129,14 @@ class FakeHa:
             raise self.heard_refusal
         if self.reloading:
             return []
-        return [{"device_id": DEVICE, "name": "Biscuit", "attacks_enabled": False}]
+        return [
+            {
+                "device_id": self.device_id,
+                "name": "Biscuit",
+                "address": self.address,
+                "attacks_enabled": False,
+            }
+        ]
 
     async def gates(self, _device_id, key) -> bool:
         if self.gates_refusal is not None and key.startswith("sniff_pmkid_d"):
@@ -832,6 +841,51 @@ def test_a_biscuit_that_is_not_listed_can_be_stopped_while_scans_take_turns_on_i
     assert before == there == (["Biscuit"], [])
     assert gone == ([], [{"device_id": DEVICE, "name": "Biscuit"}])
     assert stopped == ([], [])
+
+
+@pytest.mark.parametrize("since", [None, {"listen": ["networks"], "seconds": 60}])
+def test_turns_do_not_wait_for_a_biscuit_that_has_another_id_now(since):
+    """The Cookie Jar took it over from Biscuit Recon. It is the same one, listed once."""
+    ha, taken_over = FakeHa(), "0123456789abcdef"
+    now = THROUGH_HA.replace(DEVICE, taken_over)
+
+    async def body(client):
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        async with client.get("/app/api/control/devices") as resp:
+            assert (await resp.json())["homeassistant"]["taking_turns"] == []
+        ha.device_id = taken_over
+        if since:
+            await _post(client, now + "/scan", since)
+        async with client.get("/app/api/control/devices") as resp:
+            remote = (await resp.json())["homeassistant"]
+        assert [device["device_id"] for device in remote["devices"]] == [taken_over]
+        assert remote["taking_turns"] == []
+        assert await _rota(client, THROUGH_HA) is None
+        return await _rota(client, now)
+
+    rota = _listen(body, ha=ha)
+    # What was chosen can be listened for again, unless something else was since.
+    assert (rota["chosen"], rota["ended"]) == (
+        (["networks"], "") if since else (["probes", "frames"], "restarted")
+    )
+
+
+@pytest.mark.parametrize("address", ["", "02:00:00:00:00:02"])
+def test_turns_wait_for_their_biscuit_beside_another_one(address):
+    """It is told apart by its address, where that is known."""
+    ha = FakeHa()
+    ha.address = address and ADDRESS
+
+    async def body(client):
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        waiting = []
+        for device_id in (DEVICE, "0123456789abcdef"):
+            ha.device_id, ha.address = device_id, ha.address if device_id == DEVICE else address
+            async with client.get("/app/api/control/devices") as resp:
+                waiting.append((await resp.json())["homeassistant"]["taking_turns"])
+        return waiting
+
+    assert _listen(body, ha=ha) == [[], [{"device_id": DEVICE, "name": "Biscuit"}]]
 
 
 def test_why_the_turns_ended_can_be_read_when_the_list_is_empty_again():

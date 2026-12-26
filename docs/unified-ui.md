@@ -282,12 +282,15 @@ The operator chooses what to hear, and the app which scans that takes.
 - **Stop works while Home Assistant is starting.** A Biscuit whose scans take turns
   is listed although Home Assistant does not name it yet. So is one that the page
   had listed before, as not connected and for ten minutes: after that the page says
-  what to install. When Stop cannot be passed on, no further scan is started, and
-  the page says that the Biscuit may still run the last one.
-- **An older integration offers fewer topics.** What it cannot do is greyed out,
-  with the version to install. Turns also end when the Biscuit goes out of range or
-  its options are saved, because such an integration then no longer knows what it was
+  what is left to set up. When Stop cannot be passed on, no further scan is started,
+  and the page says that the Biscuit may still run the last one.
+- **An older integration offers fewer topics.** What it cannot do is greyed out, and
+  Devices says what to do. Turns also end when the Biscuit goes out of range or its
+  options are saved, because such an integration then no longer knows what it was
   told.
+- **Taking a Biscuit over from Biscuit Recon ends its turns.** Home Assistant gives
+  it a new device id. The page recognises it by its address, stays with it, and
+  **Listen again** starts the same choice.
 - **A choice that was not started yet stays** when another scan is started
   meanwhile, here or elsewhere, and when another Biscuit is looked at in between.
 - Commands the picker leaves out, and why, are in the

@@ -409,6 +409,20 @@ class ScanRota:
             if rota.task is not None and not rota.ended
         ]
 
+    def renamed(self, old: str, new: str) -> None:
+        """The Biscuit has another name from now on.
+
+        Its turns end: they go on over the connection of before. What was chosen
+        is kept under the new name, to be listened for again, unless something
+        was asked of the Biscuit by that name already.
+        """
+        rota = self._rotas.pop(old, None)
+        if rota is None:
+            return
+        if not rota.ended:
+            self._finish(rota, RESTARTED)
+        self._rotas.setdefault(new, rota)
+
     async def aclose(self) -> None:
         """End all turns; the app is shutting down."""
         tasks = [rota.task for rota in self._rotas.values() if rota.task is not None]

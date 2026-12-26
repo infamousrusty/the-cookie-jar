@@ -38,6 +38,7 @@ import {
   render,
   reveal,
   saveAsFile,
+  SEE_DEVICES,
   stat,
   table,
   viewHeader,
@@ -52,6 +53,7 @@ import {
   remoteProblem,
   scanLabel,
   signalText,
+  whyRefused,
 } from "./biscuits.js";
 import { DATA_VIEWS } from "./data.js";
 import { mapView } from "./mapview.js";
@@ -699,10 +701,10 @@ function redrawKeepingFocus(slot, content) {
 
 /**
  * Controls for one Biscuit. `run(key, args, confirm)` returns the api()
- * result; `id` names the Biscuit in focus keys and in `kept`, which holds what
- * was chosen and typed across a rebuild.
+ * result, and `why` puts a refusal into words; `id` names the Biscuit in focus
+ * keys and in `kept`, which holds what was chosen and typed across a rebuild.
  */
-function deviceControls(dev, catalogue, run, say, id, kept) {
+function deviceControls(dev, catalogue, run, say, id, kept, why = refusalText) {
   const children = [];
   const offered = new Set(catalogue.map((c) => c.key));
 
@@ -710,7 +712,7 @@ function deviceControls(dev, catalogue, run, say, id, kept) {
   const act = (key) => (event) => once(event.currentTarget, async () => {
     say("");
     const r = await run(key, "", "");
-    if (!r.ok) say(refusalText(r));
+    if (!r.ok) say(why(r));
   });
   const quick = (key, label) => keyed(button(label, act(key), "secondary"), id + ":" + key);
   const quickRow = QUICK_SCANS.filter(([key]) => offered.has(key)).map(([key, label]) => quick(key, label));
@@ -722,7 +724,7 @@ function deviceControls(dev, catalogue, run, say, id, kept) {
     const { key, args } = benign.value();
     say("");
     const r = await run(key, args, "");
-    if (!r.ok) say(refusalText(r)); else benign.clearArgs();
+    if (!r.ok) say(why(r)); else benign.clearArgs();
   }), "secondary"), id + ":run");
   const benign = commandForm(catalogue, false, kept, id + ":run", runBenign);
   children.push(benign.row, benign.about);
@@ -735,7 +737,7 @@ function deviceControls(dev, catalogue, run, say, id, kept) {
       const { key, args } = attack.value();
       say("");
       const r = await run(key, args, key);
-      if (!r.ok) say(refusalText(r)); else attack.clearArgs();
+      if (!r.ok) say(why(r)); else attack.clearArgs();
     }, "danger"), id + ":attack");
     const attack = commandForm(catalogue, true, kept, id + ":attack", fire, fire.disarm);
     children.push(h("div", { class: "attack-controls" }, [
@@ -780,7 +782,7 @@ function remoteShape(remote, catalogue) {
     Boolean(remote.enabled),
     Boolean(remote.reachable),
     remote.error || "",
-    (remote.devices || []).map((d) => [d.device_id, Boolean(d.attacks_enabled)]),
+    (remote.devices || []).map((d) => [d.device_id, Boolean(d.attacks_enabled), d.topics]),
     catalogue.map((c) => c.key),
     remote.setup || null,
     restarting(),
@@ -803,7 +805,7 @@ function remoteFigures(d) {
 }
 
 /** The Home Assistant card: `el`, and `update(remote)` for a refresh that leaves its shape unchanged. */
-function remoteCard(remote, catalogue, refresh, version, notes, kept) {
+function remoteCard(remote, { catalogue = [], topics = [], version }, refresh, notes, kept) {
   const title = cardTitle("Through Home Assistant");
   const lead = h("p", { class: "muted", text: "Biscuits that Home Assistant reaches through its Bluetooth proxies (The Cookie Jar's integration holds the link). Full control, the same the integration gives; an attack still passes the integration's own safeguards. The figures count what a scan reports; Live results lists the devices themselves." });
   const fixed = (children) => ({ el: h("div", { class: "card" }, children), update() {} });
@@ -811,8 +813,10 @@ function remoteCard(remote, catalogue, refresh, version, notes, kept) {
     return fixed([title, h("p", { class: "placeholder", text: ERRORS.ha_not_enabled })]);
   }
   const step = setupStep(remote.setup, version, refresh);
+  // This is the view that others send to: what there is to do stands above.
+  const here = (words) => words.replace(SEE_DEVICES, step ? " The notice above says what to do." : "");
   if (!remote.reachable) {
-    const problem = restarting() ? ERRORS.ha_restarting : ERRORS[remote.error] || ERRORS.ha_unavailable;
+    const problem = here(restarting() ? ERRORS.ha_restarting : ERRORS[remote.error] || ERRORS.ha_unavailable);
     return fixed([title, lead, step || h("p", { class: "notice", text: problem })]);
   }
   if (!remote.devices.length) {
@@ -832,11 +836,12 @@ function remoteCard(remote, catalogue, refresh, version, notes, kept) {
       refresh();
       return r;
     };
+    const why = (r) => here(whyRefused(r, d.topics, topics));
     const live = h("div", {}, remoteFigures(d));
     const problem = h("p", { class: "notice", attrs: { role: "status" } });
     showProblem(problem, d);
     figures.set(d.device_id, { live, problem });
-    return h("div", { class: "subcard" }, [live, liveLink(id), note.el, problem, ...deviceControls(d, catalogue, run, note.say, id, kept)]);
+    return h("div", { class: "subcard" }, [live, liveLink(id), note.el, problem, ...deviceControls(d, catalogue, run, note.say, id, kept, why)]);
   });
   return {
     el: h("div", { class: "card" }, [title, lead, step, h("div", { class: "subcards" }, cards)]),
@@ -846,7 +851,7 @@ function remoteCard(remote, catalogue, refresh, version, notes, kept) {
         const d = now.get(deviceId);
         showProblem(problem, d);
         // Only while a rebuild is held back: never leave old figures standing.
-        render(live, d ? remoteFigures(d) : h("p", { class: "notice", text: next.reachable ? ERRORS.ha_device_not_found : ERRORS[next.error] || ERRORS.ha_unavailable }));
+        render(live, d ? remoteFigures(d) : h("p", { class: "notice", text: here(next.reachable ? ERRORS.ha_device_not_found : ERRORS[next.error] || ERRORS.ha_unavailable) }));
       }
     },
   };
@@ -1049,8 +1054,9 @@ async function devicesView(main) {
     if (slot.textContent !== text) render(slot, text ? h("p", { class: "notice", text, attrs: { role: "status" } }) : []);
   }
 
-  function drawRemote({ homeassistant, catalogue = [], version }) {
-    return draw("remote", remoteSlot, remoteShape(homeassistant, catalogue), () => remoteCard(homeassistant, catalogue, load, version, notes, kept), homeassistant);
+  function drawRemote(data) {
+    const { homeassistant, catalogue = [] } = data;
+    return draw("remote", remoteSlot, remoteShape(homeassistant, catalogue), () => remoteCard(homeassistant, data, load, notes, kept), homeassistant);
   }
 
   function show(r) {

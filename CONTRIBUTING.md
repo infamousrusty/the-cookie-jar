@@ -40,9 +40,9 @@ that locally with `python scripts/check_workflow_shell.py` (it needs only
 
 ## The vendored core must stay in sync
 
-The pure-logic core (`parser.py`, `catalogue.py`, `commands.py`, `heard.py`,
-`identity.py`, `legal.py`, `onboarding.py`, `scans.py`, `scan_state.py`, `stream.py`)
-has a single source of truth in `bridge/biscuit_bridge/`. The Home Assistant
+The pure-logic core (`parser.py`, `catalogue.py`, `commands.py`, `handshake.py`,
+`heard.py`, `identity.py`, `legal.py`, `onboarding.py`, `scans.py`, `scan_state.py`,
+`stream.py`) has a single source of truth in `bridge/biscuit_bridge/`. The Home Assistant
 integration vendors **byte-identical** copies under
 `custom_components/the_cookie_jar/core/`. After changing any core module:
 
@@ -50,7 +50,7 @@ integration vendors **byte-identical** copies under
 bash scripts/sync_core.sh
 ```
 
-CI (`ci.yml`) and `tests/test_core_sync.py` fail if the copies drift.
+CI (`ci.yml`) and `bridge/tests/test_core_sync.py` fail if the copies drift.
 
 ## Brand images
 

@@ -70,6 +70,9 @@ export function placeholder(text) {
   return h("p", { class: "placeholder", text });
 }
 
+/** Where to look when Home Assistant's side and this app do not go together. The Devices view says it in its own words. */
+export const SEE_DEVICES = " Devices says what to do.";
+
 // What each server error code means to an operator. Codes not listed here are
 // reported by HTTP status only.
 export const ERRORS = {
@@ -100,11 +103,11 @@ export const ERRORS = {
     "Home Assistant could not reach that Biscuit. Check that a proxy with active connections can hear it.",
   command_refused: "The Cookie Jar's integration in Home Assistant refused that command.",
   integration_missing:
-    "Home Assistant has not loaded The Cookie Jar's integration, or an older one than this app needs. Devices says what to do.",
+    "Home Assistant has not loaded The Cookie Jar's integration, or an older one than this app needs." + SEE_DEVICES,
   app_outdated:
-    "This app is too old for The Cookie Jar's integration in Home Assistant. Devices says what to do.",
+    "This app is too old for The Cookie Jar's integration in Home Assistant." + SEE_DEVICES,
   integration_outdated:
-    "The Cookie Jar's integration in Home Assistant is too old for this app. Devices says what to do.",
+    "Home Assistant's side is older than this app and cannot do this." + SEE_DEVICES,
   ha_unauthorized: "Home Assistant refused this app's access.",
   ha_unavailable: "Home Assistant is not answering.",
   ha_restarting: "Home Assistant is restarting. This page carries on by itself when it is back.",

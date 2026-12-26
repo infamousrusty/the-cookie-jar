@@ -540,23 +540,33 @@ def _control_routes(
     def answer(data: dict[str, Any], status: int = 200) -> web.Response:
         return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
 
-    # What the Biscuits behind Home Assistant are called, by their name in the rota.
-    names: dict[str, str] = {}
+    # The name and the address of the Biscuits behind Home Assistant, by their name in the rota.
+    seen: dict[str, tuple[str, str]] = {}
 
     def taking_turns(listed: list[dict[str, Any]]) -> list[dict[str, str]]:
         """The Biscuits that scans take turns on, and that Home Assistant does not list now.
 
-        The turns wait for it here, and it must be possible to stop them.
+        The turns wait for it here, and it must be possible to stop them. They
+        do not wait for one that is listed under another id: The Cookie Jar has
+        taken it over from Biscuit Recon, and the old id does not come back.
         """
+        now = {_through_ha(device["device_id"]): device for device in listed}
+        there = {device["address"]: target for target, device in now.items() if device["address"]}
+        for target in rota.running():
+            _, address = seen.get(target, ("", ""))
+            if target not in now and address in there:
+                rota.renamed(target, there[address])
         running = [target for target in rota.running() if target != _LOCAL]
-        for gone in names.keys() - set(running):
-            del names[gone]
-        names.update({_through_ha(device["device_id"]): device["name"] for device in listed})
-        missing = set(running) - {_through_ha(device["device_id"]) for device in listed}
+        for gone in seen.keys() - set(running):
+            del seen[gone]
+        seen.update({target: (device["name"], device["address"]) for target, device in now.items()})
         return [
-            {"device_id": target.removeprefix(_through_ha("")), "name": names.get(target, "")}
+            {
+                "device_id": target.removeprefix(_through_ha("")),
+                "name": seen.get(target, ("", ""))[0],
+            }
             for target in running
-            if target in missing
+            if target not in now
         ]
 
     def local_turns() -> dict[str, Any] | None:

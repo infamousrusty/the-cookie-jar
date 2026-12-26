@@ -9,7 +9,7 @@
 
 import { api, button, ERRORS, field, formatNumber, h, once, release, render, select, setText, viewHeader } from "./ui.js";
 import { setupHint } from "./setup.js";
-import { ageText, DEVICES_ROUTE, linkState, liveRoute, localProblem, refusalText, remoteProblem, scanLabel, signalText } from "./biscuits.js";
+import { ageText, DEVICES_ROUTE, linkState, liveRoute, localProblem, remoteProblem, scanLabel, signalText, whyRefused } from "./biscuits.js";
 import { aboutText, isOf, KINDS, kindText, unnamedText } from "./heard.js";
 import { endedText, listenPicker, nothingYetText, refusedText, rotaText, roundSeconds, roundTexts } from "./listen.js";
 
@@ -78,7 +78,7 @@ function listBiscuits(data) {
   const found = [];
   const remote = data.homeassistant || {};
   for (const d of remote.devices || []) {
-    found.push({ target: "ha:" + d.device_id, name: d.name, link: linkState(d), commands: true, topics: d.topics });
+    found.push({ target: "ha:" + d.device_id, name: d.name, address: d.address, link: linkState(d), commands: true, topics: d.topics });
   }
   // Home Assistant is starting, say. The turns wait for it in the app, and it
   // must be possible to stop them meanwhile.
@@ -241,6 +241,7 @@ export async function liveView(main, params) {
   let failed = ""; // the Biscuit that is shown, when the last of them came to nothing
   let said = { text: "", target: "", name: "" }; // under the buttons, and of which Biscuit
   let lastSaid = ""; // what it last reported to have gone wrong
+  const addresses = new Map(); // by Biscuit: the device it is, whatever Home Assistant calls it
   let paused = false;
   let round = 0;
   let timer = null;
@@ -265,12 +266,7 @@ export async function liveView(main, params) {
   // Why a command came to nothing is known only after it was sent.
   const trouble = announced();
 
-  /** Why this Biscuit did not take it, with what to do when the integration is older than the app. */
-  function whyNot(r, biscuit) {
-    const behind = Boolean(biscuit && biscuit.topics) && biscuit.topics.length < topics.length;
-    const unheardOf = ["unknown_key", "unknown_param", "bad_value"].includes(r.reason);
-    return refusalText(r) + (behind && unheardOf ? " Home Assistant's side is older than this app. Devices says what to do." : "");
-  }
+  const whyNot = (r, biscuit) => whyRefused(r, biscuit && biscuit.topics, topics);
 
   /** Nothing of what was said before holds any more: the operator does something else. */
   function quiet() {
@@ -590,6 +586,23 @@ export async function liveView(main, params) {
 
   // -- asking ---------------------------------------------------------------------
 
+  /**
+   * Stay with the Biscuit that is wanted when Home Assistant has it under another
+   * id now: The Cookie Jar has taken it over from Biscuit Recon (ADR-0034).
+   */
+  function follow(found) {
+    found.filter((b) => b.address).forEach((b) => addresses.set(b.target, b.address));
+    const address = addresses.get(wanted);
+    if (!address || found.some((b) => b.target === wanted)) return;
+    const same = found.find((b) => b.address === address);
+    if (!same) return;
+    const before = wanted;
+    wanted = same.target;
+    known = known.filter((b) => b.target !== before);
+    if (said.target === before) said = { ...said, target: wanted };
+    history.replaceState(null, "", liveRoute(wanted));
+  }
+
   async function askBiscuits() {
     const r = await api("GET", "api/control/devices");
     if (!main.isConnected) return;
@@ -601,6 +614,7 @@ export async function liveView(main, params) {
     topics = r.data.topics || [];
     const remote = r.data.homeassistant || {};
     const found = listBiscuits(r.data);
+    follow(found);
     const missing = remote.error === "integration_missing";
     // Those whose scans take turns are waited for by the app, and for longer.
     if (!missing) missingSince = null;

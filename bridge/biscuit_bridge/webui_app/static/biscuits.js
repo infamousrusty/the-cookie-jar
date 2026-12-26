@@ -6,7 +6,7 @@
 
 "use strict";
 
-import { ERRORS } from "./ui.js";
+import { ERRORS, SEE_DEVICES } from "./ui.js";
 
 export const DEVICES_ROUTE = "#/control/devices";
 
@@ -83,6 +83,18 @@ export function linkState(d) {
 /** The message a refused run shows: the specific interlock when we have it. */
 export function refusalText(r) {
   return reasonText(r.code === "command_refused" ? r.reason : r.code) || r.error;
+}
+
+// What a side that is older than this app answers to a command or an argument that is new.
+const UNHEARD_OF = ["unknown_key", "unknown_param", "bad_value"];
+
+/**
+ * Why a Biscuit did not take a command that this app offers. `able` is what its
+ * side can listen for, of all `topics`: one that is older can do fewer.
+ */
+export function whyRefused(r, able, topics) {
+  const older = Boolean(able) && able.length < topics.length && UNHEARD_OF.includes(r.reason);
+  return refusalText(r) + (older ? " Home Assistant's side is older than this app." + SEE_DEVICES : "");
 }
 
 /** Why something was refused, or failed, by its code; "" for a code without words. */

@@ -26,6 +26,7 @@ from harness import (
     mock_integration,
     mock_platform,
 )
+from homeassistant.components import websocket_api
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import (
     SOURCE_BLUETOOTH,
@@ -45,6 +46,11 @@ from homeassistant.util.dt import utcnow
 from test_config_flow import discovery, offers, start_claim, submit_claim
 
 import custom_components.the_cookie_jar as integration
+from biscuit_bridge.config import BridgeConfig
+from biscuit_bridge.mqtt_publisher import MqttPublisher
+from biscuit_bridge.runner import Runner
+from biscuit_bridge.scans import TOPIC_IDS
+from biscuit_bridge.webui_app.server import build_shell_app
 from custom_components.the_cookie_jar.const import (
     CONF_ADDRESS,
     CONF_MAC_HASH_KEY,
@@ -301,6 +307,85 @@ async def test_a_biscuit_in_the_old_integration_is_taken_over_as_it_is(
     assert await hass.config_entries.async_reload(after.entry_id)
     assert devices.async_get(device.id).name_by_user == "In the shed"
     assert "did not let go" not in caplog.text
+
+
+def old_commands(hass, entry) -> list[str]:
+    """Let the old integration answer the app; returns the commands that it is given."""
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    given: list[str] = []
+
+    @websocket_api.websocket_command({"type": f"{LEGACY_DOMAIN}/devices"})
+    def devices(hass, connection, msg):
+        told = given[-1] if given else "idle"
+        there = {
+            "device_id": device.id,
+            "name": "Kitchen",
+            "address": ADDRESS,
+            "connected": True,
+            "available": True,
+            "scan_state": told,
+            "scan_told": told,
+            "topics": sorted(TOPIC_IDS),
+        }
+        loaded = hass.config_entries.async_entries(LEGACY_DOMAIN)
+        connection.send_result(msg["id"], {"devices": [there] if loaded else []})
+
+    @websocket_api.websocket_command(
+        {
+            "type": f"{LEGACY_DOMAIN}/command",
+            "device_id": device.id,
+            "key": str,
+            "args": str,
+            "confirm": str,
+        }
+    )
+    def command(hass, connection, msg):
+        given.append(msg["key"])
+        connection.send_result(msg["id"], {"sent": msg["key"]})
+
+    websocket_api.async_register_command(hass, devices)
+    websocket_api.async_register_command(hass, command)
+    return given
+
+
+async def test_scans_that_take_turns_do_not_wait_for_the_old_device(
+    hass, link, old_integration, app_client, aiohttp_client, tmp_path
+):
+    """The app's own routes: it is the same Biscuit, and is listed once and can be stopped."""
+    before = old_entry(hass)
+    await load(hass, before)
+    given = old_commands(hass, before)
+    config = BridgeConfig()
+    config.legal.acceptance_log = str(tmp_path / "acceptance.jsonl")
+    config.attacks.audit_log = str(tmp_path / "audit.jsonl")
+    runner = Runner(config, MqttPublisher(config))
+    page = await aiohttp_client(build_shell_app(runner, ha_devices=app_client))
+
+    async def listed() -> tuple[str, list]:
+        remote = (await (await page.get("/api/control/devices")).json())["homeassistant"]
+        [device] = remote["devices"]
+        return f"/api/control/devices/ha/{device['device_id']}", remote["taking_turns"]
+
+    async def post(path: str, body: dict) -> int:
+        return (await page.post(path, json=body, headers={"X-Cookie-Jar-Request": "1"})).status
+
+    old, waiting = await listed()
+    chosen = ["networks", "airtag"]
+    assert waiting == []
+    assert await post(f"{old}/scan", {"listen": chosen, "seconds": 60}) == 201
+    assert given == ["scan_ap"]
+
+    await hass.config_entries.flow.async_configure(await open_take_over(hass), {})
+    await hass.async_block_till_done()
+
+    new, waiting = await listed()
+    assert new != old
+    assert waiting == []
+    heard = await (await page.get(f"{new}/heard")).json()
+    assert (heard["rota"]["chosen"], heard["rota"]["ended"]) == (chosen, "restarted")
+    assert await post(f"{new}/command", {"key": "stopscan"}) == 200
+    assert link.client.writes == [b"CMD:stopscan:"]
+    assert given == ["scan_ap"]
 
 
 async def test_a_disabled_biscuit_is_taken_over_and_enabled(hass, link, old_integration):

@@ -23,13 +23,15 @@ CORE_MODULES = [
     "legal.py",
     "onboarding.py",
     "scans.py",
+    "scan_state.py",
     "stream.py",
 ]
 
 
 def test_vendored_core_matches_bridge():
-    missing = [m for m in CORE_MODULES if not (VENDORED / m).exists()]
-    assert not missing, f"vendored core missing: {missing} (run scripts/sync_core.sh)"
+    # Every one of them, so that a module that is vendored later is compared as well.
+    vendored = {path.name for path in VENDORED.glob("*.py")} - {"__init__.py"}
+    assert vendored == set(CORE_MODULES), "run scripts/sync_core.sh, or list the new module here"
     for m in CORE_MODULES:
         src = (SRC / m).read_bytes()
         dst = (VENDORED / m).read_bytes()
