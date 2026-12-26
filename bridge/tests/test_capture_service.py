@@ -164,7 +164,7 @@ def test_a_request_is_cut_down_to_the_limits():
             source = Source(ends="stopped")
             await service.start(source, seconds=asked, lines=asked)
             await settle(service)
-            assert source.started == (given, 2000 if asked > 0 else 1)
+            assert source.started == (given, 5000 if asked > 0 else 1)
 
     asyncio.run(scenario())
 
@@ -181,6 +181,8 @@ def test_a_source_that_ignores_the_limits_is_cut_off(limit, monkeypatch):
         await settle(service)
         status = service.status()
         assert (status["lines"], status["ended"], source.closed) == (2, "cap_reached", 1)
+        header = service.download({0}).decode().splitlines()[1]
+        assert header == "# 1 of 2 lines, cut short at the size limit"
 
     asyncio.run(scenario())
 

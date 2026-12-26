@@ -23,6 +23,7 @@ const ENDED = {
   cap_reached: "It reached the size limit, so later lines are missing.",
   interrupted: "The link to the Biscuit's lines was lost. What arrived before that is below.",
 };
+const CUT_SHORT = new Set(["cap_reached", "interrupted"]);
 const REASONS = {
   text: "unknown text",
   number: "number of unknown meaning",
@@ -165,7 +166,8 @@ export async function captureView(main) {
     render(body, [
       card([
         h("h2", { class: "card-title", text: "Look it over, then download" }),
-        h("p", { text: (ENDED[status.ended] || "") + " " + formatNumber(lines.length) + " lines, " + formatNumber(status.flagged) + " not fully recognised. The capture is forgotten in " + formatNumber(Math.ceil(status.expires_in / 60)) + " minutes." }),
+        CUT_SHORT.has(status.ended) ? h("p", { class: "notice", text: ENDED[status.ended] }) : null,
+        h("p", { text: (CUT_SHORT.has(status.ended) ? "" : (ENDED[status.ended] || "") + " ") + formatNumber(lines.length) + " lines, " + formatNumber(status.flagged) + " not fully recognised. The capture is forgotten in " + formatNumber(Math.ceil(status.expires_in / 60)) + " minutes." }),
         status.released ? null : h("p", { class: "notice", text: "Home Assistant did not confirm the end of this capture. If a scan was started with it, stop it under Devices." }),
         h("p", { class: "muted", text: "Unrecognised words show as X, x and 0: only their shape is left. Marked lines start unticked. Include them if that shape gives nothing away." }),
         h("div", { class: "actions" }, [

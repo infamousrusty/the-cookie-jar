@@ -23,10 +23,11 @@ from .redact import RedactedLine, Redactor
 log = logging.getLogger("biscuit_bridge.capture")
 
 # A capture is a sample to write a decoder from, not a log. A request for more
-# is cut down to these.
+# is cut down to these. A Bluetooth scan was measured at 35 lines and 4 KB a
+# second, so the longest capture fits; the integration allows no more than this.
 MAX_SECONDS = 120
-MAX_LINES = 2000
-MAX_BYTES = 256 * 1024
+MAX_LINES = 5000
+MAX_BYTES = 512 * 1024
 RETENTION_SECONDS = 900.0
 # A source ends by itself when its time is up. This is how much longer it is
 # given before it is taken to be stuck.
@@ -40,6 +41,11 @@ ENDED_STOPPED = "stopped"
 ENDED_TIME = "time_limit"
 ENDED_FULL = "cap_reached"
 ENDED_LOST = "interrupted"
+# Said in the file too: whoever reads it did not see the page.
+_CUT_SHORT = {
+    ENDED_FULL: ", cut short at the size limit",
+    ENDED_LOST: ", cut short when the source was lost",
+}
 
 
 class CaptureError(Exception):
@@ -190,7 +196,7 @@ class CaptureService:
         body = "".join(f"{row.ms}\t{row.direction}\t{row.line.text}\n" for row in rows)
         header = (
             "# cookie-jar capture v1, redacted\n"
-            f"# {len(include)} of {len(lines)} lines\n"
+            f"# {len(include)} of {len(lines)} lines{_CUT_SHORT.get(self._ended, '')}\n"
             "# ms\tdirection\tline\n"
         )
         return (header + body).encode()

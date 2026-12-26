@@ -14,8 +14,10 @@ import pytest
 from test_websocket import add_entry, device_id
 
 from biscuit_bridge.capture import CaptureError, CaptureService
+from biscuit_bridge.capture import service as app_limits
 from biscuit_bridge.capture.biscuit import BiscuitCapture
 from biscuit_bridge.ha_devices import HaDevicesError
+from custom_components.biscuit_recon import capture as integration_limits
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
@@ -61,6 +63,12 @@ async def test_what_a_biscuit_sends_reaches_the_operator_redacted(hass, link, ap
         assert entry.runtime_data.capture.status()["lines"] == 0
     finally:
         await capture.aclose()
+
+
+def test_the_integration_gives_what_the_app_may_ask_for():
+    assert app_limits.MAX_SECONDS <= integration_limits.MAX_SECONDS
+    assert app_limits.MAX_LINES <= integration_limits.MAX_LINES
+    assert app_limits.MAX_BYTES <= integration_limits.MAX_BYTES
 
 
 async def test_a_scan_ends_with_the_capture_that_started_it(hass, link, app_client):

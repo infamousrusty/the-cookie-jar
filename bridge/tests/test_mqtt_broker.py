@@ -866,6 +866,14 @@ def test_the_receivers_numbers_are_retained_and_restated_when_the_broker_comes_b
     runner = Runner(cfg, publisher, receiver_status=Counters())
     base = publisher.base
 
+    def everything_is_out() -> bool:
+        """The numbers, which come last, have reached the broker.
+
+        The publisher counts as connected a moment before, and a client that is
+        there already gets them as news and not as retained.
+        """
+        return f"{base}/receiver/state" in _retained(broker.port)
+
     def stated(retained: dict[str, str]) -> None:
         assert retained[f"{base}/receiver/status"] == "online"
         state = json.loads(retained[f"{base}/receiver/state"])
@@ -882,6 +890,7 @@ def test_the_receivers_numbers_are_retained_and_restated_when_the_broker_comes_b
         try:
             await asyncio.to_thread(_eventually, lambda: publisher.is_connected)
             await asyncio.to_thread(_eventually, lambda: runner._receiver.available is True)
+            await asyncio.to_thread(_eventually, everything_is_out)
             stated(await asyncio.to_thread(_retained, broker.port))
 
             # The broker keeps nothing across a restart, and the next poll is
@@ -891,6 +900,7 @@ def test_the_receivers_numbers_are_retained_and_restated_when_the_broker_comes_b
             await asyncio.to_thread(_eventually, lambda: not publisher.is_connected)
             await asyncio.to_thread(broker.start)
             await asyncio.to_thread(_eventually, lambda: publisher.is_connected)
+            await asyncio.to_thread(_eventually, everything_is_out)
             stated(await asyncio.to_thread(_retained, broker.port))
         finally:
             runner.stop()
