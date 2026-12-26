@@ -6,7 +6,7 @@ import csv
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -58,6 +58,26 @@ class OfflineRegistry:
     oui: dict[str, dict[str, str]]
     company_ids: dict[int, dict[str, str]]
     service_uuids: dict[str, dict[str, str]]
+    # The prefixes of ``oui`` by how many digits of an address they decide, the most
+    # first: a record is looked up a few times, however long the lists are.
+    _by_length: list[tuple[int, dict[str, dict[str, str]]]] = field(
+        init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        by_length: dict[int, dict[str, dict[str, str]]] = {}
+        # Where two lists have the same prefix, the one with more bits or digits counts.
+        for prefix in sorted(
+            self.oui, key=lambda p: (int(self.oui[p]["bits"]), len(p)), reverse=True
+        ):
+            data = self.oui[prefix]
+            bits = int(data["bits"])
+            if 1 <= bits <= 48:
+                digits = (bits + 3) // 4
+                # Some lists fill a prefix up to a whole address.
+                decides = prefix[:digits] if len(prefix) == 12 else prefix.zfill(digits)
+                by_length.setdefault(digits, {}).setdefault(decides, data)
+        self._by_length = sorted(by_length.items(), reverse=True)
 
     @classmethod
     def load(
@@ -189,20 +209,9 @@ class OfflineRegistry:
                 ),
             }
         matched = None
-        for prefix in sorted(
-            self.oui, key=lambda p: (int(self.oui[p]["bits"]), len(p)), reverse=True
-        ):
-            data = self.oui[prefix]
-            try:
-                bits = int(data["bits"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if bits < 1 or bits > 48:
-                continue
-            nibbles = (bits + 3) // 4
-            candidate = prefix[:nibbles] if len(prefix) == 12 else prefix
-            if compact[:nibbles] == candidate.zfill(nibbles):
-                matched = (candidate.zfill(nibbles), data)
+        for digits, prefixes in self._by_length:
+            if data := prefixes.get(compact[:digits]):
+                matched = (compact[:digits], data)
                 break
         if not matched:
             return {

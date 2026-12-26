@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from wardrive_receiver.database import WardriveDatabase, _timestamp
+from wardrive_receiver.database import WardriveDatabase, _timestamp, normalise_record
 
 SAMPLE = (
     b"WigleWifi-1.6,appRelease=1.0,model=Biscuit\n"
@@ -387,3 +387,42 @@ def test_same_database_path_operations_are_serialized_across_instances(tmp_path)
         for future in futures:
             future.result()
     assert db1.stats_sync()["uploads"] == 0
+
+
+@pytest.mark.parametrize(
+    ("row", "found"),
+    [
+        pytest.param(
+            {
+                "type": "DATA:AP",
+                "data": {"MAC": "00:1B:63:00:00:01", "SSID": "Example", "rssi": -50},
+            },
+            ("00:1B:63:00:00:01", "Example", -50, "WIFI", "wifi"),
+            id="fields",
+        ),
+        pytest.param(
+            {"type": "DATA:AP", "data": "Example,00:1B:63:00:00:01,6,-50,[WPA2]"},
+            ("00:1B:63:00:00:01", "Example", -50, "WIFI", "wifi"),
+            id="a_line",
+        ),
+        pytest.param(
+            {"type": "DATA:AP", "data": 'Example,"00:1B'},
+            (None, None, None, "UNKNOWN", None),
+            id="a_line_that_cannot_be_read",
+        ),
+        pytest.param(
+            {
+                "type": "DATA:AP",
+                "MAC": "00:1B:63:00:00:02",
+                "data": {"MAC": "00:1B:63:00:00:01", "SSID": "Example"},
+            },
+            ("00:1B:63:00:00:02", None, None, "UNKNOWN", None),
+            id="its_own_address",
+        ),
+    ],
+)
+def test_a_record_inside_an_event_is_read_and_kept_as_it_was_sent(row, found):
+    record = normalise_record(row, "u" * 32, 1)
+    names = ("mac", "ssid", "rssi", "radio_type", "source_collection")
+    assert tuple(record[name] for name in names) == found
+    assert json.loads(record["raw_json"]) == row

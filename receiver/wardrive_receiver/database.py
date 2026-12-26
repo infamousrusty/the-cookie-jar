@@ -17,7 +17,7 @@ import string
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from functools import wraps
+from functools import lru_cache, wraps
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -156,17 +156,42 @@ def _utc_iso(value: Any) -> str:
         return _now()
 
 
-def _key(value: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", str(value).lower())
+_LONGEST_NAME_KEPT = 64
 
 
-def _pick(row: dict[str, Any], *aliases: str) -> Any:
-    lookup = {_key(k): v for k, v in row.items()}
-    for alias in aliases:
-        value = lookup.get(_key(alias))
-        if value is not None and str(value).strip() != "":
-            return value
-    return None
+@lru_cache(maxsize=1024)
+def _fold(name: str) -> str:
+    """A column's name as names are compared: no case, no separators.
+
+    Remembered, because the same names come again with every record.
+    """
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _key(name: str) -> str:
+    """The same for a name that an upload chose.
+
+    One longer than any in this file is not remembered: what is stays small, whatever
+    an upload holds.
+    """
+    return _fold(name) if len(name) <= _LONGEST_NAME_KEPT else _fold.__wrapped__(name)
+
+
+class _Fields:
+    """What a source record says, by folded name. Of two names that are one, the later counts."""
+
+    __slots__ = ("_said",)
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        self._said = {_key(name): value for name, value in row.items()}
+
+    def pick(self, *aliases: str) -> Any:
+        """What the first of these names says that says anything."""
+        for alias in aliases:
+            value = self._said.get(_fold(alias))
+            if value is not None and str(value).strip() != "":
+                return value
+        return None
 
 
 def _float(value: Any) -> float | None:
@@ -370,13 +395,14 @@ CATEGORY_ALIASES = {
 
 
 def _normalise_label(value: Any) -> str:
-    return re.sub(r"\s+", " ", str(value or "").strip()).upper().replace("_", " ")
+    if not value:  # most of the fields that are asked for are not there
+        return ""
+    return re.sub(r"\s+", " ", str(value).strip()).upper().replace("_", " ")
 
 
-def _radio_type(row: dict[str, Any]) -> str:
+def _radio_type(fields: _Fields) -> str:
     """Resolve transport technology without mistaking target labels for radios."""
-    explicit = _pick(
-        row,
+    explicit = fields.pick(
         "radioType",
         "radio_type",
         "radioSource",
@@ -398,11 +424,11 @@ def _radio_type(row: dict[str, Any]) -> str:
             cleaned = re.sub(r"[^A-Z0-9_+-]", "_", label).strip("_")
             return (cleaned or "UNKNOWN")[:40]
 
-    frame_type = str(_pick(row, "_record_type", "type") or "").upper()
+    frame_type = str(fields.pick("_record_type", "type") or "").upper()
     if frame_type in {"DATA:BT", "DATA:NODEBT"}:
         return "BLE"
     collection = _normalise_label(
-        _pick(row, "_source_collection", "sourceCollection", "collection")
+        fields.pick("_source_collection", "sourceCollection", "collection")
     )
     collection_aliases = {
         "WIFI": "WIFI",
@@ -425,7 +451,7 @@ def _radio_type(row: dict[str, Any]) -> str:
     if collection in collection_aliases:
         return collection_aliases[collection]
 
-    raw_type = _pick(row, "Type", "recordType", "type")
+    raw_type = fields.pick("Type", "recordType", "type")
     label = _normalise_label(raw_type)
     if label in RADIO_ALIASES:
         return RADIO_ALIASES[label]
@@ -434,7 +460,7 @@ def _radio_type(row: dict[str, Any]) -> str:
     return "UNKNOWN"
 
 
-def _detection_category(row: dict[str, Any]) -> str:
+def _detection_category(fields: _Fields) -> str:
     # Explicit classification fields take precedence over device names. Names are
     # then used only for conservative, well-known Biscuit signature labels; a match
     # is an index label, not proof that the physical device is that product.
@@ -464,11 +490,11 @@ def _detection_category(row: dict[str, Any]) -> str:
         "radio_type",
         "radio",
     ):
-        value = _pick(row, field)
+        value = fields.pick(field)
         label = _normalise_label(value)
         if label in CATEGORY_ALIASES and CATEGORY_ALIASES[label] != "UNCLASSIFIED":
             return CATEGORY_ALIASES[label]
-    raw_type = _normalise_label(_pick(row, "Type", "recordType", "type"))
+    raw_type = _normalise_label(fields.pick("Type", "recordType", "type"))
     if raw_type in CATEGORY_ALIASES:
         return CATEGORY_ALIASES[raw_type]
     # Also accept the explicit protocol tag used by Biscuit's documented stream.
@@ -479,7 +505,7 @@ def _detection_category(row: dict[str, Any]) -> str:
     # Some exports expose only the named signature/advertised name, not a separate
     # detection field. Match bounded tokens/prefixes and retain the original row.
     names = [
-        _normalise_label(_pick(row, field))
+        _normalise_label(fields.pick(field))
         for field in (
             "detectionName",
             "signature",
@@ -522,15 +548,15 @@ def _detection_category(row: dict[str, Any]) -> str:
     return "UNCLASSIFIED"
 
 
-def _expand_biscuit_event(row: dict[str, Any], source_row: int) -> dict[str, Any]:
-    """Expand earlier JSON event wrappers such as {type: DATA:AP, data: ...}."""
-    event_type = str(_pick(row, "type", "frame", "eventType") or "").upper()
+def _expand_biscuit_event(fields: _Fields, source_row: int) -> dict[str, Any] | None:
+    """The record in an earlier JSON event wrapper such as {type: DATA:AP, data: ...}, if it is one."""
+    event_type = str(fields.pick("type", "frame", "eventType") or "").upper()
     if not event_type.startswith("DATA:"):
-        return dict(row)
-    if _pick(row, "MAC", "BSSID", "SSID", "Name") is not None:
-        return dict(row)
+        return None
+    if fields.pick("MAC", "BSSID", "SSID", "Name") is not None:
+        return None
     frame = event_type.split(":", 1)[1]
-    data = _pick(row, "data", "fields", "payload")
+    data = fields.pick("data", "fields", "payload")
     if isinstance(data, dict):
         expanded = dict(data)
         expanded.setdefault("_record_type", event_type)
@@ -548,13 +574,13 @@ def _expand_biscuit_event(row: dict[str, Any], source_row: int) -> dict[str, Any
         return expanded
     if isinstance(data, str) and frame in {"AP", "NODEAP", "BT", "NODEBT", "FLOCK"}:
         try:
-            fields = next(csv.reader([data], strict=True))
-            expanded = _stream_record(frame, fields, source_row, strict_protocol=False)
+            cells = next(csv.reader([data], strict=True))
+            expanded = _stream_record(frame, cells, source_row, strict_protocol=False)
             expanded["_event_wrapper"] = True
             return expanded
         except (ValueError, csv.Error, StopIteration):
-            return dict(row)
-    return dict(row)
+            return None
+    return None
 
 
 def normalise_record(
@@ -565,11 +591,11 @@ def normalise_record(
     rules: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Map a supported source row into the canonical observation model."""
-    original_row = dict(row)
-    row = _expand_biscuit_event(row, source_row)
-    raw_json = json.dumps(original_row, ensure_ascii=False, separators=(",", ":"), default=str)
-    mac = _pick(
-        row,
+    raw_json = json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str)
+    fields = _Fields(row)
+    if (expanded := _expand_biscuit_event(fields, source_row)) is not None:
+        row, fields = expanded, _Fields(expanded)
+    mac = fields.pick(
         "MAC",
         "BSSID",
         "macAddress",
@@ -578,8 +604,7 @@ def normalise_record(
         "bluetoothAddress",
         "btAddress",
     )
-    ssid = _pick(
-        row,
+    ssid = fields.pick(
         "SSID",
         "name",
         "Name",
@@ -589,14 +614,13 @@ def normalise_record(
         "bluetoothName",
         "serviceName",
     )
-    radio_text = _radio_type(row)
-    base_category = _detection_category(row)
+    radio_text = _radio_type(fields)
+    base_category = _detection_category(fields)
     registry = registry or get_default_registry()
     classification = classify(row, radio_text, base_category, rules)
     category = classification.category
     vendor = registry.lookup_vendor(mac)
-    company_raw = _pick(
-        row,
+    company_raw = fields.pick(
         "companyId",
         "company_id",
         "bluetoothCompanyId",
@@ -606,8 +630,7 @@ def normalise_record(
     )
     company_name, company_id = registry.lookup_company(company_raw)
     service_names = registry.lookup_services(
-        _pick(
-            row,
+        fields.pick(
             "serviceUUIDs",
             "serviceUUID",
             "serviceUuids",
@@ -618,13 +641,12 @@ def normalise_record(
         )
     )
     lat = _float(
-        _pick(
-            row, "CurrentLatitude", "Latitude", "lat", "gpsLatitude", "gps_lat", "latitudeDegrees"
+        fields.pick(
+            "CurrentLatitude", "Latitude", "lat", "gpsLatitude", "gps_lat", "latitudeDegrees"
         )
     )
     lon = _float(
-        _pick(
-            row,
+        fields.pick(
             "CurrentLongitude",
             "Longitude",
             "lon",
@@ -640,8 +662,8 @@ def normalise_record(
         lon = None
     if lat is None or lon is None:
         lat = lon = None
-    source_collection = _pick(row, "_source_collection", "sourceCollection", "collection")
-    record_type = _pick(row, "_record_type", "recordType", "Type", "type")
+    source_collection = fields.pick("_source_collection", "sourceCollection", "collection")
+    record_type = fields.pick("_record_type", "recordType", "Type", "type")
     if not record_type and source_collection:
         record_type = str(source_collection).upper()
 
@@ -649,8 +671,8 @@ def normalise_record(
         upload_id=upload_id,
         source_row=source_row,
         timestamp=_timestamp(
-            _pick(
-                row, "FirstSeen", "LastSeen", "timestamp", "time", "observedAt", "createdAt", "date"
+            fields.pick(
+                "FirstSeen", "LastSeen", "timestamp", "time", "observedAt", "createdAt", "date"
             )
         ),
         radio_type=radio_text,
@@ -668,18 +690,17 @@ def normalise_record(
         bluetooth_company_id=company_id,
         bluetooth_company_name=company_name,
         service_uuid_names=service_names,
-        mcc=_clip(_pick(row, "MCC", "mcc", "mobileCountryCode"), 8),
-        mnc=_clip(_pick(row, "MNC", "mnc", "mobileNetworkCode"), 8),
-        lac=_clip(_pick(row, "LAC", "lac", "locationAreaCode"), 32),
-        tac=_clip(_pick(row, "TAC", "tac", "trackingAreaCode"), 32),
-        cell_id=_clip(_pick(row, "CellID", "cellId", "cell_id", "CID", "cid", "eci"), 64),
-        enodeb_id=_clip(_pick(row, "eNodeB", "enodeb", "enodebId", "eNBID"), 32),
-        nci=_clip(_pick(row, "NCI", "nci", "nrCellIdentity"), 64),
-        pci=_int(_pick(row, "PCI", "pci", "physicalCellId")),
-        band=_clip(_pick(row, "Band", "band", "frequencyBand", "lteBand", "nrBand"), 32),
+        mcc=_clip(fields.pick("MCC", "mcc", "mobileCountryCode"), 8),
+        mnc=_clip(fields.pick("MNC", "mnc", "mobileNetworkCode"), 8),
+        lac=_clip(fields.pick("LAC", "lac", "locationAreaCode"), 32),
+        tac=_clip(fields.pick("TAC", "tac", "trackingAreaCode"), 32),
+        cell_id=_clip(fields.pick("CellID", "cellId", "cell_id", "CID", "cid", "eci"), 64),
+        enodeb_id=_clip(fields.pick("eNodeB", "enodeb", "enodebId", "eNBID"), 32),
+        nci=_clip(fields.pick("NCI", "nci", "nrCellIdentity"), 64),
+        pci=_int(fields.pick("PCI", "pci", "physicalCellId")),
+        band=_clip(fields.pick("Band", "band", "frequencyBand", "lteBand", "nrBand"), 32),
         network_generation=_clip(
-            _pick(
-                row,
+            fields.pick(
                 "NetworkGeneration",
                 "networkGeneration",
                 "radioTechnology",
@@ -688,25 +709,26 @@ def normalise_record(
             ),
             32,
         ),
-        rsrp=_float(_pick(row, "RSRP", "rsrp", "rsrpDbm")),
-        rsrq=_float(_pick(row, "RSRQ", "rsrq", "rsrqDb")),
-        sinr=_float(_pick(row, "SINR", "sinr", "snr")),
+        rsrp=_float(fields.pick("RSRP", "rsrp", "rsrpDbm")),
+        rsrq=_float(fields.pick("RSRQ", "rsrq", "rsrqDb")),
+        sinr=_float(fields.pick("SINR", "sinr", "snr")),
         mac=_clip(mac, 200),
         ssid=_clip(ssid, 512),
         auth_mode=_clip(
-            _pick(row, "AuthMode", "authMode", "security", "Security", "authentication"), 200
+            fields.pick("AuthMode", "authMode", "security", "Security", "authentication"), 200
         ),
-        channel=_int(_pick(row, "Channel", "channelNumber")),
-        frequency=_int(_pick(row, "Frequency", "frequencyMHz", "frequencyMhz")),
-        rssi=_float(_pick(row, "RSSI", "rssi", "signal", "signalStrength", "dbm")),
+        channel=_int(fields.pick("Channel", "channelNumber")),
+        frequency=_int(fields.pick("Frequency", "frequencyMHz", "frequencyMhz")),
+        rssi=_float(fields.pick("RSSI", "rssi", "signal", "signalStrength", "dbm")),
         latitude=lat,
         longitude=lon,
-        altitude=_float(_pick(row, "AltitudeMeters", "Altitude", "altitude", "altitudeM")),
-        accuracy=_float(_pick(row, "AccuracyMeters", "Accuracy", "accuracy", "horizontalAccuracy")),
-        rcois=_clip(_pick(row, "RCOIs", "rcoi"), 2000),
+        altitude=_float(fields.pick("AltitudeMeters", "Altitude", "altitude", "altitudeM")),
+        accuracy=_float(
+            fields.pick("AccuracyMeters", "Accuracy", "accuracy", "horizontalAccuracy")
+        ),
+        rcois=_clip(fields.pick("RCOIs", "rcoi"), 2000),
         manufacturer_id=_clip(
-            _pick(
-                row,
+            fields.pick(
                 "MfgrId",
                 "manufacturerId",
                 "manufacturer_id",
@@ -717,8 +739,7 @@ def normalise_record(
             200,
         ),
         service_uuids=_clip(
-            _pick(
-                row,
+            fields.pick(
                 "serviceUUIDs",
                 "serviceUUID",
                 "serviceUuids",
@@ -730,8 +751,7 @@ def normalise_record(
             2000,
         ),
         manufacturer_data=_clip(
-            _pick(
-                row,
+            fields.pick(
                 "manufacturerData",
                 "manufacturerDataHex",
                 "manufacturerSpecificData",
@@ -743,8 +763,7 @@ def normalise_record(
             4000,
         ),
         service_data=_clip(
-            _pick(
-                row,
+            fields.pick(
                 "serviceData",
                 "serviceDataHex",
                 "serviceSpecificData",
@@ -754,8 +773,7 @@ def normalise_record(
             4000,
         ),
         advertising_data=_clip(
-            _pick(
-                row,
+            fields.pick(
                 "advertisingData",
                 "advertisingDataHex",
                 "advertisingPayload",
@@ -767,17 +785,19 @@ def normalise_record(
             ),
             8000,
         ),
-        address_type=_clip(_pick(row, "addressType", "macType", "bleAddressType"), 100),
+        address_type=_clip(fields.pick("addressType", "macType", "bleAddressType"), 100),
         source_collection=_clip(source_collection, 80),
-        node_mac=_clip(_pick(row, "NodeMAC", "nodeMac", "node_mac"), 200),
-        serial=_clip(_pick(row, "Serial", "serial", "deviceSerial"), 200),
-        method=_clip(_pick(row, "Method", "method", "detectionMethodCode", "detectionMethod"), 100),
-        signature_code=_clip(_pick(row, "SignatureCode", "signatureCode", "signature_code"), 100),
-        signature_profile=_clip(
-            _pick(row, "SignatureProfile", "signatureProfile", "signature_profile"), 100
+        node_mac=_clip(fields.pick("NodeMAC", "nodeMac", "node_mac"), 200),
+        serial=_clip(fields.pick("Serial", "serial", "deviceSerial"), 200),
+        method=_clip(
+            fields.pick("Method", "method", "detectionMethodCode", "detectionMethod"), 100
         ),
-        sf_flags=_hex_int(_pick(row, "SF", "sf", "sfFlags", "signatureFlags", "familyFlags")),
-        spam_hint=_int(_pick(row, "spamHint", "spam_hint")),
+        signature_code=_clip(fields.pick("SignatureCode", "signatureCode", "signature_code"), 100),
+        signature_profile=_clip(
+            fields.pick("SignatureProfile", "signatureProfile", "signature_profile"), 100
+        ),
+        sf_flags=_hex_int(fields.pick("SF", "sf", "sfFlags", "signatureFlags", "familyFlags")),
+        spam_hint=_int(fields.pick("spamHint", "spam_hint")),
         record_type=_clip(record_type, 100),
         raw_json=raw_json,
     )
