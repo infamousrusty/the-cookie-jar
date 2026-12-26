@@ -499,12 +499,15 @@ def test_an_integration_not_renamed_yet_is_driven_all_the_same():
         assert [d["device_id"] for d in await client.devices()] == [DEVICE_ID]
         assert await client.command(DEVICE_ID, "stopscan") == "stopscan"
         assert (await client.heard(DEVICE_ID))["items"] == []
-        # Asked by its own name first, and each thing done once.
-        sent = [m["type"] for m in fake.received]
-        assert sent == [
-            f"{name}/{command}"
-            for command in ("devices", "command", "observations")
-            for name in ("the_cookie_jar", "biscuit_recon")
+        # Each thing is done once. Whether the new one is there by now is asked every
+        # time; it is given nothing to do before it has said that it fits.
+        assert [m["type"] for m in fake.received] == [
+            "the_cookie_jar/devices",
+            "biscuit_recon/devices",
+            "the_cookie_jar/command",  # a Stop goes to whoever takes it
+            "biscuit_recon/command",
+            "the_cookie_jar/devices",
+            "biscuit_recon/observations",
         ]
 
     run(scenario)
@@ -680,6 +683,57 @@ def test_the_versions_are_compared_before_anything_else_is_asked():
     run(scenario)
 
 
+def test_an_integration_that_appears_later_is_compared_first():
+    """It registers its commands once it is set up, on a connection that is open by then."""
+
+    async def scenario(fake, client, _server):
+        fake.integration = ""
+        with pytest.raises(HaDevicesError, match="integration_missing"):
+            await client.command(DEVICE_ID, "scan_ap")
+        fake.integration = "the_cookie_jar"
+        fake.api = fake.oldest = 9
+        for ask in (
+            client.command(DEVICE_ID, "scan_ap"),
+            client.heard(DEVICE_ID),
+            client.capture_start(DEVICE_ID, seconds=1, lines=1),
+        ):
+            with pytest.raises(HaDevicesError, match="app_outdated"):
+                await ask
+        assert [m["type"] for m in fake.asked] == ["biscuit_recon/command"]
+        assert fake.connections == 1
+
+    run(scenario)
+
+
+def test_what_was_compared_on_one_connection_is_not_done_on_the_next():
+    """One request finds Home Assistant gone while another waits for its turn."""
+
+    async def scenario(fake, client, _server):
+        await client.devices()
+        fake.close_on = "the_cookie_jar/devices"
+        drop = client._drop
+
+        async def dropped():
+            await drop()
+            # It is back at once, and has another integration.
+            fake.close_on = ""
+            fake.api = fake.oldest = 9
+
+        client._drop = dropped
+        first, second = await asyncio.gather(
+            client.devices(), client.command(DEVICE_ID, "scan_ap"), return_exceptions=True
+        )
+        assert (str(first), str(second)) == ("ha_unavailable", "ha_unavailable")
+        assert fake.asked == []
+        with pytest.raises(HaDevicesError, match="app_outdated"):
+            await client.command(DEVICE_ID, "scan_ap")
+        # A Stop does not depend on it.
+        await client.close()
+        assert await client.command(DEVICE_ID, "stopscan") == "stopscan"
+
+    run(scenario)
+
+
 def test_an_integration_ahead_of_this_app_is_used():
     async def scenario(fake, client, _server):
         fake.api = handshake.API + 1
@@ -752,6 +806,20 @@ def test_a_refusal_is_not_asked_again_under_the_other_name():
         with pytest.raises(HaDevicesError):
             await client.command(DEVICE_ID, "atk_rickroll", confirm="atk_rickroll")
         assert len(fake.asked) == 1
+
+    run(scenario)
+
+
+def test_only_the_new_name_is_called_old_for_refusing_the_versions():
+    """Biscuit Recon is not told them, so a refusal of its list is about something else."""
+
+    async def scenario(fake, client, _server):
+        fake.integration = "biscuit_recon"
+        refused = {"success": False, "error": {"code": "invalid_format", "message": "extra keys"}}
+        fake.answers["biscuit_recon/devices"] = {"type": "result", **refused}
+        with pytest.raises(HaDevicesError, match="command_refused"):
+            await client.devices()
+        assert client.fit == ""
 
     run(scenario)
 
@@ -911,6 +979,18 @@ def test_a_malformed_list_of_heard_devices_is_a_bad_response(result):
         with pytest.raises(HaDevicesError) as err:
             await client.heard(DEVICE_ID)
         assert err.value.code == "ha_bad_response"
+
+    run(scenario)
+
+
+def test_one_that_is_not_there_yet_is_not_called_outdated():
+    """Home Assistant answers before it has set its integrations up."""
+
+    async def scenario(fake, client, _server):
+        fake.integration = ""
+        for ask in (client.heard, client.heard_clear):
+            with pytest.raises(HaDevicesError, match="integration_missing"):
+                await ask(DEVICE_ID)
 
     run(scenario)
 

@@ -7,6 +7,7 @@ later releases would (ADR-0034).
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -22,9 +23,9 @@ if str(BRIDGE) not in sys.path:
     sys.path.insert(0, str(BRIDGE))
 
 from biscuit_bridge import __version__ as APP_VERSION  # noqa: E402
+from biscuit_bridge import ha_setup  # noqa: E402
 from biscuit_bridge import handshake as app  # noqa: E402
 from biscuit_bridge.ha_devices import HaDevicesError  # noqa: E402
-from biscuit_bridge.ha_setup import HaSetup  # noqa: E402
 from custom_components.the_cookie_jar.const import DOMAIN  # noqa: E402
 from custom_components.the_cookie_jar.core import handshake as integration  # noqa: E402
 
@@ -123,14 +124,22 @@ async def test_an_integration_that_is_ahead_and_still_works_with_the_app(
     assert (app_client.fit, said(hass)) == ("newer", None)
 
 
-async def test_the_app_starting_is_enough_for_the_note(hass, entry, app_client, monkeypatch):  # noqa: F811
+async def test_the_app_running_is_enough_for_the_note(hass, entry, app_client, monkeypatch):  # noqa: F811
     """Nobody has to open the app's page for Home Assistant to say it, or to take it back."""
-    monkeypatch.setattr(app, "API", 2)
-    await HaSetup(app_client).remind()
-    assert said(hass).translation_key == "app_newer"
-    monkeypatch.setattr(app, "API", 1)
-    await HaSetup(app_client).remind()
-    assert said(hass) is None
+
+    async def until(note):
+        async with asyncio.timeout(10):
+            while (issue.translation_key if (issue := said(hass)) else None) != note:
+                await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(ha_setup, "_NOW_AND_THEN", 0.01)
+    running = asyncio.create_task(ha_setup.HaSetup(app_client).run())
+    for api, note in ((2, "app_newer"), (1, None), (2, "app_newer")):
+        monkeypatch.setattr(app, "API", api)
+        await until(note)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
 
 
 @pytest.mark.parametrize(

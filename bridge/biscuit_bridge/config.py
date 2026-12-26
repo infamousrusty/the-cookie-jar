@@ -93,6 +93,9 @@ class HomeAssistantConfig:
     # Where the app's installer of the Home Assistant integration says what
     # came of it (ha_setup.py, ADR-0034). Empty: nothing installs it here.
     integration_status: str = ""
+    # Remember here which of the changed copies that the installer has kept were
+    # reported in Home Assistant (ha_setup.py). Empty: report them at every start.
+    changed_marker: str = ""
 
 
 @dataclass
@@ -296,10 +299,14 @@ def load(path: str | None = None) -> BridgeConfig:
     integration_status = ha.get("integration_status", "")
     if not isinstance(integration_status, str):
         raise ValueError("homeassistant.integration_status must be a path")
+    changed_marker = ha.get("changed_marker", "")
+    if not isinstance(changed_marker, str):
+        raise ValueError("homeassistant.changed_marker must be a path")
     cfg.homeassistant = HomeAssistantConfig(
         devices=ha_devices,
         sidebar_marker=sidebar_marker,
         integration_status=integration_status,
+        changed_marker=changed_marker,
     )
 
     a = data.get("attacks", {})

@@ -98,8 +98,9 @@ The two are made to be the same release, and meet in different ones all the same
 between an update of the app and the restart of Home Assistant, and where somebody
 looks after the integration by hand. Each says which version of the commands
 between them it speaks and the oldest it still works with
-(`bridge/biscuit_bridge/handshake.py`, the same file in both), when the app starts
-and each time it asks for the Biscuits. So the two come to the same answer:
+(`bridge/biscuit_bridge/handshake.py`, the same file in both), when the app starts,
+every ten minutes from then on, and each time a page asks for the Biscuits. So the
+two come to the same answer:
 
 | Versions | The app | The integration, in Home Assistant's Repairs |
 |---|---|---|

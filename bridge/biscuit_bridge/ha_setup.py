@@ -25,9 +25,11 @@ step that comes next. The interface has the words for it, and offers the step:
 
 When a restart is due, the app also says so once in Home Assistant's own
 notifications: an update of the app is often installed without opening it. So it
-does with two other things the installer finds out: that the copy it replaced had
-been changed by somebody, and where that one is kept; and that the system does
-not hold the app to its AppArmor profile.
+does with two other things the installer finds out: that somebody had changed the
+copy it replaced, and where that one is kept; and that the system does not hold
+the app to its AppArmor profile. The installer names the changed copies at every
+start. This module remembers the ones that Home Assistant has taken the
+notification for, and says no more about those from the next start on.
 """
 
 from __future__ import annotations
@@ -40,11 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import __version__, handshake
-from .ha_devices import (
-    APP_OUTDATED,
-    INTEGRATION_OUTDATED,
-    HaDevicesError,
-)
+from .ha_devices import HaDevicesError
 from .preflight import Finding
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -75,23 +73,35 @@ _REASONS = frozenset(
     }
 )
 # Where the installer keeps a copy that had been changed.
-_KEPT = re.compile(r"\.the_cookie_jar/changed-[1-9][0-9]{0,5}")
+_KEPT = re.compile(r"\.the_cookie_jar/changed-[1-9][0-9]{0,5}-[0-9a-f]{6}")
 _MAX_STATUS = 4096
 # How long to wait before asking Home Assistant again whether it has loaded the
 # integration, when it does not answer. After a reboot it takes its time.
 _PATIENCE = (0, 10, 30, 60, 120, 300, 600, 1200)
+# How often to tell the integration the app's version once it is there.
+_NOW_AND_THEN = 600
 
 
-def _said(status: Path | None) -> dict[str, Any]:
-    """What the installer wrote down; nothing if it is not there or not readable."""
-    if status is None:
+def _said(path: Path | None) -> dict[str, Any]:
+    """What was written down there; nothing if there is none or it is not readable."""
+    if path is None:
         return {}
     try:
-        with status.open("rb") as file:
+        with path.open("rb") as file:
             said = json.loads(file.read(_MAX_STATUS))
     except (OSError, ValueError):
         return {}
     return said if isinstance(said, dict) else {}
+
+
+def _copies(said: dict[str, Any]) -> list[str]:
+    """The changed copies named there, and nothing that is not the name of one."""
+    places = said.get("changed")
+    return [
+        place
+        for place in (places if isinstance(places, list) else [])
+        if isinstance(place, str) and _KEPT.fullmatch(place)
+    ]
 
 
 def host_findings(status: str) -> tuple[Finding, ...]:
@@ -115,10 +125,21 @@ def host_findings(status: str) -> tuple[Finding, ...]:
 class HaSetup:
     """The way from an installed app to a Biscuit in Home Assistant."""
 
-    def __init__(self, ha: HaDevices, status: str = "", version: str = __version__):
+    def __init__(
+        self,
+        ha: HaDevices,
+        status: str = "",
+        version: str = __version__,
+        *,
+        changed_marker: str = "",
+    ):
         self._ha = ha
         self._status = Path(status) if status else None
         self._version = version
+        self._marker = Path(changed_marker) if changed_marker else None
+        # As it was when the app started: what is reported in this run stays on
+        # the page for as long as the app runs.
+        self._reported = frozenset(_copies(_said(self._marker)))
 
     def installed(self) -> tuple[str, str]:
         """The installer's outcome and, when it failed, the reason; "" if none is known."""
@@ -130,13 +151,12 @@ class HaSetup:
         return outcome, reason if outcome == "failed" and reason in _REASONS else ""
 
     def changed(self) -> str:
-        """Where the installer put what somebody had changed; "" if there was nothing.
+        """Where the installer put what somebody had changed; "" if there is nothing new.
 
-        One place, or more where an earlier start was cut short before it said so.
+        One place, or more where Home Assistant was not there to be told of the first.
         """
-        said = _said(self._status).get("changed")
-        places = [str(place) for place in said] if isinstance(said, list) else []
-        return " and ".join(place for place in places if _KEPT.fullmatch(place))
+        kept = _copies(_said(self._status))
+        return " and ".join(place for place in kept if place not in self._reported)
 
     async def next_step(self, *, found: bool, biscuits: int) -> dict[str, Any]:
         """The step that comes next, given what asking for the Biscuits brought.
@@ -146,7 +166,7 @@ class HaSetup:
         outcome, reason = self.installed()
         fits = self._ha.fit or ""
         loaded = await self._ha.loaded_version()
-        step = self._to_load(outcome, loaded)
+        step = self._to_load(outcome, loaded, fits)
         if not step:
             if fits in handshake.APART:
                 step = "differs"
@@ -165,11 +185,13 @@ class HaSetup:
             "changed": self.changed(),
         }
 
-    def _to_load(self, outcome: str, loaded: str | None) -> str:
+    def _to_load(self, outcome: str, loaded: str | None, fits: str) -> str:
         """The step left before Home Assistant has the integration, or is rid of it; "" for none."""
         if outcome == "removed" and loaded is not None:
             return "unload"
-        if loaded != self._version:
+        # One of the app's own version that does not go together with the app is a
+        # changed copy, which Home Assistant runs until it is restarted.
+        if loaded != self._version or fits in handshake.APART:
             if outcome in _IN_PLACE:
                 return "restart"
             if outcome == "failed":
@@ -179,31 +201,37 @@ class HaSetup:
             return "restart" if outcome == "elsewhere" else "absent"
         return ""
 
+    async def run(self) -> None:
+        """What this does by itself for as long as the app runs."""
+        await asyncio.gather(self.remind(), self._introduce())
+
     async def remind(self) -> None:
         """Say in Home Assistant's notifications what its administrator has to know."""
         await asyncio.gather(
-            self._introduce(),
             self._tell(self._warn, "that this system does not enforce the app's AppArmor profile"),
             self._tell(self._say_what_was_kept, "where a changed copy of the integration is"),
             self._tell(self._ask_for_restart, "that it needs a restart"),
         )
 
     async def _introduce(self) -> None:
-        """Ask for the list once, which tells the integration the app's version.
+        """Ask for the list now and then, which tells the integration the app's version.
 
         It says in Home Assistant's Repairs when the two do not go together, and
         takes that back when they do: without this only once somebody opens the app.
+        What it said is gone when Home Assistant restarts, and another integration
+        may be there from then on. So this does not end.
         """
-        for seconds in _PATIENCE:
-            await asyncio.sleep(seconds)
+        waits, knew = iter(_PATIENCE), False
+        while True:
+            await asyncio.sleep(next(waits, _NOW_AND_THEN))
             try:
                 await self._ha.devices()
             except HaDevicesError as err:
-                if err.code not in (INTEGRATION_OUTDATED, APP_OUTDATED):
-                    # Not there either: Home Assistant may still be starting.
-                    log.debug("the integration was not asked for its version yet: %s", err.code)
-                    continue
-            return
+                log.debug("asked the integration for its version: %s", err.code)
+            # An answer from Biscuit Recon alone is none from the integration.
+            knows = bool(self._ha.fit)
+            if knows != knew:
+                waits, knew = iter(() if knows else _PATIENCE), knows
 
     async def _tell(self, tell: Callable[[], Awaitable[None]], what: str) -> None:
         for seconds in _PATIENCE:
@@ -228,12 +256,24 @@ class HaSetup:
         )
         if self.installed()[0] in _IN_PLACE:
             text += (
-                " The app's own is back in its place. If Home Assistant was restarted since the "
-                "change, it uses the changed copy until it is restarted again. To look after "
+                " The app's own is back in its place. If Home Assistant has not been restarted "
+                "since then, it may still run the changed copy: restart it once. To look after "
                 "the integration yourself, set the app's option Home Assistant integration to "
                 "leave."
             )
         await self._ha.notify(CHANGED_ID, "The Cookie Jar", text)
+        self._remember()
+
+    def _remember(self) -> None:
+        """Home Assistant has it: the next start need not say it again."""
+        if self._marker is None:
+            return
+        new = self._marker.with_name(f"{self._marker.name}.new")
+        try:
+            new.write_text(json.dumps({"changed": _copies(_said(self._status))}), encoding="utf-8")
+            new.replace(self._marker)
+        except OSError as err:
+            log.warning("cannot write %s, so it is said again: %s", self._marker, err.strerror)
 
     async def _ask_for_restart(self) -> None:
         outcome = self.installed()[0]

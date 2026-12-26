@@ -15,6 +15,7 @@ import errno
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -45,7 +46,6 @@ class HomeAssistant:
         (self.config / ".storage").mkdir(parents=True)
         (self.config / ".storage" / "auth").write_text("tokens")
         (self.config / "secrets.yaml").write_text("password: x")
-        self.told: list[str] = []  # the changed copies that the bridge heard of
         self.release("1.0.0")
 
     def release(self, version: str, **files: str) -> None:
@@ -70,19 +70,34 @@ class HomeAssistant:
         return json.loads((self.target / "manifest.json").read_text())["version"]
 
     def kept(self) -> dict[str, str]:
-        """The changed copies that were kept: each one's name with its parser.py."""
+        """The changed copies that were kept: each one's number with its parser.py."""
         own = self.config / ".the_cookie_jar"
-        found = sorted(own.iterdir()) if own.exists() else []
-        return {path.name: (path / "core" / "parser.py").read_text() for path in found}
+        copies = sorted(own.iterdir()) if own.exists() else []
+        kept = {_numbered(at.name): (at / "core" / "parser.py").read_text() for at in copies}
+        assert len(kept) == len(copies)
+        return kept
 
-    def run(self, action: str = "install", *, recorded: bool = True) -> dict[str, Any]:
-        """One start of the app; ``recorded``: the outcome got to where the bridge reads it."""
+    def change(self, text: str, version: str) -> None:
+        """Somebody edits the copy in Home Assistant, and the app is then updated."""
+        (self.target / "core" / "parser.py").write_text(text)
+        self.release(version)
+
+    def run(self, action: str = "install") -> dict[str, Any]:
+        """One start of the app."""
         self.installer = module.Installer(self.source, self.components)
-        outcome = self.installer.run(action)
-        if recorded and outcome["changed"]:
-            self.told += outcome["changed"]
-            self.installer.reported()
-        return outcome
+        return self.installer.run(action)
+
+
+def _numbered(name: str) -> str:
+    """A kept copy's name without what makes it unlike any other."""
+    return re.sub(r"-[0-9a-f]{6}$", "", name)
+
+
+def _named(outcome: dict[str, Any]) -> list[str]:
+    return [_numbered(name) for name in outcome["changed"]]
+
+
+FIRST, SECOND = ".the_cookie_jar/changed-1", ".the_cookie_jar/changed-2"
 
 
 @pytest.fixture
@@ -151,7 +166,7 @@ def test_its_own_copy_is_put_right_and_the_changed_one_is_kept(ha, damage):
         ha.release("1.1.0")
         (ha.source / "core" / "parser.py").write_text("# 1.0.0")
     outcome = ha.run()
-    assert (outcome["outcome"], outcome["changed"]) == ("updated", [".the_cookie_jar/changed-1"])
+    assert (outcome["outcome"], _named(outcome)) == ("updated", [FIRST])
     kept = ha.config / outcome["changed"][0]
     assert {
         "changed": lambda: (kept / "core/parser.py").read_text() == "# something else",
@@ -167,79 +182,114 @@ def test_its_own_copy_is_put_right_and_the_changed_one_is_kept(ha, damage):
 
 def test_a_changed_copy_is_kept_through_an_update_and_a_removal(ha):
     ha.run()
-    (ha.target / "core" / "parser.py").write_text("# mine")
-    ha.release("1.1.0")
-    assert ha.run()["changed"] == [".the_cookie_jar/changed-1"]
+    ha.change("# mine", "1.1.0")
+    first = ha.run()["changed"]
     assert (ha.version(), ha.kept()) == ("1.1.0", {"changed-1": "# mine"})
-    # It is said once, by the start that did it.
-    assert ha.run() == {"outcome": "current", "version": "1.1.0", "reason": "", "changed": []}
-    (ha.target / "core" / "parser.py").write_text("# mine again")
-    ha.release("1.1.0")
-    outcome = ha.run("remove")
-    assert (outcome["outcome"], outcome["changed"]) == ("removed", [".the_cookie_jar/changed-2"])
+    # Every start says where it is, the ones that touch nothing as well: whether
+    # the operator has been told of it, this program does not know.
+    for action, outcome in (("install", "current"), ("leave", "left")):
+        said = ha.run(action)
+        assert (said["outcome"], said["changed"]) == (outcome, first)
+    ha.change("# mine again", "1.1.0")
+    said = ha.run("remove")
+    assert (said["outcome"], _named(said)) == ("removed", [FIRST, SECOND])
+    assert said["changed"][:1] == first
     assert not ha.target.exists()
     assert ha.kept() == {"changed-1": "# mine", "changed-2": "# mine again"}
+
+
+def test_a_name_is_not_used_again_when_its_copy_has_been_deleted(ha):
+    """The bridge tells the operator of names it has not seen before."""
+    ha.run()
+    names = set()
+    for _ in range(5):
+        ha.change("# mine", "1.0.0")
+        (name,) = ha.run()["changed"]
+        assert _numbered(name) == FIRST
+        names.add(name)
+        shutil.rmtree(ha.config / name)
+    assert len(names) == 5
+    assert ha.run()["changed"] == []
+    assert not (ha.config / ".the_cookie_jar").exists()
 
 
 def test_the_last_three_changed_copies_are_kept(ha):
     ha.run()
     for number in range(1, 12):  # past 9: they are numbers, not text
-        (ha.target / "core" / "parser.py").write_text(f"# {number}")
-        ha.release("1.0.0")
-        assert ha.run()["changed"] == [f".the_cookie_jar/changed-{number}"]
+        ha.change(f"# {number}", "1.0.0")
+        last = range(max(1, number - 2), number + 1)
+        assert _named(ha.run()) == [f".the_cookie_jar/changed-{n}" for n in last]
     assert ha.kept() == {"changed-9": "# 9", "changed-10": "# 10", "changed-11": "# 11"}
 
 
-@pytest.mark.parametrize("made_by", [Path.mkdir, Path.touch, lambda p: p.symlink_to("changed-1")])
-def test_names_like_its_own_do_not_keep_the_old_copies_from_going(ha, made_by):
+def test_an_old_copy_that_cannot_be_deleted_is_in_nobodys_way(ha, monkeypatch, capsys):
+    ha.run()
+    for number in range(1, 4):
+        ha.change(f"# {number}", "1.0.0")
+        ha.run()
+    real = shutil.rmtree
+
+    def rmtree(path, *args, **kwargs):
+        if Path(path).name.startswith("changed-"):
+            raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
+        return real(path, *args, **kwargs)
+
+    last_three = [f".the_cookie_jar/changed-{number}" for number in (2, 3, 4)]
+    ha.change("# 4", "1.1.0")
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", rmtree)
+        said = ha.run()
+        assert (said["outcome"], _named(said)) == ("updated", last_three)
+        assert "could not be cleared up" in capsys.readouterr().err
+        assert len(ha.kept()) == 4
+        assert ha.run()["outcome"] == "current"
+    assert _named(ha.run()) == last_three
+    assert len(ha.kept()) == 3
+
+
+ENDING = "0a1b2c"
+
+
+@pytest.mark.parametrize(
+    "made_by", [Path.mkdir, Path.touch, lambda p: p.symlink_to("changed-1-" + ENDING)]
+)
+def test_names_like_its_own_are_left_alone_and_in_nobodys_way(ha, made_by):
     ha.run()
     own = ha.config / ".the_cookie_jar"
-    own.mkdir()
-    made_by(own / "changed-02")
-    (own / "changed-3").write_text("somebody's notes")
-    for number in range(4, 9):  # none of theirs is written over
-        (ha.target / "core" / "parser.py").write_text(f"# {number}")
-        ha.release("1.0.0")
-        assert ha.run()["changed"] == [f".the_cookie_jar/changed-{number}"]
-    names = {path.name for path in own.iterdir()}
-    assert names == {"changed-02", "changed-3", "changed-6", "changed-7", "changed-8"}
+    (own / "changed-mine").mkdir(parents=True)
+    theirs = ["changed-02", "changed-2", f"changed-02-{ENDING}", f"changed-0-{ENDING}"]
+    theirs += [f"changed-2-{ENDING}x", f"changed-2-{ENDING.upper()}"]
+    for name in theirs:
+        made_by(own / name)
+    (own / f"changed-3-{ENDING}").write_text("somebody's notes")
+    (own / f"changed-4-{ENDING}").symlink_to(ha.config / ".storage")
+    for number in range(1, 6):
+        ha.change(f"# {number}", "1.0.0")
+        assert _named(ha.run())[-1] == f".the_cookie_jar/changed-{number}"
+    left = {path.name for path in own.iterdir()}
+    ours = {name for name in left if (own / name / "manifest.json").exists()}
+    assert {_numbered(name) for name in ours} == {"changed-3", "changed-4", "changed-5"}
+    others = {f"changed-3-{ENDING}", f"changed-4-{ENDING}", "changed-mine"}
+    assert left - ours == {*theirs, *others}
+    assert (ha.config / ".storage" / "auth").read_text() == "tokens"
 
 
-def test_a_copy_nobody_was_told_of_is_reported_by_the_next_start(ha, tmp_path, monkeypatch):
+def test_a_copy_is_reported_by_the_next_start_when_this_one_is_cut_short(ha, tmp_path, monkeypatch):
     """The power went, or the time was up, before the outcome was written down."""
     ha.run()
-    (ha.target / "core" / "parser.py").write_text("# mine")
-    ha.release("1.1.0")
-    assert ha.run(recorded=False)["changed"] == [".the_cookie_jar/changed-1"]
-    # Left alone from then on: it stays as it is, and is reported when that ends.
-    assert ha.run("leave")["changed"] == []
-    # A second one before that: both are named.
-    (ha.target / "core" / "parser.py").write_text("# mine again")
-    both = [".the_cookie_jar/changed-1", ".the_cookie_jar/changed-2"]
+    ha.change("# mine", "1.1.0")
     status = tmp_path / "status.json"
     with monkeypatch.context() as patch:
         patch.setattr(module, "_record", _refuse)
         assert module.main(["install"], ha.installer, status) == 0
+    assert not status.exists()
     assert module.main(["install"], ha.installer, status) == 0
     said = json.loads(status.read_text())
-    assert (said["outcome"], said["changed"]) == ("current", both)
-    assert ha.kept() == {"changed-1": "# mine", "changed-2": "# mine again"}
-    assert ha.run()["changed"] == []
+    assert (said["outcome"], _named(said)) == ("current", [FIRST])
 
 
 def _refuse(*_args, **_kwargs):
     raise OSError(errno.ENOSPC, "No space left on device")
-
-
-def test_somebody_elses_files_beside_the_changed_copies_stay(ha):
-    ha.run()
-    (ha.config / ".the_cookie_jar" / "changed-mine").mkdir(parents=True)
-    (ha.config / ".the_cookie_jar" / "notes.txt").write_text("")
-    (ha.target / "core" / "parser.py").write_text("# mine")
-    ha.release("1.1.0")
-    assert ha.run()["changed"] == [".the_cookie_jar/changed-1"]
-    names = {path.name for path in (ha.config / ".the_cookie_jar").iterdir()}
-    assert names == {"changed-1", "changed-mine", "notes.txt"}
 
 
 def test_the_real_integration_is_installed_byte_for_byte(tmp_path):
@@ -368,7 +418,7 @@ def _stop_at(monkeypatch, number: int):
     return PowerCut
 
 
-@pytest.mark.parametrize("before", ["none", "its own", "changed"])
+@pytest.mark.parametrize("before", ["none", "its own", "changed", "changed, and three kept"])
 @pytest.mark.parametrize("action", ["install", "remove"])
 def test_a_start_cut_short_at_any_point_is_put_right_by_the_next(
     tmp_path, monkeypatch, action, before
@@ -379,7 +429,10 @@ def test_a_start_cut_short_at_any_point_is_put_right_by_the_next(
         whole = []
         if before != "none":
             ha.run()
-            if before == "changed":
+            for text in ("# 1", "# 2", "# 3") if before == "changed, and three kept" else ():
+                ha.change(text, "1.0.0")
+                ha.run()
+            if before.startswith("changed"):
                 (ha.target / "core" / "parser.py").write_text("# mine")
             whole.append(module._digests(ha.target))
             ha.release("1.1.0")
@@ -396,16 +449,25 @@ def test_a_start_cut_short_at_any_point_is_put_right_by_the_next(
         if ha.target.exists():
             assert module._digests(ha.target) in whole
         assert not [p for p in ha.components.glob("*") if p != ha.target]
+        said = ha.run(action)
         if action == "remove":
-            assert ha.run("remove")["outcome"] == "removed"
+            assert said["outcome"] == "removed"
             assert not ha.target.exists()
         else:
-            assert ha.run()["outcome"] in {"installed", "updated", "current"}
+            assert said["outcome"] in {"installed", "updated", "current"}
             assert module._digests(ha.target) == module._digests(ha.source)
         # What somebody had changed is there once, whole and reported, and nothing else is.
-        assert ha.kept() == ({"changed-1": "# mine"} if before == "changed" else {})
-        assert set(ha.told) == ({".the_cookie_jar/changed-1"} if before == "changed" else set())
-        if before != "changed":
+        kept = {
+            "changed": {"changed-1": "# mine"},
+            "changed, and three kept": {
+                "changed-2": "# 2",
+                "changed-3": "# 3",
+                "changed-4": "# mine",
+            },
+        }.get(before, {})
+        assert ha.kept() == kept
+        assert _named(said) == [f".the_cookie_jar/{name}" for name in kept]
+        if not kept:
             assert not (ha.config / ".the_cookie_jar").exists()
     assert stops >= (0 if (action, before) == ("remove", "none") else 4)
 
@@ -474,9 +536,11 @@ def test_a_custom_components_folder_that_is_a_link_is_refused(ha, tmp_path):
 def test_a_work_folder_that_leads_elsewhere_is_refused(ha, tmp_path, action):
     ha.run()
     (tmp_path / "other" / "work").mkdir(parents=True)
+    (tmp_path / "other" / f"changed-1-{ENDING}").mkdir()
     (ha.config / ".the_cookie_jar").symlink_to(tmp_path / "other")
     ha.release("1.1.0")
-    assert ha.run(action)["reason"] == "unusual_folder"
+    said = ha.run(action)
+    assert (said["reason"], said["changed"]) == ("unusual_folder", [])
     assert (tmp_path / "other" / "work").exists()
     assert ha.version() == "1.0.0"
 
@@ -497,7 +561,7 @@ def test_a_changed_copy_that_cannot_be_kept_is_not_deleted(ha, monkeypatch):
         assert ha.run()["outcome"] == "updated"
     # The next start finds it and tries again.
     outcome = ha.run()
-    assert (outcome["outcome"], outcome["changed"]) == ("current", [".the_cookie_jar/changed-1"])
+    assert (outcome["outcome"], _named(outcome)) == ("current", [FIRST])
     assert ha.kept() == {"changed-1": "# mine"}
 
 
@@ -553,15 +617,18 @@ def test_a_planted_link_does_not_lead_it_elsewhere(ha, tmp_path, monkeypatch, ca
 
 def test_a_changed_copy_is_named_in_the_log(ha, tmp_path, capsys):
     ha.run()
-    (ha.target / "core" / "parser.py").write_text("# mine")
-    ha.release("1.1.0")
+    ha.change("# mine", "1.1.0")
     status = tmp_path / "s.json"
+    for _ in range(2):  # and by every start from then on
+        assert module.main(["install"], ha.installer, status) == 0
+        (name,) = json.loads(status.read_text())["changed"]
+        said = capsys.readouterr().err
+        # As it is called on the disk.
+        assert f"under {name}:" in said and (ha.config / name).is_dir()
+        assert "integration to leave" in said
+    shutil.rmtree(ha.config / name)
     assert module.main(["install"], ha.installer, status) == 0
-    assert json.loads(status.read_text())["changed"] == [".the_cookie_jar/changed-1"]
-    said = capsys.readouterr().err
-    assert "under .the_cookie_jar/changed-1" in said and "integration to leave" in said
-    assert module.main(["install"], module.Installer(ha.source, ha.components), status) == 0
-    assert "had been changed" not in capsys.readouterr().err
+    assert "had changed" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("held", [True, False])

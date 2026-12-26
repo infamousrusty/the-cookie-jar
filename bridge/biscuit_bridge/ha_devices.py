@@ -11,9 +11,10 @@ This module is deliberately narrow, in the same way as ``receiver_admin``:
 
 * it sends the integration's own commands (list, run, what a Biscuit has
   heard (ADR-0028), and the capture commands of ADR-0027), rebuilt from
-  validated fields, and three fixed ones of Home Assistant's, for setting the
-  integration up (ADR-0034): which version of it is loaded, a notification that
-  a restart is needed, and the restart; nothing a browser sends is forwarded;
+  validated fields, and four fixed ones of Home Assistant's, for setting the
+  integration up (ADR-0034): which version of it is loaded, how many Biscuits are
+  set up in it, a notification, and the restart; nothing a browser sends is
+  forwarded;
 * a command names a catalogue ``key`` with optional ``args`` and ``confirm``,
   the same surface as the ``the_cookie_jar.run_command`` action, so the app can
   drive a Biscuit as fully as the integration can. The integration runs it
@@ -438,15 +439,16 @@ class HaDevices:
         try:
             return await self._ask(f"observations{verb}", device_id=device_id, **fields)
         except HaDevicesError as err:
-            if err.code == INTEGRATION_MISSING or (
-                # Not The Cookie Jar's, and Biscuit Recon may not know the command.
-                err.code == DEVICE_NOT_FOUND
-                and any(
-                    device["device_id"] == device_id
-                    for device in await self._listed(LEGACY_INTEGRATION) or []
-                )
-            ):
-                # It gave out this device id, so it is there: an older version.
+            if err.code not in (INTEGRATION_MISSING, DEVICE_NOT_FOUND):
+                raise
+            # It is there and does not know the command: an older one. Or Biscuit
+            # Recon has this Biscuit, and is. Neither of the two is there while Home
+            # Assistant is starting: that is no question of versions.
+            outdated = (
+                err.code == INTEGRATION_MISSING and await self._listed(INTEGRATION) is not None
+            )
+            old = await self._listed(LEGACY_INTEGRATION) or []
+            if outdated or any(device["device_id"] == device_id for device in old):
                 raise HaDevicesError(INTEGRATION_OUTDATED) from None
             raise
 
@@ -534,18 +536,25 @@ class HaDevices:
         Nothing is run for a name Home Assistant does not know, nor for a Biscuit
         that the integration of that name does not have. So asking again cannot
         send a command twice. An integration that does not go together with this app
-        is not asked, except to stop something: refusing that would be the worse
-        mistake.
+        is not asked, nor one that has not said yet whether it does. Except to stop
+        something: refusing that would be the worse mistake.
         """
+        names: tuple[str, ...] = (INTEGRATION, LEGACY_INTEGRATION)
+        judged_on = None
         if not _stops(command, fields.get("key")):
-            if self.fit is None or self._ws is None or self._ws.closed:
-                # Not known, or Home Assistant may have loaded another since.
+            if not self.fit or self._ws is None or self._ws.closed:
+                # Not known or not there, or Home Assistant may have loaded another since.
                 await self._listed(INTEGRATION)
             self._refuse_misfit()
+            judged_on = self._ws
+            if not self.fit:
+                # It may appear at any moment, and has to be asked first then.
+                names = (LEGACY_INTEGRATION,)
         refusal = HaDevicesError(INTEGRATION_MISSING)
-        for name in (INTEGRATION, LEGACY_INTEGRATION):
+        for name in names:
             try:
-                return await self._request({"type": f"{name}/{command}", **fields})
+                message = {"type": f"{name}/{command}", **fields}
+                return await self._request(message, judged_on=judged_on)
             except HaDevicesError as err:
                 if err.code == DEVICE_NOT_FOUND:
                     refusal = err
@@ -555,8 +564,22 @@ class HaDevices:
 
     # -- connection ---------------------------------------------------------
 
-    async def _request(self, message: dict[str, Any], *, timeout: float | None = None) -> object:
+    async def _request(
+        self,
+        message: dict[str, Any],
+        *,
+        timeout: float | None = None,
+        judged_on: aiohttp.ClientWebSocketResponse | None = None,
+    ) -> object:
+        """Send one message and wait for its answer.
+
+        ``judged_on``: only while this connection lasts. When it is gone Home Assistant
+        may have been restarted, and what is behind the next one has not said its
+        version.
+        """
         async with self._lock:
+            if judged_on is not None and judged_on.closed:
+                raise HaDevicesError(UNAVAILABLE)
             try:
                 async with asyncio.timeout(timeout or self._timeout):
                     ws = await self._connection()

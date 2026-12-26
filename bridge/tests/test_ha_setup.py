@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,8 +24,10 @@ aiohttp = pytest.importorskip("aiohttp")
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 from test_ha_devices import DEVICE_ID, WRITE, StubRunner, run  # noqa: E402
 
+from biscuit_bridge import __main__ as entry_point  # noqa: E402
 from biscuit_bridge import ha_setup, handshake  # noqa: E402
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER  # noqa: E402
+from biscuit_bridge.config import BridgeConfig, load  # noqa: E402
 from biscuit_bridge.ha_setup import (  # noqa: E402
     CHANGED_ID,
     NOTIFICATION_ID,
@@ -126,6 +130,11 @@ def test_the_next_step(status, outcome, loaded, found, entries, biscuits, step):
         # Whatever it is called: what it says of itself counts.
         ("elsewhere", VERSION, "added", "differs"),
         ("failed", "1.0.0", "added", "failed"),
+        # A changed copy of the app's own version: Home Assistant runs it until it is
+        # restarted, although the app's own is back in its place, or could not be put there.
+        ("updated", VERSION, "added", "restart"),
+        ("current", VERSION, "added", "restart"),
+        ("failed", VERSION, "added", "failed"),
     ],
 )
 def test_an_integration_too_old_for_the_app_is_what_comes_next(
@@ -262,6 +271,7 @@ def test_the_finding_is_shown_with_the_others(unconfined):
 @pytest.fixture
 def impatient(monkeypatch):
     monkeypatch.setattr(ha_setup, "_PATIENCE", (0, 0.01, 0.01))
+    monkeypatch.setattr(ha_setup, "_NOW_AND_THEN", 0.01)
 
 
 @pytest.mark.parametrize(
@@ -343,7 +353,8 @@ def test_a_restart_and_the_missing_profile_are_two_notifications(unconfined, imp
     run(scenario)
 
 
-KEPT = ".the_cookie_jar/changed-2"
+KEPT = ".the_cookie_jar/changed-2-0a1b2c"
+EARLIER = ".the_cookie_jar/changed-1-9f8e7d"
 
 
 @pytest.mark.parametrize(
@@ -367,7 +378,7 @@ def test_a_changed_copy_is_named_with_the_step_and_in_a_notification(
         assert f"under {KEPT}." in said
         # Home Assistant may have loaded it before the app put its own back.
         assert ("The app's own is back in its place" in said) is replaced
-        assert ("until it is restarted again" in said) is replaced
+        assert ("If Home Assistant has not been restarted since then" in said) is replaced
 
     run(scenario)
 
@@ -377,7 +388,9 @@ def test_a_changed_copy_is_named_with_the_step_and_in_a_notification(
     [
         ["/etc"],
         [".the_cookie_jar/changed-"],
-        [".the_cookie_jar/changed-02"],
+        [".the_cookie_jar/changed-2"],
+        [".the_cookie_jar/changed-02-0a1b2c"],
+        [".the_cookie_jar/changed-2-0A1B2C"],
         [f"{KEPT}/../x"],
         [f"{KEPT}\n"],
         ["<b>", 3, None, [KEPT]],
@@ -395,9 +408,117 @@ def test_only_the_installers_own_folder_is_passed_on(tmp_path, said):
 
 def test_two_copies_are_both_named(tmp_path):
     path = tmp_path / "integration.json"
-    places = [".the_cookie_jar/changed-1", "/etc", KEPT]
-    path.write_text(json.dumps({"outcome": "current", "changed": places}))
-    assert HaSetup(None, str(path)).changed() == f".the_cookie_jar/changed-1 and {KEPT}"
+    path.write_text(json.dumps({"outcome": "current", "changed": [EARLIER, "/etc", KEPT]}))
+    assert HaSetup(None, str(path)).changed() == f"{EARLIER} and {KEPT}"
+
+
+@pytest.fixture
+def start(tmp_path, impatient):
+    """Starts the app after the installer named these copies; what the operator was told."""
+    status, marker = tmp_path / "integration.json", tmp_path / "reported"
+
+    def started(*kept: str, reachable: bool = True, marker: Path | None = marker) -> list[str]:
+        status.write_text(json.dumps({"outcome": "current", "version": VERSION, "changed": kept}))
+        told = []
+
+        async def scenario(fake, client, _server):
+            fake.loaded["the_cookie_jar"] = VERSION
+            if not reachable:
+                fake.accept_token = False
+            setup = HaSetup(client, str(status), VERSION, changed_marker=str(marker or ""))
+            on_the_page = setup.changed()
+            await setup.remind()
+            # The page says it for as long as the app runs.
+            assert setup.changed() == on_the_page
+            for call in fake.received:
+                if call["type"] == "call_service":
+                    assert f"under {on_the_page}." in call["service_data"]["message"]
+                    told.append(on_the_page)
+
+        run(scenario)
+        return told
+
+    started.marker = marker
+    return started
+
+
+def test_a_kept_copy_is_reported_once(start):
+    assert start(KEPT) == [KEPT]
+    assert start(KEPT) == []
+    assert start() == []
+    # And one that is new, by itself.
+    assert start(EARLIER, KEPT) == [EARLIER]
+    assert start(EARLIER, KEPT) == []
+
+
+def test_a_kept_copy_is_reported_until_home_assistant_has_been_told(start, caplog):
+    assert start(EARLIER, reachable=False) == []
+    assert not start.marker.exists()
+    assert start(EARLIER, KEPT) == [f"{EARLIER} and {KEPT}"]
+    assert start(EARLIER, KEPT) == []
+    # Nothing to remember it in, or something in it that the app did not write.
+    assert start(KEPT, marker=None) == start(KEPT, marker=None) == [KEPT]
+    for damaged in ("", "[", "[]", '{"changed": 3}', '{"changed": [[1], "x"]}'):
+        start.marker.write_text(damaged)
+        assert start(KEPT) == [KEPT]
+        assert start(KEPT) == []
+    caplog.clear()
+    nowhere = start.marker / "below-a-file"
+    assert start(KEPT, marker=nowhere) == start(KEPT, marker=nowhere) == [KEPT]
+    assert "so it is said again" in caplog.text
+
+
+@pytest.mark.parametrize("key", ["integration_status", "changed_marker"])
+def test_where_the_files_are_is_a_path_and_nothing_by_default(tmp_path, key):
+    path = tmp_path / "bridge.toml"
+    privacy = "[privacy]\nmac_mode = 'truncated'\n"
+    path.write_text(f"{privacy}[homeassistant]\ndevices = true\n", encoding="utf-8")
+    assert getattr(load(str(path)).homeassistant, key) == ""
+    path.write_text(f"{privacy}[homeassistant]\n{key} = true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=key):
+        load(str(path))
+
+
+def test_the_bridge_reports_a_kept_copy_and_remembers_it(tmp_path, monkeypatch):
+    """From the configuration to the file, with Home Assistant's half replaced."""
+    status, marker = tmp_path / "integration.json", tmp_path / "reported"
+    status.write_text(json.dumps({"outcome": "left", "changed": [KEPT]}))
+    said, asked = [], []
+
+    class HomeAssistant:
+        fit = None
+
+        async def notify(self, notification, _title, _text):
+            said.append(notification)
+
+        async def devices(self):
+            asked.append(self)
+            return []
+
+        async def close(self):
+            pass
+
+    class Runner:
+        def __init__(self, *_a, **_k) -> None:
+            pass
+
+        async def run(self) -> None:
+            for _ in range(200):
+                if marker.exists() and asked:
+                    return
+                await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(entry_point, "Runner", Runner)
+    monkeypatch.setattr("biscuit_bridge.ha_devices.HaDevices.from_environment", HomeAssistant)
+    cfg = BridgeConfig()
+    cfg.webui.enabled = False
+    cfg.homeassistant.devices = True
+    cfg.homeassistant.integration_status = str(status)
+    cfg.homeassistant.changed_marker = str(marker)
+    assert asyncio.run(entry_point._amain(cfg)) == 0
+    assert said == [CHANGED_ID]
+    assert asked  # the integration has heard of the app as well
+    assert json.loads(marker.read_text()) == {"changed": [KEPT]}
 
 
 def test_it_gives_up_on_one_that_never_answers(status, impatient, caplog):
@@ -406,7 +527,7 @@ def test_it_gives_up_on_one_that_never_answers(status, impatient, caplog):
         with caplog.at_level(logging.WARNING, logger="biscuit_bridge.ha_setup"):
             await HaSetup(client, status("installed"), VERSION).remind()
         assert not fake.asked
-        assert fake.connections <= 2 * 3  # two things to say, and no more tries than it has
+        assert fake.connections <= 3  # no more tries than it has
 
     run(scenario)
     assert "could not be told" in caplog.text
@@ -416,28 +537,76 @@ def test_the_integration_hears_of_the_app_without_anyone_opening_it(status, impa
     """So its note in Home Assistant's Repairs comes and goes with the versions."""
 
     async def scenario(fake, client, _server):
+        async def until(fits):
+            async with asyncio.timeout(10):
+                while client.fit not in fits:
+                    await asyncio.sleep(0.001)
+
         fake.loaded["the_cookie_jar"] = VERSION
         fake.close_on = "the_cookie_jar/devices"  # still starting
-        waiting = asyncio.create_task(HaSetup(client, status("current"), VERSION).remind())
+        running = asyncio.create_task(HaSetup(client, status("current"), VERSION).run())
         while not fake.received:
             await asyncio.sleep(0)
         fake.close_on = ""
-        await waiting
+        await until({"yes"})
         said = [m for m in fake.received if m["type"] == "the_cookie_jar/devices"]
-        assert (len(said), said[-1]["api"]) == (2, handshake.API)
+        assert said[-1]["api"] == handshake.API
+        # Home Assistant was restarted, and has forgotten its note. It has another
+        # integration since, which appears after its earlier form.
+        await client.close()
+        fake.integration, fake.api, fake.oldest = "biscuit_recon", 9, 9
+        await until({""})
+        fake.integration = "the_cookie_jar"
+        await until({"behind"})
+        running.cancel()
 
     run(scenario)
 
 
-@pytest.mark.parametrize("api", [None, 9])
-def test_versions_that_do_not_go_together_are_not_asked_about_again(status, impatient, api):
-    async def scenario(fake, client, _server):
-        fake.loaded["the_cookie_jar"] = VERSION
-        fake.api = fake.oldest = api
-        await HaSetup(client, status("elsewhere"), VERSION).remind()
-        assert [m["type"] for m in fake.received].count("the_cookie_jar/devices") == 1
+def test_how_often_the_integration_is_told_the_apps_version(monkeypatch):
+    """Often until it has heard it, now and then from there on, and so again if it goes."""
+    waits = []
 
-    run(scenario)
+    class HomeAssistant:
+        fit = None
+        then = iter([None, "", "yes", "yes", "older", "behind", None, None, "newer", None])
+
+        async def devices(self):
+            self.fit = next(self.then)
+            if self.fit != "yes":
+                raise ha_setup.HaDevicesError("ha_unavailable")
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) > 10:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(ha_setup, "asyncio", SimpleNamespace(sleep=sleep))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(HaSetup(HomeAssistant())._introduce())
+    now_and_then = ha_setup._NOW_AND_THEN
+    first, second, third, *_ = ha_setup._PATIENCE
+    assert waits == [
+        *(first, second, third),
+        *[now_and_then] * 4,
+        *(first, second),
+        now_and_then,
+        first,
+    ]
+    assert first == 0 < second < third < now_and_then
+    # And one that never comes is not asked for in ever shorter intervals.
+    HomeAssistant.then = iter([None] * 99)
+    waits[:] = []
+
+    async def longer(seconds):
+        waits.append(seconds)
+        if len(waits) > len(ha_setup._PATIENCE) + 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(ha_setup, "asyncio", SimpleNamespace(sleep=longer))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(HaSetup(HomeAssistant())._introduce())
+    assert waits == [*ha_setup._PATIENCE, *[now_and_then] * 3]
 
 
 # -- through the interface ----------------------------------------------------------------

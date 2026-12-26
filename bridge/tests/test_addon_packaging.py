@@ -612,8 +612,10 @@ def test_the_integration_is_looked_after_as_chosen_before_the_bridge_starts(laun
         proc, started = launch(options)
         assert proc.returncode == 0, proc.stderr
         assert launch.called.read_text().splitlines()[0] == choice
-        status = _load(launch, started, monkeypatch).homeassistant.integration_status
-        assert status == "/run/the-cookie-jar/integration.json"
+        homeassistant = _load(launch, started, monkeypatch).homeassistant
+        assert homeassistant.integration_status == "/run/the-cookie-jar/integration.json"
+        # On the persistent volume: what was reported once is not reported again.
+        assert homeassistant.changed_marker == str(launch.data / "changed-copies-reported")
 
 
 def test_the_installer_is_given_nothing_of_the_apps(launch):

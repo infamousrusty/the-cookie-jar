@@ -372,7 +372,7 @@ it, on the Overview and under **Live results** in words.
 
 | `step` | Meaning | What the page offers |
 | --- | --- | --- |
-| `restart` | The integration, or a newer one, is in place and Home Assistant has not loaded it | **Restart Home Assistant**, on a second press |
+| `restart` | The integration, or a newer one, is in place and Home Assistant has not loaded it, or still runs a changed copy of it | **Restart Home Assistant**, on a second press |
 | `unload` | The app has taken the integration away (option `remove`) and Home Assistant still runs it | **Restart Home Assistant**, on a second press |
 | `add` | It is loaded and no Biscuit has been added | **Add your Biscuit**: Home Assistant's own dialog |
 | `idle` | A Biscuit has been added, and Home Assistant is not running it: still starting, disabled, or its set-up failed | **Show it in Home Assistant**: the integration's page there |
@@ -392,7 +392,9 @@ it, on the Overview and under **Live results** in words.
   asked. With `older` and `behind` the app does not use it. See
   [the architecture](architecture.md#route-2-one-product-in-two-halves-no-host-adapter-required).
 - **A copy that somebody had changed** and the app has replaced or taken away is
-  named in `changed`, as a path in Home Assistant's configuration folder.
+  named in `changed`, as a path in Home Assistant's configuration folder. That ends
+  with the first restart of the app after Home Assistant has taken a notification
+  about it.
 - **The restart** is `POST api/control/homeassistant/restart` with
   `{"confirm": "restart"}`, for administrators only, and logged. Home Assistant
   checks its configuration first and refuses if that has an error

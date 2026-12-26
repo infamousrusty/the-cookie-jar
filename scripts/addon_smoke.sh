@@ -858,9 +858,10 @@ pass "the first start puts the integration into Home Assistant, whole; the next 
 
 as_root sh -c "echo '# mine' >>'${ha_folder}/custom_components/the_cookie_jar/const.py'"
 install_again install
-[ "$(installer_said '.outcome + " " + (.changed | join(" "))')" = "updated .the_cookie_jar/changed-1" ] ||
-  fail "a copy somebody has changed is not reported"
-[ "$(tail -n 1 "${ha_folder}/.the_cookie_jar/changed-1/const.py")" = "# mine" ] || fail "the changed copy is not kept"
+[ "$(installer_said .outcome)" = "updated" ] || fail "a copy somebody has changed is left in place"
+kept="$(installer_said '.changed | join(" ")')"
+[[ "${kept}" =~ ^\.the_cookie_jar/changed-1-[0-9a-f]{6}$ ]] || fail "a copy somebody has changed is not reported"
+[ "$(tail -n 1 "${ha_folder}/${kept}/const.py")" = "# mine" ] || fail "the changed copy is not kept"
 cmp -s "${repo}/custom_components/the_cookie_jar/const.py" "${ha_folder}/custom_components/the_cookie_jar/const.py" ||
   fail "the app's own copy is not back in its place"
 pass "a copy somebody has changed is replaced, kept and reported"

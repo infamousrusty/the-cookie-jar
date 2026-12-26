@@ -126,8 +126,8 @@ it does at each start:
 - **The app's copy, changed by you**, is replaced with the app's own at the next
   start of the app. The changed copy is kept in `.the_cookie_jar` in the
   configuration folder, the last three of them, and the app says so under
-  **Devices** and in a notification. To work on the integration, set the option to
-  `leave` first.
+  **Devices** and in a notification. Delete what you no longer need. To work on the
+  integration, set the option to `leave` first.
 - **Coming from Biscuit Recon**, the integration's name before 1.0.0-alpha.10: see
   the [quick start](../docs/quickstart.md#coming-from-biscuit-recon).
 - **Uninstalling the app** does not remove the integration, because Home Assistant

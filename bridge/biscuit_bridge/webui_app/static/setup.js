@@ -69,9 +69,9 @@ const WORDS = {
     ? versions(setup, version) + " The app's own is in place and is loaded when Home Assistant restarts."
       + meanwhile(setup)
     : "The Cookie Jar's integration is in place. Home Assistant loads it when it restarts.") + A_RESTART,
-  unload: () => "The Cookie Jar's integration has been taken out of Home Assistant, which goes on using it until it restarts."
+  unload: (setup) => "The Cookie Jar's integration has been taken out of Home Assistant, which goes on using it until it restarts."
     + " A Biscuit that is still set up in it stops working then. If you have put the integration back yourself since,"
-    + " restart this app instead." + A_RESTART,
+    + " restart this app instead." + meanwhile(setup) + A_RESTART,
   add: () => "Add your Biscuit to Home Assistant. Switch it on and disconnect the Biscuit app from it first:"
     + " it accepts one connection. You are asked for its firmware version, and for its serial number if it has one;"
     + " both are in the Biscuit app.",
@@ -96,8 +96,8 @@ function keptText(setup) {
   return "The integration in Home Assistant had been changed since the app put it there. The changed copy is kept in"
     + " Home Assistant's configuration folder, under " + setup.changed + "."
     + (["installed", "updated", "current"].includes(setup.installer)
-      ? " The app's own is back in its place. If Home Assistant was restarted since the change, it uses the changed copy"
-        + " until it is restarted again. To look after the integration yourself, set the option"
+      ? " The app's own is back in its place. If Home Assistant has not been restarted since then, it may still run the"
+        + " changed copy: restart it once. To look after the integration yourself, set the option"
         + " \"Home Assistant integration\" to \"leave\"."
       : "");
 }

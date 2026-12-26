@@ -26,8 +26,9 @@ What it will not do:
   as well, and reported;
 * throw away what somebody has changed in its own copy. The app's files are put
   back in place, and the changed copy is kept in ``.the_cookie_jar``, the last
-  few of them, and reported. Until it has been, it has another name there, so
-  that the next start reports it when this one is cut short;
+  few of them. Every start reports the ones that are there, so that none is
+  passed over when a start is cut short: which of them the operator has been told
+  of is for the bridge to remember (``ha_setup.py``);
 * leave half a copy: the new folder is written and checked elsewhere, the old one
   is moved out and the new one in. If the power goes between the two, the next
   start puts the old one back first.
@@ -63,10 +64,10 @@ NOTE = ".installed-by-the-app.json"
 # Read at most this much of a file that somebody else may have written.
 MAX_JSON = 256 * 1024
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,63}")
-# The copies that somebody had changed: numbered, and the last few of them. One
-# that has not been reported yet has a name that ends in UNREPORTED.
-_CHANGED = re.compile(r"changed-([0-9]{1,6})(?:\.new)?")
-UNREPORTED = ".new"
+# The copies that somebody had changed, and the last few of them. The number says
+# which is older. The ending is random, so that a name is never used twice: the
+# bridge goes by it to know a copy that it has not told the operator of.
+_CHANGED = re.compile(r"changed-([1-9][0-9]{0,5})-[0-9a-f]{6}")
 MAX_CHANGED = 3
 
 ACTIONS = ("install", "leave", "remove")
@@ -87,7 +88,7 @@ class Outcome(TypedDict):
     outcome: str
     version: str
     reason: str
-    changed: list[str]  # where the copies are that somebody had changed and nobody was told of
+    changed: list[str]  # where the copies are that somebody had changed, the oldest first
 
 
 class Refused(Exception):
@@ -155,6 +156,11 @@ def _is_folder(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink()
 
 
+def _number(name: str) -> int:
+    """Which of the kept copies it is."""
+    return int(name.split("-")[1])
+
+
 def _was_changed(copy: Path) -> bool:
     """Whether a copy is no longer what this program wrote, going by its note."""
     found = _digests(copy)
@@ -200,12 +206,8 @@ class Installer:
             "outcome": outcome,
             "version": version,
             "reason": reason,
-            "changed": [] if outcome == LEFT else self._to_report(),
+            "changed": [f"{self.own.name}/{name}" for name in self._kept()[-MAX_CHANGED:]],
         }
-
-    def _to_report(self) -> list[str]:
-        numbers = self._kept(UNREPORTED)[-MAX_CHANGED:]
-        return [f"{self.own.name}/changed-{number}" for number in numbers]
 
     def _tidy(self) -> None:
         """Finish or undo what a start that was cut short left behind."""
@@ -226,35 +228,33 @@ class Installer:
                 else:
                     # By another name first: half deleted, it would pass for changed.
                     old.rename(self.work / "done")
+        self._let_the_oldest_go()
         if os.path.lexists(self.work):
             shutil.rmtree(self.work)
         with contextlib.suppress(OSError):  # not there, or there is something in it
             self.own.rmdir()
 
     def _keep(self, copy: Path) -> None:
-        """Put a changed copy where it stays, under a number that nothing there has."""
-        names = [_CHANGED.fullmatch(path.name) for path in self.own.iterdir()]
-        number = max((int(name[1]) for name in names if name), default=0) + 1
-        copy.rename(self.own / f"changed-{number}{UNREPORTED}")
+        """Put a changed copy where it stays."""
+        kept = self._kept()
+        number = _number(kept[-1]) + 1 if kept else 1
+        copy.rename(self.own / f"changed-{number}-{os.urandom(3).hex()}")
 
-    def _kept(self, ending: str = "") -> list[int]:
-        """The numbers of the kept copies, those to report or those that have been."""
+    def _kept(self) -> list[str]:
+        """The names of the kept copies, the oldest first; nobody else's files."""
         if not _is_folder(self.own):
             return []
         with contextlib.suppress(OSError):
-            names = {path.name for path in self.own.iterdir() if _is_folder(path)}
-            numbers = {int(name[1]) for name in map(_CHANGED.fullmatch, names) if name}
-            # Only what this program named: not changed-01, and nothing but a folder.
-            return sorted(n for n in numbers if n and f"changed-{n}{ending}" in names)
+            names = [path.name for path in self.own.iterdir() if _is_folder(path)]
+            return sorted(filter(_CHANGED.fullmatch, names), key=_number)
         return []
 
-    def reported(self) -> None:
-        """The outcome has been written down: those copies are known, and the oldest go."""
-        for number in self._kept(UNREPORTED):
-            name = self.own / f"changed-{number}"
-            name.with_name(name.name + UNREPORTED).rename(name)
-        for number in self._kept()[:-MAX_CHANGED]:
-            shutil.rmtree(self.own / f"changed-{number}")
+    def _let_the_oldest_go(self) -> None:
+        for name in self._kept()[:-MAX_CHANGED]:
+            try:
+                shutil.rmtree(self.own / name)
+            except OSError as err:  # it is in nobody's way
+                _say(f"{name}, a changed copy, could not be cleared up: {err.strerror}")
 
     def _start_work(self) -> None:
         self.own.mkdir(mode=0o755, exist_ok=True)
@@ -404,9 +404,10 @@ def _report(outcome: Outcome) -> None:
     _say(said.format(version=outcome["version"] or "unknown", reason=outcome["reason"]))
     if outcome["changed"]:
         _say(
-            "the copy that was there had been changed since the app put it there; it is kept in "
-            f"Home Assistant's configuration folder, under {' and '.join(outcome['changed'])}. To "
-            "look after the integration yourself, set the option integration to leave"
+            "somebody had changed the app's copy in Home Assistant; the changed one is kept in "
+            f"Home Assistant's configuration folder, under {' and '.join(outcome['changed'])}: "
+            "delete what you no longer need. To look after the integration yourself, set the "
+            "option integration to leave"
         )
 
 
@@ -424,12 +425,6 @@ def main(argv: list[str], installer: Installer | None = None, status: Path = STA
         _record(status, {**outcome, "confined": confined()})
     except OSError as err:
         _say(f"the outcome could not be recorded: {err.strerror}")
-        return 0
-    if outcome["changed"]:
-        try:
-            installer.reported()
-        except OSError as err:
-            _say(f"earlier changed copies could not be cleared up: {err.strerror}")
     return 0
 
 

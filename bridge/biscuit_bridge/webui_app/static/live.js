@@ -14,6 +14,8 @@ import { DEVICES_ROUTE, isScanning, linkState, liveRoute, localProblem, refusalT
 const REFRESH_MS = 2000;
 // The Biscuits themselves (names, links) change seldom: every fifth round.
 const BISCUITS_EVERY = 5;
+// Why there is no Biscuit to listen to, although Home Assistant answers.
+const UNUSABLE = new Set(["integration_missing", "integration_outdated", "app_outdated"]);
 // A device not heard for this long is shown as quiet.
 const QUIET_SECONDS = 60;
 
@@ -314,8 +316,7 @@ export async function liveView(main, params) {
 
   /** Say what keeps the page from being current; once, not on every round. */
   function complain(r) {
-    const unusable = ["integration_outdated", "integration_missing", "app_outdated"].includes(r.code);
-    notice(problem, r.error + (known.length && !unusable ? " What is shown may be out of date." : ""));
+    notice(problem, r.error + (heard ? " What is shown may be out of date." : ""));
   }
 
   const current = () => known.find((b) => b.target === target);
@@ -425,8 +426,8 @@ export async function liveView(main, params) {
     const remote = r.data.homeassistant || {};
     const found = listBiscuits(r.data);
     // Home Assistant not answering says nothing about its Biscuits: keep them.
-    // That it has no integration for them is an answer.
-    known = remote.enabled && !remote.reachable && remote.error !== "integration_missing"
+    // That it has no integration for them that this app can use is an answer.
+    known = remote.enabled && !remote.reachable && !UNUSABLE.has(remote.error)
       ? [...known.filter((b) => b.target !== "local"), ...found]
       : found;
     const before = target;
@@ -467,6 +468,8 @@ export async function liveView(main, params) {
     if (!main.isConnected || asked !== target) return;
     if (!r.ok) {
       complain(r);
+      // Whether there are Biscuits to listen to at all is then the question.
+      if (heard && UNUSABLE.has(r.code)) round = 0;
       return;
     }
     notice(problem, "");

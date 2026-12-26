@@ -119,6 +119,7 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "devices = true",
   "sidebar_marker = \("\($data_dir)/sidebar-entry-added" | str)",
   "integration_status = \($integration_status | str)",
+  "changed_marker = \("\($data_dir)/changed-copies-reported" | str)",
   "",
   "[attacks]",
   "enabled = \(.attacks_enabled | bool)",
