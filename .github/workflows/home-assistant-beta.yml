@@ -1,0 +1,98 @@
+# The integration's tests on the beta of Home Assistant, which is out for about a
+# week before each monthly release. What fails there would fail for users a few
+# days later, so a failure opens an issue.
+#
+# Advisory: it runs on no pull request, and no ruleset requires it. The releases
+# that are supported are tested in home-assistant.yml.
+name: Home Assistant beta
+
+on:
+  schedule:
+    # The beta starts on a Wednesday and becomes the release a week later: once
+    # when it is new, and once shortly before it is released.
+    - cron: "17 5 * * 1,4"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ha-beta-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Integration tests (Home Assistant beta)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.beta.outputs.version }}
+    steps:
+      # A schedule runs on the default branch, which has the last release. What
+      # can still be corrected in time is in dev.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || github.ref }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Is there a beta?
+        id: beta
+        run: |
+          set -euo pipefail
+          latest="$(pip index versions --pre --json pytest-homeassistant | jq -er .latest)"
+          if [[ "${latest}" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+b[0-9]+$ ]]; then
+            echo "version=${latest}" >> "$GITHUB_OUTPUT"
+            echo "Home Assistant ${latest}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No beta is out: the latest is ${latest}." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Install the beta
+        if: ${{ steps.beta.outputs.version != '' }}
+        env:
+          VERSION: ${{ steps.beta.outputs.version }}
+        run: |
+          echo "pytest-homeassistant[bluetooth]==${VERSION}" > "$RUNNER_TEMP/beta.txt"
+          scripts/ha_test_env.sh "$RUNNER_TEMP/beta.txt" "$RUNNER_TEMP/beta"
+
+      - name: Integration tests on the beta
+        if: ${{ steps.beta.outputs.version != '' }}
+        run: >-
+          "$RUNNER_TEMP/beta/bin/pytest" -c tests/ha_integration/pytest.ini tests/ha_integration
+
+  report:
+    name: Open an issue
+    needs: tests
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write   # open the issue; nothing is checked out here
+    steps:
+      - name: Open an issue, unless one is open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.tests.outputs.version }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # One for all betas of a release: 2027.1.0b3 is "2027.1".
+          release="${VERSION%.*}"
+          title="The tests fail on the beta of Home Assistant${release:+ ${release}}"
+          open="$(gh issue list --state open --limit 200 --author "app/github-actions" \
+            --json title --jq '.[].title')"
+          if grep -Fxq -- "${title}" <<< "${open}"; then
+            echo "There is an open issue: ${title}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh issue create --title "${title}" --body "$(printf '%s\n\n%s\n' \
+            "The integration's tests did not pass on Home Assistant ${VERSION:-beta}: ${RUN}" \
+            "It becomes the release about a week after the first beta. The job is advisory and holds back no merge.")"

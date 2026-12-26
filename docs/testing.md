@@ -56,7 +56,8 @@ is treated as necessary but not sufficient for correctness.
 | Integration in Home Assistant | `the_cookie_jar` loaded into a real Home Assistant core: set-up and the per-entry key, the Bluetooth notify path and its limits, connection life cycle, entities, services and what they refuse, diagnostics; the options flow with the terms step (nothing is armed or recorded until the terms are accepted by name, the acceptance is per device, region and terms version, and a damaged acceptance record is never an acceptance and is never added to); the three interlocks at the moment an attack command is sent; the acceptance record on disk on its own | `tests/ha_integration/`, on the current Home Assistant and the oldest supported one | ✅ `home-assistant.yml`, coverage floor 95% |
 | Adapter layers (remaining) | `the_cookie_jar` config flow and onboarding probe; `webui_app` request handlers | *roadmap* | ⏳ |
 | Integration | BLE and serial transports against a peer (the MQTT connection layer is covered by the broker tests above, and MQTT over mutual TLS by the add-on image job) | *roadmap* (Priority 3) | ⏳ |
-| Hardware-in-the-loop | A real Biscuit via adapter or ESPHome proxy | *roadmap* (Priority 3) | ⏳ isolated runner |
+| Real Biscuit, by hand | Claim, connect, scan, Stop, a lost link and two hours of scanning, for each route to a Biscuit, with a record for each release | [testing-hardware.md](testing-hardware.md) | by hand, for a release that changes how a Biscuit is spoken to or read |
+| Hardware-in-the-loop | The same without a person | *roadmap* (Priority 3) | ⏳ isolated runner |
 
 ## Coverage policy
 
@@ -132,7 +133,12 @@ scripts/ha_test_env.sh requirements-ha-test.txt .venv-ha
 The oldest one is stated three times, and compared by a test: in `hacs.json`, in
 `addon/config.yaml` (the Supervisor offers the app from that release on) and in
 `requirements-ha-test-min.txt`. The aim is the current release and the nine
-before it.
+before it, which is what the README promises.
+
+The beta of the next release is out for about a week. While there is one, the suite
+runs on it on Monday and on Thursday, on what is in `dev`
+(`home-assistant-beta.yml`). It holds back no merge: a failure opens an issue,
+one for each release of Home Assistant.
 
 The script reads the requirements of the Home Assistant components the
 integration depends on from the installed core's own manifests, so the Bluetooth
