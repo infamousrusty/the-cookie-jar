@@ -90,6 +90,7 @@ hassio_subnet="172.30.32.0/23"
 hassio_gateway="172.30.32.1"
 hassio_app_range="172.30.33.0/24"
 ingress_ip="172.30.32.2"
+lists_host="raw.githubusercontent.com"
 work="$(mktemp -d)"
 # The Supervisor names a loaded profile after the app, so its own name ends the
 # way this does. Loaded further down; empty options until then.
@@ -454,8 +455,10 @@ pass "MQTT discovery published ($(wc -l <<<"${discovery}") entities, none for th
 
 # A stand-in for the Supervisor's ingress proxy: the same image (for its curl
 # and jq), idle, holding the gateway's address.
+# It also has the name of the host that lookup lists come from (section 4), where
+# nothing listens.
 docker run -d --name "${ingress}" --platform "${platform}" --network "${net}" \
-  --ip "${ingress_ip}" --entrypoint sleep "${image}" 3600 >/dev/null
+  --ip "${ingress_ip}" --network-alias "${lists_host}" --entrypoint sleep "${image}" 3600 >/dev/null
 as_ingress() { docker exec -i "${ingress}" "$@"; }
 ui_ok() { docker exec "${ingress}" curl -fsS -D /tmp/ui.headers -o /tmp/ui.json "http://${app}:8099/app/api/overview" 2>/dev/null; }
 wait_for "the web UI" ui_ok
@@ -681,8 +684,34 @@ if [ "${#confined[@]}" -gt 0 ]; then
     grep -q "cannot read configuration ${secret}: .*Permission denied" "${work}/asked" ||
       fail "the receiver's profile lets it read ${secret}: $(cut -c1-60 "${work}/asked")"
   done
-  refused_so_far="$(refusals | wc -l)"
   pass "the receiver runs in a profile of its own and cannot read the options, a key or the token"
+
+  # The kinds of socket that each profile leaves. The app's own has them all, so
+  # that a kernel or a container that refuses one by itself is not mistaken for
+  # the profile.
+  sockets() { # PROFILE
+    docker run --rm --platform "${platform}" "${fewer[@]}" --security-opt "apparmor=$1" \
+      --entrypoint python3 "${image}" -I -c '
+import socket
+for family, kind in (
+    ("INET", "STREAM"), ("INET", "DGRAM"), ("INET6", "STREAM"), ("INET6", "DGRAM"),
+    ("UNIX", "STREAM"), ("NETLINK", "RAW"),
+):
+    try:
+        socket.socket(getattr(socket, f"AF_{family}"), getattr(socket, f"SOCK_{kind}")).close()
+    except PermissionError:
+        continue
+    print(family, kind)' | paste -s -d, -
+  }
+  internet="INET STREAM,INET DGRAM,INET6 STREAM,INET6 DGRAM"
+  [ "$(sockets "${profile}")" = "${internet},UNIX STREAM,NETLINK RAW" ] ||
+    fail "the app cannot open the sockets that this check goes by: $(sockets "${profile}")"
+  [ "$(sockets "${profile}//receiver")" = "${internet},UNIX STREAM" ] ||
+    fail "the receiver's profile leaves it other sockets: $(sockets "${profile}//receiver")"
+  [ "$(sockets "${profile}//integration")" = "UNIX STREAM" ] ||
+    fail "the installer's profile leaves it other sockets: $(sockets "${profile}//integration")"
+  pass "the receiver has internet sockets and no other network ones, and the installer has none"
+  refused_so_far="$(refusals | wc -l)"
 fi
 pass "the receiver has neither the Supervisor's token nor anything else in its environment"
 
@@ -722,6 +751,20 @@ token="$(jq -r '.token' <<<"${issued}")"
 [ "$(receiver_view | jq -c '[.status.sources, .status.uploads, .status.observations]')" = "[1,1,1]" ] ||
   fail "the accepted upload is not in the receiver's index"
 pass "a node registered in the admin UI uploads over TLS; without its token: 401; plain HTTP: no answer"
+
+# A lookup list is fetched by the receiver, from a host with a name. Here that
+# name is the stand-in's, which refuses the connection: to get that far, the
+# receiver has to be able to look a name up and to open a connection.
+answer="$(as_ingress curl -sS -X POST -H 'Content-Type: application/json' -H 'X-Cookie-Jar-Request: 1' \
+  -d "$(jq -n -c --arg url "https://${lists_host}/smoke/list/main/list.json" --arg pin "$(printf '%064d' 0)" \
+    '{name: "smoke list", kind: "ieee_oui", url: $url, expected_sha256: $pin}')" \
+  "http://${app}:8099/app/api/data/lookups")"
+[ "$(jq -r '.error' <<<"${answer}")" = "lookup_fetch_failed" ] ||
+  fail "a lookup list on a host that refuses the connection was not answered as such: ${answer}"
+docker logs "${app}" >"${work}/lookup.log" 2>&1
+grep -q "lookup list fetch failed: error=ClientConnectorError$" "${work}/lookup.log" ||
+  fail "the receiver did not get as far as the host: $(grep "lookup list fetch" "${work}/lookup.log")"
+pass "the receiver looks up the host of a lookup list and connects to it"
 
 read -r toml_mode dir_mode <<<"$(docker exec "${app}" stat -c %a /data/receiver.toml /data/receiver | tr '\n' ' ')"
 if [ "${toml_mode}" != "600" ] || [ "${dir_mode}" != "700" ]; then

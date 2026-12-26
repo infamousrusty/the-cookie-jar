@@ -1,3 +1,7 @@
+# The kernel checks that these rules are written for. Without this line the parser
+# assumes an older set, in which no network rule has any effect.
+abi <abi/3.0>,
+
 #include <tunables/global>
 
 # The app's AppArmor profile. The Supervisor loads it under the app's own id and
@@ -122,10 +126,15 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
   profile receiver flags=(attach_disconnected,mediate_deleted) {
     #include <abstractions/base>
 
-    # Its port, and the socket that the app's interface reaches it through. A
+    # Its port, the lookup lists that it fetches, and the socket that the app's
+    # interface reaches it through. A host's name is looked up over UDP, and the C
+    # library opens an IPv6 socket for that even where nothing else uses IPv6. A
     # rule here cannot tell listening from connecting, nor, on most kernels, one
     # Unix socket from another: what is left open is in docs/security.md.
     network inet stream,
+    network inet dgram,
+    network inet6 stream,
+    network inet6 dgram,
     network unix stream,
     unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, setopt, shutdown),
 
@@ -144,6 +153,7 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
     /{,usr/,usr/local/}lib/{,**} rm,
     /etc/ld-musl-*.path r,
     /etc/ssl/{,**} r,
+    /etc/{hosts,resolv.conf} r,
     /app/ r,
     /app/wardrive_receiver/{,**} r,
     deny /{app,usr}/**/__pycache__/{,**} w,

@@ -146,9 +146,10 @@ with its own risks in section 4.
 - **The upload receiver is confined by itself** — it is the part that reads files
   from the network. It gets no environment but a home and the time zone, so not
   the Supervisor's token, and runs in a profile of its own: its settings, its
-  archive, `/ssl` for its certificate, and TCP over IPv4. It can open neither the
-  app's options, nor the key for hashed addresses, nor another process's
-  environment (tried in `scripts/addon_smoke.sh`, section 4), and can start no
+  archive, `/ssl` for its certificate, and internet sockets, UDP among them to look
+  up the host of a lookup list. It can open neither the app's options, nor the key
+  for hashed addresses, nor another process's environment, nor any other kind of
+  network socket (tried in `scripts/addon_smoke.sh`, section 4), and can start no
   other program (`addon/start_receiver.py`). What it can still reach is in
   section 4.
 - **The integration is installed whole or not at all** — compared by SHA-256,
@@ -214,7 +215,7 @@ with its own risks in section 4.
 | MAC hash brute-force (≈2^48 space) | Keyed hash with a secret per-deployment key; rotate to break linkability; prefer `truncated` where counting suffices |
 | Without AppArmor enforcement, whoever takes over a process of the app can read Home Assistant's passwords and tokens, and write to its configuration | Home Assistant OS enforces it. Elsewhere the app says so: in its log, on its Overview page (`HOST-01`) and in Home Assistant's notifications. It does not refuse to run. The option `integration: leave` does not take the folder away, so on such a system run the app only if you accept this |
 | Whoever takes over the upload receiver can read every file in `/ssl`, the keys of the bridge and of other apps included, and can connect to other hosts | The names of its two files are options, and a profile cannot tell them from the others, nor listening from connecting. The receiver is off until you switch it on. Keep in `/ssl` only what is in use |
-| Where the host's system bus does not enforce AppArmor, whoever takes over a process of the app, the upload receiver included, may ask other services of the host for what the host allows its root user | Not confirmed either way for Home Assistant OS. The access is as old as the app's own Bluetooth. Running the app's programs without root is on the [roadmap](ROADMAP.md) |
+| Where the host's system bus does not enforce AppArmor, whoever takes over a process of the app, the upload receiver included, may ask other services of the host for what the host allows its root user | Home Assistant OS does not: its bus is built without AppArmor. The access is as old as the app's own Bluetooth. Running the app's programs without root is on the [roadmap](ROADMAP.md) |
 | A file in Home Assistant's configuration can be seen to exist, with its size and date, and its date can be changed | AppArmor does not mediate that. Its contents, name, permissions and owner are closed |
 | Whoever takes over the app can use Home Assistant's API as an administrator | True since the app reaches proxied Biscuits (ADR-0016), and not changed by the profile. The interface accepts only the ingress gateway, radio input is parsed defensively, and the profile keeps a foothold from changing the app |
 | The integration runs with Home Assistant's rights, so a compromised release would too | As with any integration. The image is signed and attested; [image publishing](security/image-publishing.md) says how to verify it |

@@ -91,9 +91,14 @@ of these files a taken-over bridge, interface or receiver can at most have the
 image's own integration installed again, or taken away. Of the host's system bus,
 which the app has for the host's Bluetooth adapter, the profile allows Bluetooth
 only. The upload receiver, which reads files from the network, has a child
-profile as well, with its own files, the certificates and TCP, and is started
-without the Supervisor's token in its environment. What the profiles cannot close
-is in [the security model](../../security.md).
+profile as well, with its own files, the certificates and internet sockets, and is
+started without the Supervisor's token in its environment. What the profiles cannot
+close is in [the security model](../../security.md).
+
+The profile says which of the kernel's checks it is written for, AppArmor 3.0's
+(`abi <abi/3.0>`). Without that line a profile loads all the same, and its rules
+about network sockets have no effect. With it, the host needs AppArmor 3.0 or newer,
+which Home Assistant OS and Debian since version 12 have.
 
 **The restart** is offered, not taken: Home Assistant loads integrations when it
 starts, and only the person knows when it may be away for a minute. The app
@@ -156,12 +161,12 @@ Home Assistant checks its configuration first and refuses if that has an error.
   in its log, on its Overview page and in Home Assistant's notifications. Home
   Assistant OS enforces it.
 - Residual risk: the rules for the system bus are enforced by the bus, not by the
-  kernel, and only where it was built with AppArmor. That is not confirmed for
-  Home Assistant OS. Where they are not, someone who took over a process of the
-  app may ask the host's other services for what the host allows its root user,
-  and that is not held back by closing the folder. The access is as old as the
-  app's own Bluetooth. Running the app's programs without root would end it, and
-  is on the [roadmap](../../ROADMAP.md).
+  kernel, and only where it was built with AppArmor. The bus of Home Assistant OS
+  is not. There, someone who took over a process of the app may ask the host's other
+  services for what the host allows its root user, and that is not held back by
+  closing the folder. The access is as old as the app's own Bluetooth. Running the
+  app's programs without root would end it, and is on the
+  [roadmap](../../ROADMAP.md).
 - Residual risk: AppArmor does not hide that a file exists, how large it is or
   when it changed. The contents stay closed.
 - Residual risk: what runs in Home Assistant is what this project's release

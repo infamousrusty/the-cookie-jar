@@ -164,10 +164,10 @@ What is left:
   processes out of the folder, and they run as root. The app then says so, on its
   Overview page and in Home Assistant's notifications (`HOST-01`). Running it
   there is not recommended. Home Assistant OS enforces it.
-- The rule for the system bus is enforced by that bus and not by the kernel, and it
-  is not confirmed that the bus of Home Assistant OS does so. Where it does not,
-  whoever takes over the app, or its receiver, can ask other services of the host
-  for what the host allows its root user.
+- The rule for the system bus is enforced by that bus and not by the kernel, and the
+  bus of Home Assistant OS is built without it. There, whoever takes over the app, or
+  its receiver, can ask other services of the host for what the host allows its root
+  user.
 - The upload receiver can read all of `/ssl`, where its certificate is, and so the
   keys of the bridge and of other apps in there. It can also connect to other
   hosts.

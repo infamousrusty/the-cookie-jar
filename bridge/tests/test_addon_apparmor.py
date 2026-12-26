@@ -54,7 +54,8 @@ def test_there_is_one_profile_with_the_apps_name():
 def test_every_line_is_understood_here():
     # Otherwise the tests below would pass by not seeing a rule.
     other = re.compile(
-        r"#include|network$|network (?:inet|unix) stream$|unix(?: \([a-z, ]+\))?$|dbus \(|"
+        r"abi <abi/3\.0>$|#include|network$|network (?:inet6?|unix) (?:stream|dgram)$|"
+        r"unix(?: \([a-z, ]+\))?$|dbus \(|"
         r"capability \w+$|signal \(|ptrace \(read|deny mount$|"
         r"profile the_cookie_jar |flags=|\}$"
     )
@@ -94,6 +95,9 @@ def test_the_receivers_profile_is_this_and_no_more():
         "flags=(attach_disconnected,mediate_deleted) {",
         "#include <abstractions/base>",
         "network inet stream",
+        "network inet dgram",
+        "network inet6 stream",
+        "network inet6 dgram",
         "network unix stream",
         "unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, "
         "setopt, shutdown)",
@@ -107,6 +111,7 @@ def test_the_receivers_profile_is_this_and_no_more():
         "/{,usr/,usr/local/}lib/{,**} rm",
         "/etc/ld-musl-*.path r",
         "/etc/ssl/{,**} r",
+        "/etc/{hosts,resolv.conf} r",
         "/app/ r",
         "/app/wardrive_receiver/{,**} r",
         "deny /{app,usr}/**/__pycache__/{,**} w",
@@ -120,12 +125,15 @@ def test_the_receivers_profile_is_this_and_no_more():
 
 
 def test_the_apps_own_profile_is_enforced_and_brings_in_nothing_else():
-    assert APP[:3] == [
+    # Without the first line the kernel does not enforce any network rule, and says
+    # nothing about it: neither the receiver's few nor the installer's none.
+    assert APP[:4] == [
+        "abi <abi/3.0>",
         "#include <tunables/global>",
         "profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {",
         "#include <abstractions/base>",
     ]
-    assert not [rule for rule in APP[3:] if rule.startswith("#include")]
+    assert not [rule for rule in APP[4:] if rule.startswith(("#include", "abi"))]
 
 
 def test_the_app_runs_programs_of_the_image_only():
@@ -174,7 +182,7 @@ def test_the_installer_reaches_nothing_of_the_apps():
     assert [path for deny, path, perms in _paths(INSTALLER) if "x" in perms and not deny] == [
         "/usr/local/bin/python3*"
     ]
-    assert "network" not in INSTALLER
+    assert not [rule for rule in INSTALLER if rule.startswith(("network", "unix", "dbus"))]
 
 
 def test_the_app_cannot_change_what_the_installer_installs():
@@ -218,8 +226,13 @@ def test_the_receiver_runs_no_program_and_reaches_no_bus():
         "/usr/local/bin/python3*"
     ]
     assert not [rule for rule in RECEIVER if rule.startswith("dbus")]
+    # Internet addresses, UDP included for looking up a host's name, and no other
+    # kind of socket: raw ones, for example, or those that manage the network.
     assert [rule for rule in RECEIVER if rule.startswith("network")] == [
         "network inet stream",
+        "network inet dgram",
+        "network inet6 stream",
+        "network inet6 dgram",
         "network unix stream",
     ]
     # Signals and tracing are one-way: the app may stop it, not the reverse.
