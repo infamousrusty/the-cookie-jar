@@ -120,7 +120,7 @@ async def _amain(cfg) -> int:
             pass
 
     try:
-        await runner.run()
+        return await runner.run()
     finally:
         if aiorunner is not None:
             await aiorunner.cleanup()
@@ -128,7 +128,6 @@ async def _amain(cfg) -> int:
             await capture.aclose()
         if ha_devices is not None:
             await ha_devices.close()
-    return 0
 
 
 def main(argv=None) -> int:

@@ -58,6 +58,7 @@ from .ha_devices import (
     HaDevices,
     HaDevicesError,
 )
+from .loops import being_cancelled
 from .runner import INTERNAL_ERROR, LINK_LOST
 from .scan_state import ELSEWHERE, NOTHING_TOLD, REJECTED
 from .scans import TOPICS, Scan, turns
@@ -499,8 +500,8 @@ class ScanRota:
         except _Over as over:
             self._finish(rota, over.why)
         except (Exception, asyncio.CancelledError):
-            if rota.ended or self._rotas.get(target) is not rota:
-                raise  # ``_finish`` or ``_drop`` has ended this task
+            if being_cancelled():
+                raise  # by ``_finish`` or ``_drop``
             # A Bluetooth stack can also cancel what is waiting for it. Nobody
             # else would notice: the page would show turns that no longer happen.
             log.exception("taking turns failed")
