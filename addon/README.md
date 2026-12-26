@@ -240,6 +240,13 @@ connects when the cause is gone.
 | `MQTT-11` | The broker on this host was registered by an app other than the one accepted, and the finding names it | If that app is this host's broker, set `mqtt_service_provider` to the name shown. Otherwise use `tls` |
 | `MQTT-12` | `mqtt_connection` is `homeassistant` and `mqtt_plain_text` is on: the announced broker and your own cannot both be used | For your own broker without TLS, set `mqtt_connection` to `tls`. For the announced one, switch `mqtt_plain_text` off |
 | `BLE-01` | `transport` is `ble`, and the host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine), or use `uart`. A Biscuit reached through Bluetooth proxies is used through the Biscuit Recon integration. Checked again by itself |
+| `APP-01` | A fault in the app ended a part of it, which the finding names, and the app started that part again | Nothing, if it goes away by itself within 15 minutes. If it stays or comes back, restart the app and report it with the log, which has the cause |
+
+The part that carries out commands is started again once. If it ends a second
+time within 15 minutes the app stops, with a last line in the log that says so:
+running on, it would look ready and carry out no command, a Stop included.
+Home Assistant starts it again by itself only where **Watchdog** is switched on,
+on the app's page.
 
 `MQTT-03` to `MQTT-07` concern the certificate settings, so they arise once
 `tls` is chosen. The standalone bridge reports the same findings with its own

@@ -39,7 +39,8 @@ from .commands import CommandError, plan
 from .config import BridgeConfig
 from .heard import EXPIRE_EVERY_SECONDS, HeardTable
 from .identity import is_locally_administered, pseudonymise
-from .mqtt_publisher import MqttPublisher
+from .loops import Loops, being_cancelled
+from .mqtt_publisher import NOT_AN_OBJECT, MqttPublisher
 from .parser import (
     APObservation,
     BTObservation,
@@ -127,9 +128,10 @@ def _catalogue_entry(payload: dict) -> CommandSpec | None:
     return INDEX.get(str(payload.get("key", "")).strip())
 
 
-def _command_name(payload: dict) -> str:
+def _command_name(payload: object) -> str:
     """The command's name for a log line: a known word or "a"."""
-    name = str(payload.get("command", "")).strip().lower()
+    command = payload.get("command") if isinstance(payload, dict) else None
+    name = command.strip().lower() if isinstance(command, str) else ""
     return name if name.isidentifier() and len(name) <= 32 else "a"
 
 
@@ -148,6 +150,7 @@ class Runner:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ble: BiscuitBleClient | None = None
         self._stop = asyncio.Event()
+        self._loops = Loops(self._stop)
         # The search for Biscuits now running, and the one a command asked for
         # (see _search and _search_on_request); None when there is none.
         self._searching: asyncio.Task[None] | None = None
@@ -202,8 +205,9 @@ class Runner:
                 "shared_account": self.pub.shared_account,
             },
             # What stops the broker connection (MQTT-*, preflight.py) or the
-            # Bluetooth transport (BLE-01), each with its fix; empty when
-            # nothing does.
+            # Bluetooth transport (BLE-01), or that a part of the bridge had
+            # to be started again (APP-01), each with its fix; empty when all
+            # is well.
             "setup": [finding.as_dict() for finding in self._findings()],
             "last_error": self.last_error,
             "attacks_enabled": self.cfg.attacks.enabled,
@@ -216,8 +220,8 @@ class Runner:
         }
 
     def _findings(self) -> tuple[Finding, ...]:
-        ble = (self._bluetooth_finding,) if self._bluetooth_finding is not None else ()
-        return tuple(self.pub.findings) + ble
+        own = (self._bluetooth_finding, self._loops.finding())
+        return tuple(self.pub.findings) + tuple(f for f in own if f is not None)
 
     def _bluetooth_failed(self, exc: BluetoothError) -> None:
         """Record a Bluetooth failure that is about this host, once."""
@@ -241,7 +245,8 @@ class Runner:
 
     # -- lifecycle -------------------------------------------------------
 
-    async def run(self) -> None:
+    async def run(self) -> int:
+        """Run until asked to stop. Returns the process's exit code."""
         self._loop = asyncio.get_running_loop()
         self.pub.set_command_handler(self.enqueue_threadsafe)
         self.pub.set_connected_handler(self._resync_threadsafe)
@@ -250,13 +255,25 @@ class Runner:
         self.pub.connect()
 
         tasks = [
-            asyncio.create_task(self._command_loop()),
-            asyncio.create_task(self._forget_loop()),
+            asyncio.create_task(
+                self._loops.keep("carrying out commands", self._command_loop, essential=True)
+            ),
+            asyncio.create_task(
+                self._loops.keep("clearing old entries from the live list", self._forget_loop)
+            ),
         ]
         if self._receiver is not None:
-            tasks.append(asyncio.create_task(self._receiver.run()))
+            tasks.append(
+                asyncio.create_task(
+                    self._loops.keep("reading the upload receiver's counters", self._receiver.run)
+                )
+            )
         if self.cfg.transport == "ble":
-            tasks.append(asyncio.create_task(self._discovery_loop()))
+            tasks.append(
+                asyncio.create_task(
+                    self._loops.keep("looking for Biscuits in range", self._discovery_loop)
+                )
+            )
             if self.cfg.ble.auto_connect:
                 await self._queue.put(
                     ({"command": "connect", "address": self.cfg.ble.auto_connect}, FROM_INTERFACE)
@@ -266,6 +283,7 @@ class Runner:
             if t is not None:
                 t.cancel()
         await self._teardown()
+        return self._loops.exit_code
 
     def stop(self) -> None:
         if self._loop is not None:
@@ -376,7 +394,12 @@ class Runner:
     async def _command_loop(self) -> None:
         while not self._stop.is_set():
             payload, source = await self._queue.get()
-            await self._attempt(payload, self._execute, payload, source)
+            try:
+                await self._attempt(payload, self._execute, payload, source)
+            except Exception:
+                # Reporting the failure failed as well. The command is lost;
+                # the ones behind it, which can be a Stop, are not.
+                log.exception("a command could not be handled; going on with the next one")
 
     async def _attempt(
         self, payload: dict, work: Callable[..., Awaitable[None]], *args: object
@@ -394,10 +417,14 @@ class Runner:
             self._bluetooth_failed(exc)
             self._reply(payload, ok=False, error=exc.code)
             log.warning("%s command failed: %s", _command_name(payload), exc)
-        except Exception:
+        except (Exception, asyncio.CancelledError) as exc:
+            # A cancelled wait inside the command is a failure of the command.
+            # Only the end of this task itself is passed on.
+            if isinstance(exc, asyncio.CancelledError) and being_cancelled():
+                raise
             self.last_error = INTERNAL_ERROR
-            self._reply(payload, ok=False, error=INTERNAL_ERROR)
             log.exception("%s command failed", _command_name(payload))
+            self._reply(payload, ok=False, error=INTERNAL_ERROR)
 
     # -- execution -------------------------------------------------------
 
@@ -433,6 +460,10 @@ class Runner:
         return spec is not None and spec.attack
 
     async def _execute(self, payload: dict, source: str = FROM_INTERFACE) -> None:
+        # Both doors let objects in only. Checked again before the gates below
+        # read it, so that none of them has to think of anything else.
+        if not isinstance(payload, dict):
+            raise CommandError(NOT_AN_OBJECT)
         if self._refused_over_mqtt(payload, source):
             self._audit_if_sensitive(payload, ok=False, detail=ATTACK_NOT_OVER_MQTT)
             log.warning(
@@ -663,8 +694,9 @@ class Runner:
                 command=spec.key, ble="(refused)", is_attack=spec.attack, ok=ok, detail=detail
             )
 
-    def _reply(self, payload: dict, ok: bool, error: str = "", extra: dict | None = None) -> None:
-        result = {"ok": ok, "command": payload.get("command")}
+    def _reply(self, payload: object, ok: bool, error: str = "", extra: dict | None = None) -> None:
+        command = payload.get("command") if isinstance(payload, dict) else None
+        result = {"ok": ok, "command": command}
         if error:
             result["error"] = error
         if extra:

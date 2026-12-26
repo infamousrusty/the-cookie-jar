@@ -113,12 +113,14 @@ const DEFAULT_ROUTE = "overview";
 const FINDING_STOPS = [
   ["MQTT-", "Stops: publishing to an MQTT broker"],
   ["BLE-", "Stops: this app's own Bluetooth"],
+  ["APP-", "Affects: the part of the app named here"],
 ];
 
 /**
  * What stops the broker connection (MQTT-*) or the app's own Bluetooth
- * (BLE-*), each with the one action that resolves it and the part it affects,
- * so that nobody configures a broker they do not need to get a scan running.
+ * (BLE-*), or that a part of the app had to be started again (APP-*). Each
+ * comes with the one action that resolves it and the part it affects, so that
+ * nobody configures a broker they do not need to get a scan running.
  * The text comes from the bridge and is set as text, never as markup.
  *
  * `reassure(viaHomeAssistant)` says that a Biscuit Home Assistant reaches

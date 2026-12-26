@@ -214,6 +214,20 @@ Published to `biscuit/<node_id>/cmd`:
 | `ping` / `get_status` | — | local | — | ✅ |
 | `reannounce` | — | local | — | ✅ |
 
+**What is taken as a command.** One JSON object of at most 4,096 bytes, in
+UTF-8, published **without the retain flag**. Every command is a flat object;
+nesting of more than eight levels is refused. Anything else is answered on
+`cmd/result` with `"ok":false`, `"command":null` and one of these codes, and
+counted in the app's log (on the 1st, 2nd, 4th, 8th … of a kind). The commands
+behind it are taken as usual.
+
+| `error` | The message was |
+|---|---|
+| `invalid_json` | not UTF-8, not JSON, or nested too deep |
+| `payload_not_object` | JSON, but a number, a string, a list, `true`, `false` or `null` |
+| `command_too_long` | longer than 4,096 bytes |
+| `retained_not_accepted` | a retained copy that the broker had kept. It would come back at every connection, so it is never carried out. An empty retained message to the same topic removes it: `mosquitto_pub -r -n -t biscuit/<node_id>/cmd` |
+
 Device (scan) commands require a connected Biscuit; if none is connected they
 return `{"ok":false,"error":"not_connected"}`.
 
