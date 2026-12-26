@@ -3,7 +3,8 @@
 Subjects: that the one next step is named, from what the installer wrote down
 and what Home Assistant answers; that a restart is offered to an administrator
 who confirms it, and to nobody else; that a restart that is due is also said in
-Home Assistant's notifications, once; and that what the installer wrote, which
+Home Assistant's notifications, once; that a system which does not hold the app
+to its AppArmor profile is named as well; and that what the installer wrote, which
 other processes in the container could have written too, is only ever read as
 one of the known words.
 """
@@ -22,7 +23,13 @@ from test_ha_devices import WRITE, StubRunner, run  # noqa: E402
 
 from biscuit_bridge import ha_setup  # noqa: E402
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER  # noqa: E402
-from biscuit_bridge.ha_setup import NOTIFICATION_ID, HaSetup  # noqa: E402
+from biscuit_bridge.ha_setup import (  # noqa: E402
+    NOTIFICATION_ID,
+    UNCONFINED,
+    UNCONFINED_ID,
+    HaSetup,
+    host_findings,
+)
 from biscuit_bridge.webui import build_app  # noqa: E402
 
 VERSION = "1.1.0"
@@ -134,6 +141,55 @@ def test_only_a_known_reason_is_passed_on(status):
     assert HaSetup(None, status("current", "no_access")).installed() == ("current", "")
 
 
+@pytest.fixture
+def unconfined(tmp_path):
+    """Writes the outcome of an installer that ran without its AppArmor profile."""
+
+    def write(outcome: str):
+        path = tmp_path / "integration.json"
+        path.write_text(json.dumps({"outcome": outcome, "version": VERSION, "confined": False}))
+        return str(path)
+
+    return write
+
+
+def test_a_system_that_does_not_enforce_the_profile_is_a_finding(unconfined):
+    (finding,) = host_findings(unconfined("current"))
+    assert finding.code == UNCONFINED == "HOST-01"
+    assert "AppArmor" in finding.problem and "Home Assistant OS" in finding.fix
+    # The page adds "then restart the app": nothing looks again by itself.
+    assert finding.rechecked is False
+
+
+@pytest.mark.parametrize("said", [True, None, 0, "", "false", []])
+def test_only_a_plain_no_is_a_finding(tmp_path, said):
+    path = tmp_path / "integration.json"
+    path.write_text(json.dumps({"outcome": "current", "confined": said}))
+    assert host_findings(str(path)) == ()
+
+
+def test_nothing_is_said_of_a_system_nothing_is_known_about(tmp_path, status):
+    assert host_findings("") == ()
+    assert host_findings(str(tmp_path / "missing.json")) == ()
+    assert host_findings(status("current")) == ()
+
+
+def test_the_finding_is_shown_with_the_others(unconfined):
+    from biscuit_bridge.config import BridgeConfig
+    from biscuit_bridge.runner import Runner
+
+    class Publisher:
+        findings = ()
+        is_connected = False
+        profile = tier = ""
+        shared_account = False
+
+    found = host_findings(unconfined("current"))
+    runner = Runner(BridgeConfig(), Publisher(), host_findings=found)
+    assert runner.state_snapshot()["setup"] == [found[0].as_dict()]
+    assert Runner(BridgeConfig(), Publisher()).state_snapshot()["setup"] == []
+
+
 # -- the notification -----------------------------------------------------------------
 
 
@@ -193,6 +249,30 @@ def test_a_home_assistant_that_is_still_starting_is_asked_again(status, impatien
         fake.close_after_auth = False
         await waiting
         assert [m["type"] for m in fake.received] == ["manifest/get", "call_service"]
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("outcome", ["current", "left", "failed", "elsewhere"])
+def test_a_system_that_does_not_enforce_the_profile_is_said_once(unconfined, impatient, outcome):
+    async def scenario(fake, client, _server):
+        fake.loaded["the_cookie_jar"] = VERSION
+        await HaSetup(client, unconfined(outcome), VERSION).remind()
+        (call,) = [m for m in fake.received if m["type"] == "call_service"]
+        assert (call["domain"], call["service"]) == ("persistent_notification", "create")
+        assert call["service_data"]["notification_id"] == UNCONFINED_ID
+        assert call["service_data"]["message"].startswith("This system does not hold the app")
+        assert "Run The Cookie Jar on Home Assistant OS" in call["service_data"]["message"]
+
+    run(scenario)
+
+
+def test_a_restart_and_the_missing_profile_are_two_notifications(unconfined, impatient):
+    async def scenario(fake, client, _server):
+        await HaSetup(client, unconfined("installed"), VERSION).remind()
+        calls = [m for m in fake.received if m["type"] == "call_service"]
+        ids = {call["service_data"]["notification_id"] for call in calls}
+        assert (len(calls), ids) == (2, {NOTIFICATION_ID, UNCONFINED_ID})
 
     run(scenario)
 

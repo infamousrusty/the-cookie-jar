@@ -154,8 +154,9 @@ kernel:
 What is left:
 
 - On a system that does not enforce AppArmor, only the app's own code keeps its
-  processes out of the folder, and they run as root. The app's log says so at each
-  start. Home Assistant OS enforces it.
+  processes out of the folder, and they run as root. The app then says so, on its
+  Overview page and in Home Assistant's notifications (`HOST-01`). Running it
+  there is not recommended. Home Assistant OS enforces it.
 - The last of those rules is enforced by the system bus and not by the kernel, and
   it is not confirmed that the bus of Home Assistant OS does so. Where it does not,
   whoever takes over the app can ask other services of the host for what the host
@@ -334,6 +335,7 @@ connects when the cause is gone.
 | `MQTT-11` | The broker on this host was registered by an app other than the one accepted, and the finding names it | If that app is this host's broker, set `mqtt_service_provider` to the name shown. Otherwise use `tls` |
 | `MQTT-12` | `mqtt_connection` is `homeassistant` and `mqtt_plain_text` is on: the announced broker and your own cannot both be used | For your own broker without TLS, set `mqtt_connection` to `tls`. For the announced one, switch `mqtt_plain_text` off |
 | `BLE-01` | `transport` is `ble`, and the host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine), or use `uart`. A Biscuit reached through Bluetooth proxies needs no adapter: add it under **Devices**. Checked again by itself |
+| `HOST-01` | This system does not hold the app to its AppArmor profile. Everything works, and nothing but the app's own code keeps it away from Home Assistant's passwords and sign-in tokens (see "What the app can reach in Home Assistant's configuration") | Run the app on Home Assistant OS, or on a system that has AppArmor switched on |
 
 `MQTT-03` to `MQTT-07` concern the certificate settings, so they arise once
 `tls` is chosen. The standalone bridge reports the same findings with its own

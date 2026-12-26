@@ -328,14 +328,10 @@ def main(argv: list[str], installer: Installer | None = None, status: Path = STA
             version=outcome["version"] or "unknown", reason=outcome["reason"]
         )
     )
-    held = confined()
-    if not held:
-        _say(
-            "this system does not enforce the app's AppArmor profile, so nothing but the app's "
-            "own code keeps its processes out of Home Assistant's configuration folder"
-        )
     try:
-        _record(status, {**outcome, "confined": held})
+        # Whether the kernel holds the app to its profile as well: the bridge
+        # says so, as the set-up finding HOST-01, where it does not.
+        _record(status, {**outcome, "confined": confined()})
     except OSError as err:
         _say(f"the outcome could not be recorded: {err.strerror}")
     return 0

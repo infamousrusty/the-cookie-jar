@@ -112,20 +112,22 @@ const NO_BISCUIT = "Home Assistant has no Biscuit set up. Add one there under Se
 // Views
 // ---------------------------------------------------------------------------
 
-// Which part of the app a set-up finding stops, by the start of its code.
+// What a set-up finding means for the app, by the start of its code.
 const FINDING_STOPS = [
+  ["HOST-", "Stops nothing, and leaves the app less protected"],
   ["MQTT-", "Stops: publishing to an MQTT broker"],
   ["BLE-", "Stops: this app's own Bluetooth"],
 ];
 
 /**
  * What stops the broker connection (MQTT-*) or the app's own Bluetooth
- * (BLE-*), each with the one action that resolves it and the part it affects,
- * so that nobody configures a broker they do not need to get a scan running.
+ * (BLE-*), or is wrong with the system itself (HOST-*), each with the one
+ * action that resolves it and the part it affects, so that nobody configures a
+ * broker they do not need to get a scan running.
  * The text comes from the bridge and is set as text, never as markup.
  *
  * `reassure(viaHomeAssistant)` says that a Biscuit Home Assistant reaches
- * needs none of it. That is known a moment later than the findings, so it is
+ * needs none of it, unless the system itself is what is listed. That is known a moment later than the findings, so it is
  * kept out of the alert, which would otherwise be announced twice.
  */
 function setupCard(findings) {
@@ -153,7 +155,8 @@ function setupCard(findings) {
       ),
     ]),
   ]);
-  return { el, reassure(viaHomeAssistant) { note.hidden = !viaHomeAssistant; } };
+  const aboutHost = findings.some((f) => String(f.code).startsWith("HOST-"));
+  return { el, reassure(viaHomeAssistant) { note.hidden = aboutHost || !viaHomeAssistant; } };
 }
 
 // Whether a set-up finding stops the broker connection (rather than, say,

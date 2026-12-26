@@ -121,8 +121,8 @@ Home Assistant checks its configuration first and refuses if that has an error.
   with `biscuit_recon.`, have to be chosen again after the change of name.
 - Residual risk: on a system that does not enforce AppArmor, only the app's own
   code keeps its processes out of the folder. They run as root, so someone who
-  took one over could read `secrets.yaml` and `.storage`. The app's log says so
-  at each start there. Home Assistant OS enforces it.
+  took one over could read `secrets.yaml` and `.storage`. The app says so there,
+  in its log, on its Overview page and in Home Assistant's notifications. Home Assistant OS enforces it.
 - Residual risk: the rules for the system bus are enforced by the bus, not by the
   kernel, and only where it was built with AppArmor. That is not confirmed for
   Home Assistant OS. Where they are not, someone who took over a process of the

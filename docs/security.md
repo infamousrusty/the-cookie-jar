@@ -165,7 +165,7 @@ with its own risks in section 4.
 | ESP-NOW mesh join/spoof via shared PSK | Don't rely on the mesh; if mesh participation is ever needed, treat all mesh data as unauthenticated |
 | Lost/stolen field node exposes its cert | Per-node certs + revocation; scope each node's ACL so one node's compromise can't read the fleet |
 | MAC hash brute-force (≈2^48 space) | Keyed hash with a secret per-deployment key; rotate to break linkability; prefer `truncated` where counting suffices |
-| Without AppArmor enforcement, whoever takes over a process of the app can read Home Assistant's passwords and tokens, and write to its configuration | Home Assistant OS enforces it. Elsewhere the app's log says so at every start. The option `integration: leave` does not take the folder away, so on such a system run the app only if you accept this |
+| Without AppArmor enforcement, whoever takes over a process of the app can read Home Assistant's passwords and tokens, and write to its configuration | Home Assistant OS enforces it. Elsewhere the app says so: in its log, on its Overview page (`HOST-01`) and in Home Assistant's notifications. It does not refuse to run. The option `integration: leave` does not take the folder away, so on such a system run the app only if you accept this |
 | Where the host's system bus does not enforce AppArmor, whoever takes over a process of the app may ask other services of the host for what the host allows its root user | Not confirmed either way for Home Assistant OS. The access is as old as the app's own Bluetooth. Running the app's programs without root is on the [roadmap](ROADMAP.md) |
 | A file in Home Assistant's configuration can be seen to exist, with its size and date, and its date can be changed | AppArmor does not mediate that. Its contents, name, permissions and owner are closed |
 | Whoever takes over the app can use Home Assistant's API as an administrator | True since the app reaches proxied Biscuits (ADR-0016), and not changed by the profile. The interface accepts only the ingress gateway, radio input is parsed defensively, and the profile keeps a foothold from changing the app |
@@ -213,7 +213,7 @@ login on that broker can read and write every topic.
 - [ ] `MQTT_PASSWORD` and `MAC_HASH_KEY` supplied via env/secret, not in the repo.
 - [ ] ESPHome `api` encryption key and `ota` password set per node in `secrets.yaml`.
 - [ ] `recorder.purge_keep_days` set to your lawful retention period.
-- [ ] The app's log does not say that the system does not enforce its AppArmor
-      profile.
+- [ ] The app's Overview page does not show `HOST-01`: the system enforces the
+      app's AppArmor profile.
 - [ ] HAOS host on a trusted network segment / VLAN; broker not exposed to WAN.
 - [ ] Node sited so only trusted parties are within BLE range of its control plane.

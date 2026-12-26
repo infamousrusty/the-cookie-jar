@@ -21,6 +21,7 @@ from pathlib import Path
 from . import __version__
 from .config import load
 from .mqtt_publisher import MqttPublisher
+from .preflight import Finding
 from .runner import Runner
 from .supervisor import offer_sidebar_entry
 
@@ -45,7 +46,16 @@ async def _amain(cfg) -> int:
         except Exception as exc:
             log.warning("upload receiver client failed to start: %s", exc)
 
-    runner = Runner(cfg, pub, receiver_status=receiver_admin)
+    # What the installer found out about this system before the bridge started.
+    host: tuple[Finding, ...] = ()
+    if cfg.homeassistant.integration_status:
+        from .ha_setup import host_findings
+
+        host = host_findings(cfg.homeassistant.integration_status)
+        for finding in host:
+            log.warning("set-up needed %s", finding.line())
+
+    runner = Runner(cfg, pub, receiver_status=receiver_admin, host_findings=host)
 
     # Biscuits that Home Assistant reaches through its Bluetooth proxies, for
     # the Devices view (ADR-0016). Only under a Supervisor, which issues the

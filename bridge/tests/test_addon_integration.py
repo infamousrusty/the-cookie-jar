@@ -396,10 +396,16 @@ def test_a_planted_link_does_not_lead_it_elsewhere(ha, tmp_path, monkeypatch, ca
         assert json.loads(status.read_text())["outcome"] == "elsewhere"
 
 
-def test_an_unconfined_run_says_what_that_means(ha, tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(module, "confined", lambda: False)
-    assert module.main(["install"], ha.installer, tmp_path / "s.json") == 0
-    assert "does not enforce the app's AppArmor profile" in capsys.readouterr().err
+@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("action", module.ACTIONS)
+def test_whether_the_profile_holds_is_written_down_for_the_bridge(
+    ha, tmp_path, monkeypatch, action, held
+):
+    # The bridge says it where people look (ha_setup.host_findings).
+    monkeypatch.setattr(module, "confined", lambda: held)
+    status = tmp_path / "s.json"
+    assert module.main([action], ha.installer, status) == 0
+    assert json.loads(status.read_text())["confined"] is held
 
 
 def test_a_status_that_cannot_be_written_does_not_stop_the_app(ha, tmp_path, monkeypatch):

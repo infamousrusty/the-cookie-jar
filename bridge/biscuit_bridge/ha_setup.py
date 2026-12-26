@@ -23,7 +23,9 @@ step that comes next. The interface has the words for it, and offers the step:
 ``failed``     the app could not install it; ``reason`` says why
 
 When a restart is due, the app also says so once in Home Assistant's own
-notifications: an update of the app is often installed without opening it.
+notifications: an update of the app is often installed without opening it. So it
+does when the system does not hold the app to its AppArmor profile, which the
+installer finds out as well.
 """
 
 from __future__ import annotations
@@ -36,13 +38,20 @@ from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .ha_devices import HaDevicesError
+from .preflight import Finding
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from collections.abc import Awaitable, Callable
+
     from .ha_devices import HaDevices
 
 log = logging.getLogger("biscuit_bridge.ha_setup")
 
 NOTIFICATION_ID = "the_cookie_jar_restart"
+UNCONFINED_ID = "the_cookie_jar_unconfined"
+
+# Set-up finding: nothing but the app's own code keeps it where it belongs.
+UNCONFINED = "HOST-01"
 
 # The installer's outcomes (install_integration.py) and its reasons for `failed`.
 _IN_PLACE = frozenset({"installed", "updated", "current"})
@@ -63,6 +72,36 @@ _MAX_STATUS = 4096
 _PATIENCE = (0, 10, 30, 60, 120, 300, 600, 1200)
 
 
+def _said(status: Path | None) -> dict[str, Any]:
+    """What the installer wrote down; nothing if it is not there or not readable."""
+    if status is None:
+        return {}
+    try:
+        with status.open("rb") as file:
+            said = json.loads(file.read(_MAX_STATUS))
+    except (OSError, ValueError):
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
+def host_findings(status: str) -> tuple[Finding, ...]:
+    """What is wrong with the system the app runs on, as the installer found it.
+
+    Nothing is said of a system nothing is known about: the bridge also runs
+    where no installer does.
+    """
+    if not status or _said(Path(status)).get("confined") is not False:
+        return ()
+    return (
+        Finding(
+            UNCONFINED,
+            "this system does not hold the app to its AppArmor profile, so nothing but the app's "
+            "own code keeps it away from Home Assistant's passwords and sign-in tokens",
+            "Run The Cookie Jar on Home Assistant OS, or on a system that has AppArmor switched on",
+        ),
+    )
+
+
 class HaSetup:
     """The way from an installed app to a Biscuit in Home Assistant."""
 
@@ -73,15 +112,7 @@ class HaSetup:
 
     def installed(self) -> tuple[str, str]:
         """The installer's outcome and, when it failed, the reason; "" if none is known."""
-        if self._status is None:
-            return "", ""
-        try:
-            with self._status.open("rb") as file:
-                said = json.loads(file.read(_MAX_STATUS))
-        except (OSError, ValueError):
-            return "", ""
-        if not isinstance(said, dict):
-            return "", ""
+        said = _said(self._status)
         # Words this module knows, or none: compared as text, whatever they are.
         outcome, reason = str(said.get("outcome")), str(said.get("reason"))
         if outcome not in _OUTCOMES:
@@ -120,25 +151,36 @@ class HaSetup:
         return ""
 
     async def remind(self) -> None:
-        """Say in Home Assistant's notifications that it needs a restart, if it does."""
+        """Say in Home Assistant's notifications what its administrator has to know."""
+        await asyncio.gather(
+            self._tell(self._warn, "that this system does not enforce the app's AppArmor profile"),
+            self._tell(self._ask_for_restart, "that it needs a restart"),
+        )
+
+    async def _tell(self, tell: Callable[[], Awaitable[None]], what: str) -> None:
+        for seconds in _PATIENCE:
+            await asyncio.sleep(seconds)
+            try:
+                return await tell()
+            except HaDevicesError as err:
+                log.debug("Home Assistant was not told %s yet: %s", what, err.code)
+        log.warning("Home Assistant could not be told %s", what)
+
+    async def _warn(self) -> None:
+        for finding in host_findings(str(self._status or "")):
+            text = f"{finding.problem}. The app works all the same. {finding.fix}."
+            await self._ha.notify(UNCONFINED_ID, "The Cookie Jar", text[0].upper() + text[1:])
+
+    async def _ask_for_restart(self) -> None:
         outcome = self.installed()[0]
         if outcome not in _IN_PLACE and outcome != "removed":
             return
         wanted = self._version if outcome in _IN_PLACE else None
-        for seconds in _PATIENCE:
-            await asyncio.sleep(seconds)
-            try:
-                loaded = await self._ha.loaded_version()
-                if loaded == wanted:
-                    return
-                text = self._reminder(loaded, wanted)
-                await self._ha.notify(NOTIFICATION_ID, "The Cookie Jar", text)
-            except HaDevicesError as err:
-                log.debug("Home Assistant was not asked for a restart yet: %s", err.code)
-                continue
-            log.info("Home Assistant needs a restart for its integration %s", wanted or "to go")
+        loaded = await self._ha.loaded_version()
+        if loaded == wanted:
             return
-        log.warning("Home Assistant could not be told that it needs a restart")
+        await self._ha.notify(NOTIFICATION_ID, "The Cookie Jar", self._reminder(loaded, wanted))
+        log.info("Home Assistant needs a restart for its integration %s", wanted or "to go")
 
     def _reminder(self, loaded: str | None, wanted: str | None) -> str:
         if wanted is None:
