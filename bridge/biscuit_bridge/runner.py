@@ -35,8 +35,8 @@ from .ble_transport import (
     DiscoveredDevice,
     discover,
 )
-from .catalogue import INDEX, STOP_COMMANDS, CommandSpec
-from .commands import CommandError, plan
+from .catalogue import INDEX, STOP_COMMANDS
+from .commands import CommandError, catalogue_entry, normalised, plan
 from .config import BridgeConfig
 from .heard import EXPIRE_EVERY_SECONDS, HeardTable
 from .identity import device_words, is_locally_administered, pseudonymise
@@ -126,19 +126,6 @@ def _log_time_sync_failure(future: Future) -> None:
     exc = future.exception()
     if exc is not None:
         log.debug("time sync reply failed: %s", exc)
-
-
-def _catalogue_entry(payload: dict) -> CommandSpec | None:
-    """The catalogue entry a ``run`` command names, or ``None``.
-
-    Read exactly as ``commands.plan()`` reads it (command stripped and
-    lower-cased, key stripped). A gate that normalised differently could be
-    walked around with a padded command name: refused here as "not an
-    attack", then planned as one.
-    """
-    if str(payload.get("command", "")).strip().lower() != "run":
-        return None
-    return INDEX.get(str(payload.get("key", "")).strip())
 
 
 def _command_name(payload: object) -> str:
@@ -533,8 +520,9 @@ class Runner:
         """
         if not self.cfg.legal.require_acceptance:
             return True
-        if str(payload.get("command", "")).lower() != "run":
-            return True  # non-run commands never consult the terms gate
+        spec = catalogue_entry(payload)
+        if spec is None or not spec.attack:
+            return False  # not asked: only an attack needs it
         return self._legal.is_accepted(self.cfg.node.node_id, self.cfg.legal.region)
 
     def _refused_over_mqtt(self, payload: dict, source: str) -> bool:
@@ -552,7 +540,7 @@ class Runner:
         """
         if source != OVER_MQTT:
             return False
-        spec = _catalogue_entry(payload)
+        spec = catalogue_entry(payload)
         return spec is not None and spec.attack
 
     async def _execute(
@@ -565,6 +553,7 @@ class Runner:
         # read it, so that none of them has to think of anything else.
         if not isinstance(payload, dict):
             raise CommandError(NOT_AN_OBJECT)
+        payload = normalised(payload)
         if objection is not None and (code := objection()):
             raise CommandError(code)
         if self._refused_over_mqtt(payload, source):
@@ -858,7 +847,7 @@ class Runner:
     def _audit_if_sensitive(
         self, payload: dict, ok: bool, detail: str, ble: str = "(refused)"
     ) -> None:
-        spec = _catalogue_entry(payload)
+        spec = catalogue_entry(payload)
         if spec is not None and spec.audited:
             self._audit(command=spec.key, ble=ble, is_attack=spec.attack, ok=ok, detail=detail)
 
