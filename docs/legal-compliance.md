@@ -53,8 +53,9 @@ purpose and retention need.
 
 ### What is stored, where and for how long
 
-"The app" is The Cookie Jar; "the integration" is `biscuit_recon` in Home
-Assistant. Observations are what a Biscuit hears around it.
+"The app" is The Cookie Jar's app; "the integration" is its other half, which runs
+inside Home Assistant (`the_cookie_jar`). Observations are what a Biscuit hears
+around it.
 
 | What | Where | How long | Who can read it | How it is deleted |
 |---|---|---|---|---|
@@ -79,8 +80,8 @@ Assistant. Observations are what a Biscuit hears around it.
 configuration folder, and the recorder database unless its history is left out.
 So it holds everything above that is on disk, for as long as the backup is kept.
 Deleting an upload does not take it out of a backup. Uninstalling the app deletes
-its `/data` and leaves the integration's files, the recorder and the broker as
-they are.
+its `/data` and leaves the integration, its files, the recorder and the broker as
+they are ([how to take the integration away first](https://github.com/infamousrusty/the-cookie-jar/blob/main/addon/README.md#the-home-assistant-integration)).
 
 ## 4. Before you deploy — checklist
 

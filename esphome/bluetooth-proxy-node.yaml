@@ -1,8 +1,8 @@
 # ESPHome Bluetooth Proxy node.
 #
 # This turns an ESP32 into a Home Assistant Bluetooth Proxy with ACTIVE
-# connections. It lets the Biscuit Recon custom integration (custom_components/
-# biscuit_recon) both DISCOVER and CONNECT to Biscuit devices in this node's
+# connections. It lets The Cookie Jar's integration (custom_components/
+# the_cookie_jar) both DISCOVER and CONNECT to Biscuit devices in this node's
 # range — so the HA host needs no Bluetooth adapter of its own. Place proxy
 # nodes wherever you want Biscuit coverage.
 #
@@ -42,7 +42,7 @@ wifi:
 captive_portal:
 
 # The important bits: a BLE tracker + an ACTIVE Bluetooth proxy. Active
-# connections are what let HA (and the Biscuit Recon integration) open a GATT
+# connections are what let HA (and The Cookie Jar's integration) open a GATT
 # connection to a Biscuit through this node.
 esp32_ble_tracker:
   scan_parameters:

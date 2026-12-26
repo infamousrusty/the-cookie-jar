@@ -6,7 +6,8 @@
 //     so `require-trusted-types-for 'script'` never trips.
 //   * No eval / new Function / inline handlers. The only scripts are this
 //     module and the modules it imports (ui.js, biscuits.js, live.js, data.js,
-//     mapview.js, map.js, settings.js, changes.js, capture.js), served same-origin.
+//     mapview.js, map.js, settings.js, setup.js, changes.js, capture.js), served
+//     same-origin.
 //   * External navigation is scheme-checked before any href is set.
 //
 //   * Every write carries a custom header (see `api`), which the server
@@ -19,7 +20,8 @@
 // the Biscuits this app's Bluetooth reaches and those Home Assistant
 // reaches through its proxies, driven across the full catalogue through
 // the integration's gated path (ADR-0016). What they hear (control/live,
-// ADR-0028) is in live.js. Settings are in settings.js, the release notes
+// ADR-0028) is in live.js, and what is left to set up in Home Assistant
+// (ADR-0034) in setup.js. Settings are in settings.js, the release notes
 // ("What's new", ADR-0017) in changes.js, and recording a Biscuit's lines for
 // decoder development (ADR-0027) in capture.js.
 
@@ -30,19 +32,20 @@ import {
   ERRORS,
   formatBytes,
   h,
-  integrationHelp,
   menuOpen,
   once,
   field,
   render,
   reveal,
   saveAsFile,
+  SEE_DEVICES,
   stat,
   table,
   viewHeader,
 } from "./ui.js";
 import {
   DEVICES_ROUTE,
+  isScanning,
   linkState,
   liveRoute,
   localProblem,
@@ -50,11 +53,13 @@ import {
   remoteProblem,
   scanLabel,
   signalText,
+  whyRefused,
 } from "./biscuits.js";
 import { DATA_VIEWS } from "./data.js";
 import { mapView } from "./mapview.js";
 import { liveView } from "./live.js";
 import { settingsView } from "./settings.js";
+import { restarting, setupHint, setupStep } from "./setup.js";
 import { changesView } from "./changes.js";
 import { captureView } from "./capture.js";
 
@@ -105,6 +110,7 @@ for (const group of NAV) {
   for (const item of group.items) ROUTES.set(item.id, item);
 }
 const DEFAULT_ROUTE = "overview";
+const NO_BISCUIT = "Home Assistant has no Biscuit set up. Add one there under Settings, Devices and services, The Cookie Jar.";
 
 // ---------------------------------------------------------------------------
 // Views
@@ -112,6 +118,7 @@ const DEFAULT_ROUTE = "overview";
 
 // What a set-up finding means for the app, by the start of its code.
 const FINDING_STOPS = [
+  ["HOST-", "Stops nothing, and leaves the app less protected"],
   ["MQTT-", "Stops: publishing to an MQTT broker"],
   ["BLE-", "Stops: this app's own Bluetooth"],
   ["APP-", "Affects: the part of the app named here"],
@@ -119,14 +126,16 @@ const FINDING_STOPS = [
 
 /**
  * What stops the broker connection (MQTT-*) or the app's own Bluetooth
- * (BLE-*), or that a part of the app had to be started again (APP-*). Each
- * comes with the one action that resolves it and the part it affects, so that
- * nobody configures a broker they do not need to get a scan running.
+ * (BLE-*), what is wrong with the system itself (HOST-*), or that a part of the
+ * app had to be started again (APP-*). Each comes with the one action that
+ * resolves it and the part it affects, so that nobody configures a broker they
+ * do not need to get a scan running.
  * The text comes from the bridge and is set as text, never as markup.
  *
  * `reassure(viaHomeAssistant)` says that a Biscuit Home Assistant reaches
- * needs none of it. That is known a moment later than the findings, so it is
- * kept out of the alert, which would otherwise be announced twice.
+ * needs none of it, unless the system itself is what is listed. That is known a
+ * moment later than the findings, so it is kept out of the alert, which would
+ * otherwise be announced twice.
  */
 function setupCard(findings) {
   const note = h("p", { class: "setup-lead", attrs: { hidden: true }, text: "Your Biscuit works through Home Assistant without this." });
@@ -153,7 +162,8 @@ function setupCard(findings) {
       ),
     ]),
   ]);
-  return { el, reassure(viaHomeAssistant) { note.hidden = !viaHomeAssistant; } };
+  const aboutHost = findings.some((f) => String(f.code).startsWith("HOST-"));
+  return { el, reassure(viaHomeAssistant) { note.hidden = aboutHost || !viaHomeAssistant; } };
 }
 
 // Whether a set-up finding stops the broker connection (rather than, say,
@@ -190,7 +200,7 @@ function biscuitRow(name, where, link, scanState, counts) {
     ]),
     h("div", { class: "biscuit-state" }, [
       link ? h("span", { class: "pill " + link[1], text: link[0] }) : null,
-      scanState ? h("span", { class: "pill " + (scanState !== "idle" ? "ok" : ""), text: scanLabel(scanState) }) : null,
+      scanState === null ? null : h("span", { class: "pill " + (isScanning(scanState) ? "ok" : ""), text: scanState ? scanLabel(scanState) : "scan not known" }),
       h("span", { class: "muted", text: countsText(counts) }),
     ]),
   ]);
@@ -222,21 +232,18 @@ function biscuitsCard() {
     }
     const remote = control.data.homeassistant || {};
     const local = control.data.local || {};
+    const hint = setupHint(remote.setup, version);
     const rows = [];
     const notes = [];
 
     if (remote.enabled && !remote.reachable) {
-      notes.push(h("p", { class: "notice", text: ERRORS[remote.error] || ERRORS.ha_unavailable }));
-      if (remote.error === "integration_missing") {
-        notes.push(h("p", { class: "muted", text: integrationHelp(version) }));
-      }
+      notes.push(h("p", { class: "notice", text: hint || ERRORS[remote.error] || ERRORS.ha_unavailable }));
     } else if (remote.enabled) {
       for (const d of remote.devices || []) {
         rows.push(biscuitRow(d.name, "through Home Assistant", linkState(d), d.scan_state, d.counts));
       }
-      if (!rows.length) {
-        notes.push(h("p", { class: "muted", text: "Home Assistant has no Biscuit set up yet. Add one under Settings, Devices and services, Biscuit Recon; it then appears here." }));
-      }
+      if (hint) notes.push(h("p", { class: "notice", text: hint }));
+      else if (!rows.length) notes.push(h("p", { class: "muted", text: NO_BISCUIT }));
     }
 
     if (local.transport === "ble") {
@@ -694,10 +701,10 @@ function redrawKeepingFocus(slot, content) {
 
 /**
  * Controls for one Biscuit. `run(key, args, confirm)` returns the api()
- * result; `id` names the Biscuit in focus keys and in `kept`, which holds what
- * was chosen and typed across a rebuild.
+ * result, and `why` puts a refusal into words; `id` names the Biscuit in focus
+ * keys and in `kept`, which holds what was chosen and typed across a rebuild.
  */
-function deviceControls(dev, catalogue, run, say, id, kept) {
+function deviceControls(dev, catalogue, run, say, id, kept, why = refusalText) {
   const children = [];
   const offered = new Set(catalogue.map((c) => c.key));
 
@@ -705,7 +712,7 @@ function deviceControls(dev, catalogue, run, say, id, kept) {
   const act = (key) => (event) => once(event.currentTarget, async () => {
     say("");
     const r = await run(key, "", "");
-    if (!r.ok) say(refusalText(r));
+    if (!r.ok) say(why(r));
   });
   const quick = (key, label) => keyed(button(label, act(key), "secondary"), id + ":" + key);
   const quickRow = QUICK_SCANS.filter(([key]) => offered.has(key)).map(([key, label]) => quick(key, label));
@@ -717,7 +724,7 @@ function deviceControls(dev, catalogue, run, say, id, kept) {
     const { key, args } = benign.value();
     say("");
     const r = await run(key, args, "");
-    if (!r.ok) say(refusalText(r)); else benign.clearArgs();
+    if (!r.ok) say(why(r)); else benign.clearArgs();
   }), "secondary"), id + ":run");
   const benign = commandForm(catalogue, false, kept, id + ":run", runBenign);
   children.push(benign.row, benign.about);
@@ -730,7 +737,7 @@ function deviceControls(dev, catalogue, run, say, id, kept) {
       const { key, args } = attack.value();
       say("");
       const r = await run(key, args, key);
-      if (!r.ok) say(refusalText(r)); else attack.clearArgs();
+      if (!r.ok) say(why(r)); else attack.clearArgs();
     }, "danger"), id + ":attack");
     const attack = commandForm(catalogue, true, kept, id + ":attack", fire, fire.disarm);
     children.push(h("div", { class: "attack-controls" }, [
@@ -775,8 +782,10 @@ function remoteShape(remote, catalogue) {
     Boolean(remote.enabled),
     Boolean(remote.reachable),
     remote.error || "",
-    (remote.devices || []).map((d) => [d.device_id, Boolean(d.attacks_enabled)]),
+    (remote.devices || []).map((d) => [d.device_id, Boolean(d.attacks_enabled), d.topics]),
     catalogue.map((c) => c.key),
+    remote.setup || null,
+    restarting(),
   ]);
 }
 
@@ -787,7 +796,7 @@ function remoteFigures(d) {
     h("div", { class: "stat-grid" }, [
       stat("Biscuit", d.name),
       stat("Link", link[0], link[1]),
-      stat("Scan", scanLabel(d.scan_state), d.scan_state !== "idle" ? "ok" : ""),
+      stat("Scan", scanLabel(d.scan_state), isScanning(d.scan_state) ? "ok" : ""),
       ...countStats(d.counts),
     ]),
     h("div", { class: "muted mono", text: d.address + (d.firmware ? " · firmware " + d.firmware : "") }),
@@ -796,21 +805,22 @@ function remoteFigures(d) {
 }
 
 /** The Home Assistant card: `el`, and `update(remote)` for a refresh that leaves its shape unchanged. */
-function remoteCard(remote, catalogue, refresh, version, notes, kept) {
+function remoteCard(remote, { catalogue = [], topics = [], version }, refresh, notes, kept) {
   const title = cardTitle("Through Home Assistant");
-  const lead = h("p", { class: "muted", text: "Biscuits that Home Assistant reaches through its Bluetooth proxies (the Biscuit Recon integration). Full control, the same the integration gives; an attack still passes the integration's own safeguards. The figures count what a scan reports; Live results lists the devices themselves." });
+  const lead = h("p", { class: "muted", text: "Biscuits that Home Assistant reaches through its Bluetooth proxies (The Cookie Jar's integration holds the link). Full control, the same the integration gives; an attack still passes the integration's own safeguards. The figures count what a scan reports; Live results lists the devices themselves." });
   const fixed = (children) => ({ el: h("div", { class: "card" }, children), update() {} });
   if (!remote.enabled) {
     return fixed([title, h("p", { class: "placeholder", text: ERRORS.ha_not_enabled })]);
   }
+  const step = setupStep(remote.setup, version, refresh);
+  // This is the view that others send to: what there is to do stands above.
+  const here = (words) => words.replace(SEE_DEVICES, step ? " The notice above says what to do." : "");
   if (!remote.reachable) {
-    return fixed([title, lead,
-      h("p", { class: "notice", text: ERRORS[remote.error] || ERRORS.ha_unavailable }),
-      remote.error === "integration_missing" ? h("p", { class: "muted", text: integrationHelp(version) }) : null]);
+    const problem = here(restarting() ? ERRORS.ha_restarting : ERRORS[remote.error] || ERRORS.ha_unavailable);
+    return fixed([title, lead, step || h("p", { class: "notice", text: problem })]);
   }
   if (!remote.devices.length) {
-    return fixed([title, lead,
-      h("p", { class: "placeholder", text: "Home Assistant has no Biscuit set up. Add one in Settings, Devices and services, Biscuit Recon." })]);
+    return fixed([title, lead, step || h("p", { class: "placeholder", text: NO_BISCUIT })]);
   }
   const figures = new Map();
   /** Why the last command came to nothing: the Biscuit says so only after it was sent. */
@@ -826,21 +836,22 @@ function remoteCard(remote, catalogue, refresh, version, notes, kept) {
       refresh();
       return r;
     };
+    const why = (r) => here(whyRefused(r, d.topics, topics));
     const live = h("div", {}, remoteFigures(d));
     const problem = h("p", { class: "notice", attrs: { role: "status" } });
     showProblem(problem, d);
     figures.set(d.device_id, { live, problem });
-    return h("div", { class: "subcard" }, [live, liveLink(id), note.el, problem, ...deviceControls(d, catalogue, run, note.say, id, kept)]);
+    return h("div", { class: "subcard" }, [live, liveLink(id), note.el, problem, ...deviceControls(d, catalogue, run, note.say, id, kept, why)]);
   });
   return {
-    el: h("div", { class: "card" }, [title, lead, h("div", { class: "subcards" }, cards)]),
+    el: h("div", { class: "card" }, [title, lead, step, h("div", { class: "subcards" }, cards)]),
     update(next) {
       const now = new Map((next.devices || []).map((d) => [d.device_id, d]));
       for (const [deviceId, { live, problem }] of figures) {
         const d = now.get(deviceId);
         showProblem(problem, d);
         // Only while a rebuild is held back: never leave old figures standing.
-        render(live, d ? remoteFigures(d) : h("p", { class: "notice", text: next.reachable ? ERRORS.ha_device_not_found : ERRORS[next.error] || ERRORS.ha_unavailable }));
+        render(live, d ? remoteFigures(d) : h("p", { class: "notice", text: here(next.reachable ? ERRORS.ha_device_not_found : ERRORS[next.error] || ERRORS.ha_unavailable) }));
       }
     },
   };
@@ -977,7 +988,7 @@ function localCard(local, catalogue, refresh, notes, kept) {
       render(live, next.connected === local.connected
         ? h("div", { class: "stat-grid" }, [
           stat("Connected to", next.connected, "ok"),
-          stat("Scan", scanLabel(next.scan_state), next.scan_state !== "idle" ? "ok" : ""),
+          stat("Scan", scanLabel(next.scan_state), isScanning(next.scan_state) ? "ok" : ""),
           ...countStats(next.counts),
         ])
         // Only while a rebuild is held back: never leave old figures standing.
@@ -1016,6 +1027,7 @@ async function devicesView(main) {
   const notes = new Map();
   const kept = new Map();
   const drawn = {}; // per slot: the card on screen and the shape it was built for
+  let last = null; // the latest answer
   let timer = null;
 
   /** Bring one slot up to date; true when its controls have to wait for the operator. */
@@ -1042,10 +1054,20 @@ async function devicesView(main) {
     if (slot.textContent !== text) render(slot, text ? h("p", { class: "notice", text, attrs: { role: "status" } }) : []);
   }
 
+  function drawRemote(data) {
+    const { homeassistant, catalogue = [] } = data;
+    return draw("remote", remoteSlot, remoteShape(homeassistant, catalogue), () => remoteCard(homeassistant, data, load, notes, kept), homeassistant);
+  }
+
   function show(r) {
     if (!r.ok) {
       if (!drawn.local) {
         render(localSlot, h("div", { class: "card" }, [h("p", { class: "placeholder", text: r.error })]));
+      } else if (restarting()) {
+        // As it should be: Home Assistant passes this page's requests on. The
+        // card says so in place of the button that asked for the restart.
+        drawRemote(last);
+        notice(staleSlot, "Not refreshed while Home Assistant restarts. What is shown below may be out of date.");
       } else {
         // Never leave old figures looking current: say that they are not.
         notice(staleSlot, "Not refreshed. " + r.error + " What is shown below may be out of date.");
@@ -1053,11 +1075,11 @@ async function devicesView(main) {
       return;
     }
     notice(staleSlot, "");
-    const catalogue = r.data.catalogue || [];
-    const remote = r.data.homeassistant;
-    const local = r.data.local;
+    last = r.data;
+    const catalogue = last.catalogue || [];
+    const local = last.local;
     const held = [
-      draw("remote", remoteSlot, remoteShape(remote, catalogue), () => remoteCard(remote, catalogue, load, r.data.version, notes, kept), remote),
+      drawRemote(last),
       draw("local", localSlot, localShape(local, catalogue), () => localCard(local, catalogue, load, notes, kept), local),
     ];
     notice(heldSlot, held.includes(true) ? "Something has changed. The controls below are brought up to date when you have finished with them." : "");

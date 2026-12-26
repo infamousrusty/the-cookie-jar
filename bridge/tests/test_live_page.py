@@ -40,7 +40,7 @@ def page(tmp_path):
         # there this must never pass by being skipped.
         assert os.environ.get("GITHUB_ACTIONS") != "true", "Node is missing: not tested"
         pytest.skip("Node is not installed")
-    for name in ("ui.js", "biscuits.js", "heard.js", "listen.js", "live.js"):
+    for name in ("ui.js", "biscuits.js", "setup.js", "heard.js", "listen.js", "live.js"):
         shutil.copyfile(_STATIC / name, tmp_path / name)
     for helper in _PAGE.glob("*.mjs"):
         shutil.copyfile(helper, tmp_path / helper.name)
@@ -196,7 +196,7 @@ def test_an_older_integration_says_what_to_update(page):
     tick("f-listen-networks");
     const [older] = all(picker(), (el) => el.classList.contains("notice"));
     assert.ok(visible(older));
-    assert.match(older.textContent, /greyed out\\. .* to version 9\\.9\\.9 and restart/);
+    assert.match(older.textContent, /greyed out\\. Devices says what to do/);
     """)
 
 
@@ -308,6 +308,138 @@ def test_turns_can_be_followed_and_stopped_while_home_assistant_is_starting(
     assert.deepEqual(sent, [stop, stop]);
     """
     )
+
+
+@pytest.mark.parametrize("turning", [False, True])
+@pytest.mark.parametrize("others", [0, 1])
+def test_the_page_stays_with_a_biscuit_that_is_taken_over(page, others, turning):
+    """The Cookie Jar takes them over from Biscuit Recon, each under a new id (ADR-0034)."""
+    page(
+        f"const [others, turning] = {json.dumps([others, turning])};"
+        + """
+    const kitchen = biscuit("a", "Kitchen", { address: "02:00:00:00:00:01" });
+    const rest = [biscuit("b", "Shed", { address: "02:00:00:00:00:02" })].slice(1 - others);
+    const chosen = turning ? rota(["probes", "airtag"]) : null;
+    app.homeassistant.devices = [kitchen, ...rest];
+    app.heard.a = heard({ rota: chosen, scan_state: "sniff_probe" });
+    await open();
+    // It could not be stopped just before that.
+    app.refusal = { status: 504, error: "biscuit_unreachable" };
+    press("Stop");
+    await settle();
+    app.refusal = null;
+    // While it changes sides, neither integration has it.
+    app.homeassistant.devices = rest;
+    app.heard.a = { status: 404, error: "ha_device_not_found", rota: null };
+    await later(5);
+    app.homeassistant.devices = [...rest, { ...kitchen, device_id: "c" }];
+    const ended = turning ? { ...chosen, ended: "restarted", ended_age: 1 } : null;
+    app.heard.c = heard({ rota: ended, items: [item("x", { name: "Tag" })], total: 1 });
+    await later(5);
+    assert.equal(biscuits().value, "ha:c");
+    assert.equal(biscuits().children.length, 1 + others);
+    assert.equal(history.url, "#/control/live?device=ha%3Ac");
+    assert.deepEqual(pills(), ["online", "idle"]);
+    assert.deepEqual(names(), ["Tag"]);
+    const said = announced();
+    assert.ok(!said.some((text) => text.includes("not available at the moment")));
+    // Nobody stopped it since. That is said of the Biscuit that is shown.
+    assert.ok(said.some((text) => text.startsWith("The Biscuit could not be told to stop.")));
+    assert.equal(said.some((text) => text.startsWith("The scans no longer take turns.")), turning);
+    sent.length = 0;
+    press("Stop");
+    await settle();
+    assert.deepEqual(sent.map(([id]) => id), ["c"]);
+    """
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("02:00:00:00:00:01", "02:00:00:00:00:02"), ("", ""), ("", None)],
+)
+def test_another_biscuit_is_not_taken_for_the_one_that_is_gone(page, before, after):
+    """Nor one without an address that is known. The last is on the app's own Bluetooth."""
+    page(
+        f"const [before, after] = {json.dumps([before, after])};"
+        + """
+    app.homeassistant.devices = [biscuit("a", "Kitchen", { address: before })];
+    app.heard.local = heard();
+    await open();
+    app.homeassistant.devices = [biscuit("b", "Shed", { address: after })];
+    if (after === null) {
+      app.homeassistant.devices = [];
+      Object.assign(app.local, { connected: "Shed", topics: ["networks"] });
+    }
+    await later(5);
+    assert.equal(biscuits().value, after === null ? "local" : "ha:b");
+    const words = "The Biscuit shown here before is not available at the moment. This is Shed.";
+    assert.ok(announced().includes(words));
+    """
+    )
+
+
+@pytest.mark.parametrize("others", [0, 1])
+def test_a_page_opened_while_a_biscuit_changes_sides_stays_with_it(page, others):
+    """Neither integration has it then. The app does, for as long as its scans take turns."""
+    page(
+        f"const others = {others};"
+        + """
+    const address = "02:00:00:00:00:01";
+    const rest = [biscuit("b", "Shed", { address: "02:00:00:00:00:02" })].slice(1 - others);
+    app.homeassistant.devices = rest;
+    app.homeassistant.taking_turns = [{ device_id: "a", name: "Kitchen", address }];
+    app.heard.a = { status: 404, error: "ha_device_not_found", rota: rota(["probes", "airtag"]) };
+    await open();
+    assert.equal(biscuits().value, "ha:a");
+    app.homeassistant.devices = [...rest, biscuit("c", "Kitchen", { address })];
+    app.homeassistant.taking_turns = [];
+    app.heard.c = heard();
+    await later(5);
+    assert.equal(biscuits().value, "ha:c");
+    assert.ok(!announced().some((text) => text.includes("not available at the moment")));
+    """
+    )
+
+
+def test_what_is_ticked_stays_ticked_for_a_biscuit_that_is_taken_over(page):
+    page("""
+    const kitchen = biscuit("a", "Kitchen", { address: "02:00:00:00:00:01" });
+    app.homeassistant.devices = [kitchen];
+    await open();
+    picker().open = true;
+    tick("f-listen-probes");
+    tick("f-listen-airtag");
+    await settle();
+    app.homeassistant.devices = [{ ...kitchen, device_id: "c" }];
+    app.heard.c = heard();
+    await later(5);
+    assert.equal(biscuits().value, "ha:c");
+    assert.deepEqual(ticked(), ["probes", "airtag"]);
+    press("Start listening");
+    await settle();
+    assert.deepEqual(sent, [["c", "scan", { listen: ["probes", "airtag"], seconds: 60 }]]);
+    """)
+
+
+def test_the_page_does_not_turn_away_from_one_it_could_not_stop_under_its_old_id(page):
+    """It was taken over since, and Home Assistant sets it up again just then."""
+    page("""
+    const kitchen = biscuit("a", "Kitchen", { address: "02:00:00:00:00:01" });
+    app.homeassistant.devices = [biscuit("b", "Shed"), kitchen];
+    await open();
+    app.refusal = { status: 504, error: "biscuit_unreachable" };
+    press("Stop");
+    await settle();
+    app.homeassistant.devices = [biscuit("b", "Shed"), { ...kitchen, device_id: "c" }];
+    app.heard.c = heard();
+    await later(5);
+    app.homeassistant.devices = [biscuit("b", "Shed")];
+    await later(5);
+    assert.equal(biscuits().value, "ha:c");
+    const said = announced();
+    assert.ok(said.some((text) => text.startsWith("The Biscuit could not be told to stop.")));
+    """)
 
 
 def test_a_biscuit_that_was_there_is_kept_while_home_assistant_is_starting(page):
@@ -542,11 +674,10 @@ def test_home_assistant_is_not_taken_to_be_starting_for_ever(page, silent):
     choose(biscuits(), "ha:b");
     await later();
     assert.ok(passes());
-    assert.ok(!document.body.textContent.includes("Install or update"));
     await later(310);
     assert.ok(!passes());
     assert.ok(document.body.textContent.includes("No Biscuit to listen to"));
-    assert.ok(document.body.textContent.includes("Install or update"));
+    assert.ok(document.body.textContent.includes("Devices says what to do"));
     """
     )
 
@@ -810,6 +941,56 @@ def test_what_a_biscuit_said_when_it_refused_a_scan_stays_while_others_run(page)
     """)
 
 
+@pytest.mark.parametrize(
+    "why",
+    [
+        "integration_missing",
+        "integration_outdated",
+        "app_outdated",
+        "ha_unavailable",
+        "ha_unauthorized",
+        "ha_device_not_found",
+    ],
+)
+def test_what_ended_the_turns_is_past_when_the_biscuit_is_there_again(page, why):
+    """Nobody is sent to Devices for something that has been put right."""
+    page(
+        f"const ended = {json.dumps(why)};"
+        + """
+    app.heard.a = heard({ rota: rota(["probes", "airtag"], { ended, ended_age: 4000 }) });
+    await open();
+    const [over] = line("live-ended").children[0].children;
+    assert.equal(over.textContent, "The scans no longer take turns."
+      + " The app could not use the Biscuit through Home Assistant for a while.");
+    """
+    )
+
+
+@pytest.mark.parametrize(
+    ("why", "words"),
+    [
+        ("ha_unavailable", "Home Assistant is not answering."),
+        ("ha_unauthorized", "Home Assistant refused this app's access."),
+    ],
+)
+def test_what_ended_the_turns_is_not_past_while_it_goes_on(page, why, words):
+    page(
+        f"const [ended, words] = {json.dumps([why, words])};"
+        + """
+    const turns = rota(["probes", "airtag"]);
+    app.heard.a = heard({ rota: turns });
+    await open();
+    app.heard.a = { status: 503, error: ended, rota: { ...turns, ended, ended_age: 1 } };
+    await later();
+    const [over] = line("live-ended").children[0].children;
+    assert.ok(over.textContent.startsWith("The scans no longer take turns. " + words));
+    app.heard.a = heard({ rota: app.heard.a.rota });
+    await later();
+    assert.ok(over.textContent.endsWith(" for a while."));
+    """
+    )
+
+
 def test_why_the_turns_ended_is_not_said_twice(page):
     page("""
     app.homeassistant = { enabled: false };
@@ -866,3 +1047,89 @@ def test_the_answer_for_one_biscuit_is_not_shown_under_another(page):
     assert.deepEqual(names(), ["Shed sensor"]);
     assert.equal(history.url, "#/control/live?device=ha%3Ab");
     """)
+
+
+@pytest.mark.parametrize(
+    ("error", "why", "setup", "says"),
+    [
+        (
+            "app_outdated",
+            "This app is too old for The Cookie Jar's integration",
+            {"step": "differs", "fits": "behind", "loaded": "9.0.0", "installer": "elsewhere"},
+            "does not work with an app this old",
+        ),
+        (
+            "integration_outdated",
+            "Home Assistant's side is older than this app and cannot do this. Devices says",
+            {"step": "restart", "fits": "older", "loaded": "0.9.0", "installer": "updated"},
+            "is loaded when Home Assistant restarts",
+        ),
+    ],
+)
+def test_a_list_goes_when_the_integration_and_the_app_come_apart(page, error, why, setup, says):
+    """Home Assistant is back with an integration that this app cannot use (ADR-0034)."""
+    remote = {"enabled": True, "reachable": False, "error": error, "devices": [], "setup": setup}
+    page(
+        f"const [error, why, says, apart] = {json.dumps([error, why, says, remote])};"
+        + """
+    app.heard.a = heard({ items: [item("x", { name: "Tag" })], total: 1, scan_state: "scan_all" });
+    await open();
+    const [before, list] = [app.homeassistant, app.heard.a];
+    const shown = () => all(document.body, (el) => !el.children.length && visible(el))
+      .map((el) => el.textContent).join(" ");
+    assert.ok(!shown().includes(says));
+    app.homeassistant = apart;
+    app.heard.a = app.heard.b = { status: 503, error, rota: null };
+    await later();
+    assert.ok(shown().includes(why));
+    assert.match(shown(), /What is shown may be out of date/);
+    // Whether there is a Biscuit to listen to at all is asked next, and not later.
+    await later();
+    assert.doesNotMatch(shown(), /Tag|scanning Wi-Fi|out of date|undefined|null/);
+    assert.match(shown(), /No Biscuit to listen to/);
+    assert.ok(shown().includes(says));
+    // It carries on by itself with one it can use again.
+    app.homeassistant = before;
+    app.heard.a = list;
+    await later();
+    assert.match(shown(), /Tag/);
+    assert.ok(!shown().includes(says));
+    """
+    )
+
+
+def test_a_list_is_kept_and_called_old_while_home_assistant_is_away(page):
+    page("""
+    app.heard.a = heard({ items: [item("x", { name: "Tag" })], total: 1 });
+    await open();
+    app.homeassistant = { enabled: true, reachable: false, error: "ha_unavailable", devices: [] };
+    app.heard.a = { status: 503, error: "ha_unavailable", rota: null };
+    for (let round = 0; round < 6; round += 1) {
+      await later();
+      assert.deepEqual(names(), ["Tag"]);
+      assert.ok(announced().some((text) => /not answering. What is shown may be out/.test(text)));
+    }
+    """)
+
+
+@pytest.mark.parametrize("scans", [False, True])
+def test_a_biscuit_whose_integration_keeps_no_list_stays(page, scans):
+    """Biscuit Recon has the Biscuit, and an early one has not the list."""
+    page(
+        f"const running = {json.dumps(scans)} ? rota(['networks']) : null;"
+        + """
+    app.heard.a = { status: 503, error: "integration_outdated", rota: running };
+    await open();
+    for (let round = 0; round < 6; round += 1) {
+      assert.ok(announced().some((text) => text.includes("Home Assistant's side is older")));
+      // Of what is shown, there is only what was chosen.
+      assert.equal(announced().some((text) => text.includes("out of date")), Boolean(running));
+      assert.equal(biscuits().value, "ha:a");
+      await later();
+    }
+    // Nor are the Biscuits asked for more often than otherwise.
+    app.listed = 0;
+    await later(10);
+    assert.equal(app.listed, 2);
+    """
+    )

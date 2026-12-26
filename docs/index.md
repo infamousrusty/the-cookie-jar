@@ -1,10 +1,15 @@
-# the-cookie-jar
+# The Cookie Jar
 
-Home Assistant-controlled reconnaissance fleet for the "Biscuit" family of
-devices, plus an add-on RF board design for proximity DIY C5 nodes.
+See, scan with and look after Biscuits from Home Assistant, one of them or a
+fleet. It is one app to install; the app brings the Home Assistant integration it
+needs.
 
 This site is built from the Markdown under `docs/` with MkDocs. Start here:
 
+- **[Quick start](quickstart.md)** — install the app, add a Biscuit, scan.
+- **[Adding a Biscuit](onboarding.md)** — the claim, and taking over from Biscuit
+  Recon.
+- **[The app's interface](unified-ui.md)** — its pages, routes and safeguards.
 - **[Architecture](architecture.md)** — components and how they fit together.
 - **[BLE protocol](biscuit-ble-protocol.md)** — the confirmed control grammar.
 - **[Command catalogue](command-catalogue.md)** — documented commands and the

@@ -1,4 +1,4 @@
-# Home Assistant configuration snippets for the Biscuit recon fleet.
+# Home Assistant configuration snippets for The Cookie Jar.
 # These are fragments to merge into your existing configuration.yaml, not a
 # whole HA config. The fleet-specific entities live in packages/biscuit_fleet.yaml.
 

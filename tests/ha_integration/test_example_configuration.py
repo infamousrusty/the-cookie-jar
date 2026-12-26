@@ -12,17 +12,14 @@ from pathlib import Path
 
 import pytest
 from fakes import ADDRESS
+from harness import MockConfigEntry, async_fire_mqtt_message
 from homeassistant.components.recorder import CONFIG_SCHEMA
 from homeassistant.components.recorder.services import SERVICE_PURGE_ENTITIES_SCHEMA
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entityfilter import convert_include_exclude_filter
 from homeassistant.util.yaml import load_yaml_dict
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_fire_mqtt_message,
-)
 
-from custom_components.biscuit_recon.const import CONF_ADDRESS, DOMAIN
+from custom_components.the_cookie_jar.const import CONF_ADDRESS, DOMAIN
 
 REPO = Path(__file__).resolve().parents[2]
 if str(REPO / "bridge") not in sys.path:

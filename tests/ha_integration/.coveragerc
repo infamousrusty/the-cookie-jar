@@ -2,10 +2,10 @@
 # The vendored core is measured at its source by the bridge suite (see
 # pyproject.toml), so it is left out here rather than counted twice.
 [run]
-source = custom_components.biscuit_recon
+source = custom_components.the_cookie_jar
 branch = true
 omit =
-    */biscuit_recon/core/*
+    */the_cookie_jar/core/*
 
 [report]
 show_missing = true

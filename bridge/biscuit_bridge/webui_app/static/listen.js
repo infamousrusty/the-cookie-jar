@@ -6,7 +6,7 @@
 // what happens. The scans take turns in the app, not in this page: they go on
 // when it is closed.
 
-import { api, button, field, formatNumber, h, once, release, render, select, updateHelp } from "./ui.js";
+import { api, button, field, formatNumber, h, once, release, render, SEE_DEVICES, select } from "./ui.js";
 import { reasonText } from "./biscuits.js";
 
 const RADIOS = [["wifi", "Wi-Fi"], ["bluetooth", "Bluetooth"], ["both", "Wi-Fi and Bluetooth"]];
@@ -68,14 +68,19 @@ const ENDED = {
   taken_over: "The Biscuit was stopped, or given another command, from somewhere else.",
   restarted: "Home Assistant cannot say whether somebody stopped the Biscuit meanwhile, for example because it was restarted.",
 };
-// Of a connection that is there again, only that it was lost is still news.
-const LINK_ENDED = ["link_lost", "not_connected"];
+// Of a connection that is there again, only that it was lost is still news. What
+// there was to do about it has been done.
+const LOST = Object.fromEntries([
+  ...["link_lost", "not_connected"].map((code) => [code, "The connection to the Biscuit was lost."]),
+  ...["integration_missing", "integration_outdated", "app_outdated", "ha_unavailable", "ha_unauthorized", "ha_device_not_found"]
+    .map((code) => [code, "The app could not use the Biscuit through Home Assistant for a while."]),
+]);
 
-/** Why the scans no longer take turns, or "" while they do. */
-export function endedText({ rota, connected }) {
+/** Why the scans no longer take turns, or "" while they do; `failing` is what stands in the way now, as a code. */
+export function endedText({ rota, connected }, failing = "") {
   if (!rota || !rota.ended) return "";
   return "The scans no longer take turns. " + (ENDED[rota.ended]
-    || (connected && LINK_ENDED.includes(rota.ended) ? "The connection to the Biscuit was lost." : reasonText(rota.ended))
+    || (connected && rota.ended !== failing && LOST[rota.ended]) || reasonText(rota.ended)
     || "The Biscuit did not take the next one.");
 }
 
@@ -95,9 +100,10 @@ export function roundSeconds(rota) {
 }
 
 /**
- * The folded picker: `el`; `offer(target, topics, able, version)` for the Biscuit that is
- * shown, with every topic, the ids its side of the app can do, and the app's version;
- * `reflect(rota)` to show what is running; `quiet()` to take back why a start failed, once
+ * The folded picker: `el`; `offer(target, topics, able)` for the Biscuit that is
+ * shown, with every topic and the ids its side of the app can do;
+ * `reflect(rota)` to show what is running; `renamed(before, now)` for a Biscuit that has
+ * another target now; `quiet()` to take back why a start failed, once
  * something else has been done; and `focus()`. `start(ids, seconds, say)` is called to begin and
  * resolves to whether it did; it gives `say` the reason when it did not. `touched()` is
  * called when the operator makes a choice for the Biscuit that is shown.
@@ -204,7 +210,7 @@ export function listenPicker(start, touched) {
     tell("", turns);
   });
 
-  function offer(target, topics, able, version) {
+  function offer(target, topics, able) {
     const theirs = choices.get(target) || blank();
     choices.set(target, theirs);
     if (theirs !== mine) {
@@ -236,7 +242,7 @@ export function listenPicker(start, touched) {
       .filter(([, some]) => some.length)
       .map(([name, some]) => h("fieldset", { class: "choices" }, [h("legend", { text: name }), h("div", { class: "listen-topics" }, some.map(box))])));
     older.hidden = able.length >= topics.length;
-    older.textContent = older.hidden ? "" : "Home Assistant's side is older than this app and cannot do what is greyed out. " + updateHelp(version);
+    older.textContent = older.hidden ? "" : "Home Assistant's side is older than this app and cannot do what is greyed out." + SEE_DEVICES;
     tick();
     show();
   }
@@ -253,5 +259,12 @@ export function listenPicker(start, touched) {
     show();
   }
 
-  return { el, offer, reflect, quiet: () => say(""), titles: () => titles, focus: () => summary.focus() };
+  /** The choice stays with the Biscuit. */
+  function renamed(before, now) {
+    if (!choices.has(before) || choices.has(now)) return;
+    choices.set(now, choices.get(before));
+    choices.delete(before);
+  }
+
+  return { el, offer, reflect, renamed, quiet: () => say(""), titles: () => titles, focus: () => summary.focus() };
 }

@@ -1,6 +1,6 @@
 """The lines of a Biscuit that Home Assistant is connected to (ADR-0016, ADR-0027).
 
-A Biscuit takes one Bluetooth connection, and the ``biscuit_recon`` integration
+A Biscuit takes one Bluetooth connection, and the ``the_cookie_jar`` integration
 holds it. So the integration records the window, within its own limits, and this
 source collects it page by page while it is open. The integration drops its raw
 lines when told to, or by itself a few minutes after the window ends.

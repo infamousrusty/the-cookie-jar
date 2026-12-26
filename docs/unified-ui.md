@@ -1,7 +1,7 @@
-# Unified add-on UI
+# The app's interface
 
 The admin interface for the platform is a single, ingress-served web UI on the
-add-on that covers **both** halves of the system: Biscuit control (scan,
+app (add-on) that covers **both** halves of the system: Biscuit control (scan,
 devices, catalogue, attacks) and wardrive data (observations, uploads, map,
 export, review). It is the only page the app serves: the single-page view that
 used to open first was retired in 1.0.0-alpha.8, and the address Home Assistant
@@ -193,17 +193,16 @@ use the interface gets its `403` before it, so the root tells a stranger
 nothing.
 
 **What opens first** is the Overview: the Biscuits this app can drive (those
-Home Assistant reaches through the `biscuit_recon` integration and its
+Home Assistant reaches through the `the_cookie_jar` integration and its
 Bluetooth proxies, and the one on this app's own Bluetooth or serial cable),
 each with its link and scan state and what it has seen, and a button each to
 Devices and to Live results, where a scan is one press. A Biscuit on a serial cable is listened to
 only, so it has a line with its counts and no link state. Below it, this
 node's own state, with the signal floor (`min_rssi`) beside the counts, since
 weaker sightings are dropped before they are counted. The page
-keeps itself up to date while it is open. When Home Assistant does not know
-the integration's commands for the app (it is not installed, not set up, or older than
-the app), the card says so and names the version to install: the app's own,
-which the integration is released with.
+keeps itself up to date while it is open. When something is left to do before
+Home Assistant can reach a Biscuit, the card says what (see
+[What is left to set up](#what-is-left-to-set-up)).
 
 ### Stage 1 — what ships now
 
@@ -215,15 +214,18 @@ which the integration is released with.
 - **Set-up findings.** `api/overview` carries `setup`: a list, empty when
   nothing is wrong, of `{"code", "problem", "fix", "rechecked"}` for each
   broker setting the bridge cannot use (`preflight.py`), for Bluetooth the host
-  cannot offer (`BLE-01`), and for a part of the app that ended and was started
-  again (`APP-01`, `loops.py`; it clears by itself 15 minutes after the last
-  time). The Overview page
+  cannot offer (`BLE-01`), for a host that does not enforce the app's AppArmor
+  profile (`HOST-01`, `ha_setup.py`), and for a part of the app that ended and
+  was started again (`APP-01`, `loops.py`; it clears by itself 15 minutes after
+  the last time). The Overview page
   shows them in a "Set-up needed" card between the Biscuits and the status
   tiles, announced to assistive technology (`role="alert"`, redrawn only when
   it changes), and the Broker tile reads "set-up needed". Each finding says
   which part of the app it stops, publishing to MQTT or the app's own
-  Bluetooth, or names the part that was started again. A Biscuit that Home Assistant reaches needs neither, and when
-  there is one the card says so. `rechecked` is true for a condition the
+  Bluetooth, or names the part that was started again. A Biscuit that Home
+  Assistant reaches needs none of these, and when there is one the card says so.
+  The one about the profile stops nothing, and the card says that instead.
+  `rechecked` is true for a condition the
   bridge keeps checking by
   itself (no broker registered yet); the card then does not ask for a
   restart. The text names settings and paths only, never a secret, and is set
@@ -280,12 +282,15 @@ The operator chooses what to hear, and the app which scans that takes.
 - **Stop works while Home Assistant is starting.** A Biscuit whose scans take turns
   is listed although Home Assistant does not name it yet. So is one that the page
   had listed before, as not connected and for ten minutes: after that the page says
-  what to install. When Stop cannot be passed on, no further scan is started, and
-  the page says that the Biscuit may still run the last one.
-- **An older integration offers fewer topics.** What it cannot do is greyed out,
-  with the version to install. Turns also end when the Biscuit goes out of range or
-  its options are saved, because such an integration then no longer knows what it was
+  what is left to set up. When Stop cannot be passed on, no further scan is started,
+  and the page says that the Biscuit may still run the last one.
+- **An older integration offers fewer topics.** What it cannot do is greyed out, and
+  Devices says what to do. Turns also end when the Biscuit goes out of range or its
+  options are saved, because such an integration then no longer knows what it was
   told.
+- **Taking a Biscuit over from Biscuit Recon ends its turns.** Home Assistant gives
+  it a new device id. The page recognises it by its address, stays with it, and
+  **Listen again** starts the same choice.
 - **A choice that was not started yet stays** when another scan is started
   meanwhile, here or elsewhere, and when another Biscuit is looked at in between.
 - Commands the picker leaves out, and why, are in the
@@ -342,12 +347,12 @@ The list itself:
 
 | Route | Answer |
 | --- | --- |
-| `GET api/control/devices/local/heard`, `GET api/control/devices/ha/{device_id}/heard` | `{"items", "total", "full", "keep_seconds", "frames", "connected", "scan_state", "scan_known", "problem", "rota"}`: 300 entries at most, newest first, being every detection and the devices heard most recently. `full` names the places that had to make room: `devices`, `found`, `searched`, `disconnects`. `scan_known` is false when the Biscuit has not been told anything over the present link, or rejected it. An item is `{"ref", "kind", "what", "id", "name", "detail", "network", "asks", "found_by", "burst", "burst_age", "channel", "band", "rssi", "best", "seen", "first_age", "last_age"}`, its ages in seconds; `kind` is `ap`, `bt`, `sta` or `find`, and `what` says which detection. `found_by` is the topic whose scan reported a Bluetooth device, or empty, and `burst` the most disconnect frames from that sender within a minute when there were more than ten, else 0, `burst_age` seconds ago. `problem` is the last error reported, or empty. 503 `integration_outdated` when Home Assistant's integration is older than this app; an error about Home Assistant carries `rota` as well, since the turns are the app's own |
+| `GET api/control/devices/local/heard`, `GET api/control/devices/ha/{device_id}/heard` | `{"items", "total", "full", "keep_seconds", "frames", "connected", "scan_state", "scan_known", "problem", "rota"}`: 300 entries at most, newest first, being every detection and the devices heard most recently. `full` names the places that had to make room: `devices`, `found`, `searched`, `disconnects`. `scan_known` is false when the Biscuit has not been told anything over the present link, or rejected it. An item is `{"ref", "kind", "what", "id", "name", "detail", "network", "asks", "found_by", "burst", "burst_age", "channel", "band", "rssi", "best", "seen", "first_age", "last_age"}`, its ages in seconds; `kind` is `ap`, `bt`, `sta` or `find`, and `what` says which detection. `found_by` is the topic whose scan reported a Bluetooth device, or empty, and `burst` the most disconnect frames from that sender within a minute when there were more than ten, else 0, `burst_age` seconds ago. `problem` is the last error reported, or empty. 503 `integration_outdated` when Home Assistant's integration is too old for this app, `app_outdated` when it is the app that is too old; an error about Home Assistant carries `rota` as well, since the turns are the app's own |
 | `POST …/heard/clear` | `{"cleared": true}` |
 | `GET api/control/scans/plan?listen=networks,flipper` | `{"turns": [["networks"], ["flipper"]]}`, the topics of each scan it would take; starts nothing. 400 `bad_request` for a topic that is not known |
 | `POST api/control/devices/local/scan`, `POST api/control/devices/ha/{device_id}/scan` | Body `{"listen": ["networks", "flipper"], "seconds": 60}`, `seconds` being a whole number from 15 to 300. 201 `{"rota"}` once the first scan has started; otherwise the error, as for a command. Turns that ran before it are over, unless the checks refused it. An error carries `rota` too |
 | `POST api/control/devices/ha/{device_id}/command` | As under Devices. An error carries `rota` too: null when the turns ended although the command did not arrive |
-| `GET api/control/devices` | Also carries `topics`: all of them as `{"id", "radio", "title", "hint"}`, and for each Biscuit the ids it can be asked for. `homeassistant.taking_turns` is `[{"device_id", "name"}]`: the Biscuits whose scans take turns and that Home Assistant does not list at the moment |
+| `GET api/control/devices` | Also carries `topics`: all of them as `{"id", "radio", "title", "hint"}`, and for each Biscuit the ids it can be asked for. `homeassistant.taking_turns` is `[{"device_id", "name", "address"}]`: the Biscuits whose scans take turns and that Home Assistant does not list at the moment |
 
 `frames` is null, or `{"beacons", "probes", "deauths", "data", "eapol",
 "weakest", "strongest", "age"}`. `rota` is null when nothing was chosen, or:
@@ -464,6 +469,56 @@ the receiver's command line.
   the wrong kind becomes `null`, never text. The answer is `no-store` and is
   offered as a file, never rendered in the page.
 
+### What is left to set up
+
+The app installs its own integration into Home Assistant
+([ADR-0034](architecture/decisions/0034-one-product-the-app-installs-its-integration.md)).
+What remains is shown as one step at a time: under **Devices** with the button for
+it, on the Overview and under **Live results** in words.
+`GET api/control/devices` carries it as `homeassistant.setup`:
+`{"step", "loaded", "installer", "reason", "fits", "changed"}`.
+
+| `step` | Meaning | What the page offers |
+| --- | --- | --- |
+| `restart` | The integration, or a newer one, is in place and Home Assistant has not loaded it, or still runs a changed copy of it | **Restart Home Assistant**, on a second press |
+| `unload` | The app has taken the integration away (option `remove`) and Home Assistant still runs it | **Restart Home Assistant**, on a second press |
+| `add` | It is loaded and no Biscuit has been added | **Add your Biscuit**: Home Assistant's own dialog |
+| `idle` | A Biscuit has been added, and Home Assistant is not running it: still starting, disabled, or its set-up failed | **Show it in Home Assistant**: the integration's page there |
+| `renew` | A Biscuit is still set up in Biscuit Recon, the integration's earlier name | **Take over your Biscuit**: the same dialog |
+| `differs` | Home Assistant runs another version, and this app does not look after the copy | Words only: which of the two to update, and whether they work together |
+| `absent` | It is not there, and the option `integration` is not `install` | Words only |
+| `failed` | It could not be installed; `reason` is the installer's code | Words only |
+| `ready` | Nothing is left to do | Nothing |
+
+- **How the app knows.** The installer leaves its outcome in
+  `/run/the-cookie-jar/integration.json`. Which version is loaded comes from Home
+  Assistant itself (`manifest/get`), which reads an integration once, at its
+  start. Both are reduced to known values before they reach the page.
+- **Whether two versions work together** is `fits`: `yes`, `older` (the integration
+  is too old for this app; `error` is `integration_outdated`), `behind` (this app is
+  too old for it; `error` is `app_outdated`), `newer`, or empty when it was not
+  asked. With `older` and `behind` the app does not use it. See
+  [the architecture](architecture.md#route-2-one-product-in-two-halves-no-host-adapter-required).
+- **A copy that somebody had changed** and the app has replaced or taken away is
+  named in `changed`, as a path in Home Assistant's configuration folder. That ends
+  with the first restart of the app after Home Assistant has taken a notification
+  about it.
+- **The restart** is `POST api/control/homeassistant/restart` with
+  `{"confirm": "restart"}`, for administrators only, and logged. Home Assistant
+  checks its configuration first and refuses if that has an error
+  (`restart_refused`). The page then says that Home Assistant is restarting and
+  carries on by itself when it is back. In between it cannot be reached at all,
+  because Home Assistant passes its requests on.
+- **The dialogs** are Home Assistant's. The link opens in the page around the
+  app's frame, so what is typed there never passes through the app.
+- **A Biscuit in both** (taken over, and then added to the old integration again)
+  is asked about under `renew` too: the dialog offers to remove it from the old
+  one, and changes nothing in The Cookie Jar.
+- **While several are taken over**, one by one, the app shows and drives those in
+  the old integration as well.
+- **Without opening the app**, one notification in Home Assistant says that a
+  restart is due. The next one replaces it.
+
 ### Devices
 
 The first `control/*` view. It lists every Biscuit the app can drive, on two
@@ -505,17 +560,17 @@ takes.
   (`aria-disabled`) instead of disabled, because a disabled button gives up
   focus. If a refresh fails, the view says once that what it shows may be out
   of date, and takes that back when a refresh works again.
-- **Through Home Assistant.** The Biscuits the `biscuit_recon` integration is
+- **Through Home Assistant.** The Biscuits the `the_cookie_jar` integration is
   connected to through Home Assistant's Bluetooth proxies. The bridge reaches
   them through WebSocket commands the integration registers, over the
   Supervisor's proxy to Core, authenticated with the token the Supervisor
   issues to the app's container (`homeassistant_api: true`). All of them
-  require a Home Assistant administrator. Two serve this view, `biscuit_recon/devices`
-  and `biscuit_recon/command`; those under `biscuit_recon/observations` serve Live
-  results and those under `biscuit_recon/capture` the capture tool.
-- **One gate, in the integration.** `biscuit_recon/command` names a catalogue
+  require a Home Assistant administrator. Two serve this view, `the_cookie_jar/devices`
+  and `the_cookie_jar/command`; those under `the_cookie_jar/observations` serve Live
+  results and those under `the_cookie_jar/capture` the capture tool.
+- **One gate, in the integration.** `the_cookie_jar/command` names a catalogue
   key and routes it through the integration's own `async_run_command` — the
-  same path the `biscuit_recon.run_command` action uses. An offensive command
+  same path the `the_cookie_jar.run_command` action uses. An offensive command
   runs only with the first-run terms accepted, the `attacks_enabled` master
   switch on, and a `confirm` that echoes the key; every attempt is audited, there
   or, when it does not get that far, by the app

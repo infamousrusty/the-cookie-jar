@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from custom_components.biscuit_recon.capture_buffer import RX, TX, CaptureBuffer, CaptureItem
+from custom_components.the_cookie_jar.capture_buffer import RX, TX, CaptureBuffer, CaptureItem
 
 
 def test_construction_rejects_non_positive_caps():

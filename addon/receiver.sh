@@ -13,12 +13,17 @@
 #   2  the options or the receiver's state were refused     -> not restarted
 #   *  anything else (a crash)                              -> restarted
 #
-# COOKIE_JAR_DATA_DIR and COOKIE_JAR_APP_DIR exist so the tests can run this
+# The receiver reads files that arrive over the network, and is given what it
+# needs for that and no more: an environment without the Supervisor's token,
+# which this one has, and an AppArmor profile of its own (apparmor.txt), under
+# which it cannot get at the token or at the app's options some other way.
+#
+# COOKIE_JAR_DATA_DIR and COOKIE_JAR_RECEIVER exist so the tests can run this
 # script outside the image.
 set -euo pipefail
 
 data_dir="${COOKIE_JAR_DATA_DIR:-/data}"
-app_dir="${COOKIE_JAR_APP_DIR:-/app}"
+receiver="${COOKIE_JAR_RECEIVER:-/usr/local/bin/wardrive-receiver}"
 options="${data_dir}/options.json"
 config="${data_dir}/receiver.toml"
 # Where the bridge's admin UI finds the receiver. run.sh renders the same path
@@ -102,5 +107,5 @@ for name in receiver_tls_cert receiver_tls_key; do
 done
 
 # s6 starts a service in its own service directory.
-cd "${app_dir}"
-exec python3 -m wardrive_receiver serve --config "${config}"
+cd /
+exec env -i HOME=/ ${TZ:+"TZ=${TZ}"} "${receiver}" serve --config "${config}"

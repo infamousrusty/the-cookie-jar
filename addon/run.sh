@@ -22,13 +22,21 @@
 # connection, not the app: the interface stays up and says what is missing
 # (set-up findings).
 #
-# COOKIE_JAR_DATA_DIR exists so the tests can run this script outside the image.
+# Before that it has the app's Home Assistant integration installed, or updated
+# to this release, by install_integration.py: the one program in the container
+# that Home Assistant's configuration folder is open to (apparmor.txt).
+#
+# COOKIE_JAR_DATA_DIR and COOKIE_JAR_INSTALLER exist so the tests can run this
+# script outside the image.
 set -euo pipefail
 
 data_dir="${COOKIE_JAR_DATA_DIR:-/data}"
 options="${data_dir}/options.json"
 config="${data_dir}/bridge.toml"
 key_file="${data_dir}/mac_hash.key"
+installer="${COOKIE_JAR_INSTALLER:-/usr/local/bin/install-integration}"
+# Where the installer says what came of it, for the web UI.
+integration_status="/run/the-cookie-jar/integration.json"
 
 log() { echo "run.sh: $*" >&2; }
 
@@ -59,7 +67,8 @@ receiver_socket="/run/wardrive-receiver/admin.sock"
 tmp="$(mktemp "${config}.XXXXXX")"
 trap 'rm -f "${tmp}"' EXIT
 jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
-  --arg receiver_socket "${receiver_socket}" '
+  --arg receiver_socket "${receiver_socket}" \
+  --arg integration_status "${integration_status}" '
   def str: if type == "string" then @json | gsub("\u007f"; "\\u007f")
            else error("expected a string, got \(type)") end;
   def opt: if . == null or . == "" then empty else str end;
@@ -109,6 +118,8 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "[homeassistant]",
   "devices = true",
   "sidebar_marker = \("\($data_dir)/sidebar-entry-added" | str)",
+  "integration_status = \($integration_status | str)",
+  "changed_marker = \("\($data_dir)/changed-copies-reported" | str)",
   "",
   "[attacks]",
   "enabled = \(.attacks_enabled | bool)",
@@ -127,6 +138,20 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
 ' "${options}" >"${tmp}"
 mv "${tmp}" "${config}"
 trap - EXIT
+
+# -- the integration in Home Assistant ----------------------------------------
+# Absent in options saved before the option existed: install. The installer gets
+# the choice and nothing else, neither the options nor this environment, which
+# holds the Supervisor's token. Whatever comes of it, the app starts: it has two
+# minutes, for a disk that does not answer. What it had not finished is put right
+# at the next start.
+choice="$(jq -r '.integration // "install"' "${options}")"
+if [ -x "${installer}" ]; then
+  timeout -k 10 120 env -i HOME=/ "${installer}" "${choice}" ||
+    log "the integration was not looked after (option integration: ${choice@Q})"
+else
+  log "error: ${installer} is missing; the integration was not looked after"
+fi
 
 # -- secrets ------------------------------------------------------------------
 mqtt_password="$(jq -r '.mqtt_password // ""' "${options}")"

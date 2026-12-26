@@ -15,7 +15,7 @@ from biscuit_bridge.commands import CommandError, plan
 
 # -- sniffbt type=<one of BT_SCAN_TYPES> ------------------------------------
 
-INTEGRATION = Path(__file__).resolve().parents[2] / "custom_components" / "biscuit_recon"
+INTEGRATION = Path(__file__).resolve().parents[2] / "custom_components" / "the_cookie_jar"
 
 
 @pytest.mark.parametrize("bt_type", sorted(BT_SCAN_TYPES))

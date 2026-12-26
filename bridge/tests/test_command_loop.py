@@ -407,7 +407,7 @@ def test_a_supporting_loop_is_started_again_and_never_stops_the_bridge(
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("part", ["_forget_loop", "receiver"])
+@pytest.mark.parametrize("part", ["_forget_loop", "receiver", "another part"])
 def test_each_other_loop_is_kept_running_too(runner, quick, monkeypatch, part):
     starts = []
 
@@ -418,6 +418,8 @@ def test_each_other_loop_is_kept_running_too(runner, quick, monkeypatch, part):
 
     if part == "receiver":
         runner._receiver = SimpleNamespace(run=loop, restate=lambda: None)
+    elif part == "another part":
+        runner.look_after(part, loop)
     else:
         monkeypatch.setattr(runner, part, loop)
 

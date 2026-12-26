@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from custom_components.biscuit_recon import legal_store
-from custom_components.biscuit_recon.const import ACCEPTANCE_LOG_FILENAME, AUDIT_LOG_FILENAME
-from custom_components.biscuit_recon.core import legal
-from custom_components.biscuit_recon.legal_store import (
+from custom_components.the_cookie_jar import legal_store
+from custom_components.the_cookie_jar.const import ACCEPTANCE_LOG_FILENAME, AUDIT_LOG_FILENAME
+from custom_components.the_cookie_jar.core import legal
+from custom_components.the_cookie_jar.legal_store import (
     AcceptanceLedger,
     LedgerError,
     append_audit_line,

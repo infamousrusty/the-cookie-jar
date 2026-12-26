@@ -17,7 +17,9 @@
 version: 2
 updates:
   # Root Python tooling: requirements-dev.txt, requirements-docs.txt,
-  # requirements-lock-tool.txt.
+  # requirements-lock-tool.txt, and the current Home Assistant for the
+  # integration's tests (requirements-ha-test.txt). The oldest one that is
+  # supported (requirements-ha-test-min.txt) is chosen by hand.
   - package-ecosystem: pip
     directory: "/"
     target-branch: dev
@@ -30,6 +32,8 @@ updates:
     groups:
       python-tooling:
         patterns: ["*"]
+    ignore:
+      - dependency-name: pytest-homeassistant-custom-component
     labels: ["dependencies", "python"]
 
   # Bridge runtime dependencies.

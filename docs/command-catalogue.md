@@ -9,7 +9,7 @@ of truth is `bridge/biscuit_bridge/catalogue.py`.
 Commands are sent over the documented BLE grammar `CMD:<command>:<params>`
 (see `biscuit-ble-protocol.md`). Attack entries are refused over MQTT
 (`attack_not_accepted_over_mqtt`; ADR-0014, rule 7). They run through the Home
-Assistant integration, with its action `biscuit_recon.run_command` or from the
+Assistant integration, with its action `the_cookie_jar.run_command` or from the
 app's interface for a Biscuit the integration reaches, and from the interface of
 a standalone bridge. Over MQTT, run any other entry with:
 
@@ -163,7 +163,7 @@ Run it either way:
 {"command":"run","key":"sniffbt","args":"type=airtag"}
 ```
 
-or, in Home Assistant, with the dedicated `biscuit_recon.start_bt_scan` action,
+or, in Home Assistant, with the dedicated `the_cookie_jar.start_bt_scan` action,
 which offers the same list as a dropdown. Any other type is refused.
 
 `flocksig` is the Flock IE-fingerprint scan (C5 firmware 1.5.8+, dual-radio
@@ -221,7 +221,7 @@ refused, as every attack is. An automation that runs one of them through the
 integration has to add the confirmation:
 
 ```yaml
-action: biscuit_recon.run_command
+action: the_cookie_jar.run_command
 data:
   device_id: <pick the Biscuit in the UI>
   key: sniff_pmkid_d

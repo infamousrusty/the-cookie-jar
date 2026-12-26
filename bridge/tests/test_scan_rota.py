@@ -277,6 +277,8 @@ def test_no_turn_starts_from_a_command_on_its_way_to_the_end_of_the_turns():
         (HaDevicesError("command_refused", "terms_not_accepted"), True),
         (HaDevicesError("bad_request", "key"), True),
         (HaDevicesError("capture_busy"), True),
+        (HaDevicesError("integration_outdated"), True),
+        (HaDevicesError("app_outdated"), True),
         (CaptureError("already_running"), True),
         # Not sent either: Home Assistant is starting. The turns would go on by
         # themselves once it is there, after the Stop that was pressed before.
@@ -759,6 +761,47 @@ def test_a_fault_ends_the_turns_and_is_not_silent(where, fault, caplog):
     assert any(record.exc_info for record in caplog.records)
 
 
+def test_turns_end_when_the_biscuit_gets_another_name():
+    async def scenario(rota):
+        line = FakeLine()
+        await rota.start("old", line, THREE, TURN)
+        rota.renamed("old", "new")
+        assert (rota.running(), rota.status("old")) == ([], None)
+        status = rota.status("new")
+        assert (status["chosen"], status["ended"]) == (THREE, "restarted")
+        await settle()
+        assert others() == set()
+        count = len(line.log)
+        await time_for_turns()
+        assert len(line.log) == count
+        # Why they ended before is kept, and so is what was asked for since.
+        rota.renamed("new", "newer")
+        assert rota.status("newer") == status
+        await rota.start("last", FakeLine(), ["networks"], TURN)
+        rota.renamed("newer", "last")
+        assert (rota.status("last")["chosen"], rota.status("newer")) == (["networks"], None)
+        rota.renamed("nobody", "somebody")
+        assert rota.status("somebody") is None
+
+    run(scenario)
+
+
+def test_whose_turns_have_ended_is_remembered_for_as_long_as_why():
+    now = [0.0]
+
+    async def scenario(rota):
+        await rota.start("goes on", FakeLine(), THREE, LONG)
+        await rota.start("ended", FakeLine(), THREE, LONG)
+        await rota.start("one scan", FakeLine(), ["networks"], LONG)
+        rota.saw("ended", rota.mark("ended"), "idle")
+        assert (rota.running(), rota.remembered()) == (["goes on"], ["goes on", "ended"])
+        now[0] += ENDED_FOR_SECONDS
+        assert rota.remembered() == ["goes on"]
+        assert rota.status("one scan")["ended"] == ""
+
+    run(scenario, clock=lambda: now[0])
+
+
 def test_why_the_turns_ended_is_said_for_a_while_and_then_forgotten():
     now = [0.0]
 
@@ -862,10 +905,10 @@ def test_a_scan_goes_to_home_assistant_as_a_command():
     async def scenario(fake, ha, _server):
         [scan] = turns(["flipper"])
         await HomeAssistantLine(ha, DEVICE_ID).send(scan)
-        [message] = fake.received
+        [message] = fake.asked
         assert message == {
             "id": message["id"],
-            "type": "biscuit_recon/command",
+            "type": "the_cookie_jar/command",
             "device_id": DEVICE_ID,
             "key": "sniffbt",
             "args": "type=flipper",
@@ -885,7 +928,7 @@ def test_a_scan_goes_to_home_assistant_as_a_command():
 )
 def test_what_home_assistant_answers_is_passed_on_as_its_code(code, message, expected):
     async def scenario(fake, ha, _server):
-        fake.answers["biscuit_recon/command"] = {
+        fake.answers["the_cookie_jar/command"] = {
             "type": "result",
             "success": False,
             "error": {"code": code, "message": message},
@@ -917,7 +960,7 @@ def test_what_a_biscuit_behind_home_assistant_was_told():
         fake.devices = [other]
         with pytest.raises(ScanError, match="ha_device_not_found"):
             await line.told()
-        fake.answers["biscuit_recon/devices"] = "not json"
+        fake.answers["the_cookie_jar/devices"] = "not json"
         with pytest.raises(ScanError, match="ha_bad_response"):
             await line.told()
 

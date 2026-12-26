@@ -210,7 +210,7 @@ owner must configure (cannot be set from a pull request):
       (`docs.yml` builds it as an artefact until then).
 - [x] **HACS listing prerequisites** — the repository is public and has a
       description, topics and a published release, and the integration ships
-      its brand images in `custom_components/biscuit_recon/brand/` (the HACS
+      its brand images in `custom_components/the_cookie_jar/brand/` (the HACS
       `brands` check runs in CI).
 
 The unticked item is on the [roadmap](docs/ROADMAP.md), under "Later".

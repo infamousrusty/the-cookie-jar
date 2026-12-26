@@ -206,10 +206,10 @@ marked as recording handshakes, since they do not.
 - Trade-off: with five turns, each thing is heard a fifth of the time. The page
   says how long a round takes.
 - Trade-off: an automation that runs one of the two PMKID keys through
-  `biscuit_recon.run_command` is refused until attacks are enabled, the terms are
+  `the_cookie_jar.run_command` is refused until attacks are enabled, the terms are
   accepted and `confirm` is added. Over MQTT they are refused, like every attack.
 - Trade-off: an integration older than the app offers fewer topics. The page
-  greys out the rest and names the version to install. It does not remember what a
+  greys out the rest, and Devices says what to update. It does not remember what a
   Biscuit was told once the link is gone, so turns end when the Biscuit goes out of
   range, or its options are saved.
 - Trade-off: turns that were left running overnight do not survive an update of

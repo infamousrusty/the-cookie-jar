@@ -25,30 +25,30 @@
 # --- Command / attack surface (gated offensive capability) ---
 /bridge/biscuit_bridge/catalogue.py         @infamousrusty
 /bridge/biscuit_bridge/commands.py          @infamousrusty
-/custom_components/biscuit_recon/core/catalogue.py   @infamousrusty
-/custom_components/biscuit_recon/core/commands.py    @infamousrusty
-/custom_components/biscuit_recon/services.yaml       @infamousrusty
+/custom_components/the_cookie_jar/core/catalogue.py   @infamousrusty
+/custom_components/the_cookie_jar/core/commands.py    @infamousrusty
+/custom_components/the_cookie_jar/services.yaml       @infamousrusty
 
 # --- Legal terms & acceptance interlock (gate in front of the attack surface) ---
 # The terms text is hash-anchored: a change here changes what users accept.
 /legal/                                     @infamousrusty
-/custom_components/biscuit_recon/legal/     @infamousrusty
+/custom_components/the_cookie_jar/legal/     @infamousrusty
 /bridge/biscuit_bridge/legal.py             @infamousrusty
 /bridge/biscuit_bridge/accept_terms.py      @infamousrusty
-/custom_components/biscuit_recon/core/legal.py       @infamousrusty
-/custom_components/biscuit_recon/legal_store.py      @infamousrusty
+/custom_components/the_cookie_jar/core/legal.py       @infamousrusty
+/custom_components/the_cookie_jar/legal_store.py      @infamousrusty
 /scripts/terms_hash.py                      @infamousrusty
 
 # --- Protocol parsing & device I/O (untrusted input boundary) ---
 /bridge/biscuit_bridge/parser.py            @infamousrusty
 /bridge/biscuit_bridge/ble_transport.py     @infamousrusty
 /bridge/biscuit_bridge/uart_reader.py       @infamousrusty
-/custom_components/biscuit_recon/core/parser.py      @infamousrusty
-/custom_components/biscuit_recon/coordinator.py      @infamousrusty
+/custom_components/the_cookie_jar/core/parser.py      @infamousrusty
+/custom_components/the_cookie_jar/coordinator.py      @infamousrusty
 
 # --- Identity / pseudonymisation (data-protection controls) ---
 /bridge/biscuit_bridge/identity.py          @infamousrusty
-/custom_components/biscuit_recon/core/identity.py    @infamousrusty
+/custom_components/the_cookie_jar/core/identity.py    @infamousrusty
 
 # --- Credentials, transport security & deployment config ---
 /homeassistant/mosquitto/                   @infamousrusty

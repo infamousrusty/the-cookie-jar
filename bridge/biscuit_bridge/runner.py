@@ -114,8 +114,7 @@ def _bluetooth_finding(code: str) -> Finding:
         "Give the host a working Bluetooth adapter (on a virtual machine, pass a USB "
         "Bluetooth adapter through to it), or set transport to uart for a Biscuit on a "
         "serial port. A Biscuit reached through ESPHome Bluetooth proxies is used "
-        "through the Biscuit Recon integration, not this transport. This is checked "
-        "again by itself",
+        "through Home Assistant, not this transport. This is checked again by itself",
         rechecked=True,
     )
 
@@ -138,10 +137,17 @@ def _command_name(payload: object) -> str:
 
 class Runner:
     def __init__(
-        self, cfg: BridgeConfig, pub: MqttPublisher, *, receiver_status: StatusSource | None = None
+        self,
+        cfg: BridgeConfig,
+        pub: MqttPublisher,
+        *,
+        receiver_status: StatusSource | None = None,
+        host_findings: tuple[Finding, ...] = (),
     ):
         self.cfg = cfg
         self.pub = pub
+        # What is wrong with the system itself (HOST-*), known at the start.
+        self._host_findings = host_findings
         # The upload receiver's counters as Home Assistant entities; only when
         # the receiver is switched on (see receiver_entities).
         self._receiver = (
@@ -159,6 +165,7 @@ class Runner:
         self._ble: BiscuitBleClient | None = None
         self._stop = asyncio.Event()
         self._loops = Loops(self._stop)
+        self._also: list[tuple[str, Callable[[], Awaitable[None]]]] = []
         # The search for Biscuits now running, and the one a command asked for
         # (see _search and _search_on_request); None when there is none.
         self._searching: asyncio.Task[None] | None = None
@@ -254,7 +261,8 @@ class Runner:
                 "shared_account": self.pub.shared_account,
             },
             # What stops the broker connection (MQTT-*, preflight.py) or the
-            # Bluetooth transport (BLE-01), or that a part of the bridge had
+            # Bluetooth transport (BLE-01), what is wrong with the system
+            # itself (HOST-01, ha_setup.py), and that a part of the bridge had
             # to be started again (APP-01), each with its fix; empty when all
             # is well.
             "setup": [finding.as_dict() for finding in self._findings()],
@@ -269,8 +277,8 @@ class Runner:
         }
 
     def _findings(self) -> tuple[Finding, ...]:
-        own = (self._bluetooth_finding, self._loops.finding())
-        return tuple(self.pub.findings) + tuple(f for f in own if f is not None)
+        own = tuple(f for f in (self._bluetooth_finding, self._loops.finding()) if f is not None)
+        return self._host_findings + tuple(self.pub.findings) + own
 
     def _bluetooth_failed(self, exc: BluetoothError) -> None:
         """Record a Bluetooth failure that is about this host, once."""
@@ -294,6 +302,10 @@ class Runner:
 
     # -- lifecycle -------------------------------------------------------
 
+    def look_after(self, name: str, loop: Callable[[], Awaitable[None]]) -> None:
+        """Keep a loop of another part of the app running too, from ``run`` on."""
+        self._also.append((name, loop))
+
     async def run(self) -> int:
         """Run until asked to stop. Returns the process's exit code."""
         self._loop = asyncio.get_running_loop()
@@ -310,6 +322,7 @@ class Runner:
             asyncio.create_task(
                 self._loops.keep("clearing old entries from the live list", self._forget_loop)
             ),
+            *(asyncio.create_task(self._loops.keep(name, loop)) for name, loop in self._also),
         ]
         if self._receiver is not None:
             tasks.append(

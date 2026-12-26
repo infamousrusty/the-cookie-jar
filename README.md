@@ -1,12 +1,12 @@
-# the-cookie-jar — HAOS-controlled Biscuit recon fleet
+# The Cookie Jar
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/infamousrusty/the-cookie-jar/badge)](https://scorecard.dev/viewer/?uri=github.com/infamousrusty/the-cookie-jar)
 
-A buildable project for running a fleet of **Biscuit-family nodes** as remotely
-controlled recon satellites under a **Home Assistant OS (HAOS)** controller.
-Nodes observe their RF environment (BLE / Classic Bluetooth, Wi-Fi, GPS) and
-report to HAOS over an authenticated, encrypted transport; HAOS coordinates and
-commands them.
+See, scan with and look after your **Biscuits** from Home Assistant: what they
+hear over Bluetooth and Wi-Fi, live and on a map, one of them or a fleet. It is
+one app to install. A Biscuit is reached through the Bluetooth proxies you may
+already have, or a Bluetooth adapter in the host, and reports over an
+authenticated connection.
 
 This is the practical follow-on to the firmware analysis in
 `firmware/c5-eval/` (two-MCU Biscuit: ESP32-C5 Wi-Fi + ESP32 WROOM BLE, joined
@@ -17,55 +17,68 @@ own estate, a documented security engagement, or permitted research. Read
 ## What's here
 
 ```text
+addon/                the app: image, options, security profile, and the installer of the integration
+bridge/               the app's main program: interface, Bluetooth, MQTT bridge (Python, tested)
+receiver/             the app's upload receiver for wardrives
+custom_components/    the integration, which the app installs into Home Assistant
 docs/                 architecture, BLE protocol ref, command catalogue, MQTT schema, provisioning/OTA, security, compliance
 homeassistant/        Mosquitto and EMQX (TLS) setup + ACLs, HA config/package, dashboard
-esphome/              recon node + Bluetooth Proxy node configs
-bridge/               Route 2 (add-on model): BLE<->MQTT bridge for stock units (Python, tested)
-addon/                Home Assistant add-on wrapper for the bridge (device-management UI)
-custom_components/    Route 2 (integration model): proxy-capable HA integration, no host adapter
+esphome/              Bluetooth proxy and scanner node configs
 firmware/             (existing) static firmware analysis this design is grounded in
 ```
 
-## Two ways a node reaches Home Assistant
+## Quick start
 
-- **Route 1 — ESPHome node** (`esphome/`): reflash a DIY/C5-Dev/XIAO Biscuit
-  board with ESPHome. It becomes a first-class HA Bluetooth Proxy + BLE scanner
-  with GPS and HA-controllable active scanning. Cleanest, best-supported path;
-  you give up the Biscuit tool on that unit.
-- **Route 2 — control a stock Biscuit over its documented BLE GATT protocol**
-  (the one the Biscuit Manager app uses), running Wi-Fi (2.4/5 GHz) and Bluetooth
-  scans and the full documented command catalogue. Two deployment models:
-  - *Add-on* (`bridge/` + `addon/`): republishes to HA over MQTT/TLS with a
-    device-management web UI. Needs a local Bluetooth adapter on the add-on host.
-  - *Custom integration* (`custom_components/biscuit_recon/`): uses HA's own
-    Bluetooth stack, so Biscuits are reached through **ESPHome Bluetooth Proxy
-    nodes** — **no Bluetooth adapter on the HA host required** — and appear in
-    HA's native Discovered devices. Recommended for proxy-node deployments.
+On Home Assistant OS, 2026.3 or later, with a Biscuit in range of a Bluetooth
+proxy that allows active connections:
+
+1. [Add this repository to the app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar),
+   install **The Cookie Jar** and start it. It adds itself to the sidebar and
+   starts with the host from then on. It also puts its integration into Home
+   Assistant, which is the part that holds the Bluetooth connection. On Home
+   Assistant 2026.3, switch on **Advanced mode** in your user profile first: its
+   store does not list an experimental app otherwise.
+2. Open **The Cookie Jar** in the sidebar, then **Devices**, and press **Restart
+   Home Assistant**. Home Assistant loads the integration when it starts.
+3. Back in the app, press **Add your Biscuit**
+   ([what it asks for](docs/onboarding.md)).
+4. Choose **Live results** and press **Scan Wi-Fi** or **Scan Bluetooth**.
+
+No broker is needed for that. For a Biscuit in range of the host's own Bluetooth
+adapter, step 1 is enough: press **Connect** beside it under **Devices**, then
+step 4. [`docs/quickstart.md`](docs/quickstart.md) has the longer version, and
+Home Assistant without apps (Container).
+
+**Coming from Biscuit Recon?** That was the integration's name before
+1.0.0-alpha.10. [Make a backup first](docs/quickstart.md#coming-from-biscuit-recon):
+it is the only way back. Then update the app, restart Home Assistant when it asks,
+and press **Take over your Biscuit**. Entity ids, history and options stay.
+
+## One product, two halves
+
+Home Assistant keeps its Bluetooth proxies to itself: only an integration can
+connect through them. So The Cookie Jar is an app and an integration, released
+together under one version. The app installs the integration and keeps it up to
+date ([ADR-0034](docs/architecture/decisions/0034-one-product-the-app-installs-its-integration.md)).
+
+| What you can do | In the app | In Home Assistant |
+| --- | --- | --- |
+| Reach a Biscuit through a Bluetooth proxy | through the integration | the integration holds the link |
+| Reach a Biscuit with the host's own adapter | yes | with an adapter |
+| Scan, and run the documented commands | **Devices**, **Live results** | buttons and actions of the Biscuit's device |
+| See what a Biscuit hears, as it hears it | **Live results** | the last one heard, as a sensor |
+| Attack commands on your own equipment, behind [three interlocks](docs/legal-interlock.md) | **Devices**, for a Biscuit that the integration holds | actions |
+| Automations, dashboards, history | | entities and actions |
+| Wardrive uploads, observations, map, export | yes ([receiver](receiver/README.md)) | counters, and an event for a new device if you want it |
+| Publish over MQTT, for a fleet or other software | yes ([topics](docs/mqtt-topics.md)) | entities by MQTT discovery |
+
+A board you flash yourself can also be an **ESPHome node** (`esphome/`): a
+Bluetooth proxy that Biscuits are reached through, or a scanner of its own. The
+board then no longer runs the Biscuit's firmware.
 
 See [`docs/architecture.md`](docs/architecture.md) for the full design and
 [`docs/biscuit-ble-protocol.md`](docs/biscuit-ble-protocol.md) for the confirmed
 command grammar and its sources.
-
-## Quick start
-
-On Home Assistant OS, with a Biscuit in range of a Bluetooth proxy:
-
-1. [Add this repository to the app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar)
-   and install and start **The Cookie Jar**. It adds itself to the sidebar and
-   starts with the host from then on. On Home Assistant 2026.3 or earlier,
-   switch on **Advanced mode** in your user profile first: its store does not
-   list an experimental app otherwise.
-2. [Add this repository to HACS](https://my.home-assistant.io/redirect/marketplace_repository/?owner=infamousrusty&repository=the-cookie-jar&category=integration),
-   download **Biscuit Recon** and restart Home Assistant. The integration holds
-   the Bluetooth connection.
-3. Add your Biscuit under **Settings → Devices & services**
-   ([what it asks for](docs/onboarding.md)).
-4. Open **The Cookie Jar** in the sidebar, choose **Live results** and press
-   **Scan Wi-Fi** or **Scan Bluetooth**.
-
-No broker is needed for that. For a Biscuit in range of the host's own Bluetooth
-adapter, do step 1, press **Connect** beside it under **Devices**, then step 4.
-[`docs/quickstart.md`](docs/quickstart.md) has the longer version.
 
 ### A fleet
 
@@ -75,23 +88,24 @@ adapter, do step 1, press **Connect** beside it under **Devices**, then step 4.
    [`homeassistant/emqx/README.md`](homeassistant/emqx/README.md).
 2. **Home Assistant:** merge the snippets in
    [`homeassistant/configuration.yaml`](homeassistant/configuration.yaml),
-   drop in the fleet package and the `Biscuit Recon` dashboard, and connect the
+   drop in the fleet package and the dashboard, and connect the
    MQTT integration to the broker over TLS.
 3. **Nodes:** pick a route per unit —
-   - Route 1: configure and flash [`esphome/biscuit-recon-node.yaml`](esphome/biscuit-recon-node.yaml).
-   - Route 2: deploy the bridge ([`bridge/README.md`](bridge/README.md)) or the
-     add-on in [`addon/`](addon/).
+   - An ESPHome node: configure and flash [`esphome/cookie-jar-node.yaml`](esphome/cookie-jar-node.yaml).
+   - A stock Biscuit: the app ([`addon/`](addon/)), or the bridge on a machine
+     of its own ([`bridge/README.md`](bridge/README.md)).
 4. **Verify & comply:** run the hardening checklist in
    [`docs/security.md`](docs/security.md) and the compliance checklist in
    [`docs/legal-compliance.md`](docs/legal-compliance.md).
 
 ## Design principles
 
-- **Security-first.** TLS with verification to your own broker, and per-node
-  credentials and ACLs. Plain MQTT is used only where you choose it, inside the
-  host or on the local network, and is shown as such
-  ([security](docs/security.md)). The Biscuit ESP-NOW mesh's shared static key is **not** used as a
-  trust boundary; every node is treated as an untrusted host.
+- **Security-first.** TLS with verification to your own broker, credentials and
+  access rules per node, and an app that the kernel confines. Plain MQTT is used
+  only where you choose it, inside the host or on the local network, and is shown
+  as such ([security](docs/security.md)). The Biscuit ESP-NOW mesh's shared static
+  key is **not** used as a trust boundary; every node is treated as an untrusted
+  host.
 - **Data minimisation by default.** The addresses of Bluetooth devices and Wi-Fi
   clients are hashed, weak signals dropped, and retention is short: observations
   are personal data ([what is stored](docs/legal-compliance.md)).
@@ -104,11 +118,11 @@ adapter, do step 1, press **Connect** beside it under **Devices**, then step 4.
 
 ## Status
 
-Pre-release (alpha), built and tested without a real Biscuit in the loop. The
-automated tests cover the bridge and its interface, the upload receiver, the
-integration inside a real Home Assistant core, and the app's image against a real
-broker ([testing](docs/testing.md)). Node control uses the
-confirmed BLE GATT grammar (`docs/biscuit-ble-protocol.md`). Reference configs
-for the broker, HA, ESPHome and the add-on are in place. Open items — an
-end-to-end run needs a BLE adapter + a live Biscuit; ESP32-C5 ESPHome support
-and board pin-outs still to confirm on hardware — are tracked in the docs.
+Pre-release (alpha), built and tested without a real Biscuit in the loop: read the
+[release notes](CHANGELOG.md) before an update. The automated tests cover the
+bridge and its interface, the upload receiver, the integration inside a real Home
+Assistant core and how the app installs it, and the app's image against a real
+broker ([testing](docs/testing.md)). Still open on hardware: a run from end to end
+with a Biscuit on the app's own Bluetooth, a claim by a provisioned serial number,
+and the ESP32-C5 as an ESPHome node. What comes next is on the
+[roadmap](docs/ROADMAP.md).
