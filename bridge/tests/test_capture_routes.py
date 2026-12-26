@@ -491,6 +491,8 @@ class Biscuit(Window):
         fake.answers["biscuit_recon/command"] = self.command
 
     def add(self, *lines: str) -> None:
+        if not self.running:  # like the integration, which records nothing then
+            return
         for line in lines:
             self.items.append({"seq": len(self.items) + 1, "ms": 1, "dir": "rx", "line": line})
 
@@ -544,10 +546,12 @@ def test_the_end_is_waited_for_without_asking_all_the_time():
     run(scenario)
 
 
-def test_a_stop_at_once_leaves_the_end_out_but_stops_the_scan():
+# The next page is asked for before the stop has returned, or only after it.
+@pytest.mark.parametrize("poll", [0.001, 5])
+def test_a_stop_at_once_leaves_the_end_out_but_stops_the_scan(poll):
     async def scenario(fake, ha, _server):
         window = Biscuit(fake)
-        source = BiscuitCapture(ha, DEVICE_ID, scan="scan_all", poll=0.01)
+        source = BiscuitCapture(ha, DEVICE_ID, scan="scan_all", poll=poll)
         await source.start(30, 100)
         task = asyncio.create_task(collect(source))
         await asyncio.sleep(0.03)
@@ -580,7 +584,10 @@ def test_a_window_that_cannot_be_closed_is_waited_for():
         await source.start(0, 100)
         fake.answers["biscuit_recon/capture/stop"] = refuse("unreachable")
         task = asyncio.create_task(collect(source))
-        await asyncio.sleep(0.15)
+        async with asyncio.timeout(10):
+            while "biscuit_recon/capture/stop" not in [m["type"] for m in fake.received]:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
         assert not task.done()
         window.running, window.reason = False, "time_limit"  # by itself, later
         assert "RSP:stopscan:OK" in await task
