@@ -35,7 +35,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import re
 import socket
 import ssl
@@ -298,8 +297,8 @@ class _SetUpNeeded(OSError):
 _NOT_YET_KNOWN = "announced-broker.invalid"
 
 
-def _read_announced_service() -> supervisor.MqttService:
-    return supervisor.mqtt_service(os.environ.get("SUPERVISOR_TOKEN"))
+def _no_supervisor() -> supervisor.MqttService:
+    raise supervisor.ServiceUnavailable(supervisor.NO_SUPERVISOR)
 
 
 class MqttPublisher:
@@ -307,7 +306,7 @@ class MqttPublisher:
         self,
         cfg: BridgeConfig,
         *,
-        service: Callable[[], supervisor.MqttService] = _read_announced_service,
+        service: Callable[[], supervisor.MqttService] = _no_supervisor,
     ):
         self.cfg = cfg
         self.base = f"{cfg.node.base_topic}/{slugify(cfg.node.node_id)}"

@@ -100,7 +100,7 @@ export const ERRORS = {
   args_too_long: "The arguments are too long for one Bluetooth command (480 characters at most). Name fewer targets at a time.",
   internal_error: "The app hit an error. The app log has the details.",
   unknown_device: "That Biscuit is no longer in range.",
-  ha_not_enabled: "This app is not running under Home Assistant.",
+  ha_not_enabled: "This app has no connection to Home Assistant. If it runs there, its Overview says why.",
   ha_device_not_found: "Home Assistant no longer has that Biscuit.",
   biscuit_unreachable:
     "Home Assistant could not reach that Biscuit. Check that a proxy with active connections can hear it.",

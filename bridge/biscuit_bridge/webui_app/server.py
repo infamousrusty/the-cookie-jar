@@ -76,6 +76,7 @@ from ..ha_devices import (
     HaDevicesError,
 )
 from ..map_tiles import MapSettings
+from ..preflight import CUT_OFF
 from ..receiver_admin import (
     MAX_EXPORT_BYTES,
     MAX_ORIGINAL_BYTES,
@@ -93,6 +94,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
     from ..ha_setup import HaSetup
     from ..runner import Runner
+    from ..supervisor import Access
 
 log = logging.getLogger("biscuit_bridge.webui_app")
 
@@ -313,12 +315,14 @@ async def _json_object(
 def _receiver_routes(
     admin: ReceiverAdmin | None,
     connection: Callable[[], dict[str, object]] = lambda: {},
+    access: Access | None = None,
 ) -> list[web.RouteDef]:
     """Upload-node management, proxied to the receiver's admin socket.
 
     Every answer is ``no-store``: two of them carry a token that is shown once.
     ``connection`` gives the broker connection's allow-listed description
-    (profile, tier, shared account) for the support diagnostics.
+    (profile, tier, shared account), and ``access`` the way to the Supervisor, for
+    the support diagnostics.
     """
 
     def answer(data: dict[str, Any], status: int = 200) -> web.Response:
@@ -383,6 +387,9 @@ def _receiver_routes(
             # How this app reaches its broker and how well that link is
             # protected: the same three fields the Overview shows, no address.
             "connection": connection(),
+            # How the app reached the Supervisor last: "socket", "tcp", or "" where it
+            # has not, or where there is none.
+            "supervisor": access.used if access is not None else "",
             "receiver": await admin_.diagnostics(),
         }
         response = answer(document)
@@ -1447,6 +1454,7 @@ def build_shell_app(
     capture: CaptureService | None = None,
     ha_setup: HaSetup | None = None,
     names_groups: Callable[[], Awaitable[bool]] | None = None,
+    access: Access | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -1465,7 +1473,7 @@ def build_shell_app(
     ``ha_setup`` knows what is left to do in Home Assistant (ADR-0034).
     ``names_groups`` says whether the Supervisor names a user's groups
     (``supervisor.GroupsFromSupervisor``); without it nobody who comes through
-    ingress is an administrator.
+    ingress is an administrator. ``access`` is how the app reaches the Supervisor.
     """
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
@@ -1488,8 +1496,10 @@ def build_shell_app(
 
     async def overview(request: web.Request) -> web.StreamResponse:
         shown = _overview_snapshot(runner)
-        if request[_ROLE_REFUSAL] == ROLE_UNKNOWN:
-            # Every other view is closed to this person, so the reason stands here.
+        without_a_way = any(found["code"] == CUT_OFF for found in shown["setup"])
+        if request[_ROLE_REFUSAL] == ROLE_UNKNOWN and not without_a_way:
+            # Every other view is closed to this person, so the reason stands here. An app
+            # that cannot reach the Supervisor at all says so already, and what to do.
             shown["setup"] = [_ROLE_UNKNOWN_FINDING, *shown["setup"]]
         return web.json_response(shown)
 
@@ -1510,6 +1520,7 @@ def build_shell_app(
             *_receiver_routes(
                 receiver_admin,
                 lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
+                access,
             ),
             *_control_routes(runner, ha_devices, ha_setup, rota),
             *_data_routes(receiver_admin),

@@ -627,10 +627,21 @@ older version cannot read, or the oldest Home Assistant it runs on.
 If it does:
 
 - the commit says so (`feat!:`), and says what to do in **one** `BREAKING CHANGE:`
-  paragraph, which becomes the **BREAKING CHANGES** section in the changelog. The
-  description of the pull request is the commit's text, wrapped at 72 characters:
-  keep the lines of that paragraph shorter, and indent all but the first, or the
-  changelog has the first line alone;
+  note, which becomes the **BREAKING CHANGES** section in the changelog. The note
+  stands in the description of the pull request, in a block of its own:
+
+  ```text
+  BEGIN_COMMIT_OVERRIDE
+  feat!: the title of the pull request
+
+  BREAKING CHANGE: The whole note, on one line, however long it is.
+  END_COMMIT_OVERRIDE
+  ```
+
+  Of a note over several lines the changelog may get the last line only.
+  release-please reads the block from the pull request, also after the merge, so a
+  mistake is put right there. The release PR shows what the changelog will say:
+  read it after each merge of such a change;
 - the release's version is in `breaking_versions` in `addon/config.yaml`, **and it
   already is in the release before it**. The Supervisor reads the list of the
   release that is installed, not of the one that is offered. It then leaves the

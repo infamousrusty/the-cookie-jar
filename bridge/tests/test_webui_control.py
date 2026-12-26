@@ -22,7 +22,7 @@ from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 from hearing import hear  # noqa: E402
 
-from biscuit_bridge import __version__, access  # noqa: E402
+from biscuit_bridge import __version__, access, preflight  # noqa: E402
 from biscuit_bridge.access import (  # noqa: E402
     REMOTE_USER_GROUPS_HEADER,
     REMOTE_USER_ID_HEADER,
@@ -30,6 +30,7 @@ from biscuit_bridge.access import (  # noqa: E402
 )
 from biscuit_bridge.audit import Caller  # noqa: E402
 from biscuit_bridge.catalogue import INDEX  # noqa: E402
+from biscuit_bridge.config import BridgeConfig  # noqa: E402
 from biscuit_bridge.ha_devices import HaDevicesError  # noqa: E402
 from biscuit_bridge.heard import HeardTable  # noqa: E402
 from biscuit_bridge.parser import BTObservation  # noqa: E402
@@ -376,6 +377,20 @@ def test_the_overview_says_why_the_other_views_are_closed(ingress):
     [(code, fix)] = unknown
     assert code == "HOST-02"
     assert access.SUPERVISOR_WITH_GROUPS in fix
+
+
+def test_an_app_without_a_way_to_the_supervisor_names_one_thing_to_do(ingress):
+    """To update the app. That the role is unknown follows from it, and has another remedy."""
+    runner = StubRunner()
+    (cut_off,) = preflight.cut_off(BridgeConfig(addon=True), ())
+    snapshot = runner.state_snapshot
+    runner.state_snapshot = lambda: {**snapshot(), "setup": [cut_off.as_dict()]}
+
+    async def body(client):
+        async with client.get("/app/api/overview") as resp:
+            return [found["code"] for found in (await resp.json())["setup"]]
+
+    assert _run(_serve(runner, FakeHa(), body, names_groups=supervisor(False))) == ["HOST-03"]
 
 
 def test_the_devices_view_without_home_assistant_says_so():

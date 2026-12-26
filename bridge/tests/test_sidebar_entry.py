@@ -71,10 +71,9 @@ def done(tmp_path):
     return tmp_path / "sidebar-entry-added"
 
 
-def offer(hassio, done, token: str | None = TOKEN) -> bool:
-    return supervisor.offer_sidebar_entry(
-        token, done, host="127.0.0.1", port=hassio.port, timeout=5
-    )
+def offer(hassio, done, *, timeout: float = 5) -> bool:
+    here = supervisor.Way(token=TOKEN, host="127.0.0.1", port=hassio.port)
+    return supervisor.offer_sidebar_entry(supervisor.Access(here), done, timeout=timeout)
 
 
 def test_the_entry_is_switched_on_once(hassio, done, caplog):
@@ -88,7 +87,7 @@ def test_the_entry_is_switched_on_once(hassio, done, caplog):
     ]
     assert stat.S_IMODE(done.stat().st_mode) == 0o600
     # The operator is told once, and how to undo it. The token is not logged.
-    [record] = caplog.records
+    [record] = [r for r in caplog.records if "sidebar" in r.getMessage()]
     assert "Show in sidebar" in record.getMessage()
     assert TOKEN not in caplog.text
 
@@ -108,12 +107,7 @@ def test_no_answer_is_not_asked_again(hassio, done, caplog):
     """The Supervisor may have done it all the same, and been overruled by the operator since."""
     hassio.go_on.clear()
     with caplog.at_level(logging.INFO, logger="biscuit_bridge.supervisor"):
-        assert (
-            supervisor.offer_sidebar_entry(
-                TOKEN, done, host="127.0.0.1", port=hassio.port, timeout=0.2
-            )
-            is False
-        )
+        assert offer(hassio, done, timeout=0.2) is False
     hassio.go_on.set()
     assert done.exists()
     assert "Show in sidebar" in caplog.text
@@ -127,10 +121,8 @@ def test_a_supervisor_that_is_not_there_is_asked_at_the_next_start(hassio, done)
     assert not done.exists()
 
 
-def test_without_a_supervisor_nothing_happens(hassio, done):
-    assert offer(hassio, done, token=None) is False
-    assert offer(hassio, done, token="") is False
-    assert hassio.requests == []
+def test_without_a_supervisor_nothing_happens(done):
+    assert supervisor.offer_sidebar_entry(supervisor.Access(), done) is False
     assert not done.exists()
 
 
@@ -157,8 +149,8 @@ def test_the_bridge_offers_it_at_start_only_when_configured(monkeypatch, done, c
     calls: list[tuple] = []
     offered = threading.Event()
 
-    def record(token, marker):
-        calls.append((token, marker))
+    def record(access, marker):
+        calls.append((access.ways, marker))
         offered.set()
 
     class FakeRunner:
@@ -170,11 +162,12 @@ def test_the_bridge_offers_it_at_start_only_when_configured(monkeypatch, done, c
                 await asyncio.to_thread(offered.wait, 5)
             return 0
 
-    monkeypatch.setattr(entry_point, "offer_sidebar_entry", record)
+    monkeypatch.setattr(supervisor, "offer_sidebar_entry", record)
     monkeypatch.setattr(entry_point, "Runner", FakeRunner)
+    monkeypatch.delenv("SUPERVISOR_SOCKET", raising=False)
     monkeypatch.setenv("SUPERVISOR_TOKEN", TOKEN)
     cfg = BridgeConfig()
     cfg.webui.enabled = False
     cfg.homeassistant.sidebar_marker = str(done) if configured else ""
     assert asyncio.run(entry_point._amain(cfg)) == 0
-    assert calls == ([(TOKEN, done)] if configured else [])
+    assert calls == ([((supervisor.Way(token=TOKEN),), done)] if configured else [])

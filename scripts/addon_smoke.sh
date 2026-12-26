@@ -32,8 +32,9 @@
 #      by a stand-in for the Supervisor's service registry. The app must wait
 #      while no broker is announced, join it without a restart once one is,
 #      say which tier it is on, and keep the service password out of the log
-#      and off the disk. Then the Mosquitto app's own image, as shipped, with a
-#      login for the app and the access list its documentation describes:
+#      and off the disk; and it must do the same where the Supervisor gives it
+#      a socket and no token. Then the Mosquitto app's own image, as shipped,
+#      with a login for the app and the access list its documentation describes:
 #      measure what that list restricts, and check that the app, on its own
 #      login there, still refuses an attack command sent over MQTT.
 #
@@ -885,9 +886,10 @@ chmod a+rx "${work}/first-ssl"
 # The token the Supervisor gives every app, present from the first start as it
 # is on a real host.
 supervisor_token="$(openssl rand -hex 32)"
+to_supervisor=(-e "SUPERVISOR_TOKEN=${supervisor_token}")
 start_first() {
   docker run -d --name "${app}" --platform "${platform}" --network "${net}" \
-    -e "SUPERVISOR_TOKEN=${supervisor_token}" "${fewer[@]}" "${confined[@]}" \
+    "${to_supervisor[@]}" "${fewer[@]}" "${confined[@]}" \
     -v "${work}/first-data:/data" -v "${work}/first-ssl:/ssl:ro" \
     -v "${work}/homeassistant:/homeassistant" "${image}" >/dev/null
 }
@@ -1052,7 +1054,7 @@ echo "== 6. stock install: the homeassistant profile and the announced broker"
 # so the name core-mosquitto can only mean the stock one.
 docker rm -f "${broker}" >/dev/null
 docker rm "${app}" >/dev/null
-mkdir "${work}/stock" "${work}/registry"
+mkdir "${work}/stock" "${work}/registry" "${work}/api"
 addons_pw="$(openssl rand -hex 32)"
 core_pw="$(openssl rand -hex 32)"
 printf '%s\n' 'listener 1883' 'allow_anonymous false' \
@@ -1068,21 +1070,31 @@ chmod -R a+rX "${work}/stock"
 # /addons/self/options, where the app switches its sidebar entry on once. The
 # registry says "Service not enabled" (HTTP 400) until the entry file exists,
 # which is what the Supervisor answers while no broker app is running, and gives
-# the entry once it does. The log records what was asked.
+# the entry once it does. It listens in both places a current Supervisor does: on
+# the network, where it wants the token, and on a socket, where whoever opens it
+# is this app and a token has no place. The log records what was asked, and which
+# way.
 cat >"${work}/registry/supervisor.py" <<'PY'
 import http.server
 import json
 import os
 import pathlib
+import socket
+import socketserver
 import sys
+import threading
 
 TOKEN = os.environ["SUPERVISOR_TOKEN"]
 ENTRY = pathlib.Path(sys.argv[1])
+SOCKET = sys.argv[2]
 
 
 class Registry(http.server.BaseHTTPRequestHandler):
     def _token_ok(self):
         return self.headers.get("Authorization") == f"Bearer {TOKEN}"
+
+    def address_string(self):
+        return "network"
 
     def do_GET(self):
         if not self._token_ok():
@@ -1114,13 +1126,37 @@ class Registry(http.server.BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
+class OnSocket(Registry):
+    def _token_ok(self):
+        return "Authorization" not in self.headers
+
+    def do_GET(self):
+        if self.path == "/info" and self._token_ok():
+            self._send(200, {"result": "ok", "data": {"supervisor": "2026.12.4"}})
+        else:
+            super().do_GET()
+
+    def address_string(self):
+        return "socket"
+
+
+class SocketServer(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+
+by_socket = SocketServer(SOCKET, OnSocket)
+os.chmod(SOCKET, 0o600)
+threading.Thread(target=by_socket.serve_forever, daemon=True).start()
 http.server.ThreadingHTTPServer(("0.0.0.0", 80), Registry).serve_forever()
 PY
 chmod -R a+rX "${work}/registry"
+# Where the Supervisor binds the socket of an app: AppArmor may go by this path, and not
+# by the one that the app opens it under.
+its_folder=/run/os/supervisor/apps/the_cookie_jar
 docker run -d --name "${registry}" --platform "${platform}" --network "${net}" \
   --network-alias supervisor -e "SUPERVISOR_TOKEN=${supervisor_token}" -e PYTHONUNBUFFERED=1 \
-  -v "${work}/registry:/registry:ro" --entrypoint python3 "${image}" \
-  /registry/supervisor.py /registry/mqtt.json >/dev/null
+  -v "${work}/registry:/registry:ro" -v "${work}/api:${its_folder}" --entrypoint python3 "${image}" \
+  /registry/supervisor.py /registry/mqtt.json "${its_folder}/supervisor.sock" >/dev/null
 
 # The operator's one action: choose the profile. Everything else stays at the
 # manifest's defaults, including a host, port and user name that do not apply.
@@ -1211,6 +1247,41 @@ grep -q "shutting down" "${work}/stock.log" ||
   fail "the bridge was killed instead of shutting down on SIGTERM"
 wait_for "the node to report offline on the announced broker" stock_status_is offline
 pass "clean shutdown: the node goes offline on the announced broker"
+
+# The same install where the Supervisor gives the app a socket and no token, which
+# is what the network and the token are being replaced by. The folder is mounted
+# as the Supervisor mounts it.
+if grep -q '^socket ' "${work}/registry.log"; then
+  fail "the app used a socket that its container was not told of"
+fi
+docker rm "${app}" >/dev/null
+to_supervisor=(-e SUPERVISOR_SOCKET=/run/supervisor/api/supervisor.sock -v "${work}/api:/run/supervisor/api:ro")
+start_first
+wait_for "the node to join the broker announced over the socket" stock_status_is online
+if docker exec "${app}" test -e /run/s6/container_environment/SUPERVISOR_TOKEN; then
+  fail "the container has a token: this shows nothing about the socket"
+fi
+docker logs "${app}" >"${work}/stock.log" 2>&1
+grep -q -F "reaching the Supervisor over the socket it gave this app" "${work}/stock.log" ||
+  fail "the log does not say how the app reaches the Supervisor"
+docker logs "${registry}" >"${work}/registry.log" 2>&1
+grep -q -E '^socket .*"GET /services/mqtt HTTP/1.1" 200' "${work}/registry.log" ||
+  fail "the service entry was not read over the socket"
+socket_asked_for_home_assistant() {
+  docker logs "${registry}" >"${work}/registry.log" 2>&1
+  grep -q -E '^socket .*"GET /core/websocket HTTP/1.1"' "${work}/registry.log"
+}
+wait_for "the app to ask for Home Assistant over the socket" socket_asked_for_home_assistant
+# Who is an administrator rests on the Supervisor's version, which is asked there as well.
+as_admin -fsS "http://${app}:8099/app/api/control/devices" >/dev/null ||
+  fail "with a socket and no token an administrator is not known as one"
+docker logs "${registry}" >"${work}/registry.log" 2>&1
+grep -q -E '^socket .*"GET /info HTTP/1.1" 200' "${work}/registry.log" ||
+  fail "the Supervisor's version was not read over the socket"
+[ "${#confined[@]}" -eq 0 ] || nothing_refused
+docker stop -t 30 "${app}" >/dev/null
+to_supervisor=(-e "SUPERVISOR_TOKEN=${supervisor_token}")
+pass "with a socket and no token the app does the same: the announced broker, Home Assistant and who is an administrator"
 
 # The operator's own broker without TLS (owner decision 4): the hidden switch,
 # under tls, to a broker on this host. Then the switch together with

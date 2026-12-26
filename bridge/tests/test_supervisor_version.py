@@ -17,7 +17,13 @@ import pytest
 from biscuit_bridge import __main__ as entry_point
 from biscuit_bridge import supervisor
 from biscuit_bridge.config import BridgeConfig
-from biscuit_bridge.supervisor import GroupsFromSupervisor, ServiceUnavailable, installed_version
+from biscuit_bridge.supervisor import (
+    Access,
+    GroupsFromSupervisor,
+    ServiceUnavailable,
+    Way,
+    installed_version,
+)
 
 TOKEN = "supervisor-token-0123456789abcdef"
 
@@ -47,8 +53,9 @@ def hassio():
     server.server_close()
 
 
-def ask(hassio, token: str | None = TOKEN) -> tuple[int, ...]:
-    return installed_version(token, host="127.0.0.1", port=hassio.server_address[1], timeout=5)
+def ask(hassio, token: str = TOKEN) -> tuple[int, ...]:
+    way = Way(token=token, host="127.0.0.1", port=hassio.server_address[1])
+    return installed_version(Access(*[way] if token else []), timeout=5)
 
 
 @pytest.mark.parametrize(
@@ -85,7 +92,7 @@ def test_an_answer_without_a_version_is_none(hassio, answer, reason):
 
 def test_without_a_token_nobody_is_asked(hassio):
     with pytest.raises(ServiceUnavailable) as refusal:
-        ask(hassio, None)
+        ask(hassio, "")
     assert refusal.value.reason == supervisor.NO_SUPERVISOR
     assert hassio.asked == []
 
@@ -159,15 +166,15 @@ def test_the_bridge_gives_the_interface_the_supervisors_word(monkeypatch):
         async def run(self) -> int:
             return 0
 
-    def version(token):
-        given["token"] = token
+    def version(access):
+        given["ways"] = access.ways
         return (2026, 10, 4)
 
     monkeypatch.setattr(webui, "start", start)
     monkeypatch.setattr(entry_point, "Runner", FakeRunner)
-    monkeypatch.setattr(entry_point, "installed_version", version)
+    monkeypatch.setattr(supervisor, "installed_version", version)
     monkeypatch.setenv("SUPERVISOR_TOKEN", TOKEN)
     cfg = BridgeConfig()
     cfg.webui.enabled = True
     assert asyncio.run(entry_point._amain(cfg)) == 0
-    assert given == {"names": True, "token": TOKEN}
+    assert given == {"names": True, "ways": (Way(token=TOKEN),)}

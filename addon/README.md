@@ -354,6 +354,7 @@ connects when the cause is gone.
 | `BLE-01` | `transport` is `ble`, and the host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine), or use `uart`. A Biscuit reached through Bluetooth proxies needs no adapter: add it under **Devices**. Checked again by itself |
 | `HOST-01` | This system does not hold the app to its AppArmor profile. Everything works, and nothing but the app's own code keeps it away from Home Assistant's passwords and sign-in tokens (see "What the app can reach in Home Assistant's configuration") | Run the app on Home Assistant OS, or on a system that has AppArmor switched on |
 | `HOST-02` | Home Assistant's Supervisor does not say whether the person who opened the page is an administrator, or could not be asked for its version. Everything but the Overview and What's new is for administrators, so it stays closed. The app goes on working | Update the Supervisor to 2026.10.4 or later, then load the page again |
+| `HOST-03` | Home Assistant's Supervisor gave the app no way to reach it. Biscuits in Home Assistant, the broker on this host and every page for administrators need that | Update the app. If there is no update, report it with the version of your Supervisor (**Settings → About**) |
 | `APP-01` | A fault in the app ended a part of it, which the finding names, and the app started that part again | Nothing, if it goes away by itself within 15 minutes. If it stays or comes back, restart the app and report it with the log, which has the cause |
 
 The part that carries out commands is started again once. If it ends a second
@@ -465,14 +466,18 @@ internet-facing port, put a reverse proxy in front and list it in
   never written into the rendered `/data/bridge.toml` and never logged.
 - With `homeassistant`, the bridge reads the broker's registration, including
   the service account's password, from the Supervisor before each connection
-  attempt, using the token every app is started with. It keeps the password in
-  memory only. The one other thing it asks of the Supervisor itself, once, is to
-  show this app in the sidebar. The app holds no Supervisor API role.
-- With the same token it talks to Home Assistant's own API
-  (`homeassistant_api: true`), where the token has an administrator's rights. It
-  uses it for the Biscuits in Home Assistant, to ask which version of its
-  integration is loaded, to put up the notification about a restart, and to
-  restart Home Assistant when an administrator presses the button.
+  attempt. It keeps the password in memory only. It asks two other things of the
+  Supervisor itself: its version, on which it rests whether the app knows who is an
+  administrator, and, once, to show this app in the sidebar. The app holds no
+  Supervisor API role.
+- Through the Supervisor it also talks to Home Assistant's own API
+  (`homeassistant_api: true`), with an administrator's rights. It uses it for
+  the Biscuits in Home Assistant, to ask which version of its integration is
+  loaded, to put up the notification about a restart, and to restart Home
+  Assistant when an administrator presses the button.
+- It reaches the Supervisor through a socket that a Supervisor of November 2026 or
+  later puts into the container of every app. With an older one it uses the host's
+  internal network and the token every app is started with.
 - **MAC hash key.** In `hashed` mode the bridge replaces each MAC address with a
   keyed hash. Leave `mac_hash_key` empty and the app generates a random 256-bit
   key on first start and keeps it in `/data/mac_hash.key` (mode 600). Pseudonyms
@@ -499,6 +504,7 @@ and receiver test suites on the image's own interpreter, starts the app against
 a real mutual-TLS broker, switches the receiver on and uploads to it with a
 token issued through the UI, starts it as a first install and as a stock
 install (the `homeassistant` profile against a plain broker announced by a
-stand-in Supervisor), has it install and remove the integration in a
-stand-in configuration folder under its AppArmor profile, and scans the image for vulnerabilities. See
+stand-in Supervisor, over the network with a token and over a socket without
+one), has it install and remove the integration in a stand-in configuration
+folder under its AppArmor profile, and scans the image for vulnerabilities. See
 [testing](../docs/testing.md).

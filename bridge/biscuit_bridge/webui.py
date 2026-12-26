@@ -48,6 +48,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .ha_setup import HaSetup
     from .map_tiles import MapSettings
     from .receiver_admin import ReceiverAdmin
+    from .supervisor import Access
 
 log = logging.getLogger("biscuit_bridge.webui")
 
@@ -105,6 +106,7 @@ def build_app(
     capture: CaptureService | None = None,
     ha_setup: HaSetup | None = None,
     names_groups: Callable[[], Awaitable[bool]] | None = None,
+    access: Access | None = None,
 ) -> web.Application:
     # Order matters: a peer that may not use the interface learns nothing from
     # it, not even its response headers. Everyone else gets the interface's
@@ -135,6 +137,7 @@ def build_app(
             capture=capture,
             ha_setup=ha_setup,
             names_groups=names_groups,
+            access=access,
         ),
     )
     return app
@@ -152,6 +155,7 @@ async def start(
     capture: CaptureService | None = None,
     ha_setup: HaSetup | None = None,
     names_groups: Callable[[], Awaitable[bool]] | None = None,
+    access: Access | None = None,
 ) -> web.AppRunner:
     # The configuration loader has checked this already; a listener is too
     # easy to start from other code to rely on that alone.
@@ -165,6 +169,7 @@ async def start(
         capture=capture,
         ha_setup=ha_setup,
         names_groups=names_groups,
+        access=access,
     )
     # No per-request access log. Every legitimate request comes from the one
     # gateway address, so the log would identify nobody, and it would let a

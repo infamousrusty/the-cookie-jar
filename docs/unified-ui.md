@@ -221,7 +221,8 @@ Home Assistant can reach a Biscuit, the card says what (see
   broker setting the bridge cannot use (`preflight.py`), for Bluetooth the host
   cannot offer (`BLE-01`), for a host that does not enforce the app's AppArmor
   profile (`HOST-01`, `ha_setup.py`), for a request whose user's role is not known
-  (`HOST-02`; it is about that request, so only its sender sees it), and for a part of the app that ended and
+  (`HOST-02`; it is about that request, so only its sender sees it), for an app that
+  the Supervisor gave no way to reach it (`HOST-03`), and for a part of the app that ended and
   was started again (`APP-01`, `loops.py`; it clears by itself 15 minutes after
   the last time). The Overview page
   shows them in a "Set-up needed" card between the Biscuits and the status
@@ -466,9 +467,10 @@ the receiver's command line.
   once) and revoking need a second press.
 - **Support diagnostics.** A button downloads the receiver's support
   diagnostics (`receiver/README.md`) as `cookie-jar-receiver-diagnostics.json`:
-  settings, versions, counts and sizes, with the app's version and its broker
+  settings, versions, counts and sizes, with the app's version, its broker
   connection (`connection`: profile, tier, shared account; never the broker's
-  address or a credential) added, and nothing from an upload, a node or the
+  address or a credential) and how it reached the Supervisor last (`supervisor`:
+  `socket`, `tcp` or nothing) added, and nothing from an upload, a node or the
   host. The route is
   `POST api/receiver/diagnostics`, a POST on purpose: each document writes a
   row in the receiver's audit trail, so the write guard applies and another
@@ -573,8 +575,9 @@ takes.
 - **Through Home Assistant.** The Biscuits the `the_cookie_jar` integration is
   connected to through Home Assistant's Bluetooth proxies. The bridge reaches
   them through WebSocket commands the integration registers, over the
-  Supervisor's proxy to Core, authenticated with the token the Supervisor
-  issues to the app's container (`homeassistant_api: true`). All of them
+  Supervisor's proxy to Core (`homeassistant_api: true`): through the socket the
+  Supervisor puts into the app's container, or over the host's internal network with
+  the token it issues to it ([security](security.md)). All of them
   require a Home Assistant administrator. Two serve this view, `the_cookie_jar/devices`
   and `the_cookie_jar/command`; those under `the_cookie_jar/observations` serve Live
   results and those under `the_cookie_jar/capture` the capture tool.
@@ -620,7 +623,7 @@ takes.
   commands to one Biscuit go one after another, except a Stop, which waits for nothing
   ([ADR-0038](architecture/decisions/0038-the-integration-keeps-the-link.md)). The view
   refreshes every five seconds while it is open, and stops when the operator leaves it.
-- **Outside Home Assistant** (no Supervisor token), the second path says so
+- **Outside Home Assistant** (no Supervisor), the second path says so
   and every command to it answers 404.
 
 ### Data views

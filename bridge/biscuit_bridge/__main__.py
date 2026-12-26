@@ -12,19 +12,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import os
 import signal
 import sys
 import threading
 from functools import partial
 from pathlib import Path
 
-from . import __version__
+from . import __version__, supervisor
 from .config import load
 from .mqtt_publisher import MqttPublisher
-from .preflight import Finding
+from .preflight import cut_off
 from .runner import Runner
-from .supervisor import GroupsFromSupervisor, installed_version, offer_sidebar_entry
 
 log = logging.getLogger("biscuit_bridge")
 
@@ -33,7 +31,10 @@ EXIT_CONFIG = 78
 
 
 async def _amain(cfg) -> int:
-    pub = MqttPublisher(cfg)
+    # The ways to the Supervisor, where there is one. Three parts of the app use them:
+    # the broker it announces, the connection to Home Assistant, the sidebar entry.
+    access = supervisor.Access.from_environment()
+    pub = MqttPublisher(cfg, service=lambda: supervisor.mqtt_service(access))
 
     # Client for the upload receiver's admin socket, when the receiver is on.
     # Two users: the admin UI (node management) and the MQTT entities. Neither
@@ -47,20 +48,20 @@ async def _amain(cfg) -> int:
         except Exception as exc:
             log.warning("upload receiver client failed to start: %s", exc)
 
-    # What the installer found out about this system before the bridge started.
-    host: tuple[Finding, ...] = ()
+    # What there is to say about this system before anything has been tried.
+    host = cut_off(cfg, access.ways)
     if cfg.homeassistant.integration_status:
         from .ha_setup import host_findings
 
-        host = host_findings(cfg.homeassistant.integration_status)
-        for finding in host:
-            log.warning("set-up needed %s", finding.line())
+        host += host_findings(cfg.homeassistant.integration_status)
+    for finding in host:
+        log.warning("set-up needed %s", finding.line())
 
     runner = Runner(cfg, pub, receiver_status=receiver_admin, host_findings=host)
 
     # Biscuits that Home Assistant reaches through its Bluetooth proxies, for
-    # the Devices view (ADR-0016). Only under a Supervisor, which issues the
-    # token, and only when the configuration asks for it.
+    # the Devices view (ADR-0016). Only under a Supervisor, which passes the
+    # connection on, and only when the configuration asks for it.
     ha_devices = None
     ha_setup = None
     reminding = None
@@ -68,10 +69,10 @@ async def _amain(cfg) -> int:
         from .ha_devices import HaDevices
         from .ha_setup import HaSetup
 
-        ha_devices = HaDevices.from_environment()
-        if ha_devices is None:
-            log.warning("homeassistant.devices is on, but no Supervisor token was issued")
+        if not access.ways:
+            log.warning("homeassistant.devices is on, but there is no way to a Supervisor")
         else:
+            ha_devices = HaDevices(access)
             # The integration was put in place before the bridge started; Home
             # Assistant loads it at its next restart, and says so if one is due.
             ha_setup = HaSetup(
@@ -106,9 +107,10 @@ async def _amain(cfg) -> int:
                 map_settings=cfg.webui.map,
                 capture=capture,
                 ha_setup=ha_setup,
-                names_groups=GroupsFromSupervisor(
-                    partial(installed_version, os.environ.get("SUPERVISOR_TOKEN"))
+                names_groups=supervisor.GroupsFromSupervisor(
+                    partial(supervisor.installed_version, access)
                 ),
+                access=access,
             )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)
@@ -130,8 +132,8 @@ async def _amain(cfg) -> int:
     # thread of its own: nothing waits for it, not even a shutdown.
     if cfg.homeassistant.sidebar_marker:
         threading.Thread(
-            target=offer_sidebar_entry,
-            args=(os.environ.get("SUPERVISOR_TOKEN"), Path(cfg.homeassistant.sidebar_marker)),
+            target=supervisor.offer_sidebar_entry,
+            args=(access, Path(cfg.homeassistant.sidebar_marker)),
             daemon=True,
         ).start()
 

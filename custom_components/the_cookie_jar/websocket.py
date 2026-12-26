@@ -1,7 +1,7 @@
 """The app's view of the Biscuits this integration reaches (ADR-0016).
 
 WebSocket commands for the add-on's interface, which connects through the
-Supervisor's Core proxy with the token issued to its container:
+Supervisor's Core proxy:
 
 ``the_cookie_jar/devices``
     Each loaded Biscuit's identity, link health, scan state, observation counts

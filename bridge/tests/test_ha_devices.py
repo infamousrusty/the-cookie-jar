@@ -47,6 +47,7 @@ from biscuit_bridge.parser import (  # noqa: E402
     STAObservation,
 )
 from biscuit_bridge.scan_state import NOTHING_TOLD  # noqa: E402
+from biscuit_bridge.supervisor import Access, Way  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
 
 TOKEN = "supervisor-token-" + "x" * 40
@@ -213,6 +214,10 @@ class FakeHomeAssistant:
         return [m for m in self.received if not m["type"].endswith("/devices")]
 
 
+def over_network(port: int) -> Access:
+    return Access(Way(token=TOKEN, host="127.0.0.1", port=port))
+
+
 def run(scenario):
     """Start the stand-in, hand ``scenario`` a client for it, clean up."""
 
@@ -222,7 +227,7 @@ def run(scenario):
         app.router.add_get("/core/websocket", fake.handle)
         server = TestServer(app)
         await server.start_server()
-        client = HaDevices(TOKEN, str(server.make_url("/core/websocket")), timeout=2.0)
+        client = HaDevices(over_network(server.port), timeout=2.0)
         try:
             return await scenario(fake, client, server)
         finally:
@@ -267,7 +272,7 @@ def test_an_unexpected_greeting_is_a_bad_response():
 
 def test_nothing_listening_is_unavailable():
     async def main():
-        client = HaDevices(TOKEN, "ws://127.0.0.1:9/core/websocket", timeout=2.0)
+        client = HaDevices(over_network(9), timeout=2.0)
         try:
             with pytest.raises(HaDevicesError) as err:
                 await client.devices()
@@ -328,7 +333,7 @@ def test_a_command_has_more_time_than_a_question():
     """Home Assistant may have to connect to the Biscuit first."""
 
     async def scenario(fake, client, _server):
-        assert HaDevices(TOKEN)._command_timeout == 30.0
+        assert HaDevices(over_network(9))._command_timeout == 30.0
         await client.devices()
         client._timeout = 0.05
         fake.held["the_cookie_jar/command"] = asyncio.Event()
@@ -467,17 +472,13 @@ def test_a_stray_message_is_skipped():
 
 
 def test_the_token_is_not_in_the_representation():
-    assert TOKEN not in repr(HaDevices(TOKEN))
+    access = over_network(9)
+    assert TOKEN not in repr(HaDevices(access)) + repr(access) + repr(access.ways)
 
 
-def test_from_environment_needs_a_token(monkeypatch):
-    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
-    assert HaDevices.from_environment() is None
-    monkeypatch.setenv("SUPERVISOR_TOKEN", TOKEN)
-    client = HaDevices.from_environment()
-    assert client is not None
+def test_there_is_no_client_without_a_supervisor():
     with pytest.raises(ValueError):
-        HaDevices("")
+        HaDevices(Access())
 
 
 # -- what is sent ---------------------------------------------------------------

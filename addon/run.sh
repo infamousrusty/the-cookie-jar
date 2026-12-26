@@ -15,9 +15,9 @@
 #
 # Which broker is used is decided by the bridge, not here: this script passes
 # on mqtt_connection and the broker options as they are. For the homeassistant
-# profile the bridge reads the announced broker from the Supervisor itself,
-# with the SUPERVISOR_TOKEN this container was started with, so the service
-# password is never written anywhere. The broker's certificates are not
+# profile the bridge reads the announced broker from the Supervisor itself, over
+# the socket or with the token this container was started with (SUPERVISOR_SOCKET,
+# SUPERVISOR_TOKEN), so the service password is never written anywhere. The broker's certificates are not
 # checked here either. A setting the bridge cannot use stops the broker
 # connection, not the app: the interface stays up and says what is missing
 # (set-up findings).

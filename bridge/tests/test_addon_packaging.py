@@ -942,6 +942,9 @@ def test_the_app_shows_the_biscuits_home_assistant_reaches(launch, monkeypatch):
     assert _load(launch, started, monkeypatch).homeassistant.devices is True
     manifest = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
     assert manifest["homeassistant_api"] is True
+    # Said, not left to a default that the Supervisor is going to change.
+    assert manifest["supervisor_api_tcp"] is True
+    assert manifest["homeassistant_api_proxy"] is True
     # Core API access only: no Supervisor API role is asked for.
     assert "hassio_api" not in manifest
     assert "hassio_role" not in manifest

@@ -25,6 +25,7 @@ from homeassistant.setup import async_setup_component  # noqa: E402
 
 import custom_components.the_cookie_jar  # noqa: E402, F401
 from biscuit_bridge.ha_devices import HaDevices  # noqa: E402
+from biscuit_bridge.supervisor import Access, Way  # noqa: E402
 from custom_components.the_cookie_jar import coordinator  # noqa: E402
 from custom_components.the_cookie_jar import link as keeper  # noqa: E402
 
@@ -89,6 +90,7 @@ async def app_client(hass, aiohttp_client, hass_access_token, socket_enabled):
     """The app's Home Assistant client, on this core's WebSocket."""
     assert await async_setup_component(hass, "websocket_api", {})
     server = (await aiohttp_client(hass.http.app)).server
-    client = HaDevices(hass_access_token, str(server.make_url("/api/websocket")))
+    here = Way(token=hass_access_token, host=server.host, port=server.port)
+    client = HaDevices(Access(here), "/api/websocket")
     yield client
     await client.close()

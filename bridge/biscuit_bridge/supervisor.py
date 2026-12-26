@@ -1,8 +1,10 @@
-"""What this app asks of the Home Assistant Supervisor.
+"""How this app reaches the Home Assistant Supervisor, and what it asks of it.
 
-Two things: the MQTT service it announces (``mqtt_service``), and, once for
-each installation, an entry for this app in Home Assistant's sidebar
-(``offer_sidebar_entry``).
+It asks three things: the MQTT service it announces (``mqtt_service``), its version
+(``installed_version``, on which rests whether the interface knows who is an
+administrator), and, once for each installation, an entry for this app in Home
+Assistant's sidebar (``offer_sidebar_entry``). The Supervisor also passes the app's
+connection to Home Assistant on (``ha_devices.py``), which takes the same ways.
 
 A broker app that provides MQTT on a Home Assistant host registers its
 address and a shared account with the Supervisor; apps that declare the
@@ -11,10 +13,16 @@ once, and checks its shape. What the bridge then does with it, and what it
 refuses, is decided in ``preflight.py``
 (docs/architecture/decisions/0014-tiered-broker-connection-for-a-standard-install.md).
 
-The Supervisor is reached at a fixed name over plain HTTP on the host's
-internal network, which is how every app reaches it; the token it issued to
-this container goes nowhere else. No proxy is used and no redirect followed:
-this is a direct ``http.client`` connection, not a URL opener.
+There are two ways to it (``Access``), and this module is the one place that
+knows them. A Supervisor from November 2026 on puts a socket of its own into the
+container of every app and names it in ``SUPERVISOR_SOCKET``: whoever opens it is
+this app, so nothing secret is sent. Every Supervisor so far also answers at a fixed
+name on the host's internal network, over plain HTTP and to the token that it issued
+to this container; that way is going to be withdrawn. The socket is taken where there
+is one, and the network when it cannot be connected to: only then, so nothing is
+asked twice. The token goes nowhere else, and never over the socket. No proxy is used
+and no redirect followed: this is a direct ``http.client`` connection, not a URL
+opener.
 
 The entry carries a password. It is returned to the caller and is never
 logged here, and no error text is built from the response body.
@@ -33,9 +41,11 @@ import contextlib
 import http.client
 import json
 import logging
+import os
 import re
+import socket
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,6 +53,9 @@ from .access import SUPERVISOR_WITH_GROUPS
 
 log = logging.getLogger("biscuit_bridge.supervisor")
 
+# What the Supervisor calls them in the container's environment.
+SOCKET_ENV = "SUPERVISOR_SOCKET"
+TOKEN_ENV = "SUPERVISOR_TOKEN"  # nosec B105 - the name of a variable, not a token
 SUPERVISOR_HOST = "supervisor"
 SUPERVISOR_PORT = 80
 SERVICE_PATH = "/services/mqtt"
@@ -74,7 +87,7 @@ class NotAsked(ServiceUnavailable):
     """There was no connection to the Supervisor, so it was never asked."""
 
 
-# Not running under the Supervisor at all: no token was issued.
+# Not running under the Supervisor at all: it gave neither a socket nor a token.
 NO_SUPERVISOR = "no_supervisor"
 # The Supervisor answered: no app provides MQTT on this host.
 NOT_ANNOUNCED = "not_announced"
@@ -83,6 +96,57 @@ FORBIDDEN = "forbidden"
 # No answer, or an answer that is not a service entry.
 UNREACHABLE = "unreachable"
 MALFORMED = "malformed"
+
+
+@dataclass(frozen=True)
+class Way:
+    """One way to the Supervisor: its socket, or its name on the network and a token."""
+
+    socket: str = ""
+    token: str = field(default="", repr=False)
+    host: str = SUPERVISOR_HOST
+    port: int = SUPERVISOR_PORT
+
+    @property
+    def name(self) -> str:
+        """``socket`` or ``tcp``, for the log and the support diagnostics."""
+        return "socket" if self.socket else "tcp"
+
+    @property
+    def authority(self) -> str:
+        """What a request over this way names as its host."""
+        return "localhost" if self.socket else f"{self.host}:{self.port}"
+
+
+class Access:
+    """The ways to the Supervisor that this container has, in the order to try them."""
+
+    def __init__(self, *ways: Way) -> None:
+        self.ways = ways
+        self.used = ""  # the name of the way that the last connection took
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] = os.environ) -> Access:
+        """What the Supervisor gave this container. No ways where there is none."""
+        ways = []
+        if path := environ.get(SOCKET_ENV):
+            ways.append(Way(socket=path))
+        if token := environ.get(TOKEN_ENV):
+            ways.append(Way(token=token))
+        return cls(*ways)
+
+    def took(self, way: Way, failed: str = "") -> None:
+        """A connection was made over this way; ``failed`` says why not over the one before."""
+        if way.name == self.used:
+            return
+        self.used = way.name
+        if way.socket:
+            log.info("reaching the Supervisor over the socket it gave this app")
+        else:
+            log.info(
+                "reaching the Supervisor over the host's internal network, with this app's token%s",
+                f" (its socket could not be opened: {failed})" if failed else "",
+            )
 
 
 @dataclass(frozen=True)
@@ -128,21 +192,11 @@ def _parse(data: dict) -> MqttService:
     return MqttService(provider, host, port, ssl, username, password)
 
 
-def mqtt_service(
-    token: str | None,
-    *,
-    host: str = SUPERVISOR_HOST,
-    port: int = SUPERVISOR_PORT,
-    timeout: float = TIMEOUT,
-) -> MqttService:
-    """Return the announced MQTT service, or raise :class:`ServiceUnavailable`.
-
-    ``token`` is the container's ``SUPERVISOR_TOKEN``. ``host`` and ``port``
-    exist for the tests; the bridge always uses the defaults.
-    """
-    if not token:
+def mqtt_service(access: Access, *, timeout: float = TIMEOUT) -> MqttService:
+    """Return the announced MQTT service, or raise :class:`ServiceUnavailable`."""
+    if not access.ways:
         raise ServiceUnavailable(NO_SUPERVISOR)
-    status, body = _exchange("GET", SERVICE_PATH, token, host, port, timeout)
+    status, body = _exchange(access, "GET", SERVICE_PATH, timeout)
     if status in (401, 403):
         raise ServiceUnavailable(FORBIDDEN, f"HTTP {status}")
     if status == 400:
@@ -155,20 +209,14 @@ def mqtt_service(
     return _parse(_entry(body))
 
 
-def installed_version(
-    token: str | None,
-    *,
-    host: str = SUPERVISOR_HOST,
-    port: int = SUPERVISOR_PORT,
-    timeout: float = TIMEOUT,
-) -> tuple[int, ...]:
+def installed_version(access: Access, *, timeout: float = TIMEOUT) -> tuple[int, ...]:
     """The Supervisor's own version, or :class:`ServiceUnavailable`.
 
     Every app may ask for it, without a permission in its manifest.
     """
-    if not token:
+    if not access.ways:
         raise ServiceUnavailable(NO_SUPERVISOR)
-    status, body = _exchange("GET", INFO_PATH, token, host, port, timeout)
+    status, body = _exchange(access, "GET", INFO_PATH, timeout)
     if status != 200:
         raise ServiceUnavailable(UNREACHABLE, f"HTTP {status}")
     found = _VERSION.match(str(_entry(body).get("supervisor")))
@@ -230,14 +278,7 @@ class GroupsFromSupervisor:
 _WITH_GROUPS = tuple(int(part) for part in SUPERVISOR_WITH_GROUPS.split("."))
 
 
-def offer_sidebar_entry(
-    token: str | None,
-    done: Path,
-    *,
-    host: str = SUPERVISOR_HOST,
-    port: int = SUPERVISOR_PORT,
-    timeout: float = TIMEOUT,
-) -> bool:
+def offer_sidebar_entry(access: Access, done: Path, *, timeout: float = TIMEOUT) -> bool:
     """Switch this app's sidebar entry on, unless that was done before.
 
     ``done`` is an empty file that says it was. It is made before the request,
@@ -249,7 +290,7 @@ def offer_sidebar_entry(
     the entry was switched on now. Never raises: the app works the same
     without it.
     """
-    if not token:
+    if not access.ways:
         return False
     try:
         done.touch(mode=0o600, exist_ok=False)
@@ -259,9 +300,7 @@ def offer_sidebar_entry(
         log.warning("sidebar entry not switched on: cannot write %s (%s)", done, err.strerror)
         return False
     try:
-        status, _ = _exchange(
-            "POST", OWN_OPTIONS_PATH, token, host, port, timeout, {"ingress_panel": True}
-        )
+        status, _ = _exchange(access, "POST", OWN_OPTIONS_PATH, timeout, {"ingress_panel": True})
         problem = "" if status == 200 else f"HTTP {status}"
     except NotAsked as err:
         problem = str(err)
@@ -284,27 +323,51 @@ def offer_sidebar_entry(
     return True
 
 
+class _SocketConnection(http.client.HTTPConnection):
+    """HTTP over the Supervisor's socket."""
+
+    def __init__(self, way: Way, timeout: float) -> None:
+        super().__init__(way.authority, timeout=timeout)
+        self._path = way.socket
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self._path)
+
+
+def _connect(access: Access, timeout: float) -> tuple[http.client.HTTPConnection, Way]:
+    """An open connection, over the first way that can be connected to."""
+    failed = ""
+    for way in access.ways:
+        connection = (
+            _SocketConnection(way, timeout)
+            if way.socket
+            else http.client.HTTPConnection(way.host, way.port, timeout=timeout)
+        )
+        try:
+            connection.connect()
+        except OSError as err:
+            connection.close()
+            failed = type(err).__name__
+            continue
+        access.took(way, failed)
+        return connection, way
+    raise NotAsked(UNREACHABLE, failed)
+
+
 def _exchange(
-    method: str,
-    path: str,
-    token: str,
-    host: str,
-    port: int,
-    timeout: float,
-    body: dict | None = None,
+    access: Access, method: str, path: str, timeout: float, body: dict | None = None
 ) -> tuple[int, bytes]:
     """One request to the Supervisor: the answer's status, and the start of its body."""
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    connection, way = _connect(access, timeout)
+    headers = {"Accept": "application/json"}
+    if way.token:
+        headers["Authorization"] = f"Bearer {way.token}"
     payload = None
     if body is not None:
         headers["Content-Type"] = "application/json"
         payload = json.dumps(body).encode()
-    connection = http.client.HTTPConnection(host, port, timeout=timeout)
-    try:
-        connection.connect()
-    except OSError as err:
-        connection.close()
-        raise NotAsked(UNREACHABLE, type(err).__name__) from err
     try:
         connection.request(method, path, body=payload, headers=headers)
         response = connection.getresponse()

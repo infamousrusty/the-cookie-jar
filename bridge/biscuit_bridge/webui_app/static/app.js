@@ -121,6 +121,7 @@ const NO_BISCUIT = "Home Assistant has no Biscuit set up. Add one there under Se
 // What a set-up finding means for the app, by the start of its code.
 const FINDING_STOPS = [
   ["HOST-02", "Closes: every page that only administrators may use"],
+  ["HOST-03", "Stops: Biscuits in Home Assistant. Closes: every page that only administrators may use"],
   ["HOST-", "Stops nothing, and leaves the app less protected"],
   ["MQTT-", "Stops: publishing to an MQTT broker"],
   ["BLE-", "Stops: this app's own Bluetooth"],

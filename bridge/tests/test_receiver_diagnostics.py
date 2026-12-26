@@ -29,6 +29,7 @@ from biscuit_bridge import receiver_diagnostics  # noqa: E402
 from biscuit_bridge.access import WRITE_HEADER  # noqa: E402
 from biscuit_bridge.receiver_admin import ReceiverAdmin  # noqa: E402
 from biscuit_bridge.receiver_diagnostics import project  # noqa: E402
+from biscuit_bridge.supervisor import Access, Way  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
 from biscuit_bridge.webui_app import server as ui_server  # noqa: E402
 
@@ -138,7 +139,9 @@ def _serve(body, receiver: Receiver | None = None, *, enabled: bool = True, runn
         if running:
             await web.UnixSite(backend, socket_path).start()
         admin = ReceiverAdmin(socket_path) if enabled else None
-        ui = TestClient(TestServer(build_app(StubRunner(), (), admin)))
+        access = Access(Way(socket="/run/made-up.sock"), Way(token="made-up"))
+        access.took(access.ways[1])
+        ui = TestClient(TestServer(build_app(StubRunner(), (), admin, access=access)))
         await ui.start_server()
         try:
             return await body(ui, admin, receiver)
@@ -312,10 +315,11 @@ def test_the_download_is_a_file_holding_the_projected_document(caplog):
         "kind": "cookie-jar-receiver-support-diagnostics",
         "app_version": biscuit_bridge.__version__,
         "connection": {"profile": "plain", "tier": "plain", "shared_account": False},
+        "supervisor": "tcp",
         "receiver": expected,
     }
     assert "North gate" not in text and "/data/receiver" not in text
-    assert "broker.lan" not in text and "hunter2" not in text
+    assert "broker.lan" not in text and "hunter2" not in text and "made-up" not in text
     # One request to the receiver, and the one that is meant.
     assert receiver.calls == [("GET", "/v1/diagnostics")]
     assert "receiver support diagnostics made for the admin UI" in caplog.text

@@ -372,7 +372,7 @@ def test_the_process_exits_with_the_code_that_says_so(tmp_path, quick, monkeypat
         raise RuntimeError("fault")
 
     monkeypatch.setattr(Runner, "_command_loop", ends)
-    monkeypatch.setattr(entry, "MqttPublisher", lambda _cfg: Publisher())
+    monkeypatch.setattr(entry, "MqttPublisher", lambda _cfg, **_: Publisher())
     monkeypatch.setenv("MAC_HASH_KEY", "ab" * 32)
     toml = tmp_path / "bridge.toml"
     toml.write_text(

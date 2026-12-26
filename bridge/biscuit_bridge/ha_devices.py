@@ -3,9 +3,10 @@
 A Biscuit behind an ESPHome Bluetooth proxy is connected to Home Assistant
 Core, through the ``the_cookie_jar`` integration, not to this app. The app
 reaches those Biscuits through WebSocket commands the integration registers,
-over the Supervisor's proxy to Core (``WS_URL``), authenticated with the token
-the Supervisor issued to this container (``SUPERVISOR_TOKEN``, granted by
-``homeassistant_api: true`` in the app's manifest).
+over the Supervisor's proxy to Core (``WS_PATH``, granted by ``homeassistant_api:
+true`` in the app's manifest). ``supervisor.py`` knows the ways to the Supervisor:
+over its socket, which tells it by itself who is asking, or over the host's internal
+network, authenticated with the token that it issued to this container.
 
 This module is deliberately narrow, in the same way as ``receiver_admin``:
 
@@ -25,8 +26,8 @@ This module is deliberately narrow, in the same way as ``receiver_admin``:
   field added to the integration does not reach a browser by accident;
 * error codes are mapped from known lists; a refusal carries only the shared
   core's own snake_case token, never exception text;
-* the token is sent once per connection, in the authentication message, and
-  is never logged.
+* the token is sent once per connection over the network, in the authentication
+  message, never over the socket, and is never logged.
 
 One connection is held, opened on first use and dropped when it fails, so
 the next request opens a fresh one. Requests run side by side and their answers
@@ -49,7 +50,6 @@ import asyncio
 import itertools
 import json
 import logging
-import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -63,15 +63,11 @@ from .heard import FINDS, MAX_ASKS, PLACES
 from .scan_state import IDLE, NOTHING_TOLD
 from .scans import TOPIC_IDS
 from .sighting import FOUND, KINDS
+from .supervisor import Access
 
 log = logging.getLogger("biscuit_bridge.ha_devices")
 
-# Plain WebSocket by necessity: the Supervisor serves its API, and this proxy,
-# only over plain HTTP on the host's internal network, which every app uses
-# (supervisor.py reaches it the same way). There is no TLS endpoint to use,
-# so the Semgrep insecure-WebSocket rule is suppressed on this line only.
-WS_URL = "ws://supervisor/core/websocket"  # nosemgrep
-SUPERVISOR_ENV = "SUPERVISOR_TOKEN"
+WS_PATH = "/core/websocket"
 
 _TIMEOUT_SECONDS = 10.0
 # The integration may have to connect to the Biscuit before it can send it a command.
@@ -479,16 +475,16 @@ class HaDevices:
 
     def __init__(
         self,
-        token: str,
-        url: str = WS_URL,
+        access: Access,
+        path: str = WS_PATH,
         *,
         timeout: float = _TIMEOUT_SECONDS,
         command_timeout: float = _COMMAND_SECONDS,
     ):
-        if not token:
-            raise ValueError("a Supervisor token is required")
-        self._token = token
-        self._url = url
+        if not access.ways:
+            raise ValueError("a way to the Supervisor is required")
+        self._access = access
+        self._path = path
         self._timeout = timeout
         self._command_timeout = command_timeout
         self._link: _Link | None = None
@@ -506,15 +502,6 @@ class HaDevices:
         to be asked.
         """
         return self._link.fit if self._link is not None else None
-
-    @classmethod
-    def from_environment(cls) -> HaDevices | None:
-        """A client when running under the Supervisor, else ``None``."""
-        token = os.environ.get(SUPERVISOR_ENV, "")
-        return cls(token) if token else None
-
-    def __repr__(self) -> str:  # never show the token
-        return f"HaDevices(url={self._url!r})"
 
     async def devices(self) -> list[dict[str, Any]]:
         """Every Biscuit in Home Assistant, those under the old name included.
@@ -847,15 +834,7 @@ class HaDevices:
     async def _connection(self) -> _Link:
         if self._link is not None:
             return self._link
-        session = aiohttp.ClientSession()
-        try:
-            ws = await session.ws_connect(
-                self._url, max_msg_size=_MAX_MESSAGE_BYTES, autoping=True, heartbeat=30
-            )
-            await self._authenticate(ws)
-        except BaseException:
-            await session.close()  # and the connection with it
-            raise
+        session, ws = await self._open()
         log.info("connected to Home Assistant for proxied Biscuits")
         link = self._link = _Link(session, ws)
         link.reader = asyncio.create_task(self._read(link))
@@ -863,14 +842,47 @@ class HaDevices:
         link.reader.add_done_callback(self._readers.discard)
         return link
 
-    async def _authenticate(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+    async def _open(self) -> tuple[aiohttp.ClientSession, aiohttp.ClientWebSocketResponse]:
+        """A connection over the first way to the Supervisor that can be connected to."""
+        unreachable: aiohttp.ClientConnectorError | None = None
+        failed = ""
+        for way in self._access.ways:
+            session = aiohttp.ClientSession(
+                connector=aiohttp.UnixConnector(path=way.socket) if way.socket else None
+            )
+            try:
+                # Plain WebSocket by necessity: the Supervisor serves its API, and this
+                # proxy, only over plain HTTP, on its socket and on the host's internal
+                # network. There is no TLS endpoint to use, so the Semgrep
+                # insecure-WebSocket rule is suppressed on this line only.
+                url = f"ws://{way.authority}{self._path}"  # nosemgrep
+                ws = await session.ws_connect(
+                    url, max_msg_size=_MAX_MESSAGE_BYTES, autoping=True, heartbeat=30
+                )
+                await self._authenticate(ws, way.token)
+            except aiohttp.ClientConnectorError as err:
+                await session.close()
+                unreachable, failed = err, type(err.os_error).__name__
+                continue
+            except BaseException as err:
+                await session.close()  # and the connection with it
+                if isinstance(err, aiohttp.ClientError | HaDevicesError):
+                    self._access.took(way, failed)  # it was reached, and refused
+                raise
+            self._access.took(way, failed)
+            return session, ws
+        raise unreachable or HaDevicesError(UNAVAILABLE)
+
+    async def _authenticate(self, ws: aiohttp.ClientWebSocketResponse, token: str) -> None:
         hello = await self._receive(ws)
         if hello.get("type") != "auth_required":
             raise HaDevicesError(BAD_RESPONSE)
-        await ws.send_str(json.dumps({"type": "auth", "access_token": self._token}))
+        # The Supervisor waits for this message on its socket too, where it knows
+        # already who is asking and reads nothing in it.
+        await ws.send_str(json.dumps({"type": "auth"} | ({"access_token": token} if token else {})))
         verdict = await self._receive(ws)
         if verdict.get("type") == "auth_invalid":
-            log.warning("Home Assistant refused this app's token")
+            log.warning("Home Assistant refused this app")
             raise HaDevicesError(UNAUTHORIZED)
         if verdict.get("type") != "auth_ok":
             raise HaDevicesError(BAD_RESPONSE)

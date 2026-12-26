@@ -35,8 +35,8 @@ with its own risks in section 4.
 | Node ↔ broker, `tls` profile | MQTT over **TLS 1.2+**, per-node username + **mutual TLS** (client cert), per-node **ACL** limiting each node to `biscuit/<its id>/#` |
 | App ↔ the host's own broker, `homeassistant` profile | **No transport protection.** Plain MQTT that cannot leave the host: the broker is the one the Supervisor's service registry names, registered by an allow-listed app, at an address checked to be inside `172.30.32.0/23` on every attempt. Identity is the Supervisor's shared service account unless the operator gives the app its own. The Mosquitto app applies no access list: every login can read and write every topic. Only the commands for everyone are accepted across this boundary, as over MQTT on any profile (section 3) |
 | App ↔ the operator's own broker, plain MQTT (`mqtt_plain_text`) | **No transport protection, and it can cross the local network.** Only by an explicit, hidden opt-in. Every address the broker resolves to must be on this host or a local network (RFC 1918, link-local, IPv6 unique-local), checked and pinned before every attempt; an internet address is refused. Identity is the node's own login, sent in clear. Only the commands for everyone are accepted across this boundary |
-| App ↔ Supervisor | The app's own token, used for two reads (`GET /services/mqtt` and, for the Supervisor's version, `GET /info`) and, once, to show the app in the sidebar (`POST /addons/self/options`). No Supervisor API role |
-| App ↔ Home Assistant's API | The same token, which Home Assistant gives an administrator's rights (`homeassistant_api`). The app uses a fixed set of calls: the Biscuits, the version of its integration, how many Biscuits are set up in it, its notifications, and the restart an administrator presses for |
+| App ↔ Supervisor | A socket that the Supervisor puts into this app's container and by which it knows who is asking; where there is none, HTTP on the host's internal network with the app's own token (section 3). Used for two reads (`GET /services/mqtt` and, for the Supervisor's version, `GET /info`) and, once, to show the app in the sidebar (`POST /addons/self/options`). No Supervisor API role |
+| App ↔ Home Assistant's API | Through the Supervisor, the same two ways. Either has an administrator's rights in Home Assistant (`homeassistant_api`). The app uses a fixed set of calls: the Biscuits, the version of its integration, how many Biscuits are set up in it, its notifications, and the restart an administrator presses for |
 | App ↔ Home Assistant's configuration folder | Mapped for writing, because the Supervisor maps it whole or not at all. An **AppArmor profile** closes it to every process in the container except the installer, which reaches three paths in it: the integration's own folder, the app's `.the_cookie_jar`, and `custom_components` itself to put the integration in. It cannot read `secrets.yaml` or `.storage` |
 | App ↔ the host's system bus | For the host's own Bluetooth adapter (`host_dbus`). The AppArmor profile allows BlueZ and no other service, where the bus enforces such rules (section 4) |
 | ESPHome node ↔ HA | Encrypted **native API** (per-node PSK) + authenticated OTA |
@@ -171,6 +171,21 @@ with its own risks in section 4.
   system bus included. The kernel holds it to that without AppArmor, too. But AppArmor
   is what keeps it from the files and the processes of the app's other parts, which
   have such connections. What the receiver can still reach is in section 4.
+- **The way to the Supervisor and to Home Assistant** — a Supervisor of November
+  2026 or later puts a socket into the container of every app (`SUPERVISOR_SOCKET`).
+  The app takes it where it is there: nothing secret is sent, and nothing crosses the
+  network that every app on the host shares. Without it, or when it cannot be opened,
+  the app goes over that network with the token that the Supervisor gave its container
+  (`SUPERVISOR_TOKEN`), as before; the token is never sent over the socket. Both are
+  open to whatever runs as the bridge, so neither holds back a bridge that is taken
+  over; the upload receiver is given no token and can open no such socket (above).
+  The Supervisor still puts the token into the container. Home Assistant is going to
+  withdraw it, and has named no date for apps (looked up on 26 December 2026). Until the
+  app has worked over the socket on real installations, its manifest asks to keep the
+  network way (`supervisor_api_tcp`, `homeassistant_api_proxy`), so that a changed default
+  takes nothing away. An app that is given no way at all says so (`HOST-03`). The log
+  and the support diagnostics say which way was used
+  (`bridge/biscuit_bridge/supervisor.py`).
 - **The integration is installed whole or not at all** — compared by SHA-256,
   written elsewhere and checked, and moved into the place of the old one. A start
   that is cut short in between is finished or undone by the next. A copy that
