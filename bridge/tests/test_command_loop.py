@@ -324,6 +324,14 @@ def test_a_biscuit_that_cannot_be_released_does_not_hold_up_the_end(
     assert "not released cleanly" in caplog.text
 
 
+def test_the_time_for_the_release_fits_the_container():
+    """Longer than an ordinary release, shorter than what the image's init allows."""
+    dockerfile = Path(__file__).parents[2] / "addon" / "Dockerfile"
+    # Not set, so s6-overlay's default: 3000 ms from the stop to the kill.
+    assert "S6_KILL_GRACETIME" not in dockerfile.read_text(encoding="utf-8")
+    assert 2.0 < runner_module.RELEASE_TIMEOUT < 3.0
+
+
 def test_the_process_exits_with_the_code_that_says_so(tmp_path, quick, monkeypatch):
     async def ends(_self):
         raise RuntimeError("fault")

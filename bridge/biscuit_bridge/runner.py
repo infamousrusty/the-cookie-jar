@@ -81,9 +81,10 @@ BLUETOOTH_NOT_USABLE = "BLE-01"
 DISCOVERY_BACKOFF_MAX = 900.0
 
 # How long letting go of the Biscuit may take when the app stops. A call to the
-# host's Bluetooth service has no time limit of its own, and the Supervisor ends
-# the container after ten seconds.
-RELEASE_TIMEOUT = 5.0
+# host's Bluetooth service has no time limit of its own. BlueZ takes two seconds
+# for an ordinary disconnection, and the image's init (s6-overlay) ends whatever
+# is still running three seconds after the stop.
+RELEASE_TIMEOUT = 2.5
 
 
 def _bluetooth_finding(code: str) -> Finding:

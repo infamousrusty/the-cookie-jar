@@ -206,6 +206,11 @@ broker is connected.
   failed attempt.
 - On a clean stop the bridge publishes `offline` itself; if it dies, the
   broker publishes the Last Will.
+- `node_id` has to be different for every bridge on one broker. Two with the
+  same one end each other's connection again and again, and each logs `MQTT
+  broker connection lost (Unspecified error); reconnecting`.
+- The bridge asks for a keepalive of 30 seconds. A Mosquitto with a lower
+  `max_keepalive` refuses it with `Client identifier not valid`.
 
 ## Commands (HA → node)
 

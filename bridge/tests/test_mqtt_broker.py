@@ -408,6 +408,35 @@ def test_wrong_credentials_are_reported_and_the_node_never_shows_online(broker, 
         observer.close()
 
 
+def test_a_broker_that_refuses_the_protocol_version_is_tried_again(broker, tmp_path, caplog):
+    """One failed attempt like any other, also where nothing listens a moment later."""
+    caplog.set_level(logging.DEBUG, logger="biscuit_bridge.mqtt")
+    publisher = MqttPublisher(_config(broker.port, tmp_path))
+    listener = socket.create_server(("127.0.0.1", broker.port))
+    publisher.connect()
+    try:
+        for attempt in (1, 2):
+            with listener:
+                listener.settimeout(10)
+                connection, _ = listener.accept()
+            with connection:
+                asked = connection.recv(1024)
+                assert asked[2:9] == b"\x00\x04MQTT\x04", "asked with MQTT 3.1.1"
+                connection.sendall(b"\x20\x02\x00\x01")  # refused: this protocol version
+            _eventually(
+                lambda n=attempt: caplog.text.count("Unsupported protocol version") >= n,
+                10,
+                "the refusal to be logged",
+            )
+            if attempt == 1:
+                listener = socket.create_server(("127.0.0.1", broker.port))
+        broker.start()
+        _eventually(lambda: publisher.is_connected, 15, "the connection to a sound broker")
+    finally:
+        listener.close()
+        publisher.disconnect()
+
+
 # -- the broker Home Assistant announces ----------------------------------------------
 #
 # The homeassistant profile takes the broker from the Supervisor's service

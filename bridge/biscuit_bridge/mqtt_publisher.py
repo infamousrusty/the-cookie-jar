@@ -215,6 +215,18 @@ class _Client(mqtt.Client):
             self.last_connect_error = describe_connect_error(err)
             raise
 
+    def _handle_connack(self) -> mqtt.MQTTErrorCode:
+        # A broker that does not take MQTT 3.1.1 has refused the connection, and
+        # that is reported and tried again later like every other refusal. paho
+        # would connect again with 3.1 instead, from inside this handler, where
+        # an attempt that fails ends the network thread. It has nothing older
+        # to turn to for a client that speaks 3.1 already.
+        self._protocol = mqtt.MQTTv31
+        try:
+            return super()._handle_connack()
+        finally:
+            self._protocol = mqtt.MQTTv311
+
     def _prepare(self) -> None:
         try:
             self.before_attempt()  # type: ignore[misc]  # checked by the caller
