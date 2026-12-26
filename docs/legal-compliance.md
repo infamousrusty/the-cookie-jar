@@ -81,7 +81,7 @@ configuration folder, and the recorder database unless its history is left out.
 So it holds everything above that is on disk, for as long as the backup is kept.
 Deleting an upload does not take it out of a backup. Uninstalling the app deletes
 its `/data` and leaves the integration, its files, the recorder and the broker as
-they are ([how to take the integration away first](../addon/README.md#the-home-assistant-integration)).
+they are ([how to take the integration away first](https://github.com/infamousrusty/the-cookie-jar/blob/main/addon/README.md#the-home-assistant-integration)).
 
 ## 4. Before you deploy — checklist
 
