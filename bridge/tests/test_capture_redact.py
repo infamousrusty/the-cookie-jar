@@ -185,6 +185,14 @@ def test_a_redacted_record_of_another_scan_still_parses_as_the_same(record):
         f"META:{MAC},Ann",
         "STATS:1,2,3",
         "STATS:1,2,3,4,5,-90,-30,51507",
+        # Part of a name or a serial number where a signal or a channel belongs.
+        f"FLOCK:{MAC},Ann,123,456,MFR",
+        f"PROBE:{MAC},Ann,518,",
+        f"PINE:Ann,{MAC},6,-517,OTHER",
+        # Too long for a count: it could tell one device from all others.
+        f"PWN:Ann,{MAC},6,-60,pwnagotchi,1234567890",
+        f"FINDMY:{MAC},-60,AIRTAG,123456",
+        f"IBEACON:{MAC},-60,{UUID},517,42,-59,123456",
     ],
 )
 def test_a_record_in_another_format_is_flagged_and_says_only_which_it_was(record):
@@ -202,6 +210,31 @@ def test_a_record_nobody_decodes_stays_unknown(kind):
     result = redact(f"DATA:{kind}:Ann,hunter2,{MAC}")
     assert result.flagged
     assert re.fullmatch(rf"DATA:[A-Za-z]+:Xxx,xxxxxx0,{SYNTHETIC}", result.text), result.text
+
+
+@pytest.mark.parametrize(
+    ("line", "attribute", "limits"),
+    [
+        (f"DATA:AP:x,{MAC},%d,-50,OPEN", "channel", (0, 255)),
+        (f"DATA:AP:x,{MAC},6,%d,OPEN", "rssi", (-120, 20)),
+        (f"DATA:BEACON:x,{MAC},6,%d,OPEN", "rssi", (-120, 20)),
+        (f"DATA:BT:x,{MAC},%d,BLE", "rssi", (-120, 20)),
+        (f"DATA:PROBE:{MAC},x,%d,-50", "channel", (0, 255)),
+        (f"DATA:PROBE:{MAC},x,6,%d", "rssi", (-120, 20)),
+    ],
+)
+def test_a_channel_and_a_signal_are_kept_within_the_limits_of_the_parser(line, attribute, limits):
+    kept = [n for n in range(-1100, 1100) if not redact(line % n).flagged]
+    assert (kept[0], kept[-1], len(kept)) == (*limits, limits[1] - limits[0] + 1)
+    assert kept == [
+        n for n in range(-1100, 1100) if getattr(parse_line(line % n), attribute, None) is not None
+    ]
+
+
+def test_the_numbers_of_a_station_are_each_a_channel_or_a_signal():
+    line = f"DATA:STA:{MAC},{MAC},%d,-50"
+    kept = [n for n in range(-1100, 1100) if not redact(line % n).flagged]
+    assert kept == list(range(-120, 256))
 
 
 def test_only_a_family_hint_in_its_own_form_is_kept():

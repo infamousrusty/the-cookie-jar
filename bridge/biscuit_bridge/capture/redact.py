@@ -89,24 +89,36 @@ _PAYLOAD = re.compile(r"(.*,)((?:[0-9A-Fa-f]{2})+)", re.DOTALL)
 # it for (Apple, Fast Pair, a spam preset). It says nothing about whose it is.
 _FAMILY_HINT = re.compile(r"(.*)(,SF=[0-9A-Fa-f]{2})", re.DOTALL)
 
+# A channel and a signal strength, with the limits that ``parser.py`` has. Part of
+# a name or of a serial number can stand in their place when that holds a comma,
+# so a number that is neither is not kept.
+_A_CHANNEL = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"  # 0 to 255
+_BELOW_ZERO = "-(?:120|1[01][0-9]|[1-9]?[0-9])"  # to -120
+_A_SIGNAL = f"(?:{_BELOW_ZERO}|20|1?[0-9])"  # to 20
+
 # The numbers a record's format gives a meaning, at the start of what follows
 # its address, or of the whole line. No other number is ever kept.
 _KNOWN_NUMBERS = {
-    "AP": re.compile(r"[0-9]{1,3},-?[0-9]{1,3}(?=,)"),  # channel, signal
-    "BEACON": re.compile(r"[0-9]{1,3},-?[0-9]{1,3}(?=,)"),
-    "BT": re.compile(r"-?[0-9]{1,3}(?=,)"),  # signal
+    "AP": re.compile(f"{_A_CHANNEL},{_A_SIGNAL}(?=,)"),
+    "BEACON": re.compile(f"{_A_CHANNEL},{_A_SIGNAL}(?=,)"),
+    "BT": re.compile(f"{_A_SIGNAL}(?=,)"),
 }
 _KNOWN_LINE = re.compile(r'STATUS:[0-9]{1,3}(?=:)|\{"v":[0-9]{1,3}(?=[,}])')
 # Station, access point, channel, signal. Shorter records are accepted too.
-_STATION = re.compile(rf"(DATA:STA:{_MAC}(?:,{_MAC})?)((?:,-?[0-9]{{1,3}}){{1,2}})")
+_STATION = re.compile(rf"(DATA:STA:{_MAC}(?:,{_MAC})?)((?:,(?:{_A_CHANNEL}|{_BELOW_ZERO})){{1,2}})")
 
 # The records of the other scans (``parser.py`` has their formats): the kind of
 # each field, and the words that may stand in it. A line that is not exactly so
 # is treated like any other: masked, and flagged.
 _NAME, _ADDRESS, _KEPT, _HIDDEN = "name", "address", "kept", "hidden"
-_SIGNAL = (_KEPT, r"-?[0-9]{1,3}|")
-_CHANNEL = (_KEPT, r"[0-9]{1,3}|")
-_COUNT = (_KEPT, r"[0-9]{1,10}")
+_SIGNAL = (_KEPT, f"{_A_SIGNAL}|")
+_CHANNEL = (_KEPT, f"{_A_CHANNEL}|")
+# Not long enough to tell one device from all others.
+_COUNT = (_KEPT, "[0-9]{1,5}")
+# In records that hold no text at all: a long count, and a level that can be what
+# the firmware starts from.
+_FRAMES = (_KEPT, "[0-9]{1,10}")
+_LEVEL = (_KEPT, "-?[0-9]{1,3}")
 _SECRET = (_HIDDEN, "[^,]*")
 _NAMED = (_NAME, ".*")
 _WHO = (_ADDRESS, _MAC)
@@ -129,8 +141,8 @@ _FORMATS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("NYANBOX", (_WHO, _NAMED, _SIGNAL, *[_SECRET] * 5)),
     ("BISCUIT", (_WHO, _NAMED, _SIGNAL, _SECRET, _SECRET)),
     ("FINDMY", (_WHO, _SIGNAL, (_KEPT, "AIRTAG|FMNA|DULT"), _COUNT)),
-    ("IBEACON", (_WHO, _SIGNAL, _SECRET, _SECRET, _SECRET, _SIGNAL, _COUNT)),
-    ("STATS", (*[_COUNT] * 5, _SIGNAL, _SIGNAL)),
+    ("IBEACON", (_WHO, _SIGNAL, _SECRET, _SECRET, _SECRET, _LEVEL, _COUNT)),
+    ("STATS", (*[_FRAMES] * 5, _LEVEL, _LEVEL)),
 )
 _RECORDS = [
     (
