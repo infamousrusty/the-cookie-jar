@@ -100,6 +100,11 @@ Biscuit Recon was the integration's name up to 1.0.0-alpha.8. It is now The
 Cookie Jar, like the app. Do not remove the old one first: its settings are what
 is carried over.
 
+**Before you update**, make a backup that has both halves in it. It is the only way
+back. In **Settings → System → Backups**, make a manual backup and include Home
+Assistant's settings, its history, and the app The Cookie Jar. The one that the
+update dialog offers has the app alone.
+
 1. Update the app and open **Devices**.
 2. Press **Restart Home Assistant** there, and again to confirm.
 3. Press **Take over your Biscuit** and confirm in Home Assistant's dialog. With
@@ -129,6 +134,21 @@ has to be set again.
 Until step 4 is done, Home Assistant may show the Biscuit under **Discovered** as
 Biscuit Recon again. Leave that card alone. **Ignore** would keep the old
 integration in use, and the Marketplace would then refuse to uninstall it.
+
+**Going back** means restoring that backup, both halves of it together:
+
+1. In **Settings → System → Backups**, open the backup from before the update and
+   restore Home Assistant's settings, its history and the app. Home Assistant
+   restarts.
+2. The app is the earlier version again, Biscuit Recon is set up as it was, and
+   what the new app had put into Home Assistant is gone. So is everything Home
+   Assistant recorded since the backup.
+3. Leave the app's update alone until you want to try again. Automatic updates do
+   not install this one.
+
+There is no other way that keeps your set-up: the app store offers only the current
+version, and a Biscuit that has been taken over is no longer set up in Biscuit
+Recon.
 
 **Without the app** the order matters, because the Marketplace refuses to update
 an integration whose name has changed and tells you to uninstall it first. Do not

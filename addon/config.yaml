@@ -5,6 +5,15 @@
 name: The Cookie Jar
 version: "1.0.0-alpha.8" # x-release-please-version
 slug: the_cookie_jar
+# Shown as a badge in the app store. It goes with the first stable release.
+stage: experimental
+# Releases that ask something of the person who updates: one that changes an
+# option, a name or a topic they may have built on. The Supervisor installs none
+# of these by itself, also where automatic updates are on. Every release with a
+# BREAKING CHANGES section in the changelog is listed, which a test sees to
+# (docs/security/governance.md, section 4c).
+breaking_versions:
+  - "1.0.0-alpha.10"
 description: >-
   Connect to Biscuit devices over BLE, scan, publish to MQTT, and optionally
   receive wardrive uploads from nodes

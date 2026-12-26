@@ -392,6 +392,41 @@ def test_manifest_requests_no_broad_privilege():
     ]
 
 
+def _breaking_releases(changelog: str) -> set[str]:
+    """The versions whose section of the changelog has breaking changes."""
+    releases = re.split(r"^## \[?([0-9][^\]\s]*)", changelog, flags=re.MULTILINE)[1:]
+    return {
+        version
+        for version, notes in zip(releases[::2], releases[1::2], strict=True)
+        if re.search(r"^### .*BREAKING CHANGES", notes, flags=re.MULTILINE)
+    }
+
+
+def test_a_release_with_breaking_changes_is_not_installed_by_itself():
+    # The Supervisor's automatic updates stop before a version listed here. The
+    # release PR stamps the version, so this fails there if it is another one
+    # than was expected (docs/security/governance.md, section 4c).
+    listed = MANIFEST["breaking_versions"]
+    assert _breaking_releases((REPO / "CHANGELOG.md").read_text(encoding="utf-8")) <= set(listed)
+    # The first of them: the integration's new name, put in place by the app.
+    assert listed[0].startswith("1.0.0-alpha.")
+    assert len(set(listed)) == len(listed)
+
+
+def test_breaking_releases_are_found_as_release_please_writes_them():
+    notes = (
+        "# Changelog\n\n## [1.0.0-alpha.10](https://github.com/x/y) (2027-01-01)\n\n\n"
+        "### \u26a0 BREAKING CHANGES\n\n* **app:** one name\n\n### Features\n\n* x\n\n"
+        "## [1.0.0-alpha.9](https://github.com/x/y) (2026-12-27)\n\n### Features\n\n"
+        "* no BREAKING CHANGES here\n\n## 0.9.0 (2026-01-01)\n\n### BREAKING CHANGES\n"
+    )
+    assert _breaking_releases(notes) == {"1.0.0-alpha.10", "0.9.0"}
+
+
+def test_the_store_says_what_stage_the_app_is_at():
+    assert (MANIFEST["stage"] == "experimental") == ("-" in MANIFEST["version"])
+
+
 def test_the_app_and_the_integration_ask_for_the_same_home_assistant():
     # The app installs the integration, so it must not go where that cannot run.
     hacs = json.loads((REPO / "hacs.json").read_text(encoding="utf-8"))

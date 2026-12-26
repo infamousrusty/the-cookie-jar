@@ -587,6 +587,26 @@ call; the recommendation above favours proving the mechanism once in a
 recoverable state. Do **not** leave immutability off indefinitely — turning it
 on is the point of the draft-based pipeline.
 
+### 4c. Releases that ask something of the person who updates
+
+Before a release PR is merged, one question: **does this release change something
+that somebody may have built on?** That is an option of the app, the name or the
+domain of an entity or action, an MQTT topic or its payload, a stored file that an
+older version cannot read, or the oldest Home Assistant it runs on.
+
+If it does:
+
+- the commit says so (`feat!:` or a `BREAKING CHANGE:` footer), which gives the
+  release a **BREAKING CHANGES** section in the changelog, with what to do;
+- the release's version is in `breaking_versions` in `addon/config.yaml`. The
+  Supervisor then leaves the update to a person, also where automatic updates of
+  the app are switched on;
+- the way back is written down, with what has to be backed up before the update.
+
+The version is known for certain only when the release PR is open. A test
+(`bridge/tests/test_addon_packaging.py`) fails there for a release with such a
+section that is not listed; correct the list on `dev`, and the release PR follows.
+
 ## 5. Owner-action checklist
 
 Done:

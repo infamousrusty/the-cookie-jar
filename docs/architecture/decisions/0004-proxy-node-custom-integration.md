@@ -41,3 +41,7 @@ byte-identically between the two via `scripts/sync_core.sh`.
 
 - `custom_components/biscuit_recon/`, `docs/architecture.md`
 - Manifest declares `bluetooth_adapters` dependency and `bleak-retry-connector`.
+- Refined by
+  [ADR-0034](0034-one-product-the-app-installs-its-integration.md): the two are one
+  product. The integration is called The Cookie Jar (`the_cookie_jar`), and the app
+  installs it.
