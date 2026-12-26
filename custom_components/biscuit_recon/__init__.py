@@ -35,7 +35,7 @@ from .const import (
 from .coordinator import BiscuitConnection
 from .core import legal
 from .core.catalogue import BT_SCAN_TYPES, INDEX, STOP_COMMANDS
-from .core.commands import CommandError, plan
+from .core.commands import CommandError, catalogue_entry, plan
 from .core.heard import EXPIRE_EVERY_SECONDS
 from .core.identity import MacMode, generate_key_hex, key_from_hex
 from .core.scan_state import ScanState
@@ -282,7 +282,7 @@ async def async_run_command(
     try:
         p = plan(payload, attacks_enabled=attacks_enabled, terms_accepted=terms_accepted)
     except CommandError as exc:
-        spec = INDEX.get(key.strip())  # as ``plan`` reads it
+        spec = catalogue_entry(payload)
         if spec is not None and spec.audited:
             await _async_audit(
                 hass,

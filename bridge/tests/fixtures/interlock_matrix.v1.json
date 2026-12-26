@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "attacks": {
+    "by_state": [
+      {"terms": false, "switch": false, "confirmation": "none", "answer": "terms_not_accepted"},
+      {"terms": false, "switch": false, "confirmation": "another's", "answer": "terms_not_accepted"},
+      {"terms": false, "switch": false, "confirmation": "its own", "answer": "terms_not_accepted"},
+      {"terms": false, "switch": true, "confirmation": "none", "answer": "terms_not_accepted"},
+      {"terms": false, "switch": true, "confirmation": "another's", "answer": "terms_not_accepted"},
+      {"terms": false, "switch": true, "confirmation": "its own", "answer": "terms_not_accepted"},
+      {"terms": true, "switch": false, "confirmation": "none", "answer": "attacks_disabled"},
+      {"terms": true, "switch": false, "confirmation": "another's", "answer": "attacks_disabled"},
+      {"terms": true, "switch": false, "confirmation": "its own", "answer": "attacks_disabled"},
+      {"terms": true, "switch": true, "confirmation": "none", "answer": "attack_requires_confirm"},
+      {"terms": true, "switch": true, "confirmation": "another's", "answer": "attack_requires_confirm"},
+      {"terms": true, "switch": true, "confirmation": "its own", "answer": "sent"}
+    ],
+    "never": {
+      "mqtt": "attack_not_accepted_over_mqtt",
+      "button": "terms_not_accepted"
+    }
+  },
+  "other_commands": "sent"
+}

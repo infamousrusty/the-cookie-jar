@@ -87,6 +87,25 @@ def command_word(ble_command: str) -> str:
     return ble_command.split(":", 2)[1].lower()
 
 
+def normalised(payload: dict) -> dict:
+    """The command as every check has to read it: name and key without spaces, name in lower case.
+
+    Whoever decides something about a command before ``plan()`` does, decides it
+    about this, so that all of them mean the same command.
+    """
+    return {
+        **payload,
+        "command": str(payload.get("command", "")).strip().lower(),
+        "key": str(payload.get("key", "")).strip(),
+    }
+
+
+def catalogue_entry(payload: dict) -> CommandSpec | None:
+    """The catalogue entry a ``run`` command names, or ``None``."""
+    payload = normalised(payload)
+    return INDEX.get(payload["key"]) if payload["command"] == "run" else None
+
+
 def plan(
     payload: dict, attacks_enabled: bool = False, *, terms_accepted: bool = False
 ) -> CommandPlan:
@@ -109,7 +128,8 @@ def plan(
     """
     if not isinstance(payload, dict):
         raise CommandError("payload_not_object")
-    command = str(payload.get("command", "")).strip().lower()
+    payload = normalised(payload)
+    command = payload["command"]
     if not command:
         raise CommandError("missing_command")
 
@@ -131,8 +151,7 @@ def plan(
 
 
 def _plan_run(payload: dict, attacks_enabled: bool, *, terms_accepted: bool = False) -> CommandPlan:
-    key = str(payload.get("key", "")).strip()
-    spec = INDEX.get(key)
+    spec = INDEX.get(payload["key"])
     if spec is None:
         raise CommandError("unknown_key")
 
