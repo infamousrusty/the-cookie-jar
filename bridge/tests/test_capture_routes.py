@@ -16,7 +16,7 @@ import pytest
 
 aiohttp = pytest.importorskip("aiohttp")
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
-from test_ha_devices import DEVICE_ID, WRITE, run  # noqa: E402
+from test_ha_devices import DEVICE_ID, WRITE, biscuit, heard_answer, run  # noqa: E402
 
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEADER  # noqa: E402
 from biscuit_bridge.capture import CaptureService  # noqa: E402
@@ -101,9 +101,9 @@ def serve(scenario, *, enabled: bool = True):
             TestServer(build_app(StubRunner(), (), None, ha, capture=capture))
         ) as client:
 
-            async def call(method, path, body=None, **headers):
+            async def call(method, path, body=None, *, api="/app/api/capture", **headers):
                 async with client.request(
-                    method, f"/app/api/capture{path}", json=body, headers={**WRITE, **headers}
+                    method, api + path, json=body, headers={**WRITE, **headers}
                 ) as resp:
                     raw = await resp.read()
                     assert b"Smith" not in raw and b"BB:CC:11" not in raw
@@ -271,6 +271,109 @@ def test_without_home_assistant_there_is_nothing_to_capture():
             assert (resp.status, await resp.json()) == (404, {"error": "ha_not_enabled"})
 
     asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("scan", "refusal", "status", "go_on"),
+    [
+        # A scan of its own takes the place of the one whose turn it is.
+        ("scan_all", None, 201, False),
+        # Without one it only listens to what the Biscuit is doing already.
+        ("", None, 201, True),
+        # Refused, so nothing was sent to the Biscuit.
+        ("scan_all", "already_running", 409, True),
+        ("atk_rickroll", None, 400, True),
+    ],
+)
+def test_a_capture_ends_the_turns_of_its_biscuit_when_it_runs_a_scan(scan, refusal, status, go_on):
+    biscuit = f"/app/api/control/devices/ha/{DEVICE_ID}"
+
+    async def scenario(fake, call):
+        Window(fake)
+        if refusal is not None:
+            fake.answers["biscuit_recon/capture/start"] = refuse(refusal)
+        fake.answers["biscuit_recon/observations"] = heard_answer(scan_state="sniff_probe")
+        listen = {"listen": ["probes", "frames"], "seconds": 300}
+        resp, _ = await call("POST", "/scan", listen, api=biscuit)
+        assert resp.status == 201
+        resp, _ = await call("POST", "/start", {**START, "scan": scan})
+        assert resp.status == status
+        _, heard = await call("GET", "/heard", api=biscuit)
+        assert (heard["rota"] is not None) is go_on
+        assert scans(fake) == ["sniff_probe"] + ([] if go_on else [scan])
+
+    serve(scenario)
+
+
+@pytest.mark.parametrize(
+    ("since", "sent"),
+    [
+        ("", ["scan_all", "stopscan"]),
+        # Somebody has started something else, which is not the capture's to stop.
+        ("/scan", ["scan_all", "sniff_probe"]),
+    ],
+)
+def test_the_end_of_a_capture_stops_its_own_scan_only(since, sent):
+    biscuit = f"/app/api/control/devices/ha/{DEVICE_ID}"
+
+    async def scenario(fake, call):
+        Window(fake)
+        resp, _ = await call("POST", "/start", {**START, "scan": "scan_all"})
+        assert resp.status == 201
+        if since:
+            listen = {"listen": ["probes", "frames"], "seconds": 300}
+            resp, _ = await call("POST", since, listen, api=biscuit)
+            assert resp.status == 201
+        resp, answer = await call("POST", "/stop")
+        assert (resp.status, answer["state"], answer["released"]) == (200, "ready", True)
+        assert scans(fake) == sent
+        fake.answers["biscuit_recon/observations"] = heard_answer(scan_state="sniff_probe")
+        _, heard = await call("GET", "/heard", api=biscuit)
+        assert (heard["rota"] is not None) is bool(since)
+
+    serve(scenario)
+
+
+@pytest.mark.parametrize(
+    ("runs", "stopped"),
+    [
+        ({"scan_state": "scan_all"}, True),
+        ({"scan_state": "sniff_probe"}, False),  # started in Home Assistant since
+        # Idle can also mean that the link was made anew, and then nobody knows.
+        ({"scan_state": "idle", "scan_known": False}, True),
+        ({"scan_state": "sniff_probe", "scan_known": False}, True),
+        ({"device_id": "f" * 32, "scan_state": "sniff_probe"}, True),
+        (None, True),  # Home Assistant does not say
+    ],
+)
+def test_the_end_of_a_capture_leaves_a_scan_that_is_known_to_be_another(runs, stopped):
+    async def scenario(fake, call):
+        Window(fake)
+        resp, _ = await call("POST", "/start", {**START, "scan": "scan_all"})
+        assert resp.status == 201
+        if runs is None:
+            fake.answers["biscuit_recon/devices"] = refuse("unauthorized")
+        else:
+            fake.devices = [biscuit(**runs)]
+        resp, answer = await call("POST", "/stop")
+        assert (answer["state"], answer["released"]) == ("ready", True)
+        assert scans(fake) == ["scan_all"] + ["stopscan"] * stopped
+
+    serve(scenario)
+
+
+def test_a_scan_whose_start_was_not_confirmed_is_stopped_whatever_runs_now():
+    """It can still be on its way, and take the place of what runs."""
+
+    async def scenario(fake, call):
+        Window(fake)
+        fake.devices = [biscuit(scan_state="sniff_probe")]
+        fake.answers["biscuit_recon/command"] = refuse("unreachable")
+        resp, _ = await call("POST", "/start", {**START, "scan": "scan_all"})
+        assert resp.status == 504
+        assert scans(fake) == ["scan_all", "stopscan"]
+
+    serve(scenario)
 
 
 # -- the source: what Home Assistant may do while a window is open --------------

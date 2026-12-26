@@ -6,6 +6,8 @@
 
 "use strict";
 
+import { ERRORS } from "./ui.js";
+
 export const DEVICES_ROUTE = "#/control/devices";
 
 /** The Live results view of one Biscuit: "local", or "ha:" and its Home Assistant device id. */
@@ -27,6 +29,8 @@ const REFUSALS = {
   unknown_param: "That command does not take one of those arguments.",
   malformed_args: "The arguments are malformed.",
   not_connected: "Connect to the Biscuit first.",
+  // The Biscuit's own answer to a scan that was sent to it (scan_rota.py).
+  not_taken: "The Biscuit answered that it does not run it.",
   refused: "The command was refused.",
 };
 
@@ -41,6 +45,13 @@ const LOCAL_PROBLEMS = {
   internal_error: "The app hit an error. The app log has the details.",
 };
 
+/** What a Biscuit reported, in its own words; the codes are for when it gave none (parser.py). */
+function reported(problem) {
+  if (problem === "biscuit_refused") return "The Biscuit refused the last command and did not say why.";
+  if (problem === "biscuit_error") return "The Biscuit reported an error and did not say which.";
+  return "The Biscuit reported an error: " + problem;
+}
+
 /** The last thing that went wrong on this app's own Bluetooth, in words; "" for none. */
 export function localProblem(problem) {
   if (!problem) return "";
@@ -49,7 +60,7 @@ export function localProblem(problem) {
   const words = Object.hasOwn(LOCAL_PROBLEMS, code) ? LOCAL_PROBLEMS[code] : "";
   if (search) return "The last search failed. " + (words || "Reported: " + code);
   // Anything else is what the connected Biscuit itself reported.
-  return words || "The Biscuit reported an error: " + code;
+  return words || reported(code);
 }
 
 export function scanLabel(state) {
@@ -64,8 +75,25 @@ export function linkState(d) {
 
 /** The message a refused run shows: the specific interlock when we have it. */
 export function refusalText(r) {
-  if (r.code === "command_refused" && r.reason) return REFUSALS[r.reason] || r.error;
-  return r.error;
+  return reasonText(r.code === "command_refused" ? r.reason : r.code) || r.error;
+}
+
+/** Why something was refused, or failed, by its code; "" for a code without words. */
+export function reasonText(code) {
+  const words = [REFUSALS, LOCAL_PROBLEMS, ERRORS].find((table) => Object.hasOwn(table, code));
+  return words ? words[code] : "";
+}
+
+/** What went wrong with a Biscuit behind Home Assistant, in its own words; "" for none. */
+export function remoteProblem(problem) {
+  return problem ? reported(problem) : "";
+}
+
+export function ageText(seconds) {
+  if (seconds < 5) return "now";
+  if (seconds < 90) return Math.round(seconds) + " s ago";
+  if (seconds < 7200) return Math.round(seconds / 60) + " min ago";
+  return Math.round(seconds / 3600) + " h ago";
 }
 
 export function signalText(rssi) {

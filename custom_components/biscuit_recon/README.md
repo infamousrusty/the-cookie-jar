@@ -38,19 +38,22 @@ Bluetooth source — a local adapter **or** an ESPHome Bluetooth Proxy with
 - **Commands:** call the `biscuit_recon.run_command` action with the target
   device and a catalogue `key` (e.g. `scan_all`, `sniffbt`), with optional
   `args` such as `type=airtag` or `channels=1,6,11`. For Bluetooth scans the
-  `biscuit_recon.start_bt_scan` action offers the scan type
-  (`all`/`airtag`/`flipper`/`flock`/`axon`/`meshtastic`) as a dropdown.
+  `biscuit_recon.start_bt_scan` action offers the scan type as a dropdown: `all`,
+  `airtag`, `flipper`, `flock`, `axon`, `meshtastic`, `findmy`, `samsung`, `meta`,
+  `nyanbox`, `biscuit` or `ibeacon`. The last six were read from firmware v1.7.52;
+  firmware that does not know a type runs the general scan instead.
   `stop_scan` stops a scan. See [After adding a Biscuit](#after-adding-a-biscuit).
 - **Options:** per device — `attacks_enabled` (default off), **region** (terms
   of use), MAC handling (data minimisation), RSSI floor.
 - **In The Cookie Jar app:** every Biscuit set up here also shows under
   **Control, Devices** in the app's interface, with its link, scan state and
   counts, and can be driven as fully as through this integration — the whole
-  command catalogue, offensive commands included. The app uses two WebSocket
-  commands this integration registers (`biscuit_recon/devices`,
-  `biscuit_recon/command`). Both need a Home Assistant administrator, and the
-  second routes each command through this integration's own
-  `async_run_command`, so the three attack interlocks (terms accepted, master
+  command catalogue, offensive commands included. The app uses the WebSocket
+  commands this integration registers: `biscuit_recon/devices` and
+  `biscuit_recon/command`, those under `biscuit_recon/observations` for what a
+  Biscuit has heard lately, and those under `biscuit_recon/capture` for the capture
+  tool. All need a Home Assistant administrator, and `biscuit_recon/command`
+  routes each command through this integration's own `async_run_command`, so the three attack interlocks (terms accepted, master
   switch, per-command confirm) and the audit log apply exactly as they do to
   the `run_command` action. The app is a second admin surface, not a weaker
   path
@@ -61,6 +64,11 @@ keyed hash. The key is a random 32-byte secret created for each Biscuit when it
 is first set up and kept in the config entry; it is never shown, logged or put
 in diagnostics. Removing a Biscuit and adding it again creates a new key, so
 pseudonyms from before no longer match (that is how to rotate it).
+
+The **RSSI floor** leaves out what is heard more weakly: Bluetooth devices, Wi-Fi
+clients, probe requests, disconnect frames and detections, but not access points.
+It is new for Wi-Fi clients, so their count can be lower than before with the same
+floor.
 
 ## After adding a Biscuit
 
@@ -96,13 +104,23 @@ data:
 in the options changes none of this: it only arms the interlocks for the
 attack keys, which still need a `confirm` on every call.
 
+`sniff_pmkid_d` and `sniff_pmkid_dl` are attack keys too, since they send
+deauthentication frames. They used to run as ordinary scans, so an automation
+that uses one needs attacks enabled, the terms accepted and
+`confirm: sniff_pmkid_d` (or `sniff_pmkid_dl`) added to its data.
+
+What a scan finds beyond access points, clients and Bluetooth devices (probe
+requests, disconnect frames, Flock cameras and the like) is listed in the app's
+**Live results** and creates no entity.
+
 ## Device health & diagnostics
 
 Per-node health is surfaced through Home Assistant's own mechanisms, which
 matters for proxy-only deployments that need to see when a Biscuit drops:
 
 - a **Connectivity** binary sensor (`device_class: connectivity`) — on when
-  connected and recently seen, off when the node drops;
+  connected and recently seen, off when the node drops, or when it leaves a command
+  unanswered for ten seconds and has not been heard for two minutes;
 - **Last seen** (timestamp) and **Connection path** (proxy vs local adapter, and
   which scanner) diagnostic sensors; observation sensors go `unavailable` on a
   drop;
@@ -118,7 +136,9 @@ Everything a Biscuit sends is treated as untrusted. A line longer than 2,048
 bytes is dropped whole, entity state is written at most once a second while a
 scan streams results (the first result immediately), and a repeated
 `TIME:REQUEST:` is answered at most once every 10 seconds. The health
-attributes count `dropped_lines` and `line_errors`.
+attributes count `dropped_lines` and `line_errors`, and `last_error` is a code:
+`biscuit_refused` or `biscuit_error`. What the Biscuit said about it can name a
+network or a device, so only the app's interface shows it.
 
 ## When a Biscuit will not connect
 

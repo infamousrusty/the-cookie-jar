@@ -35,7 +35,7 @@ flowchart LR
 
 | Question | Decision | Reason |
 | --- | --- | --- |
-| Imitate a Biscuit? | **No.** Same shape, own service identifier | Imitation would work with today's release, but the app would record a false origin, setup checks a Biscuit's serial and firmware, only three kinds of record exist, and the Biscuit's link has no encryption of its own that we could rely on |
+| Imitate a Biscuit? | **No.** Same shape, own service identifier | Imitation would work with today's release, but the app would record a false origin, setup checks a Biscuit's serial and firmware, no record of a Biscuit has room for what other boards report, and the Biscuit's link has no encryption of its own that we could rely on |
 | Decode on the gateway? | **No.** It passes lines | One decoder per board, in Python, tested once, the same over cable and Bluetooth |
 | Who holds the key? | The app and the gateway | The proxy and Home Assistant only relay sealed data |
 | Can it attack? | **No** | It has no code for it, and its command list is closed |

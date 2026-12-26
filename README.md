@@ -95,10 +95,11 @@ adapter, do step 1, press **Connect** beside it under **Devices**, then step 4.
 - **Data minimisation by default.** The addresses of Bluetooth devices and Wi-Fi
   clients are hashed, weak signals dropped, and retention is short: observations
   are personal data ([what is stored](docs/legal-compliance.md)).
-- **Documented commands only.** Nothing but the firmware's own documented
-  commands is sent, with every argument checked. **They include attacks**, which
-  are off by default and need three separate steps; some other commands transmit
-  too. Read [what the commands can do](docs/command-catalogue.md#what-the-commands-can-do)
+- **Known commands only.** Nothing is sent but the firmware's own commands that
+  are in [the catalogue](docs/command-catalogue.md), with every argument checked.
+  **They include attacks**, which are off by default and need three separate
+  steps; some other commands transmit too. Read
+  [what the commands can do](docs/command-catalogue.md#what-the-commands-can-do)
   before you connect a Biscuit.
 
 ## Status

@@ -17,12 +17,12 @@ Route 1 (a dedicated ESPHome node) lives in `../esphome/`.
 - **Observability across bands**: `CMD:scanap:` / `CMD:scanall:` (Wi-Fi 2.4 **and**
   5 GHz, with band labelling) and `CMD:sniffbt:type=all` (BLE + Classic). Parses
   `DATA:AP:`/`DATA:STA:`/`DATA:BT:` + `RSP:`/`STATUS:`/`ERROR:`/`TIME:`.
-- **Remote control**: HA (via MQTT `cmd`) or the web UI issues validated,
-  documented commands: connect, disconnect, scans, stop, and the rest of the
-  catalogue. That includes attack commands, which are off by default, need three
-  separate steps and are refused over MQTT
+- **Remote control**: HA (via MQTT `cmd`) or the web UI issues validated commands:
+  connect, disconnect, scans, stop, and the rest of the catalogue. That includes
+  attack commands, which are off by default, need three separate steps and are
+  refused over MQTT
   ([what the commands can do](../docs/command-catalogue.md#what-the-commands-can-do)).
-  Undocumented commands are rejected.
+  Commands and arguments outside the catalogue are rejected.
 - **Data minimisation** before anything leaves the node: keyed-hash / truncate
   the addresses of Bluetooth devices and Wi-Fi clients, RSSI floor, optional
   drop of randomised MACs (`identity.py`).
@@ -74,6 +74,6 @@ adapter + a Biscuit to exercise end-to-end; the logic around it is unit-tested.
 
 - Needs a BLE adapter and a live Biscuit for an end-to-end run (not testable in
   CI without hardware).
-- Only the documented command set is emitted. Firmware functions outside it
+- Only the commands in the catalogue are emitted. Firmware functions outside it
   (GPS/GPX logging, 802.15.4) are not controlled from here.
 - One BLE central per Biscuit: close the phone app; one bridge per device.

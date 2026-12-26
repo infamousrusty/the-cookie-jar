@@ -19,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     AUDIT_LOG_FILENAME,
@@ -37,11 +38,16 @@ from .core.catalogue import BT_SCAN_TYPES, INDEX, STOP_COMMANDS
 from .core.commands import CommandError, plan
 from .core.heard import EXPIRE_EVERY_SECONDS
 from .core.identity import MacMode, generate_key_hex, key_from_hex
+from .core.scan_state import ScanState
 from .legal_store import AcceptanceLedger
 from .websocket import async_register as _async_register_websocket
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
+
+# ``ScanState.told`` by entry id, for while an entry is loaded anew, which saving
+# its options does: a Stop from just before that must not be forgotten.
+_TOLD: HassKey[dict[str, ScanState]] = HassKey(f"{DOMAIN}_told")
 
 
 def _entry_region(hass: HomeAssistant, entry: ConfigEntry) -> str:
@@ -65,8 +71,8 @@ RUN_SCHEMA = vol.Schema(
 )
 STOP_SCHEMA = vol.Schema({vol.Required("device_id"): cv.string})
 # A friendly, passive front door for the documented Bluetooth scan targets
-# (sniffbt type={all,airtag,flipper,flock,axon,meshtastic}). It runs through the
-# same validated path as run_command; the type is checked against the catalogue.
+# (sniffbt, one of BT_SCAN_TYPES). It runs through the same validated path as
+# run_command; the type is checked against the catalogue.
 SCAN_BT_SCHEMA = vol.Schema(
     {
         vol.Required("device_id"): cv.string,
@@ -112,6 +118,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         mac_hash_key=_mac_hash_key(hass, entry),
         min_rssi=int(entry.options.get(OPT_MIN_RSSI, DEFAULT_MIN_RSSI)),
     )
+    before = hass.data.setdefault(_TOLD, {}).pop(entry.entry_id, None)
+    if before is not None:
+        conn.scan.told = before.told
     entry.runtime_data = conn
 
     # Connect lazily; a proxy may not have the device connectable yet. Try once
@@ -141,13 +150,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        # It stays as it is until Home Assistant is restarted, and can still be stopped.
+        return False
     conn: BiscuitConnection = entry.runtime_data
     # Drop any captured raw lines and cancel the capture timers before the
     # connection goes away.
     conn.capture.shutdown()
-    await conn.async_disconnect()
-    return unloaded
+    await conn.async_close()
+    hass.data[_TOLD][entry.entry_id] = conn.scan
+    return True
 
 
 async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -203,6 +215,24 @@ def _entry_for_device(hass: HomeAssistant, device_id: str) -> ConfigEntry:
     raise HomeAssistantError("device is not a Biscuit Recon device")
 
 
+def _connection_for(
+    hass: HomeAssistant, entry: ConfigEntry, *, by_app: bool = False
+) -> BiscuitConnection:
+    """The connection for a command that has passed the checks and is sent next.
+
+    Who wants something of the Biscuit is noted, also while Home Assistant has it
+    not loaded: the app's scans do not go on with it afterwards (ADR-0035). Nothing
+    may be awaited before the command is sent, or it can be another connection.
+    """
+    conn: BiscuitConnection | None = getattr(entry, "runtime_data", None)
+    waiting = hass.data.setdefault(_TOLD, {})
+    scan = conn.scan if conn else waiting.setdefault(entry.entry_id, ScanState())
+    scan.asked(by_app=by_app)
+    if conn is None:
+        raise HomeAssistantError("this Biscuit is not loaded at the moment")
+    return conn
+
+
 async def _async_send(conn: BiscuitConnection, command: str, ble_command: str) -> None:
     """Write one command, turning a failure into an error the UI can show.
 
@@ -224,6 +254,7 @@ async def async_run_command(
     args: str = "",
     confirm: str = "",
     allow_gated: bool = True,
+    by_app: bool = False,
 ) -> None:
     """Run one catalogue command on the Biscuit of ``entry``.
 
@@ -232,8 +263,10 @@ async def async_run_command(
     for callers that must never be able to run an attack whatever the options
     say (the buttons): the master switch and the terms acceptance are then
     treated as off, and the shared core refuses and audits any gated key.
+    ``by_app`` marks what the app asked for: anything else ends the turns that
+    its scans take (ADR-0035).
     """
-    conn: BiscuitConnection = entry.runtime_data
+    checked: BiscuitConnection | None = getattr(entry, "runtime_data", None)
     address = entry.data[CONF_ADDRESS]
     attacks_enabled = False
     terms_accepted = False
@@ -249,7 +282,7 @@ async def async_run_command(
     try:
         p = plan(payload, attacks_enabled=attacks_enabled, terms_accepted=terms_accepted)
     except CommandError as exc:
-        spec = INDEX.get(key)
+        spec = INDEX.get(key.strip())  # as ``plan`` reads it
         if spec is not None and spec.audited:
             await _async_audit(
                 hass,
@@ -262,27 +295,42 @@ async def async_run_command(
             )
         raise HomeAssistantError(f"command refused: {exc}") from exc
 
-    if p.audit:
+    def loaded() -> bool:
+        # Saving the options loads the entry anew, and may close an interlock.
+        return checked is not None and getattr(entry, "runtime_data", None) is checked
+
+    async def on_record(ble: str, ok: bool, detail: str) -> None:
         await _async_audit(
             hass,
             entry,
             command=p.command,
-            ble=p.ble_command,
+            ble=ble,
             is_attack=p.is_attack,
-            ok=True,
-            detail="sent",
+            ok=ok,
+            detail=detail,
         )
+
+    if p.audit:
+        if loaded():
+            await on_record(p.ble_command, True, "sent")
+        if not loaded():
+            anew = getattr(entry, "runtime_data", None) is not None
+            await on_record("(not sent)", False, "loaded anew" if anew else "not loaded")
+    conn = _connection_for(hass, entry, by_app=by_app)
+    if p.audit and conn is not checked:
+        raise HomeAssistantError("this Biscuit was loaded anew meanwhile, so nothing was sent")
     if p.is_attack:
         _LOGGER.warning("ATTACK command sent to %s: %s", address, p.ble_command)
     await _async_send(conn, p.command, p.ble_command)
     spec = INDEX.get(p.command)
     if spec is not None:
-        conn.set_scan_state("idle" if spec.command in STOP_COMMANDS else spec.key)
+        stopped = spec.command in STOP_COMMANDS
+        conn.set_scan_state("idle" if stopped else spec.key, p.scan_type)
 
 
 async def async_stop_scan(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Stop whatever scan the Biscuit of ``entry`` is running."""
-    conn: BiscuitConnection = entry.runtime_data
+    conn = _connection_for(hass, entry)
     await _async_send(conn, "stop_scan", "CMD:stopscan:")
     conn.set_scan_state("idle")
 

@@ -204,7 +204,7 @@ def test_a_publisher_that_fails_does_not_reach_the_loop(runner, monkeypatch):
 def test_a_command_whose_wait_was_cancelled_is_answered_as_a_failure(runner, monkeypatch):
     """Something a command waits for is cancelled under it: not a request to end."""
 
-    async def cancelled(_payload, _source=FROM_INTERFACE):
+    async def cancelled(*_args):
         waiting = asyncio.get_running_loop().create_future()
         waiting.cancel()
         await waiting
@@ -214,7 +214,7 @@ def test_a_command_whose_wait_was_cancelled_is_answered_as_a_failure(runner, mon
     monkeypatch.setattr(
         runner,
         "_execute",
-        lambda payload, source: (pending.pop() if pending else real)(payload, source),
+        lambda *args: (pending.pop() if pending else real)(*args),
     )
     failed, stopped = _then_stop(runner, ({"command": "ping"}, OVER_MQTT))
     assert failed == {"ok": False, "command": "ping", "error": "internal_error"}
@@ -256,12 +256,35 @@ def test_the_failure_of_a_failure_report_is_contained(runner, monkeypatch, caplo
     monkeypatch.setattr(
         runner,
         "_execute",
-        lambda payload, source: (pending.pop() if pending else real)(payload, source),
+        lambda *args: (pending.pop() if pending else real)(*args),
     )
     _fail_once(monkeypatch, runner, "_bluetooth_failed", RuntimeError("fault"))
     (stopped,) = _then_stop(runner, ({"command": "discover"}, FROM_INTERFACE))
     assert stopped["sent"] == STOP_FRAME
     assert "going on with the next one" in caplog.text
+
+
+@pytest.mark.parametrize("report_fails", [False, True])
+def test_whoever_waits_for_a_command_is_answered_when_it_goes_wrong(
+    runner, monkeypatch, report_fails
+):
+    """A page that waits for the outcome must not wait for ever."""
+
+    async def fails(*_args):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(runner, "_execute", fails)
+    if report_fails:
+        _fail_once(monkeypatch, runner, "_reply", RuntimeError("fault"))
+
+    async def go():
+        running = asyncio.create_task(runner.run())
+        async with asyncio.timeout(5):
+            assert await runner.carry_out({"command": "ping"}) == "internal_error"
+            runner.stop()
+            assert await running == 0
+
+    asyncio.run(go())
 
 
 # -- the loop itself ends -----------------------------------------------------

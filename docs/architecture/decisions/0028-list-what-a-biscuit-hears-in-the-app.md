@@ -120,6 +120,10 @@ direction overrides are removed at the source.
 - Amends [ADR-0016](0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md),
   whose device list is unchanged, and leaves
   [ADR-0023](0023-live-observation-data-model.md) as the record for storage.
+- Amended by [ADR-0035](0035-listen-for-several-things-in-turns.md): detections
+  and disconnect frames are listed too, with room of their own beside the 500
+  devices, and the page names what had to make room instead of counting it. The
+  device list carries what the Biscuit said went wrong last, addresses replaced.
 - Tests: `bridge/tests/test_heard.py`, `test_heard_runner.py`,
   `test_ha_devices.py`, `test_webui_control.py`;
   `tests/ha_integration/test_websocket.py`.

@@ -18,6 +18,7 @@ from homeassistant.core import EVENT_STATE_CHANGED
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.service import async_get_all_descriptions
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -33,6 +34,7 @@ from custom_components.biscuit_recon.const import (
     OPT_MAC_MODE,
     UPDATE_COOLDOWN_SECONDS,
 )
+from custom_components.biscuit_recon.core.catalogue import BT_SCAN_TYPES
 from custom_components.biscuit_recon.diagnostics import async_get_config_entry_diagnostics
 
 BT_LINE = b"DATA:BT:Tag,11:22:33:44:55:66,-60,BLE\n"
@@ -245,6 +247,22 @@ async def test_start_bt_scan_service_writes_the_chosen_type(hass, link, entry):
     assert state_of(hass, "sensor", "scan").state == "sniffbt"
 
 
+async def test_the_form_offers_every_bluetooth_scan_and_each_is_sent(hass, link, entry):
+    form = (await async_get_all_descriptions(hass))[DOMAIN]["start_bt_scan"]
+    offered = form["fields"]["type"]["selector"]["select"]["options"]
+    assert sorted(offered) == sorted(BT_SCAN_TYPES)
+    for kind in offered:
+        await hass.services.async_call(
+            DOMAIN,
+            "start_bt_scan",
+            {"device_id": device_id(hass, entry), "type": kind},
+            blocking=True,
+        )
+    assert link.client.writes == [f"CMD:sniffbt:type={kind}".encode() for kind in offered]
+    # Passive, all of them: no interlock and no audit record.
+    assert not Path(hass.config.path(AUDIT_LOG_FILENAME)).exists()
+
+
 async def test_start_bt_scan_defaults_to_all(hass, link, entry):
     await hass.services.async_call(
         DOMAIN, "start_bt_scan", {"device_id": device_id(hass, entry)}, blocking=True
@@ -385,4 +403,29 @@ async def test_diagnostics_in_raw_mode_hold_no_observed_name_or_address(hass, li
     assert diagnostics["last_bt"]["rssi"] == -60
     assert diagnostics["last_ap"]["channel"] == 6
     assert diagnostics["health"]["counts"] == {"bt": 1, "ap": 1}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_what_only_the_live_list_shows_stays_there(hass, link, caplog):
+    """Where a client has been, and what was found: not in a state, which Home
+    Assistant stores, nor in a download or a log."""
+    entry = new_entry(hass, options={OPT_MAC_MODE: "raw"})
+    await set_up(hass, entry)
+    with caplog.at_level(logging.DEBUG, logger="custom_components.biscuit_recon"):
+        link.client.send(
+            b"DATA:PROBE:02:00:00:00:00:01,Asked-for,6,-60\n"
+            b"DATA:DEAUTH:02:00:00:00:00:02,02:00:00:00:00:03,02:00:00:00:00:04,6,-60,deauth\n"
+            b"DATA:META:02:00:00:00:00:05,Found,-60,0x01AB,company\n"
+        )
+        await hass.async_block_till_done()
+        await cooldown(hass)
+    listed = json.dumps(entry.runtime_data.heard.snapshot(10))
+    states = json.dumps([state.as_dict() for state in hass.states.async_all()], default=str)
+    dump = json.dumps(await async_get_config_entry_diagnostics(hass, entry), default=str)
+    for secret in ("Asked-for", "Found", "02:00:00:00:00:02"):
+        assert secret in listed
+    for secret in ("Asked-for", "Found", "02:00:00"):
+        assert secret not in states
+        assert secret not in dump
+        assert secret not in caplog.text
     assert await hass.config_entries.async_unload(entry.entry_id)

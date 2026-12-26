@@ -11,16 +11,20 @@ import pytest
 
 # Home Assistant imports custom integrations as ``custom_components.<domain>``,
 # so the repository root (which holds custom_components/) must be importable.
+# bridge/ holds the app, for the tests that join it to the integration.
 REPO = Path(__file__).resolve().parents[2]
-if str(REPO) not in sys.path:
-    sys.path.insert(0, str(REPO))
+for folder in (REPO / "bridge", REPO):
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
 
 # Import it now. The test core later puts its own configuration directory,
 # which also holds a ``custom_components`` package, at the front of sys.path;
 # whichever package is imported first is the one Home Assistant's loader uses.
 from fakes import FakeClock, FakeLink  # noqa: E402
+from homeassistant.setup import async_setup_component  # noqa: E402
 
 import custom_components.biscuit_recon  # noqa: E402, F401
+from biscuit_bridge.ha_devices import HaDevices  # noqa: E402
 from custom_components.biscuit_recon import coordinator  # noqa: E402
 
 
@@ -55,3 +59,23 @@ def clock():
     fake = FakeClock()
     with patch.object(coordinator, "time", fake):
         yield fake
+
+
+@pytest.fixture
+def expected_lingering_timers(request) -> bool:
+    """aiohttp arms its heartbeat once more on the last frame of a closing socket.
+
+    The timer finds the socket closed and does nothing; the harness only sees
+    that it is there. Only the app's client leaves one.
+    """
+    return "app_client" in request.fixturenames
+
+
+@pytest.fixture
+async def app_client(hass, aiohttp_client, hass_access_token, socket_enabled):
+    """The app's Home Assistant client, on this core's WebSocket."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    server = (await aiohttp_client(hass.http.app)).server
+    client = HaDevices(hass_access_token, str(server.make_url("/api/websocket")))
+    yield client
+    await client.close()

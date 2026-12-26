@@ -5,7 +5,7 @@ interlocks**. All three must be satisfied for any offensive command to execute.
 This document describes them, how each is enforced at the right phase, and the
 audit trail they produce.
 
-They cover the 24 attack commands of the catalogue and no others. Which commands
+They cover the 26 attack commands of the catalogue and no others. Which commands
 transmit without being covered is listed in
 [what the commands can do](command-catalogue.md#what-the-commands-can-do).
 
@@ -33,9 +33,12 @@ Assistant custom integration and the add-on/bridge) enforce it identically:
 ```python
 # commands.plan() — all three required, evaluated most-fundamental first
 if spec.attack:
-    if not terms_accepted:   raise CommandError("terms_not_accepted")
-    if not attacks_enabled:  raise CommandError("attacks_disabled")
-    if confirm != spec.key:  raise CommandError("attack_requires_confirm")
+    if not terms_accepted:
+        raise CommandError("terms_not_accepted")
+    if not attacks_enabled:
+        raise CommandError("attacks_disabled")
+    if confirm != spec.key:
+        raise CommandError("attack_requires_confirm")
 ```
 
 ## Enforcing the right condition at each phase
@@ -65,8 +68,7 @@ checked at the point it matters:
    only trusting that it was checked at configuration time) and that the master
    switch is armed — defence in depth. Every command is written to the audit log
    before it is sent, and so is a refusal by the bridge's command loop or by the
-   integration. On the bridge's own Bluetooth, a command that passes them while
-   no Biscuit is connected fails with `not_connected` and is not.
+   integration, and an attempt that finds no Biscuit connected (`not_connected`).
 
 A command is refused the moment any one condition is not met, with a specific
 reason: `terms_not_accepted`, `attacks_disabled`, or `attack_requires_confirm`.
