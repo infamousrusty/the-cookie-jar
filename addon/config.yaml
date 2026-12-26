@@ -93,8 +93,9 @@ map:
     read_only: true
   - type: homeassistant_config
     read_only: false
-# The oldest Home Assistant the integration runs on (hacs.json says the same).
-homeassistant: "2024.12.0"
+# The oldest Home Assistant the integration is tested on, at each change
+# (requirements-ha-test-min.txt; hacs.json says the same).
+homeassistant: "2026.3.0"
 options:
   transport: "ble"
   node_id: "node-01"

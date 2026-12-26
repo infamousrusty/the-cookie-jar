@@ -3,15 +3,11 @@
 integration depends on, at the versions the installed Home Assistant pins.
 
 Home Assistant installs a component's requirements at run time, so the test
-harness (pytest-homeassistant-custom-component) does not bring them: importing
-``homeassistant.components.bluetooth`` fails until they are present. Reading
-them from the installed core's own manifests means the Bluetooth stack under
-test is exactly the one that Home Assistant release ships, and it follows the
-harness pin in requirements-ha-test.txt without a second list to maintain.
-
-    pip install -r requirements-ha-test.txt
-    python scripts/ha_test_requirements.py > ha-components.txt
-    pip install -r ha-components.txt
+harness does not bring them all: importing ``homeassistant.components.bluetooth``
+fails until they are present. Reading them from the installed core's own
+manifests means the Bluetooth stack under test is exactly the one that Home
+Assistant release ships, and it follows the pin in the requirements file without
+a second list to maintain. scripts/ha_test_env.sh installs what this prints.
 """
 
 from __future__ import annotations

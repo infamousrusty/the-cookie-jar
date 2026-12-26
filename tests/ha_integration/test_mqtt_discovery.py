@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from harness import async_fire_mqtt_message
 from homeassistant.const import (
     STATE_OFF,
     STATE_ON,
@@ -24,7 +25,6 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import async_fire_mqtt_message
 
 BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 if str(BRIDGE) not in sys.path:

@@ -13,16 +13,16 @@ from pathlib import Path
 import pytest
 import voluptuous as vol
 from fakes import ADDRESS, Scanner
+from harness import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import EVENT_STATE_CHANGED
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_fire_time_changed,
-)
 
 import custom_components.the_cookie_jar as integration
 from custom_components.the_cookie_jar.const import (

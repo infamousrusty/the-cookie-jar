@@ -19,10 +19,10 @@ import pytest
 import voluptuous as vol
 from bleak.backends.device import BLEDevice
 from fakes import ADDRESS, Scanner
+from harness import MockConfigEntry
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_USER
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.the_cookie_jar import config_flow
 from custom_components.the_cookie_jar.config_flow import canonical_address

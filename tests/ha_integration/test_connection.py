@@ -14,8 +14,8 @@ from unittest.mock import patch
 
 import pytest
 from fakes import ADDRESS, Scanner, ScannerDevice
+from harness import async_fire_time_changed
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.the_cookie_jar import coordinator
 from custom_components.the_cookie_jar.const import (

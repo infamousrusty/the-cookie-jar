@@ -16,6 +16,15 @@ from pathlib import Path
 
 import pytest
 from fakes import ADDRESS
+from harness import (
+    MockConfigEntry,
+    MockModule,
+    MockPlatform,
+    async_fire_time_changed,
+    mock_config_flow,
+    mock_integration,
+    mock_platform,
+)
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import (
     SOURCE_BLUETOOTH,
@@ -32,15 +41,6 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.util.dt import utcnow
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    MockModule,
-    MockPlatform,
-    async_fire_time_changed,
-    mock_config_flow,
-    mock_integration,
-    mock_platform,
-)
 from test_config_flow import discovery, offers, start_claim, submit_claim
 
 import custom_components.the_cookie_jar as integration
@@ -373,6 +373,19 @@ async def test_one_ignored_here_is_taken_over_all_the_same(hass, link, old_integ
     assert result["type"] is FlowResultType.CREATE_ENTRY
     (entry,) = hass.config_entries.async_entries(DOMAIN)
     assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_an_old_integration_that_does_not_let_go_is_named(
+    hass, link, old_integration, caplog
+):
+    before = old_entry(hass, title="Cookie")
+    await load(hass, before)
+    flow_id = await open_take_over(hass)
+    before.mock_state(hass, ConfigEntryState.FAILED_UNLOAD)
+    result = await hass.config_entries.flow.async_configure(flow_id, {})
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert "did not let go of Cookie: restart Home Assistant" in caplog.text
 
 
 def watch_connecting(monkeypatch, link, look) -> None:

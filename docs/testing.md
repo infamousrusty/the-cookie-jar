@@ -48,7 +48,7 @@ is treated as necessary but not sufficient for correctness.
 | App image dependency lock | The Dockerfile installs one file, from PyPI only, with `--require-hashes` and no source builds; every pin is an exact version with a SHA-256 for each file; the lock satisfies the bridge's and the receiver's version ranges (so a raised floor, such as the receiver's aiohttp security floor, cannot be forgotten), was compiled for the image's Python version and names no index or URL; the lock script refuses another interpreter. In the built image, on each architecture: every locked package is installed at the locked version | `bridge/tests/test_addon_packaging.py`, `scripts/addon_smoke.sh` | ✅ `ci.yml`, `home-assistant.yml` |
 | Secret scanning | Credentials in tree and history | Gitleaks | ✅ `security.yml` |
 | Distribution validation | Integration manifest, add-on config (HACS validation gated until public) | hassfest / add-on linter | ✅ `home-assistant.yml` |
-| Integration in Home Assistant | `the_cookie_jar` loaded into a real Home Assistant core: set-up and the per-entry key, the Bluetooth notify path and its limits, connection life cycle, entities, services and what they refuse, diagnostics; the options flow with the terms step (nothing is armed or recorded until the terms are accepted by name, the acceptance is per device, region and terms version, and a damaged acceptance record is never an acceptance and is never added to); the three interlocks at the moment an attack command is sent; the acceptance record on disk on its own | `tests/ha_integration/` (pytest-homeassistant-custom-component) | ✅ `home-assistant.yml`, coverage floor 95% |
+| Integration in Home Assistant | `the_cookie_jar` loaded into a real Home Assistant core: set-up and the per-entry key, the Bluetooth notify path and its limits, connection life cycle, entities, services and what they refuse, diagnostics; the options flow with the terms step (nothing is armed or recorded until the terms are accepted by name, the acceptance is per device, region and terms version, and a damaged acceptance record is never an acceptance and is never added to); the three interlocks at the moment an attack command is sent; the acceptance record on disk on its own | `tests/ha_integration/`, on the current Home Assistant and the oldest supported one | ✅ `home-assistant.yml`, coverage floor 95% |
 | Adapter layers (remaining) | `the_cookie_jar` config flow and onboarding probe; `webui_app` request handlers | *roadmap* | ⏳ |
 | Integration | BLE and serial transports against a peer (the MQTT connection layer is covered by the broker tests above, and MQTT over mutual TLS by the add-on image job) | *roadmap* (Priority 3) | ⏳ |
 | Hardware-in-the-loop | A real Biscuit via adapter or ESPHome proxy | *roadmap* (Priority 3) | ⏳ isolated runner |
@@ -114,20 +114,24 @@ sudo apparmor_parser --replace /etc/apparmor.d/mosquitto
 ```
 
 The Home Assistant suite needs its own environment, because the harness pins
-its own pytest and a full Home Assistant core (Python 3.14 for the pinned
-release):
+its own pytest and a full Home Assistant core (Python 3.14). There are two, and
+a pull request has to pass on both: the current release
+(`requirements-ha-test.txt`, moved by Dependabot) and the oldest that is supported
+(`requirements-ha-test-min.txt`):
 
 ```bash
-python3.14 -m venv .venv-ha && . .venv-ha/bin/activate
-pip install -r requirements-ha-test.txt
-python scripts/ha_test_requirements.py > ha-components.txt   # Bluetooth stack
-pip install -r ha-components.txt
-pytest -c tests/ha_integration/pytest.ini tests/ha_integration
+scripts/ha_test_env.sh requirements-ha-test.txt .venv-ha
+.venv-ha/bin/pytest -c tests/ha_integration/pytest.ini tests/ha_integration
 ```
 
-`scripts/ha_test_requirements.py` reads the requirements of the Home Assistant
-components the integration depends on from the installed core's own manifests,
-so the Bluetooth stack under test is the one that release ships. The harness
+The oldest one is stated three times, and compared by a test: in `hacs.json`, in
+`addon/config.yaml` (the Supervisor offers the app from that release on) and in
+`requirements-ha-test-min.txt`. The aim is the current release and the nine
+before it.
+
+The script reads the requirements of the Home Assistant components the
+integration depends on from the installed core's own manifests, so the Bluetooth
+stack under test is the one that release ships. The harness
 fails a test that leaves a timer or task behind, which is how the suite shows
 that unloading the entry cancels the pending entity update.
 

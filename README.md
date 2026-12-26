@@ -29,8 +29,8 @@ firmware/             (existing) static firmware analysis this design is grounde
 
 ## Quick start
 
-On Home Assistant OS, with a Biscuit in range of a Bluetooth proxy that allows
-active connections:
+On Home Assistant OS, 2026.3 or later, with a Biscuit in range of a Bluetooth
+proxy that allows active connections:
 
 1. [Add this repository to the app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar),
    install **The Cookie Jar** and start it. It adds itself to the sidebar and

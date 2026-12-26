@@ -2,7 +2,7 @@
 
 From nothing to a Biscuit that scans from Home Assistant. There is one thing to
 install, the app. It brings the integration that Home Assistant needs, and says
-on its own pages what to do next.
+on its own pages what to do next. It needs Home Assistant 2026.3 or later.
 
 > Scope and lawful use: scanning/observation is the default. Offensive
 > countermeasures are gated by three interlocks (see
@@ -126,10 +126,6 @@ update dialog offers has the app alone.
 | --- | --- |
 | Entity ids, names, areas, labels and history | Actions are called `the_cookie_jar.…` instead of `biscuit_recon.…`: change them in automations, scripts and dashboard buttons |
 | Options, the accepted terms, the audit log and the key for hashed addresses | The Biscuit's device is a new one in Home Assistant: choose it again where an automation names the device rather than an entity |
-
-On Home Assistant older than 2025.7 the entity ids and history stay, but whatever
-you set on a single entity (name, area, labels, icon, aliases, disabled or hidden)
-has to be set again.
 
 Until step 4 is done, Home Assistant may show the Biscuit under **Discovered** as
 Biscuit Recon again. Leave that card alone. **Ignore** would keep the old

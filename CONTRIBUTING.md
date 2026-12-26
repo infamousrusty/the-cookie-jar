@@ -29,7 +29,7 @@ npx --yes markdownlint-cli2 "**/*.md"        # Markdown (or use your editor plug
 ```
 
 The integration is also tested inside a real Home Assistant core. That suite
-needs its own environment (`requirements-ha-test.txt`); see
+needs its own environment, made by `scripts/ha_test_env.sh`; see
 [docs/testing.md](docs/testing.md#running-locally).
 
 GitHub Actions and shell scripts are validated in CI by actionlint, zizmor,

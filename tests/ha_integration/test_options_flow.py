@@ -16,11 +16,11 @@ from pathlib import Path
 import pytest
 import voluptuous as vol
 from fakes import ADDRESS
+from harness import MockConfigEntry
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.the_cookie_jar import legal_store
 from custom_components.the_cookie_jar.const import (

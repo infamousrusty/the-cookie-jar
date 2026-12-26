@@ -15,12 +15,12 @@ from pathlib import Path
 
 import pytest
 from fakes import ADDRESS
+from harness import MockConfigEntry
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.the_cookie_jar as integration
 from custom_components.the_cookie_jar import button

@@ -133,7 +133,7 @@ def async_adopt(hass: HomeAssistant, entry: ConfigEntry) -> None:
             registry.async_update_entity(entity.entity_id, disabled_by=None)
 
     kept = len(stranded)
-    for (domain, platform, unique_id), deleted in list(registry.deleted_entities.items()):
+    for domain, platform, unique_id in list(registry.deleted_entities):
         if (
             platform != LEGACY_DOMAIN
             or not unique_id.startswith(prefix)
@@ -141,12 +141,7 @@ def async_adopt(hass: HomeAssistant, entry: ConfigEntry) -> None:
         ):
             continue
         restored = registry.async_get_or_create(
-            domain,
-            LEGACY_DOMAIN,
-            unique_id,
-            config_entry=entry,
-            # Older releases of Home Assistant do not bring the entity id back.
-            suggested_object_id=deleted.entity_id.partition(".")[2],
+            domain, LEGACY_DOMAIN, unique_id, config_entry=entry
         )
         registry.async_update_entity_platform(
             restored.entity_id, entry.domain, new_config_entry_id=entry.entry_id
