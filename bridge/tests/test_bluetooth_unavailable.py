@@ -503,3 +503,136 @@ def test_the_bridge_stops_cleanly_in_the_middle_of_a_search(tmp_path, monkeypatc
         assert not left
 
     asyncio.run(go())
+
+
+# -- a command whose outcome somebody waits for ----------------------------------
+
+
+def _carry_out(runner: Runner, scenario) -> None:
+    """Run ``scenario`` while the runner takes commands."""
+
+    async def go():
+        commands = asyncio.create_task(runner._command_loop())
+        try:
+            async with asyncio.timeout(5):
+                await scenario()
+        finally:
+            commands.cancel()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    ("payload", "outcome"),
+    [
+        ({"command": "run", "key": "sniffbt_all"}, ""),
+        ({"command": "run", "key": "not_a_key"}, "unknown_key"),
+        (
+            {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
+            "terms_not_accepted",
+        ),
+        ({"command": "connect", "address": ADDRESS}, DEVICE_NOT_FOUND),
+    ],
+)
+def test_the_outcome_of_a_command_is_the_code_it_failed_with_or_nothing(
+    tmp_path, monkeypatch, payload, outcome
+):
+    monkeypatch.setattr(runner_module, "BiscuitBleClient", _FailingClient)
+    runner, publisher = _runner(tmp_path)
+    runner._ble = _ConnectedClient()  # type: ignore[assignment]
+
+    async def scenario():
+        assert await runner.carry_out(payload) == outcome
+
+    _carry_out(runner, scenario)
+    # Whoever listens on MQTT is told the same.
+    [result] = publisher.results
+    assert (result["ok"], result.get("error", "")) == (outcome == "", outcome)
+
+
+def test_a_command_without_a_biscuit_or_with_a_fault_says_so(tmp_path):
+    class Broken(_ConnectedClient):
+        async def send(self, command: str) -> None:
+            raise RuntimeError(f"internal detail about {ADDRESS}")
+
+    runner, _ = _runner(tmp_path)
+    scan = {"command": "run", "key": "sniffbt_all"}
+
+    async def scenario():
+        assert await runner.carry_out(scan) == "not_connected"
+        runner._ble = Broken()  # type: ignore[assignment]
+        assert await runner.carry_out(scan) == INTERNAL_ERROR
+
+    _carry_out(runner, scenario)
+
+
+class _SlowClient(_ConnectedClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.go_on = asyncio.Event()
+
+    async def send(self, command: str) -> None:
+        await self.go_on.wait()
+        await super().send(command)
+
+
+def test_giving_up_on_a_command_does_no_harm_to_the_next(tmp_path):
+    runner, _ = _runner(tmp_path)
+
+    async def scenario():
+        client = _SlowClient()
+        runner._ble = client  # type: ignore[assignment]
+        waiting = asyncio.create_task(runner.carry_out({"command": "run", "key": "sniffbt_all"}))
+        await _settle()
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        client.go_on.set()
+        assert await runner.carry_out({"command": "run", "key": "stopscan"}) == ""
+        # The first had been handed over already, and stays in its place.
+        assert client.sent == ["CMD:sniffbt:type=all", "CMD:stopscan:"]
+
+    _carry_out(runner, scenario)
+
+
+def test_a_command_given_up_on_before_its_turn_is_not_sent_later(tmp_path):
+    """Whoever sent it has moved on: a scan would start out of nowhere."""
+    runner, publisher = _runner(tmp_path)
+
+    async def scenario():
+        client = _SlowClient()
+        runner._ble = client  # type: ignore[assignment]
+        first = asyncio.create_task(runner.carry_out({"command": "run", "key": "sniffbt_all"}))
+        await _settle()
+        given_up = asyncio.create_task(runner.carry_out({"command": "run", "key": "scan_ap"}))
+        await _settle()
+        given_up.cancel()
+        client.go_on.set()
+        assert await first == ""
+        assert await runner.carry_out({"command": "run", "key": "stopscan"}) == ""
+        assert client.sent == ["CMD:sniffbt:type=all", "CMD:stopscan:"]
+
+    _carry_out(runner, scenario)
+    assert len(publisher.results) == 2
+
+
+def test_what_stands_against_a_command_is_asked_when_its_turn_comes(tmp_path):
+    runner, publisher = _runner(tmp_path)
+    scan = {"command": "run", "key": "scan_ap"}
+
+    async def scenario():
+        client = _ConnectedClient()
+        runner._ble = client  # type: ignore[assignment]
+        runner.connected = ADDRESS
+        # There is nothing yet when it is asked for: the Stop before it is only waiting.
+        await runner.submit_command({"command": "stop_scan"})
+        refused = await runner.carry_out(
+            scan, objection=lambda: "stopped" if runner.scan.told == "idle" else ""
+        )
+        assert (refused, client.sent) == ("stopped", ["CMD:stopscan:"])
+        assert publisher.results[-1]["error"] == "stopped"
+        assert await runner.carry_out(scan, objection=lambda: "") == ""
+        assert await runner.carry_out(scan) == ""
+        assert len(client.sent) == 3
+
+    _carry_out(runner, scenario)

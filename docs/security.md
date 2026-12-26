@@ -97,10 +97,18 @@ with its own risks in section 4.
   bridge running with no broker connection at all: no socket is opened and no
   credential is sent, and the reason is reported as a coded set-up finding in
   the log and the interface (`bridge/biscuit_bridge/preflight.py`).
-- **Command allow-list, documented grammar only** — the bridge emits only the
-  Biscuit's documented `CMD:` commands; unknown or undocumented/offensive
-  commands (deauth, spoof, wardrive, …) are rejected, never translated to a
-  frame (`bridge/biscuit_bridge/commands.py`, `docs/biscuit-ble-protocol.md`).
+- **Command allow-list** — the bridge emits only the `CMD:` commands of its
+  catalogue, with parameters it has checked; anything else is refused and never
+  becomes a frame. Offensive commands are in the catalogue behind three
+  interlocks (terms accepted, master switch, a confirmation for each), and are
+  refused over MQTT (`bridge/biscuit_bridge/commands.py`,
+  `docs/command-catalogue.md`). The two PMKID commands that send
+  deauthentication frames are among them. What enforces the interlocks, the app's
+  bridge or the integration, has every attempt that reaches it in its audit log,
+  also one that was refused or found no Biscuit. An attempt from the app that does
+  not get as far as the integration is in the app's log, with the reason: a request
+  in a form that is not taken, no answer from Home Assistant, or an integration from
+  before those two commands were attacks, to which they are not sent.
 - **BLE control constraints** — the Biscuit's GATT link is unauthenticated/
   unencrypted until bonded, and only one central may connect at a time. Treat
   BLE as a local, physical-proximity control plane: site the node where only
@@ -111,12 +119,38 @@ with its own risks in section 4.
   the parser never raises, bounds memory on a desynced stream, and names are
   slugified before use in any topic/id (`parser.py`, `mqtt_publisher.slugify`).
 - **What a scan hears stays in memory** — the app's Live results list is held
-  where the Biscuit is connected, at most 500 devices and half an hour after each
-  was last heard. It is never written, published or logged, and only
+  where the Biscuit is connected, at most 500 devices, 100 detections, 100 devices
+  that a search reported and 50 entries of disconnect frames, each until half an
+  hour after it was last heard. It is never written, published or logged, and only
   administrators can read it. Bluetooth devices and Wi-Fi clients appear as
   `mac_mode` says. A flood of made-up devices replaces entries and cannot grow the
   list, and names are reduced to short printable text at the source
   (`bridge/biscuit_bridge/heard.py`, ADR-0028).
+- **Detections and probe requests stay there too** — they are not published over
+  MQTT and reach no entity, so Home Assistant's recorder does not keep them. The
+  networks a device asks for say where its owner has been: at most three names
+  are kept for each device, each for half an hour after it was last asked for. The
+  device a disconnect frame was addressed to is not kept, only whether it was meant
+  for everybody. This does not hold for what a Biscuit reports as an ordinary
+  Bluetooth device: AirTags, SmartTags, Flipper Zeros, card skimmers, Axon cameras,
+  Meshtastic radios, other Find My trackers and iBeacons. Their name, pseudonym,
+  signal and type, as the Biscuit gives them, are published like any Bluetooth
+  device's, whatever scan is running. The identifier an iBeacon announces is not.
+  Which scan reported a device is not part of what is published about it, but the
+  scan that runs is published as the scan state, and tells the same to somebody who
+  reads both (ADR-0035).
+- **What a Biscuit says went wrong is not repeated** — its error text can name a
+  network or a device. It is shown to administrators in the app, with an address in
+  it replaced, and nowhere else: entities, MQTT and logs have a fixed code
+  (`biscuit_refused`, `biscuit_error`).
+- **Scans that take turns cannot attack** — the picker sends topics, never a
+  command, and no topic leads to an attack, a handshake recorder or a scan that
+  joins a network (`bridge/biscuit_bridge/scans.py`). Each scan passes the same
+  checks and the same audit as any other command. Stop ends the turns, in the app or
+  in Home Assistant, also when it cannot be delivered at that moment, and so does any
+  other command that is not refused.
+  Nothing about them is stored, and after a restart of the app or of Home Assistant
+  no scan starts by itself (`scan_rota.py`, ADR-0035).
 - **Raw device lines are never shown, stored or exported** — the capture tool
   (`capture_enabled`, off by default) holds a bounded window in memory, for
   administrators only. An allow-list redaction replaces everything the protocol

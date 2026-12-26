@@ -14,7 +14,7 @@ Authoritative topic layout for the fleet. All topics are rooted at
 | `biscuit/<node_id>/observation/sta` | node→HA | 0 | no | JSON: one Wi-Fi station observation |
 | `biscuit/<node_id>/devices` | node→HA | 1 | yes | JSON: Biscuit devices discovered in range |
 | `biscuit/<node_id>/connected` | node→HA | 1 | yes | BLE address of the connected Biscuit (or empty) |
-| `biscuit/<node_id>/scan` | node→HA | 1 | yes | scan state: `idle` / `wifi` / `bt` |
+| `biscuit/<node_id>/scan` | node→HA | 1 | yes | scan state: `idle` / `wifi` / `bt`, or a catalogue key (see below) |
 | `biscuit/<node_id>/connection` | node→HA | 1 | yes | how this node's broker connection is protected: `tls-mutual` (verified TLS with a client certificate), `tls` (verified TLS), `local` (plain MQTT that stays inside the Home Assistant host, or on the bridge's own machine) or `plain` (plain MQTT across the local network, by the operator's opt-in) |
 | `biscuit/<node_id>/cmd` | HA→node | 1 | no | JSON command (see below) |
 | `biscuit/<node_id>/cmd/result` | node→HA | 1 | no | JSON command acknowledgement |
@@ -29,7 +29,7 @@ Authoritative topic layout for the fleet. All topics are rooted at
   "id":   "a1b2c3d4e5f6…",      // pseudonymised device id (see privacy mode)
   "name": "JBL Flip",            // device name as advertised (untrusted text)
   "rssi": -67,                    // dBm
-  "type": "BLE",                  // BLE | CLASSIC | MESHTASTIC | AXON | IBEACON | …
+  "type": "BLE",                  // BLE | CLASSIC | MESHTASTIC | AXON | IBEACON | AIRTAG | …
   "ts":   "2026-12-13T07:00:00.000+00:00"
 }
 ```
@@ -70,11 +70,27 @@ only as the privacy mode shows it, and not at all when `drop_randomised` applies
 to it. Up to 1.0.0-alpha.8 this payload held the raw address (`mac`) and the raw
 record (`fields`) in every mode.
 
+### Not published
+
+Probe requests, disconnect frames, detections (Flock cameras, Pineapples,
+Pwnagotchis, Meta glasses, nyanBOX badges, other Biscuits) and frame counts are
+shown in the app's Live results only, and so is every single beacon of
+`sniff_beacon`
+([ADR-0035](architecture/decisions/0035-listen-for-several-things-in-turns.md)).
+
 ### Devices / connection / scan state
 
 - `devices`: `{"devices":[{"address":"AA:BB:…","name":"Biscuit","rssi":-50}]}`
 - `connected`: the BLE address of the Biscuit currently connected, or empty.
-- `scan`: `idle` | `wifi` | `bt`.
+- `scan`: `idle`; `wifi` or `bt` after `start_wifi_scan` or `start_bt_scan`; or the
+  catalogue key of a scan started with `run` or from the app's interface, such as
+  `scan_all` or `wardriveall`. While scans take turns it changes with
+  them, except from one `type` of `sniffbt` to another, which it does not tell
+  apart. It is `idle` also when the Biscuit rejected the scan, and after another
+  Biscuit has been connected to.
+- `last_error`, in the answer to `get_status`: empty or a short code.
+  `biscuit_refused` and `biscuit_error` stand for an error that the Biscuit
+  reported; its own words can name a device, and are in the app's interface only.
 
 ### Telemetry payload
 
@@ -216,8 +232,8 @@ Published to `biscuit/<node_id>/cmd`:
 | `discover` | — | conn | — (BLE scan) | ✅ |
 | `connect` | `address` | conn | — | ✅ |
 | `disconnect` | — | conn | — | ✅ |
-| `start_wifi_scan` | `mode` = `ap`\|`all` | device | `CMD:scanap:` / `CMD:scanall:` | ✅ confirmed |
-| `start_bt_scan` | `type` = `all` | device | `CMD:sniffbt:type=all` | ✅ confirmed |
+| `start_wifi_scan` | `mode` = `ap`\|`sta`\|`all` | device | `CMD:scanap:` / `CMD:scansta:` / `CMD:scanall:` | ✅ confirmed |
+| `start_bt_scan` | `type` = `all` (default) or [another type](command-catalogue.md#bluetooth-scanning-default-surface) | device | `CMD:sniffbt:type=<type>` | ✅ confirmed; six types read from the firmware only |
 | `stop_scan` | — | device | `CMD:stopscan:` | ✅ confirmed |
 | `set_min_rssi` | `value` (−120…0) | local | — | ✅ |
 | `ping` / `get_status` | — | local | — | ✅ |
@@ -240,8 +256,8 @@ commands are **gated**: they require the deployment master switch
 (`"confirm":"<key>"`), e.g.
 `{"command":"run","key":"atk_rickroll","confirm":"atk_rickroll"}`. Every
 attack/sensitive command is written to an append-only audit log (allowed or
-refused). Unknown keys/commands are rejected — the bridge emits only documented
-commands and never automates attacks.
+refused). Unknown keys/commands are rejected — the bridge emits only the commands
+of its catalogue and never automates attacks.
 
 **Attack commands are not accepted over MQTT.** On every connection
 profile an attack command that arrives on `cmd` is refused with

@@ -47,6 +47,7 @@ import {
   liveRoute,
   localProblem,
   refusalText,
+  remoteProblem,
   scanLabel,
   signalText,
 } from "./biscuits.js";
@@ -810,6 +811,11 @@ function remoteCard(remote, catalogue, refresh, version, notes, kept) {
       h("p", { class: "placeholder", text: "Home Assistant has no Biscuit set up. Add one in Settings, Devices and services, Biscuit Recon." })]);
   }
   const figures = new Map();
+  /** Why the last command came to nothing: the Biscuit says so only after it was sent. */
+  const showProblem = (el, d) => {
+    const words = d ? remoteProblem(d.problem) : "";
+    if (el.textContent !== words) el.textContent = words;
+  };
   const cards = remote.devices.map((d) => {
     const id = "ha:" + d.device_id;
     const note = noteLine(notes, id);
@@ -819,15 +825,18 @@ function remoteCard(remote, catalogue, refresh, version, notes, kept) {
       return r;
     };
     const live = h("div", {}, remoteFigures(d));
-    figures.set(d.device_id, live);
-    return h("div", { class: "subcard" }, [live, liveLink(id), note.el, ...deviceControls(d, catalogue, run, note.say, id, kept)]);
+    const problem = h("p", { class: "notice", attrs: { role: "status" } });
+    showProblem(problem, d);
+    figures.set(d.device_id, { live, problem });
+    return h("div", { class: "subcard" }, [live, liveLink(id), note.el, problem, ...deviceControls(d, catalogue, run, note.say, id, kept)]);
   });
   return {
     el: h("div", { class: "card" }, [title, lead, h("div", { class: "subcards" }, cards)]),
     update(next) {
       const now = new Map((next.devices || []).map((d) => [d.device_id, d]));
-      for (const [deviceId, live] of figures) {
+      for (const [deviceId, { live, problem }] of figures) {
         const d = now.get(deviceId);
+        showProblem(problem, d);
         // Only while a rebuild is held back: never leave old figures standing.
         render(live, d ? remoteFigures(d) : h("p", { class: "notice", text: next.reachable ? ERRORS.ha_device_not_found : ERRORS[next.error] || ERRORS.ha_unavailable }));
       }
@@ -905,7 +914,7 @@ function localCard(local, catalogue, refresh, notes, kept) {
   const run = (key, args, confirm) => post({ command: "run", key, args, confirm });
   const children = [
     cardTitle("This app's Bluetooth"),
-    h("p", { class: "muted", text: "Biscuits in range of the Bluetooth adapter of the machine this app runs on. The figures count what a scan reports; Live results lists the devices themselves, and each report is published to your MQTT broker." }),
+    h("p", { class: "muted", text: "Biscuits in range of the Bluetooth adapter of the machine this app runs on. The figures count the access points, Bluetooth devices and Wi-Fi clients that a scan reports, and those reports go to your MQTT broker. Live results lists the devices themselves, and whatever else a scan finds." }),
     note.el,
   ];
   if (local.transport !== "ble") {
@@ -925,7 +934,7 @@ function localCard(local, catalogue, refresh, notes, kept) {
   const live = h("div");
   // A command is queued, so why it failed is known only later: a connect that
   // timed out, an error the Biscuit sent back. It is shown here when it is.
-  const problem = h("p", { class: "notice", attrs: { role: "status", hidden: true } });
+  const problem = h("p", { class: "notice", attrs: { role: "status" } });
   children.push(problem);
   // The app searches by itself every so often; this asks for a search now.
   const search = keyed(button("Search now", (event) => once(event.currentTarget, async () => {
@@ -978,7 +987,6 @@ function localCard(local, catalogue, refresh, notes, kept) {
     const relevant = next.connected && next.problem.startsWith("discover: ") ? "" : next.problem;
     const words = listed ? localProblem(relevant) : "";
     if (problem.textContent !== words) problem.textContent = words;
-    problem.hidden = !words;
     none.hidden = listed;
     none.textContent = next.problem
       ? "None found. " + localProblem(next.problem)

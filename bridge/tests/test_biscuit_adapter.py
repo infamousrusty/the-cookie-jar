@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from biscuit_bridge.adapters.biscuit import DECLARED, BiscuitAdapter
+from biscuit_bridge.parser import Unknown, parse_line
 from biscuit_bridge.platform import ids
 from biscuit_bridge.platform.adapter import Adapter, DecodeContext, FirmwareInfo
 from biscuit_bridge.platform.errors import CommandError
@@ -133,6 +134,48 @@ def test_decode_sta_with_channel(adapter) -> None:
 
 def test_decode_sta_without_mac_is_dropped(adapter) -> None:
     assert adapter.decode("DATA:STA:field1,field2", _ctx()) == []
+
+
+def test_decode_probe_is_a_station_without_the_network_it_asks_for(adapter) -> None:
+    (env,) = adapter.decode("DATA:PROBE:02:00:00:00:00:01,SomeNet,6,-70", _ctx())
+    p = env.payload
+    assert (p["kind"], p["id"], p["channel"], p["rssi"]) == (
+        "wifi_sta",
+        "02:00:00:00:00:01",
+        6,
+        -70,
+    )
+    assert "SomeNet" not in repr(env)
+
+
+def test_decode_beacon_tracker_and_ibeacon(adapter) -> None:
+    (beacon,) = adapter.decode("DATA:BEACON:MyNet,02:00:00:00:00:01,6,-50,[OPEN]", _ctx())
+    assert (beacon.payload["kind"], beacon.payload["ssid"]) == ("wifi_ap", "MyNet")
+    (tracker,) = adapter.decode("DATA:FINDMY:02:00:00:00:00:02,-60,DULT,1", _ctx())
+    assert (tracker.payload["kind"], tracker.payload["ble_type"]) == ("ble", "DULT")
+    uuid = "0A0B0C0D-0000-4000-8000-00000000000F"
+    (ibeacon,) = adapter.decode(f"DATA:IBEACON:02:00:00:00:00:03,-60,{uuid},1,65535", _ctx())
+    assert ibeacon.payload["kind"] == "ble"
+    assert uuid not in repr(ibeacon.payload)  # for the live list alone
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "DEAUTH:02:00:00:00:00:01,FF:FF:FF:FF:FF:FF,02:00:00:00:00:01,6,-60,deauth",
+        "PWN:Rex,02:00:00:00:00:01,6,-60,pwnagotchi,12",
+        "PINE:Net,02:00:00:00:00:01,6,-60,oui",
+        "FLOCK:02:00:00:00:00:01,Camera,-60,SN1,name",
+        "FLOCKSIG:02:00:00:00:00:01,-60,6,WIE4,FY1",
+        "META:02:00:00:00:00:01,Glasses,-60,01AB,company",
+        "NYANBOX:02:00:00:00:00:01,Badge,-60,7,1.2,Novice,1,0",
+        "BISCUIT:02:00:00:00:00:01,Kitchen,-60,name,Mini",
+        "STATS:1,2,3,4,5,-90,-30",
+    ],
+)
+def test_decode_drops_what_the_contract_has_no_kind_for(adapter, record) -> None:
+    assert not isinstance(parse_line("DATA:" + record), Unknown)
+    assert adapter.decode("DATA:" + record, _ctx()) == []
 
 
 def test_decode_ble_and_classic(adapter) -> None:

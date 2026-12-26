@@ -19,6 +19,7 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.biscuit_recon import coordinator
 from custom_components.biscuit_recon.const import (
+    ANSWER_WITHIN_SECONDS,
     STALE_AFTER_SECONDS,
     UPDATE_COOLDOWN_SECONDS,
 )
@@ -34,6 +35,21 @@ KEY = bytes(range(32))
 BT_LINE = b"DATA:BT:Tag,11:22:33:44:55:66,-60,BLE\n"
 AP_LINE = b"DATA:AP:Home,10:20:30:40:50:60,6,-50,WPA2\n"
 
+DEVICE = "02:00:00:00:00:01"
+NETWORK = "02:00:00:00:00:AA"
+EVERYONE = "FF:FF:FF:FF:FF:FF"
+# What the live list shows and nothing else does, each sent by DEVICE at %s dBm.
+LIVE_ONLY = {
+    "probe": f"DATA:PROBE:{DEVICE},Example,6,%s",
+    "disconnect": f"DATA:DEAUTH:{DEVICE},{NETWORK},{NETWORK},6,%s,deauth",
+    "pwnagotchi": f"DATA:PWN:Example,{DEVICE},6,%s,pwnagotchi,3",
+    "flock": f"DATA:FLOCK:{DEVICE},Example,%s,TN1,name,BLE",
+    "flock fingerprint": f"DATA:FLOCKSIG:{DEVICE},%s,6,WIE4,FY1",
+    "meta": f"DATA:META:{DEVICE},Example,%s,0x01AB,company",
+    "nyanbox": f"DATA:NYANBOX:{DEVICE},Example,%s,4,1.2,Novice,name,0",
+    "biscuit": f"DATA:BISCUIT:{DEVICE},Example,%s,name,C5",
+    "pineapple": f"DATA:PINE:Example,{DEVICE},6,%s,open network",
+}
 
 _made: list[BiscuitConnection] = []
 
@@ -120,7 +136,7 @@ async def test_several_lines_in_one_notification_are_all_handled(hass, link):
     conn = await connected(hass, link)
     link.client.send(BT_LINE + AP_LINE + b"ERROR:low battery\n")
     assert (conn.counts["bt"], conn.counts["ap"]) == (1, 1)
-    assert conn.last_error == "low battery"
+    assert (conn.last_error, conn.problem) == ("biscuit_error", "low battery")
 
 
 async def test_weak_bluetooth_observations_are_filtered_and_stations_counted(hass, link):
@@ -131,6 +147,142 @@ async def test_weak_bluetooth_observations_are_filtered_and_stations_counted(has
     assert conn.counts["bt"] == 1
     assert conn.last_bt["name"] == "Near"
     assert conn.counts["sta"] == 1
+
+
+# -- notify path: what only the live list shows -------------------------------
+
+
+def heard(conn) -> list[dict]:
+    """The live list, newest first."""
+    return conn.heard.snapshot(100)["items"]
+
+
+@pytest.mark.parametrize("kind", ["AP", "BEACON"])
+async def test_a_beacon_is_an_access_point_like_one_from_a_scan(hass, link, kind):
+    conn = await connected(hass, link, min_rssi=-50)
+    link.client.send(f"DATA:{kind}:Example,{NETWORK},36,-60,[WPA2_PSK]\n".encode() * 2)
+    assert conn.counts == {"ap": 2}
+    assert conn.last_ap == {
+        "ssid": "Example",
+        "bssid": NETWORK,
+        "channel": 36,
+        "band": "5GHz",
+        "rssi": -60,
+        "security": "[WPA2_PSK]",
+    }
+    [entry] = heard(conn)
+    assert (entry["kind"], entry["id"], entry["seen"]) == ("ap", NETWORK, 2)
+
+
+@pytest.mark.parametrize(
+    ("line", "kind", "name"),
+    [
+        (f"DATA:FINDMY:{DEVICE},-60,DULT,1", "DULT", ""),
+        (
+            f"DATA:IBEACON:{DEVICE},-60,00000000-0000-4000-8000-00000000000A,1,2,-59,1",
+            "IBEACON",
+            "00000000-0000-4000-8000-00000000000A 1/2",
+        ),
+    ],
+)
+async def test_a_tracker_and_an_ibeacon_are_bluetooth_devices_like_any_other(
+    hass, link, line, kind, name
+):
+    conn = await connected(hass, link)
+    link.client.send(line.encode() + b"\n")
+    assert conn.counts == {"bt": 1}
+    # Home Assistant keeps the history of this one, so the numbers that name a
+    # beacon for good are not in it.
+    assert (conn.last_bt["type"], conn.last_bt["name"]) == (kind, "")
+    [entry] = heard(conn)
+    assert entry["name"] == name
+    assert (entry["kind"], entry["detail"], entry["id"]) == ("bt", kind, conn.last_bt["id"])
+    assert DEVICE not in str(entry)
+
+
+@pytest.mark.parametrize("record", LIVE_ONLY)
+async def test_what_only_the_live_list_shows_is_not_counted_and_reaches_no_entity(
+    hass, link, record
+):
+    conn = await connected(hass, link)
+    link.client.send((LIVE_ONLY[record] % -60).encode() + b"\n")
+    assert len(heard(conn)) == 1
+    assert (conn.counts, conn.last_bt, conn.last_ap) == ({}, None, None)
+    assert conn.line_errors == 0
+
+
+@pytest.mark.parametrize("mode", MacMode)
+async def test_every_device_is_listed_as_the_privacy_mode_shows_it(hass, link, mode):
+    conn = await connected(hass, link, mac_mode=mode)
+    link.client.send(f"DATA:BT:Tag,{DEVICE},-60,BLE\n".encode())
+    shown = conn.last_bt["id"]
+    conn.heard.clear()
+    # The access point is not somebody's device: see the next test.
+    lines = {record: line % -60 for record, line in LIVE_ONLY.items() if record != "pineapple"}
+    link.client.send("".join(f"{line}\n" for line in lines.values()).encode())
+    entries = heard(conn)
+    assert {entry["id"] for entry in entries} == {shown}
+    assert (DEVICE in str(entries)) is (mode is MacMode.RAW)
+    assert {entry["what"] or entry["kind"] for entry in entries} == {
+        *(set(lines) - {"probe", "flock fingerprint"}),
+        "sta",
+    }
+
+
+@pytest.mark.parametrize("mode", MacMode)
+async def test_an_access_point_is_listed_with_its_own_address_in_every_mode(hass, link, mode):
+    conn = await connected(hass, link, mac_mode=mode)
+    link.client.send(
+        f"DATA:PINE:Example,{NETWORK},6,-60,open network\n"
+        f"DATA:DEAUTH:{NETWORK},{EVERYONE},{NETWORK},6,-60,deauth\n".encode()
+    )
+    disconnect, pineapple = heard(conn)
+    assert (disconnect["what"], pineapple["what"]) == ("disconnect", "pineapple")
+    assert disconnect["id"] == disconnect["network"] == pineapple["id"] == NETWORK
+
+
+@pytest.mark.parametrize("record", LIVE_ONLY)
+async def test_the_rssi_floor_holds_for_the_live_list_too(hass, link, record):
+    conn = await connected(hass, link, min_rssi=-70)
+    link.client.send((LIVE_ONLY[record] % -71).encode() + b"\n")
+    assert heard(conn) == []
+    link.client.send((LIVE_ONLY[record] % -70).encode() + b"\n")
+    assert [entry["rssi"] for entry in heard(conn)] == [-70]
+
+
+async def test_the_rssi_floor_holds_for_a_client_on_a_network(hass, link):
+    conn = await connected(hass, link, min_rssi=-70)
+    link.client.send(f"DATA:STA:{DEVICE},{NETWORK},6,-71\n".encode())
+    assert (heard(conn), conn.counts) == ([], {})
+    link.client.send(f"DATA:STA:{DEVICE},{NETWORK},6,-70\n".encode())
+    link.client.send(f"DATA:STA:{DEVICE},{NETWORK},6,?\n".encode())
+    assert ([entry["rssi"] for entry in heard(conn)], conn.counts) == ([-70], {"sta": 2})
+
+
+@pytest.mark.parametrize("record", ["probe", "disconnect"])
+async def test_a_signal_that_cannot_be_read_is_not_a_weak_one(hass, link, record):
+    conn = await connected(hass, link, min_rssi=-70)
+    link.client.send((LIVE_ONLY[record] % "?").encode() + b"\n")
+    assert [entry["rssi"] for entry in heard(conn)] == [None]
+
+
+async def test_frame_counts_are_the_biscuits_own_and_replace_the_last_ones(hass, link):
+    conn = await connected(hass, link)
+    link.client.send(b"DATA:STATS:10,4,0,90,1,-88,-40\nDATA:STATS:25,6,3,180,1,-91,-38\n")
+    snapshot = conn.heard.snapshot(100)
+    assert snapshot["items"] == []
+    assert snapshot["frames"] == {
+        "beacons": 25,
+        "probes": 6,
+        "deauths": 3,
+        "data": 180,
+        "eapol": 1,
+        "weakest": -91,
+        "strongest": -38,
+        "age": snapshot["frames"]["age"],
+    }
+    # They are totals, not sightings.
+    assert (conn.counts, conn.last_bt, conn.last_ap) == ({}, None, None)
 
 
 # -- notify path: bounds ------------------------------------------------------
@@ -401,7 +553,7 @@ async def test_a_dropped_link_is_noticed_and_the_next_command_reconnects(hass, l
     link.drop()
     assert conn.connected is False
     assert conn.is_available() is False
-    assert conn.scan_state == "idle"
+    assert (conn.scan.key, conn.scan.known) == ("idle", False)
     assert updates == [False]
 
     await conn.async_send("CMD:stopscan:")
@@ -477,7 +629,7 @@ async def test_a_partial_line_is_not_carried_into_the_next_connection(hass, link
     link.drop()
     await conn.async_connect()
     link.client.send(b"ERROR:fresh\n")
-    assert conn.last_error == "fresh"
+    assert (conn.last_error, conn.problem) == ("biscuit_error", "fresh")
 
 
 async def test_sending_without_a_reachable_device_fails_cleanly(hass, link):
@@ -505,6 +657,98 @@ async def test_staleness_follows_the_monotonic_clock_not_the_wall_clock(hass, li
     assert conn.is_available() is False
     link.client.send(BT_LINE)
     assert conn.is_available() is True
+
+
+@pytest.mark.parametrize("answers", [True, False])
+async def test_a_silent_biscuit_is_available_while_it_may_still_answer(hass, link, clock, answers):
+    """A scan that finds nothing says nothing, and the next scan comes after that."""
+    conn = await connected(hass, link)
+    clock.mono += STALE_AFTER_SECONDS
+    assert conn.is_available() is False
+    await conn.async_send("CMD:scanap:")
+    assert conn.is_available() is True
+    if answers:
+        link.client.send(b"RSP:scanap:OK\n")
+    clock.mono += ANSWER_WITHIN_SECONDS
+    assert conn.is_available() is answers
+
+
+async def test_that_a_command_was_not_answered_is_told_when_it_is_known(hass, link, clock):
+    """Nothing else happens then: a Biscuit that is silent sends no notification."""
+    conn = await connected(hass, link)
+    clock.mono += STALE_AFTER_SECONDS
+    told: list[bool] = []
+    conn.add_listener(lambda: told.append(conn.is_available()))
+    await conn.async_send("CMD:scanap:")
+    await conn.async_send("CMD:scanap:")  # the time counts from the last one
+    clock.mono += ANSWER_WITHIN_SECONDS
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=ANSWER_WITHIN_SECONDS + 1))
+    assert told == [False]
+
+
+async def test_a_biscuit_that_falls_silent_while_it_is_heard_is_given_up_on_later(
+    hass, link, clock
+):
+    conn = await connected(hass, link)
+    clock.mono += 30
+    told: list[bool] = []
+    conn.add_listener(lambda: told.append(conn.is_available()))
+    await conn.async_send("CMD:scanap:")
+    clock.mono += ANSWER_WITHIN_SECONDS
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=ANSWER_WITHIN_SECONDS + 1))
+    assert told == [True]
+    clock.mono += STALE_AFTER_SECONDS - 30 - ANSWER_WITHIN_SECONDS
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=STALE_AFTER_SECONDS))
+    assert told == [True, False]
+    assert conn._unanswered is None  # and that is the end of it
+    # One that answers is not watched.
+    await conn.async_send("CMD:scanap:")
+    clock.mono += 1
+    link.client.send(b"RSP:scanap:OK\n")
+    clock.mono += ANSWER_WITHIN_SECONDS
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=ANSWER_WITHIN_SECONDS + 1))
+    assert conn._unanswered is None
+
+
+async def test_a_command_that_was_not_written_makes_nothing_available(hass, link, clock):
+    conn = await connected(hass, link)
+    clock.mono += STALE_AFTER_SECONDS
+    link.write_error = OSError("gone")
+    with pytest.raises(OSError):
+        await conn.async_send("CMD:scanap:")
+    assert conn.is_available() is False
+
+
+async def test_a_rejection_can_be_quicker_than_the_write(hass, link):
+    conn = await connected(hass, link)
+    link.answer = b"RSP:scanap:ERROR:wifi_busy\n"
+    await conn.async_send("CMD:scanap:")
+    conn.set_scan_state("scan_ap")
+    assert (conn.scan.key, conn.scan.known, conn.scan.told) == ("idle", False, "rejected")
+    assert conn.problem == "wifi_busy"
+
+
+async def test_a_link_that_is_lost_during_the_write_leaves_no_scan_running(hass, link):
+    conn = await connected(hass, link)
+    with patch.object(link.client, "send", lambda _data: link.drop()):
+        link.answer = b""
+        await conn.async_send("CMD:scanap:")
+    conn.set_scan_state("scan_ap")
+    assert (conn.connected, conn.scan.key, conn.scan.known) == (False, "idle", False)
+    assert conn.scan.told == "scan_ap"  # which is what somebody wants of it
+
+
+async def test_a_bluetooth_device_is_listed_with_the_scan_that_looked_for_it(hass, link):
+    conn = await connected(hass, link)
+    for command, key, kind in (
+        ("CMD:stopscan:", "idle", ""),
+        ("CMD:sniffbt:type=airtag", "sniffbt", "airtag"),
+    ):
+        await conn.async_send(command)
+        conn.set_scan_state(key, kind)
+    link.client.send(BT_LINE)
+    [item] = conn.heard.snapshot(10)["items"]
+    assert (item["kind"], item["found_by"]) == ("bt", "airtag")
 
 
 @pytest.mark.parametrize(

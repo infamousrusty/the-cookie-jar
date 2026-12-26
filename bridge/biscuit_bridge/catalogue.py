@@ -71,9 +71,13 @@ class ParamSpec:
 
 # Single source of truth for the documented Bluetooth scan targets. Used by the
 # parameterised ``sniffbt`` catalogue entry and by the ``start_bt_scan`` device
-# command so the two paths never drift.
+# command so the two paths never drift. The second row is read from firmware
+# v1.7.52: the vendor's feature pages describe findmy, meta, nyanbox and biscuit
+# without the command, and samsung and ibeacon not at all. Firmware that does not
+# know a type runs the general scan instead.
 BT_SCAN_TYPES: frozenset[str] = frozenset(
     {"all", "airtag", "flipper", "flock", "axon", "meshtastic"}
+    | {"findmy", "samsung", "meta", "nyanbox", "biscuit", "ibeacon"}
 )
 # Documented Wi-Fi scan modes exposed on the ``start_wifi_scan`` device command.
 WIFI_SCAN_MODES: dict[str, str] = {"ap": "scanap", "sta": "scansta", "all": "scanall"}
@@ -137,25 +141,30 @@ CATALOGUE: list[CommandSpec] = [
     _c("sniff_beacon", "sniffbeacon", "Wi-Fi Scanning", "Sniff beacons"),
     _c("sniff_probe", "sniffprobe", "Wi-Fi Scanning", "Sniff probe requests"),
     _c("sniff_deauth", "sniffdeauth", "Wi-Fi Scanning", "Sniff deauth frames"),
-    _c("sniff_pwn", "sniffpwn", "Wi-Fi Scanning", "Sniff Pwnagotchi", capture=True),
+    # Hears what a Pwnagotchi announces of itself; it captures no handshake.
+    _c("sniff_pwn", "sniffpwn", "Wi-Fi Scanning", "Pwnagotchi detection"),
     _c("sniff_pinescan", "sniffpinescan", "Wi-Fi Scanning", "Pineapple detection"),
     _c("sniff_multissid", "sniffmultissid", "Wi-Fi Scanning", "Multi-SSID AP detection"),
     _c("sniff_pmkid", "sniffpmkid", "Wi-Fi Scanning", "PMKID capture", capture=True),
+    # These two send deauthentication frames to make devices reconnect: an
+    # attack on whoever is in range, whatever else they record.
     _c(
         "sniff_pmkid_d",
         "sniffpmkid",
-        "Wi-Fi Scanning",
+        "Wi-Fi Attacks",
         "PMKID capture (deauth)",
         fixed_params="-d",
+        attack=True,
         capture=True,
         active=True,
     ),
     _c(
         "sniff_pmkid_dl",
         "sniffpmkid",
-        "Wi-Fi Scanning",
-        "PMKID capture (deauth, loop)",
+        "Wi-Fi Attacks",
+        "PMKID capture (deauth, selected networks)",
         fixed_params="-d -l",
+        attack=True,
         capture=True,
         active=True,
     ),
@@ -168,8 +177,8 @@ CATALOGUE: list[CommandSpec] = [
         capture=True,
     ),
     _c("packetmonitor", "packetmonitor", "Wi-Fi Scanning", "Packet monitor", capture=True),
-    # Documented packet-statistics stream (DATA:STATS, counts EAPOL etc.).
-    _c("packetcount", "packetcount", "Wi-Fi Scanning", "Packet statistics", capture=True),
+    # Counts frames by kind (DATA:STATS) and records none of them.
+    _c("packetcount", "packetcount", "Wi-Fi Scanning", "Packet statistics"),
     _c("channelanalyze", "channelanalyze", "Wi-Fi Scanning", "Channel analyser"),
     _c("stopscan", "stopscan", "Wi-Fi Scanning", "Stop current scan"),
     _c("stopscan_f", "stopscan", "Wi-Fi Scanning", "Force stop scan", fixed_params="-f"),
@@ -181,12 +190,13 @@ CATALOGUE: list[CommandSpec] = [
     _c("scan_telnet", "scantelnet", "Wi-Fi Scanners", "Telnet service scan", active=True),
     # -- Wardriving (active; the records carry no position) --------------
     _c("wardrive", "wardrive", "Wardriving", "Wi-Fi wardrive", active=True),
+    _c("wardrive5g", "wardrive5g", "Wardriving", "Wi-Fi wardrive (5 GHz only)", active=True),
     _c("btwardrive", "btwardrive", "Wardriving", "Bluetooth wardrive", active=True),
     _c("flockwardrive", "flockwardrive", "Wardriving", "Flock-camera wardrive", active=True),
     _c("btflockwardrive", "btflockwardrive", "Wardriving", "BT Flock wardrive", active=True),
     _c("wardriveall", "wardriveall", "Wardriving", "Combined wardrive", active=True),
     # -- Bluetooth Scanning (default surface) ----------------------------
-    # Parameterised scan: sniffbt type={all,airtag,flipper,flock,axon,meshtastic}.
+    # Parameterised scan: sniffbt type=<one of BT_SCAN_TYPES>.
     _c(
         "sniffbt",
         "sniffbt",

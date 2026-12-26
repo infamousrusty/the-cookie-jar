@@ -107,3 +107,4 @@ nav:
       - 0031 Signed files and duplicates: architecture/decisions/0031-sign-exported-data-and-recognise-duplicates-by-a-keyed-record-identifier.md
       - 0032 Software radio in a separate app: architecture/decisions/0032-keep-software-radio-in-a-separate-app-and-read-its-output.md
       - 0033 One layout for every screen: architecture/decisions/0033-one-layout-for-every-screen.md
+      - 0035 Listen for several things in turns: architecture/decisions/0035-listen-for-several-things-in-turns.md

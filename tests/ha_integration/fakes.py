@@ -50,6 +50,8 @@ class FakeClient:
 
     async def disconnect(self) -> None:
         self.closed = True
+        if self._link.hold_closing is not None:
+            await self._link.hold_closing.wait()
         if self._link.close_error is not None:
             raise self._link.close_error
 
@@ -63,6 +65,8 @@ class FakeClient:
         if self._link.write_error is not None:
             raise self._link.write_error
         self.writes.append(bytes(data))
+        if self._link.answer is not None:
+            self.send(self._link.answer)
 
     def send(self, data: bytes) -> None:
         """Deliver one notification, as the Bluetooth stack would."""
@@ -88,8 +92,10 @@ class FakeLink:
         self.subscribe_error: Exception | None = None
         self.close_error: Exception | None = None
         self.write_error: Exception | None = None
+        self.answer: bytes | None = None  # what comes back before a write returns
         self.drop_while_subscribing = False
         self.hold: asyncio.Event | None = None  # set to delay establish_connection
+        self.hold_closing: asyncio.Event | None = None  # and to delay a disconnect
         self.establishing = 0
         self._callbacks: dict[FakeClient, object] = {}
 

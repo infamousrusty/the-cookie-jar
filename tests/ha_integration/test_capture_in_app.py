@@ -9,45 +9,18 @@ integration over a real WebSocket, so that the two cannot drift apart unseen.
 from __future__ import annotations
 
 import asyncio
-import sys
-from pathlib import Path
 
 import pytest
-from homeassistant.setup import async_setup_component
 from test_websocket import add_entry, device_id
 
-BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
-if str(BRIDGE) not in sys.path:
-    sys.path.insert(0, str(BRIDGE))
-
-from biscuit_bridge.capture import CaptureError, CaptureService  # noqa: E402
-from biscuit_bridge.capture.biscuit import BiscuitCapture  # noqa: E402
-from biscuit_bridge.ha_devices import HaDevices, HaDevicesError  # noqa: E402
+from biscuit_bridge.capture import CaptureError, CaptureService
+from biscuit_bridge.capture.biscuit import BiscuitCapture
+from biscuit_bridge.ha_devices import HaDevicesError
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
 SSID = "Smith family"
 BSSID = "0A:1B:2C:3D:4E:5F"
-
-
-@pytest.fixture
-def expected_lingering_timers() -> bool:
-    """aiohttp arms its heartbeat once more on the last frame of a closing socket.
-
-    The timer finds the socket closed and does nothing; the harness only sees
-    that it is there.
-    """
-    return True
-
-
-@pytest.fixture
-async def app_client(hass, aiohttp_client, hass_access_token, socket_enabled):
-    """The app's Home Assistant client, on this core's WebSocket."""
-    assert await async_setup_component(hass, "websocket_api", {})
-    server = (await aiohttp_client(hass.http.app)).server
-    client = HaDevices(hass_access_token, str(server.make_url("/api/websocket")))
-    yield client
-    await client.close()
 
 
 async def until(condition) -> None:

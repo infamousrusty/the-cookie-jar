@@ -29,9 +29,12 @@ Assistant custom integration and the add-on/bridge) enforce it identically:
 ```python
 # commands.plan() — all three required, evaluated most-fundamental first
 if spec.attack:
-    if not terms_accepted:   raise CommandError("terms_not_accepted")
-    if not attacks_enabled:  raise CommandError("attacks_disabled")
-    if confirm != spec.key:  raise CommandError("attack_requires_confirm")
+    if not terms_accepted:
+        raise CommandError("terms_not_accepted")
+    if not attacks_enabled:
+        raise CommandError("attacks_disabled")
+    if confirm != spec.key:
+        raise CommandError("attack_requires_confirm")
 ```
 
 ## Enforcing the right condition at each phase

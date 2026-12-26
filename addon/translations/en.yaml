@@ -86,7 +86,10 @@ configuration:
     description: Observations weaker than this (dBm) are dropped.
   drop_randomised:
     name: Drop randomised addresses
-    description: Discard observations whose MAC address is randomised.
+    description: >-
+      Discard observations whose MAC address is randomised. Applies to a Biscuit
+      this app reaches itself. Most phones use such addresses, and so do most
+      AirTags and other trackers: leave this off when you search for those.
   ble_discover_interval:
     name: Device re-scan interval
     description: Seconds between scans for Biscuit devices in range.

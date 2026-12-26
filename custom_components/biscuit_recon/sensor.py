@@ -86,7 +86,7 @@ class BiscuitScanStateSensor(_BiscuitSensor):
 
     @property
     def native_value(self) -> str:
-        return self._conn.scan_state
+        return self._conn.scan.key
 
     @property
     def extra_state_attributes(self) -> dict:

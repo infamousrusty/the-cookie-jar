@@ -27,12 +27,22 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 from enum import StrEnum
 
 # Shortest key HASHED mode accepts, and the size of a generated one.
 MIN_KEY_BYTES = 16
 GENERATED_KEY_BYTES = 32
+
+
+# An address in a text, with separators or without.
+_ADDRESS_IN_TEXT = re.compile(
+    r"(?<![0-9A-Fa-f])"
+    r"(?:[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5,}|[0-9A-Fa-f]{12})"
+    r"(?![0-9A-Fa-f])"
+)
+_MAX_WORDS = 64
 
 
 class MacMode(StrEnum):
@@ -100,3 +110,15 @@ def pseudonymise(mac: str, mode: MacMode, key: bytes) -> str:
         digest = hmac.new(key, mac.encode("utf-8"), hashlib.blake2b).hexdigest()
         return digest[:24]  # 96 bits of the digest is ample to avoid collisions
     raise ValueError(f"unknown MacMode: {mode!r}")
+
+
+def device_words(text: str) -> str:
+    """What a device says went wrong, for an administrator to read.
+
+    It is the device's own text and can name what the device was talking to. Its
+    addresses are taken out here; a network's name cannot be told from any other
+    word. So it is shown to an administrator and goes nowhere else: not to an
+    entity, a broker or a log.
+    """
+    printable = "".join(ch for ch in text if ch.isprintable())
+    return _ADDRESS_IN_TEXT.sub("(address)", printable).strip()[:_MAX_WORDS]
