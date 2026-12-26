@@ -117,13 +117,13 @@ pull request changes these before then.
 | Item | Trigger | Status |
 | --- | --- | --- |
 | Review the `staging`, `main` and `v*` rulesets: bypass actors, required checks, the `required_deployments` rule ([governance §2](security/governance.md)). The Admin bypass stays on `dev` by owner decision | Before launch | *deferred* (owner) |
-| Legal review with the owner's legal representation: DPIA, privacy notice, and notification to the device vendor about the firmware analysis this repository publishes | Before any public preview | *deferred* (owner) |
+| Legal review with the owner's legal representation: DPIA, privacy notice, and notification to the device vendor about the firmware analysis this repository publishes | Before the first beta. The repository has been public since 14 December 2026 without it, a recorded risk ([governance §1c](security/governance.md)) | *deferred* (owner) |
 
 ## Later — deferred behind a trigger
 
 | Item | Trigger | Status |
 | --- | --- | --- |
-| **Go public** — one gated bundle: GitHub Advanced Security / CodeQL, Dependency Review, native secret scanning with push protection, SLSA build-provenance attestation, HACS validation and listing, environment required reviewers, a tightened Actions allow-list, private vulnerability reporting, a published docs site | The DPIA is signed and the legacy UI is retired. Going public is a deliberate data-protection trade-off, not only a feature unlock | *deferred* |
+| Rest of the go-public work: a published docs site, a request for a listing in HACS's default store, a tightened Actions allow-list ([repo setup §1b](security/repo-setup.md)) | Before the first beta | *deferred* |
 | Leave alpha: `"prerelease": false` → stable `1.0.0`; supported-versions and backport policy | Fold-in complete and one clean upgrade cycle | *deferred* |
 | Hardware-in-the-loop validation (below) | Owner's independent hardware validation completes | *deferred* |
 | Transport integration tests (BLE / serial / MQTT against a peer), then fold the I/O layers into the coverage gate | A test peer or isolated runner exists | *deferred* |
@@ -167,10 +167,9 @@ items above cannot start.
 | --- | --- |
 | Add the two `Add-on image` jobs to the required checks on `dev`, `staging`, `main` and the `v*` tag ruleset ([repo setup §3c](security/repo-setup.md)) | Nothing; until then a broken image does not block a merge |
 | Ruleset bypass scope (see [governance §2](security/governance.md)) | Nothing; a recorded residual risk |
-| Going public, and when | The go-public bundle |
 | Keep the repository variable `PUBLISH_ADDON_IMAGE` at `true` and the GHCR package public ([image publishing](security/image-publishing.md)) | Every release: the manifest names the image, so a release is held as a draft without the variable, and installs fail without a public package |
-| Legal review of the terms templates in `legal/terms/`; sign-off of the DPIA and privacy notice | Any distribution |
-| Provenance confirmation for the imported receiver modules and the bundled registry seed data | Any distribution |
+| Legal review of the terms templates in `legal/terms/`; sign-off of the DPIA and privacy notice | The first beta |
+| Provenance confirmation for the imported receiver modules and the bundled registry seed data | The first beta |
 
 Decided on 2026-12-15 and recorded:
 
@@ -191,6 +190,10 @@ Decided on 2026-12-15 and recorded:
 
 Decided on 2026-12-14 and recorded:
 
+- **The repository is public** (recorded on 2026-12-26 in
+  [governance §1c](security/governance.md)), before the conditions this page had
+  named were all met. The entry says which are open and when the decision is
+  reviewed.
 - **Add-on distribution**
   ([ADR-0013](architecture/decisions/0013-install-the-add-on-from-the-published-image.md),
   which supersedes

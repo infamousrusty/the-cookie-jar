@@ -900,6 +900,9 @@ def test_the_receivers_numbers_are_retained_and_restated_when_the_broker_comes_b
 
 
 def test_switching_the_receiver_off_withdraws_everything_it_had_retained(broker, tmp_path):
+    def about_the_receiver() -> list[str]:
+        return [topic for topic in _retained(broker.port) if "/receiver" in topic]
+
     broker.start()
     with_receiver = _config(broker.port, tmp_path)
     with_receiver.receiver.admin_socket = RECEIVER_SOCKET
@@ -908,15 +911,18 @@ def test_switching_the_receiver_off_withdraws_everything_it_had_retained(broker,
     _eventually(lambda: publisher.is_connected)
     publisher.publish_receiver_available(True)
     publisher.publish_receiver_state({"uploads": 41})
-    before = _retained(broker.port)
-    publisher.disconnect()
-    assert len([topic for topic in before if "/receiver" in topic]) == 10 + 2
+    try:
+        # Connected comes before the announcements: asked again until they are there.
+        _eventually(lambda: len(about_the_receiver()) == 10 + 2, message="the announcements")
+    finally:
+        publisher.disconnect()
 
     # The same node, started again with the receiver switched off.
     publisher = MqttPublisher(_config(broker.port, tmp_path))
     publisher.connect()
     _eventually(lambda: publisher.is_connected)
     try:
+        _eventually(lambda: about_the_receiver() == [], message="the withdrawal")
         after = _retained(broker.port)
     finally:
         publisher.disconnect()

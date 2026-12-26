@@ -9,13 +9,14 @@ which holds the rationale; the exact values here are accurate to what is on
 Do it in one sitting, in this order:
 **repo settings → branches → rulesets → environments → first release.**
 
-> **Status for this repository.** Steps 1 to 5a have been carried out:
-> the rulesets, the `production` environment, the first release
-> (`v1.0.0-alpha.1`) and release immutability are all in place. What remains is
-> §1c, which applies when the repository goes public. The live configuration
-> and the open owner actions are recorded in
-> [governance.md §2 and §5](governance.md); this page is kept as the procedure
-> and its checklist (§6) is left unticked so it can be reused.
+> **Status for this repository.** Steps 1 to 5a have been carried out: the
+> rulesets, the `production` environment, the first release (`v1.0.0-alpha.1`)
+> and release immutability are all in place. The repository has been public
+> since 14 December 2026; of §1c, the tightened Actions allow-list is still to
+> do ([roadmap](../ROADMAP.md)). The live configuration and the open owner
+> actions are recorded in [governance.md §2 and §5](governance.md); this page is
+> kept as the procedure and its checklist (§6) is left unticked so it can be
+> reused.
 
 ---
 
@@ -80,13 +81,14 @@ description".) "Require conversation resolution" is enforced by the ruleset in
 | Workflow permissions → **Read repository contents and packages permissions** | **on** (default read-only) | Least privilege. Each workflow that needs more requests it explicitly (`contents: write`, etc.); the repo default stays read-only. |
 | **Allow GitHub Actions to create and approve pull requests** | **on** | **Required** — `release-please` cannot open its release PR without it. |
 
-#### Actions policy — private phase: "Allow all" + require SHA
+#### Actions policy — "Allow all" + require SHA
 
-**Chosen config while the repo is private:** leave **Actions permissions** on
-**"Allow all actions and reusable workflows"**, and tick **Require actions to be
-pinned to a full-length commit SHA**. Every action in every workflow is already
-pinned to a full 40-char SHA, so the SHA requirement simply enforces the posture
-that is already in place and breaks nothing; `zizmor` (a required check in
+**Chosen while the repository was private, and still in force** until the
+allow-list below replaces it: leave **Actions permissions** on **"Allow all
+actions and reusable workflows"**, and tick **Require actions to be pinned to a
+full-length commit SHA**. Every action in every workflow is already pinned to a
+full 40-char SHA, so the SHA requirement simply enforces the posture that is
+already in place and breaks nothing; `zizmor` (a required check in
 `quality.yml`) independently audits the workflows for unpinned actions.
 
 > **Why not "Allow select actions" + an allow-list here?** It was tried on this
@@ -102,17 +104,17 @@ that is already in place and breaks nothing; `zizmor` (a required check in
 > private-phase posture: it enforces the property that matters (every action
 > pinned to a SHA) without the broken, high-friction allow-list.
 
-**Reinstate a tightened allow-list when the repo goes public (§1c).** Public is
-where restricting *which* actions may run matters most (fork PRs) and is the most
-likely place the wildcard matching behaves. At that point switch Actions
-permissions to **"Allow <owner>, and select non-<owner>, actions and reusable
-workflows"**, tick **"Allow actions created by GitHub"** (covers every `actions/*`
-and `github/*` used here — `actions/checkout`, `actions/setup-python`,
-`actions/upload-artifact`, `actions/attest-build-provenance`,
-`actions/dependency-review-action`, `github/codeql-action`), and add the
-third-party actions below. **Test the `@*` wildcard form first; if it is still
-refused, fall back to the exact 40-char SHA for each** (accepting the
-Dependabot-bump maintenance that implies).
+**Still to do since the repository went public (§1c): reinstate a tightened
+allow-list.** Public is where restricting *which* actions may run matters most
+(fork PRs) and is the most likely place the wildcard matching behaves. At that
+point switch Actions permissions to **"Allow <owner>, and select non-<owner>,
+actions and reusable workflows"**, tick **"Allow actions created by GitHub"**
+(covers every `actions/*` and `github/*` used here — `actions/checkout`,
+`actions/setup-python`, `actions/upload-artifact`,
+`actions/attest-build-provenance`, `actions/dependency-review-action`,
+`github/codeql-action`), and add the third-party actions below. **Test the `@*`
+wildcard form first; if it is still refused, fall back to the exact 40-char SHA
+for each** (accepting the Dependabot-bump maintenance that implies).
 
 ```text
 DavidAnson/markdownlint-cli2-action@*
