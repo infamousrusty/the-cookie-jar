@@ -165,7 +165,12 @@ with its own risks in section 4.
   network socket, and can start no other program (`addon/start_receiver.py`). The
   files and a netlink socket are tried in `scripts/addon_smoke.sh`, section 4, and
   `bridge/tests/test_addon_apparmor.py` holds the profile to its rules one by one.
-  What the receiver can still reach is in section 4.
+  Before its port opens the receiver gives up every socket but those to the network,
+  for as long as it runs (`receiver/wardrive_receiver/service/confine.py`): from then
+  on it can connect to no other program on the host through a Unix socket, the host's
+  system bus included. The kernel holds it to that without AppArmor, too. But AppArmor
+  is what keeps it from the files and the processes of the app's other parts, which
+  have such connections. What the receiver can still reach is in section 4.
 - **The integration is installed whole or not at all** — compared by SHA-256,
   written elsewhere and checked, and moved into the place of the old one. A start
   that is cut short in between is finished or undone by the next. A copy that
@@ -274,7 +279,7 @@ table gets into Home Assistant's history (`tests/ha_integration/test_history.py`
 | MAC hash brute-force (≈2^48 space) | Keyed hash with a secret per-deployment key; rotate to break linkability; prefer `truncated` where counting suffices |
 | Without AppArmor enforcement, whoever takes over a process of the app can read Home Assistant's passwords and tokens, and write to its configuration | Home Assistant OS enforces it. Elsewhere the app says so: in its log, on its Overview page (`HOST-01`) and in Home Assistant's notifications. It does not refuse to run. The option `integration: leave` does not take the folder away, so on such a system run the app only if you accept this |
 | Whoever takes over the upload receiver can read every file in `/ssl`, the keys of the bridge and of other apps included, and can connect to other hosts | The names of its two files are options, and a profile cannot tell them from the others, nor listening from connecting. The receiver is off until you switch it on. Keep in `/ssl` only what is in use |
-| Where the host's system bus does not enforce AppArmor, whoever takes over a process of the app, the upload receiver included, may ask other services of the host for what the host allows its root user | Home Assistant OS does not: its bus is built without AppArmor. The access is as old as the app's own Bluetooth. Running the app's programs without root is on the [roadmap](ROADMAP.md) |
+| Where the host's system bus does not enforce AppArmor, whoever takes over the app's bridge or interface may ask other services of the host for what the host allows its root user | Home Assistant OS does not: its bus is built without AppArmor. The access is as old as the app's own Bluetooth. The upload receiver cannot connect to the bus itself (section 3). Running the app's programs without root is on the [roadmap](ROADMAP.md) |
 | A file in Home Assistant's configuration can be seen to exist, with its size and date, and its date can be changed | AppArmor does not mediate that. Its contents, name, permissions and owner are closed |
 | Whoever takes over the app can use Home Assistant's API as an administrator | True since the app reaches proxied Biscuits (ADR-0016), and not changed by the profile. The interface accepts only the ingress gateway, radio input is parsed defensively, and the profile keeps a foothold from changing the app |
 | The integration runs with Home Assistant's rights, so a compromised release would too | As with any integration. The image is signed and attested; [image publishing](security/image-publishing.md) says how to verify it |

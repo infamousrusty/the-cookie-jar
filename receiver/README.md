@@ -98,6 +98,7 @@ In the add-on image it runs as an optional second service beside the bridge
 | `errors.py` | The `AdminError` refusal shared by the socket's routes |
 | `diagnostics.py` | The support diagnostics document: every value in it is named there |
 | `server.py` | TLS, the two listeners, certificate reload, the retention timer, shutdown |
+| `confine.py` | Before the upload port opens, the process gives up every socket but those to the network (a seccomp filter, on 64-bit x86 and Arm Linux) |
 | `cli.py` | `serve`, and the client commands for the admin socket |
 
 ### Upload endpoint
