@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import time
 from datetime import timedelta
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -26,10 +25,10 @@ from harness import (
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
+from on_record import on_record
 
 from custom_components.the_cookie_jar.capture import RETENTION_SECONDS
 from custom_components.the_cookie_jar.const import (
-    AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
     CONF_FIRMWARE,
     DOMAIN,
@@ -87,13 +86,6 @@ def device_id(hass, entry) -> str:
 async def call(client, **message):
     await client.send_json_auto_id(message)
     return await client.receive_json()
-
-
-def audit_lines(hass) -> list[dict]:
-    path = Path(hass.config.path(AUDIT_LOG_FILENAME))
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text().splitlines()]
 
 
 # -- the device list ------------------------------------------------------------
@@ -180,7 +172,7 @@ async def test_a_benign_command_is_sent(hass, hass_ws_client, link, entry, key, 
     assert link.client.writes == [written]
     assert (entry.runtime_data.scan.key, entry.runtime_data.scan.known) == (state, True)
     # A benign command is not audited.
-    assert audit_lines(hass) == []
+    assert on_record(hass) == []
 
 
 # -- the command path: the three interlocks -------------------------------------
@@ -201,8 +193,10 @@ async def test_an_attack_runs_only_with_every_interlock_and_is_audited(hass, has
     assert reply["success"], reply
     assert reply["result"] == {"sent": ATTACK}
     assert link.client.writes == [b"CMD:attack:type=rickroll"]
-    [record] = audit_lines(hass)
-    assert (record["command"], record["ok"], record["attack"]) == (ATTACK, True, True)
+    assert [(record["event"], record["command"]) for record in on_record(hass)] == [
+        ("attempt", ATTACK),
+        ("sent", ATTACK),
+    ]
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -234,8 +228,8 @@ async def test_an_attack_is_refused_and_audited_when_an_interlock_is_open(
     assert reply["error"] == {"code": "command_refused", "message": token}
     assert link.client.writes == []
     # The refused attempt is on the audit record.
-    [record] = audit_lines(hass)
-    assert (record["command"], record["ok"], record["attack"]) == (ATTACK, False, True)
+    [record] = on_record(hass)
+    assert (record["event"], record["command"], record["detail"]) == ("refused", ATTACK, token)
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -250,7 +244,7 @@ async def test_an_unknown_key_is_refused(hass, hass_ws_client, link, entry):
     assert reply["error"] == {"code": "command_refused", "message": "unknown_key"}
     assert link.client.writes == []
     # An unknown key names no catalogue entry, so there is nothing to audit.
-    assert audit_lines(hass) == []
+    assert on_record(hass) == []
 
 
 async def test_a_command_needing_arguments_is_refused_without_them(
@@ -486,18 +480,22 @@ async def test_every_step_of_a_capture_is_audited(hass, hass_ws_client, link, en
     await start_capture(client, hass, entry)
     await capture_cmd(client, hass, entry, "fetch")
 
-    records = [(r["command"], r["ok"], r["detail"]) for r in audit_lines(hass)]
-    assert [(command, ok) for command, ok, _detail in records] == [
-        ("capture.start", True),
-        ("capture.start", False),
-        ("capture.read", True),
-        ("capture.stop", True),
-        ("capture.clear", True),
-        ("capture.start", True),
-        ("capture.read", True),
+    records = on_record(hass)
+    assert [(r["command"], r["event"]) for r in records] == [
+        ("capture.start", "done"),
+        ("capture.start", "refused"),
+        ("capture.read", "done"),
+        ("capture.stop", "done"),
+        ("capture.clear", "done"),
+        ("capture.start", "done"),
+        ("capture.read", "done"),
     ]
-    assert records[1][2].startswith("already_running")
-    assert records[4][2] == "dropped lines=1 reason=cap_reached"
+    assert records[1]["detail"] == "already_running"
+    assert records[4]["detail"] == "dropped lines=1 reason=cap_reached"
+    # Who did it is known for a person who signed in; the app names them (test_audit.py).
+    assert {(r["class"], r["source"], r["device"], r["user"] is None) for r in records} == {
+        ("capture", "proxied", ADDRESS, False)
+    }
 
 
 async def test_a_capture_is_on_record_before_it_opens(hass, hass_ws_client, link, entry):

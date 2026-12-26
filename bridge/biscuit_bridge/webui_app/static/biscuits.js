@@ -29,6 +29,7 @@ const REFUSALS = {
   unknown_param: "That command does not take one of those arguments.",
   malformed_args: "The arguments are malformed.",
   not_connected: "Connect to the Biscuit first.",
+  audit_unavailable: "Nothing was sent: the audit log could not be written. The disk may be full.",
   // The Biscuit's own answer to a scan that was sent to it (scan_rota.py).
   not_taken: "The Biscuit answered that it does not run it.",
   refused: "The command was refused.",
@@ -42,6 +43,7 @@ const LOCAL_PROBLEMS = {
   connect_timeout: "The Biscuit did not answer in time. It may be out of range, or connected to something else: it accepts one connection at a time.",
   link_lost: "The connection to the Biscuit was lost. It may be switched off or out of range. Connect to it again under Devices.",
   bluetooth_failed: "The Bluetooth adapter refused. Try again, and check the app log if it keeps happening.",
+  audit_unavailable: "The attack was not sent: the audit log could not be written. The disk may be full.",
   internal_error: "The app hit an error. The app log has the details.",
 };
 

@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 from weakref import WeakValueDictionary
 
+from .audit import REFUSED, Caller
 from .ble_transport import BLUETOOTH_CODES, CONNECT_TIMEOUT
 from .ha_devices import (
     APP_OUTDATED,
@@ -60,7 +61,7 @@ from .ha_devices import (
     HaDevicesError,
 )
 from .loops import being_cancelled
-from .runner import INTERNAL_ERROR, LINK_LOST
+from .runner import FROM_INTERFACE, INTERNAL_ERROR, LINK_LOST
 from .scan_state import ELSEWHERE, NOTHING_TOLD, REJECTED
 from .scans import TOPICS, Scan, turns
 
@@ -141,14 +142,25 @@ def _is(scan: Scan, told: str) -> bool:
 class HomeAssistantLine:
     """A Biscuit that Home Assistant is connected to (ADR-0016)."""
 
-    def __init__(self, ha: HaDevices, device_id: str) -> None:
+    def __init__(
+        self,
+        ha: HaDevices,
+        device_id: str,
+        *,
+        user: str | None = None,
+        lost: Callable[[HaDevicesError, str], None] = lambda _error, _key: None,
+    ) -> None:
         self._ha = ha
         self._device_id = device_id
+        self._user = user  # who chose the scans
+        # Told of a scan that failed on the way, and its key: the audit log's part.
+        self._lost = lost
 
     async def send(self, scan: Scan) -> None:
         try:
-            await self._ha.command(self._device_id, scan.key, args=scan.args)
+            await self._ha.command(self._device_id, scan.key, args=scan.args, user=self._user)
         except HaDevicesError as err:
+            self._lost(err, scan.key)
             raise ScanError(err.code, err.reason) from None
 
     async def told(self) -> str | None:
@@ -166,8 +178,9 @@ class HomeAssistantLine:
 class LocalLine:
     """The Biscuit that this app's own Bluetooth is connected to now, over this link only."""
 
-    def __init__(self, runner: Runner) -> None:
+    def __init__(self, runner: Runner, caller: Caller = FROM_INTERFACE) -> None:
         self._runner = runner
+        self._caller = caller
         self._connected = bool(runner.connected)
         # The runner makes a new one for each link.
         self._link = runner.scan
@@ -183,11 +196,15 @@ class LocalLine:
 
     async def send(self, scan: Scan) -> None:
         if not self._connected:  # nor to the one that is just being connected to
-            raise ScanError(COMMAND_REFUSED, "not_connected")
+            code = "not_connected"
+            self._runner.note_from_interface(REFUSED, scan.key, self._caller, code)
+            raise ScanError(COMMAND_REFUSED, code)
         payload = {"command": "run", "key": scan.key, "args": scan.args}
         try:
             async with asyncio.timeout(_LOCAL_TIMEOUT_SECONDS):
-                error = await self._runner.carry_out(payload, objection=self._objection)
+                error = await self._runner.carry_out(
+                    payload, self._caller, objection=self._objection
+                )
         except TimeoutError:
             raise ScanError(CONNECT_TIMEOUT) from None
         if error in _LOCAL_FAILURES:

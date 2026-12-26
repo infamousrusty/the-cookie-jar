@@ -65,6 +65,11 @@ with and without the app, and what to change in automations.
   `nyanbox`, `biscuit` or `ibeacon`. The last six were read from firmware v1.7.52;
   firmware that does not know a type runs the general scan instead.
   `stop_scan` stops a scan. See [After adding a Biscuit](#after-adding-a-biscuit).
+  Everybody who can sign in to Home Assistant may start the scans that only listen,
+  and may stop every one. Commands that transmit, capture handshakes or packets,
+  manage the Biscuit or attack need an **administrator**. An automation counts as
+  one; a script runs as the person who started it
+  ([who may use a command](../../docs/command-catalogue.md#who-may-use-a-command)).
 - **Options:** per device — `attacks_enabled` (default off), **region** (terms
   of use), MAC handling (data minimisation), RSSI floor.
 - **In The Cookie Jar app:** every Biscuit set up here also shows under
@@ -199,9 +204,12 @@ Offensive commands are gated by **three interlocks**, all required:
 3. **Per-command confirmation** — the service call must carry `confirm` equal to
    the command key (e.g. `atk_rickroll`), every time.
 
-Every attack/sensitive command — allowed or refused — and every acceptance is
-written to `biscuit-audit.log` in the HA config directory and to the HA log; the
-acceptance ledger is `biscuit-acceptance.jsonl`. See
+Every command that attacks, transmits, captures handshakes or packets, or manages
+the Biscuit is written to `biscuit-audit.log` in the HA config directory, sent or
+refused, and so is every acceptance ([the audit log](../../docs/audit-log.md)). The
+HA log shows the attacks and the acceptances by default, the others when the
+integration's logger is set to information. The acceptance ledger is
+`biscuit-acceptance.jsonl`. See
 [`../../docs/legal-interlock.md`](../../docs/legal-interlock.md),
 `../../docs/command-catalogue.md`, and `../../docs/legal-compliance.md`.
 Offensive commands are for equipment you own or are explicitly authorised to

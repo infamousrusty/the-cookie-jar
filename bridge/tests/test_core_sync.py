@@ -1,6 +1,6 @@
 """Guard: the integration's vendored core must stay byte-identical to the bridge.
 
-The pure-logic core (parser, catalogue, commands and the rest below) has a single source of
+The shared core (parser, catalogue, commands and the rest below) has a single source of
 truth in bridge/biscuit_bridge/. The HA custom integration vendors copies under
 custom_components/the_cookie_jar/core/ (it must be self-contained). This test
 fails if they drift, so changes can't silently diverge. Re-sync with
@@ -14,6 +14,7 @@ SRC = REPO / "bridge" / "biscuit_bridge"
 VENDORED = REPO / "custom_components" / "the_cookie_jar" / "core"
 
 CORE_MODULES = [
+    "audit.py",
     "parser.py",
     "catalogue.py",
     "commands.py",

@@ -1062,6 +1062,47 @@ def test_what_is_not_a_command_is_refused_and_the_next_one_is_taken(
     assert "xxxx" not in caplog.text and "[[[[" not in caplog.text
 
 
+def test_the_command_topic_takes_what_is_for_everyone_and_nothing_else(broker, tmp_path):
+    # One of each class (ADR-0036), through a real broker. Every command there is, by
+    # every way in, is in test_interlock_matrix.py.
+    broker.start()
+    cfg = _config(broker.port, tmp_path)
+    cfg.attacks.enabled = True
+    cfg.attacks.audit_log = str(tmp_path / "audit.jsonl")
+    cfg.legal.require_acceptance = False
+    publisher = MqttPublisher(cfg)
+    runner = Runner(cfg, publisher)
+    link = Link()
+    answers = f"{publisher.cmd_topic}/result"
+    refused = {
+        "sniff_pmkid": "not_accepted_over_mqtt",
+        "wardrive": "not_accepted_over_mqtt",
+        "portal_list": "not_accepted_over_mqtt",
+        "atk_rickroll": "attack_not_accepted_over_mqtt",
+    }
+
+    async def scenario():
+        running = asyncio.create_task(runner.run())
+        observer = await asyncio.to_thread(Observer, broker.port)
+        try:
+            await asyncio.to_thread(_takes_commands, observer, publisher)
+            runner._ble = link  # type: ignore[assignment]
+            for key in ["scan_all", *refused, "portal_stop"]:
+                message = json.dumps({"command": "run", "key": key, "confirm": key})
+                await asyncio.to_thread(observer.publish, publisher.cmd_topic, message)
+            await asyncio.to_thread(_eventually, lambda: len(observer.all(answers)) == 6)
+            return [json.loads(answer) for answer in observer.all(answers)]
+        finally:
+            runner.stop()
+            await running
+            await asyncio.to_thread(observer.close)
+
+    first, *between, last = asyncio.run(scenario())
+    assert first["ok"] is True and last["ok"] is True
+    assert [answer["error"] for answer in between] == list(refused.values())
+    assert link.sent == ["CMD:scanall:", "CMD:portalstop:"]
+
+
 def test_a_command_of_the_longest_kind_is_taken(broker, tmp_path):
     broker.start()
     publisher = MqttPublisher(_config(broker.port, tmp_path))

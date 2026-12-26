@@ -190,7 +190,9 @@ Decided on 2026-12-15 and recorded:
 - **The same refusal on every profile and login** (ADR-0014, "As
   implemented" and owner decision 3). Refused everywhere: the Mosquitto app
   applies no access list, and the bridge cannot check what any broker
-  enforces.
+  enforces. Since
+  [ADR-0036](architecture/decisions/0036-decide-by-class-who-may-use-a-command.md)
+  so are the commands that transmit, capture or manage the Biscuit.
 
 Decided on 2026-12-14 and recorded:
 

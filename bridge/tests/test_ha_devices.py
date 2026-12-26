@@ -813,6 +813,38 @@ def test_an_integration_that_gave_up_this_app_is_not_used():
 STOPS = sorted(key for key, spec in INDEX.items() if spec.command in STOP_COMMANDS)
 
 
+def test_the_integration_is_told_who_asked():
+    """Once it is known to go together with the app: another might not know the field."""
+    user = "0123456789abcdef" * 2
+
+    async def scenario(fake, client, _server):
+        answer = {"type": "result", "success": True, "result": {}}
+        fake.answers["the_cookie_jar/capture/start"] = answer
+        await client.command(DEVICE_ID, "karma_stop", user=user)  # held back for nothing
+        await client.command(DEVICE_ID, "scan_ap", user=user)
+        await client.command(DEVICE_ID, "scan_ap")
+        await client.capture_start(DEVICE_ID, seconds=1, lines=1, user=user)
+        await client.command(DEVICE_ID, "karma_stop", user=user)
+        assert [m.get("user", "") for m in fake.asked] == ["", user, "", user, user]
+        fake.api = fake.oldest = 9
+        with pytest.raises(HaDevicesError, match="app_outdated"):
+            await client.devices()
+        await client.command(DEVICE_ID, "karma_stop", user=user)
+        assert "user" not in fake.asked[-1]
+
+    run(scenario)
+
+
+def test_the_integration_by_its_earlier_name_is_not_told():
+    async def scenario(fake, client, _server):
+        fake.integration = "biscuit_recon"
+        for key in ("scan_ap", "stopscan"):
+            assert await client.command(DEVICE_ID, key, user="0123456789abcdef" * 2) == key
+        assert not [m for m in fake.received if "user" in m]
+
+    run(scenario)
+
+
 @pytest.mark.parametrize("api", [None, 9])
 @pytest.mark.parametrize("known", [False, True])
 def test_stopping_is_never_held_back(api, known):
@@ -1464,8 +1496,8 @@ class StubRunner:
         self.problem = "discover: No Bluetooth adapters found.\n"
         self.audited: list[tuple[str, str]] = []
 
-    def audit_refused(self, key: str, detail: str, **_: str) -> None:
-        self.audited.append((key, detail))
+    def note_from_interface(self, _event, key: str, _caller, code: str, **_: str) -> None:
+        self.audited.append((key, code))
 
     def state_snapshot(self) -> dict[str, Any]:
         return {
@@ -1478,7 +1510,7 @@ class StubRunner:
             "terms_accepted": self._terms_accepted,
         }
 
-    async def submit_command(self, payload: dict[str, Any]) -> None:
+    async def submit_command(self, payload: dict[str, Any], _caller: object = None) -> None:
         self.submitted.append(payload)
 
 

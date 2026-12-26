@@ -29,7 +29,8 @@ OLDER = "older"  # the other half is too old for this one
 NEWER = "newer"  # the other half is ahead, and still works with this one
 BEHIND = "behind"  # the other half is ahead, and no longer does
 
-# What is not worked with.
+# What is worked with, and what is not.
+TOGETHER = frozenset({FITS, NEWER})
 APART = frozenset({OLDER, BEHIND})
 
 

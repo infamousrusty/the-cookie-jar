@@ -141,7 +141,9 @@ def test_a_capture_from_start_to_download(caplog):
             "device_id": DEVICE_ID,
             "seconds": 40,  # the app closes it before: this is for when it cannot
             "lines": 5000,
+            "user": "ab" * 16,
         }
+        assert [m["user"] for m in fake.asked if m.get("key") == "scan_all"] == ["ab" * 16]
         _, status = await call("POST", "/stop")
         assert (status["state"], status["ended"]) == ("ready", "stopped")
         assert (status["lines"], status["flagged"]) == (CAPTURE_PAGE + 1, 1)

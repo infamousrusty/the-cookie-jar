@@ -7,8 +7,9 @@ two command sources that feed one queue:
   * Home Assistant, via the MQTT ``cmd`` topic.
   * The add-on web UI (device list / select / manage), via submit_command().
 
-Both go through the same validated command planner (commands.plan), so the UI
-and HA cannot do anything the other can't, and nothing unvalidated is executed.
+Both go through the same validated command planner (commands.plan), so nothing
+unvalidated is executed. MQTT, where the sender is not known, carries only what is
+for everyone (ADR-0036).
 
 Because a Biscuit allows only ONE BLE central at a time, this runner owns at
 most one connection and switches it on a ``connect`` command.
@@ -17,16 +18,15 @@ most one connection and switches it on a ``connect`` command.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
-from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
+from . import audit
 from .acceptance import AcceptanceLedger
+from .audit import Caller
 from .ble_transport import (
     HOST_CODES,
     NO_ADAPTER,
@@ -67,13 +67,15 @@ from .stream import TIME_SYNC_MIN_INTERVAL, MinInterval
 
 log = logging.getLogger("biscuit_bridge.runner")
 
-# Where a command came from. Over MQTT the sender is whoever could publish to
+# Who a command comes from. Over MQTT the sender is whoever could publish to
 # the command topic; from the interface it is a user ingress authenticated
-# (or, standalone, a process on this machine).
-OVER_MQTT = "mqtt"
-FROM_INTERFACE = "interface"
+# (or, standalone, a process on this machine), whose id the interface adds.
+OVER_MQTT = Caller(audit.MQTT)
+FROM_INTERFACE = Caller(audit.INTERFACE)
 # The error an attack command sent over MQTT gets, on every profile.
 ATTACK_NOT_OVER_MQTT = "attack_not_accepted_over_mqtt"
+# The same for any other command that is not for everyone (ADR-0036).
+NOT_OVER_MQTT = "not_accepted_over_mqtt"
 # The error a command gets when the bridge itself is at fault. The exception's
 # text stays in the local log: it is not for whoever sent the command.
 INTERNAL_ERROR = "internal_error"
@@ -153,11 +155,11 @@ class Runner:
         self._receiver = (
             ReceiverMonitor(receiver_status, pub) if receiver_status is not None else None
         )
-        # Each command with where it came from, what may still stand against it
+        # Each command with who it comes from, what may still stand against it
         # when its turn comes (``carry_out``) and, when somebody waits for its
         # outcome, the future that gets it.
         self._queue: asyncio.Queue[
-            tuple[dict, str, Callable[[], str] | None, asyncio.Future[str] | None]
+            tuple[dict, Caller, Callable[[], str] | None, asyncio.Future[str] | None]
         ] = asyncio.Queue()
         # Those outcomes that somebody waits for now.
         self._awaited: set[asyncio.Future[str]] = set()
@@ -172,6 +174,7 @@ class Runner:
         self._requested_search: asyncio.Task[str] | None = None
         # First-run legal interlock: the immutable acceptance ledger.
         self._legal = AcceptanceLedger(cfg.legal.acceptance_log)
+        self._audit = audit.AuditLog(cfg.attacks.audit_log, log)
 
         # live state (surfaced to the web UI and MQTT)
         self.devices: list[DiscoveredDevice] = []
@@ -202,11 +205,17 @@ class Runner:
                 self._queue.put_nowait, (payload, OVER_MQTT, None, None)
             )
 
-    async def submit_command(self, payload: dict) -> None:
+    async def submit_command(self, payload: dict, caller: Caller = FROM_INTERFACE) -> None:
         """Called from the web UI (same loop)."""
-        await self._queue.put((payload, FROM_INTERFACE, None, None))
+        await self._queue.put((payload, caller, None, None))
 
-    async def carry_out(self, payload: dict, *, objection: Callable[[], str] | None = None) -> str:
+    async def carry_out(
+        self,
+        payload: dict,
+        caller: Caller = FROM_INTERFACE,
+        *,
+        objection: Callable[[], str] | None = None,
+    ) -> str:
         """Like ``submit_command``, and wait for the outcome: an error code, or "".
 
         ``objection`` is asked when the turn of the command comes, which can be
@@ -220,7 +229,7 @@ class Runner:
         outcome: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         self._awaited.add(outcome)
         try:
-            await self._queue.put((payload, FROM_INTERFACE, objection, outcome))
+            await self._queue.put((payload, caller, objection, outcome))
             return await outcome
         finally:
             self._awaited.discard(outcome)
@@ -466,7 +475,9 @@ class Runner:
         while not self._stop.is_set():
             payload, source, objection, outcome = await self._queue.get()
             if outcome is not None and outcome.done():
-                continue  # nobody waits for it any more: it is no longer wanted
+                # Nobody waits for it any more: it is no longer wanted.
+                self._note_refused(payload, source, "withdrawn")
+                continue
             error = INTERNAL_ERROR
             try:
                 error = await self._attempt(payload, self._execute, payload, source, objection)
@@ -525,28 +536,28 @@ class Runner:
             return False  # not asked: only an attack needs it
         return self._legal.is_accepted(self.cfg.node.node_id, self.cfg.legal.region)
 
-    def _refused_over_mqtt(self, payload: dict, source: str) -> bool:
-        """Whether this is an attack command that arrived over MQTT.
+    def _refusal_over_mqtt(self, payload: dict, caller: Caller) -> str:
+        """Why this command is not taken over MQTT; "" when it is, or came another way.
 
-        Attacks are taken from the bridge's own interface only, which ingress
-        authenticates, on every connection profile (ADR-0014, rule 7, as the
-        owner decided on 2026-12-15). Over MQTT the sender is whoever could
-        publish to this node's command topic, and the bridge cannot check
-        what a broker allows: on the Mosquitto app every login is a
-        superuser and no access list is applied (measured on the app's own
-        image, scripts/addon_smoke.sh section 7), whichever profile or login
-        the bridge itself uses. The confirmation carried in a command says
-        nothing about who sent it. Scanning commands are not affected.
+        MQTT carries what is for everyone: listening, and every stop (ADR-0036).
+        The rest is taken from the bridge's own interface only, which ingress
+        authenticates, on every connection profile (ADR-0014, rule 7). Over MQTT
+        the sender is whoever could publish to this node's command topic, and
+        the bridge cannot check what a broker allows: on the Mosquitto app every
+        login is a superuser and no access list is applied (measured on the
+        app's own image, scripts/addon_smoke.sh section 7), whichever profile or
+        login the bridge itself uses. The confirmation carried in a command says
+        nothing about who sent it.
         """
-        if source != OVER_MQTT:
-            return False
-        spec = catalogue_entry(payload)
-        return spec is not None and spec.attack
+        spec = catalogue_entry(payload) if caller.source == audit.MQTT else None
+        if spec is None or spec.for_everyone:
+            return ""
+        return ATTACK_NOT_OVER_MQTT if spec.attack else NOT_OVER_MQTT
 
     async def _execute(
         self,
         payload: dict,
-        source: str = FROM_INTERFACE,
+        caller: Caller = FROM_INTERFACE,
         objection: Callable[[], str] | None = None,
     ) -> None:
         # Both doors let objects in only. Checked again before the gates below
@@ -555,14 +566,15 @@ class Runner:
             raise CommandError(NOT_AN_OBJECT)
         payload = normalised(payload)
         if objection is not None and (code := objection()):
+            self._note_refused(payload, caller, code)
             raise CommandError(code)
-        if self._refused_over_mqtt(payload, source):
-            self._audit_if_sensitive(payload, ok=False, detail=ATTACK_NOT_OVER_MQTT)
+        if code := self._refusal_over_mqtt(payload, caller):
+            self._note_refused(payload, caller, code)
             log.warning(
-                "refused an attack command received over MQTT: its sender is "
-                "unknown; attacks are taken from the app's own interface only"
+                "refused a command received over MQTT: its sender is unknown, and "
+                "this one is taken from the app's own interface only"
             )
-            raise CommandError(ATTACK_NOT_OVER_MQTT)
+            raise CommandError(code)
         try:
             p = plan(
                 payload,
@@ -570,16 +582,15 @@ class Runner:
                 terms_accepted=self._terms_accepted(payload),
             )
         except CommandError as exc:
-            # Audit refused attack/sensitive attempts too, so a blocked attack is
-            # on the record. We re-raise after logging.
-            self._audit_if_sensitive(payload, ok=False, detail=str(exc))
+            # A refused attack is on record too.
+            self._note_refused(payload, caller, str(exc))
             raise
         if p.bucket == "local":
             return self._execute_local(p, payload)
         if p.bucket == "conn":
             return await self._execute_conn(p)
         if p.bucket in ("device", "attack"):
-            return await self._execute_device(p, source)
+            return await self._execute_device(p, caller)
 
     def _execute_local(self, p, payload) -> None:
         if p.command == "set_min_rssi":
@@ -603,7 +614,7 @@ class Runner:
         elif p.command == "disconnect":
             await self._disconnect()
 
-    async def _execute_device(self, p, source: str) -> None:
+    async def _execute_device(self, p, caller: Caller) -> None:
         if self._ble is None or not self._ble.is_connected:
             if self._ble is not None:
                 # The link has dropped since: say so, instead of still showing
@@ -611,30 +622,34 @@ class Runner:
                 await self._disconnect()
                 self.last_error = LINK_LOST
             if p.audit:
-                self._audit(
-                    command=p.command,
-                    ble="(not sent)",
-                    is_attack=p.is_attack,
-                    ok=False,
-                    detail="not_connected",
-                )
+                self._on_record(audit.REFUSED, p.command, caller, detail="not_connected")
             raise CommandError("not_connected")
-        # Audit attack/sensitive commands BEFORE sending, so an attempt is logged
-        # even if the write then fails.
+        ble, attempt = self._ble, None
         if p.audit:
-            self._audit(
-                command=p.command, ble=p.ble_command, is_attack=p.is_attack, ok=True, detail="sent"
+            # Before it is sent, so that what the Biscuit was asked to do is known
+            # whatever happens next.
+            attempt = audit.of_command(
+                audit.ATTEMPT, INDEX[p.command], caller, **self._here(), frame=p.shown
             )
-        if p.is_attack:
-            log.warning("ATTACK command sent: %s -> %s", p.command, p.ble_command)
+            written = self._put_on_record(attempt)
+            if p.is_attack and not await audit.on_record(written):
+                self._put_on_record(audit.outcome(attempt, audit.FAILED, audit.AUDIT_UNAVAILABLE))
+                self.last_error = audit.AUDIT_UNAVAILABLE
+                raise CommandError(audit.AUDIT_UNAVAILABLE)
         self.last_error = ""  # it was about an earlier command
-        self.scan.asked(by_app=source != OVER_MQTT)
+        self.scan.asked(by_app=caller.source != audit.MQTT)
         self.scan.writing(p.ble_command)
-        await self._ble.send(p.ble_command)
+        try:
+            await ble.send(p.ble_command)
+        except (Exception, asyncio.CancelledError) as exc:
+            if attempt is not None:
+                code = exc.code if isinstance(exc, BluetoothError) else INTERNAL_ERROR
+                self._put_on_record(audit.outcome(attempt, audit.FAILED, code))
+            raise
         self._update_scan_state(p)
-        self._reply(
-            {"command": p.command}, ok=True, extra={"sent": p.ble_command, "attack": p.is_attack}
-        )
+        if attempt is not None:
+            self._put_on_record(audit.outcome(attempt, audit.SENT))
+        self._reply({"command": p.command}, ok=True, extra={"sent": p.shown, "attack": p.is_attack})
 
     def _update_scan_state(self, p) -> None:
         # Convenience commands carry their own names; catalogue "run" commands map
@@ -817,39 +832,35 @@ class Runner:
 
     # -- audit log -------------------------------------------------------
 
-    def _audit(self, command: str, ble: str, is_attack: bool, ok: bool, detail: str) -> None:
-        """Append-only audit record for attack/sensitive commands."""
-        entry = {
-            "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
-            "node": self.cfg.node.node_id,
-            "connected": self.connected,
-            "command": command,
-            "ble": ble,
-            "attack": is_attack,
-            "ok": ok,
-            "detail": detail,
-        }
-        line = json.dumps(entry)
-        try:
-            path = Path(self.cfg.attacks.audit_log)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
-        except Exception as exc:  # never let audit I/O crash a command
-            log.error("audit write failed: %s", exc)
-        # Also to the process log, so it reaches HA's add-on log.
-        log.warning("AUDIT %s", line)
+    def _here(self) -> dict[str, str]:
+        """What a record says about the Biscuit on this transport."""
+        return {"node": self.cfg.node.node_id, "device": self.connected}
 
-    def audit_refused(self, key: str, detail: str, *, ble: str = "(refused)") -> None:
-        """Put on record that an attack, or another audited command, did not get past the app."""
-        self._audit_if_sensitive({"command": "run", "key": key}, ok=False, detail=detail, ble=ble)
+    def _put_on_record(self, entry: dict[str, Any]) -> Future[bool]:
+        """Write it in another thread: a slow disk must not hold up the loop, or a Stop."""
+        written = self._audit.put(entry)
+        asyncio.get_running_loop().run_in_executor(None, self._audit.drain)
+        return written
 
-    def _audit_if_sensitive(
-        self, payload: dict, ok: bool, detail: str, ble: str = "(refused)"
-    ) -> None:
+    def _on_record(self, event: str, key: str, caller: Caller, **about: str) -> None:
+        about = {**self._here(), **about}
+        self._put_on_record(audit.of_command(event, INDEX[key], caller, **about))
+
+    def _note_refused(self, payload: dict, caller: Caller, code: str) -> None:
         spec = catalogue_entry(payload)
         if spec is not None and spec.audited:
-            self._audit(command=spec.key, ble=ble, is_attack=spec.attack, ok=ok, detail=detail)
+            self._on_record(audit.REFUSED, spec.key, caller, detail=code)
+
+    def note_from_interface(
+        self, event: str, key: str, caller: Caller, code: str, **about: str
+    ) -> None:
+        """Put on record what became of a command that did not get past the interface.
+
+        ``about`` names the Biscuit when it is not the one on this transport.
+        """
+        spec = INDEX.get(key)
+        if spec is not None and spec.audited:
+            self._on_record(event, key, caller, detail=code, **about)
 
     def _reply(self, payload: object, ok: bool, error: str = "", extra: dict | None = None) -> None:
         command = payload.get("command") if isinstance(payload, dict) else None

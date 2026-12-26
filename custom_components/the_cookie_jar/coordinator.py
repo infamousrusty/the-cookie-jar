@@ -440,7 +440,8 @@ class BiscuitConnection:
                 await self._async_close(client)
             self._mark_disconnected()
 
-    async def async_send(self, cmd: str) -> None:
+    async def async_send(self, cmd: str, *, shown: str | None = None) -> None:
+        """Write one command. ``shown`` is the same without a password that is in it."""
         if not self.connected or self._client is None:
             await self.async_connect()
         client = self._client
@@ -449,7 +450,7 @@ class BiscuitConnection:
         # Recorded before the write: the Biscuit's answer can arrive while the
         # write is still being awaited, and a capture must show it after its
         # cause. The automatic time-sync reply does not come this way.
-        self.capture.record(TX, cmd)
+        self.capture.record(TX, cmd if shown is None else shown)
         self.last_error = ""  # it was about an earlier command
         self.scan.writing(cmd)
         await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)

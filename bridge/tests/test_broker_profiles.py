@@ -609,8 +609,8 @@ def test_an_attack_sent_over_mqtt_under_the_shared_account_is_refused_and_audite
         asyncio.run(runner._execute(dict(ATTACK), OVER_MQTT))
     assert str(refusal.value) == ATTACK_NOT_OVER_MQTT == "attack_not_accepted_over_mqtt"
     record = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert record["command"] == "atk_rickroll" and record["attack"] is True
-    assert record["ok"] is False and record["detail"] == ATTACK_NOT_OVER_MQTT
+    assert record["command"] == "atk_rickroll" and record["class"] == "attack"
+    assert (record["event"], record["detail"]) == ("refused", ATTACK_NOT_OVER_MQTT)
 
 
 @pytest.mark.parametrize("command", [" run", "RUN ", "\trun\n", "Run"])
@@ -661,7 +661,7 @@ def test_an_attack_over_mqtt_is_refused_on_the_announced_broker_with_the_nodes_o
         asyncio.run(runner._execute(dict(ATTACK), OVER_MQTT))
     assert str(refusal.value) == ATTACK_NOT_OVER_MQTT
     record = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert record["ok"] is False and record["detail"] == ATTACK_NOT_OVER_MQTT
+    assert (record["event"], record["detail"]) == ("refused", ATTACK_NOT_OVER_MQTT)
 
 
 @pytest.mark.parametrize("profile", ["tls", "ask"])
@@ -675,7 +675,7 @@ def test_an_attack_over_mqtt_is_refused_on_the_operators_own_broker_too(tmp_path
         asyncio.run(runner._execute(dict(ATTACK), OVER_MQTT))
     assert str(refusal.value) == ATTACK_NOT_OVER_MQTT
     record = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert record["ok"] is False and record["detail"] == ATTACK_NOT_OVER_MQTT
+    assert (record["event"], record["detail"]) == ("refused", ATTACK_NOT_OVER_MQTT)
 
 
 @pytest.mark.parametrize("profile", ["tls", "homeassistant"])

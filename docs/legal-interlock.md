@@ -7,7 +7,8 @@ audit trail they produce.
 
 They cover the 26 attack commands of the catalogue and no others. Which commands
 transmit without being covered is listed in
-[what the commands can do](command-catalogue.md#what-the-commands-can-do).
+[what the commands can do](command-catalogue.md#what-the-commands-can-do), and who
+may use those in [who may use a command](command-catalogue.md#who-may-use-a-command).
 
 > This document and the terms in `legal/terms/` are engineering/compliance
 > framing and **templates** — not vetted legal advice. Have the terms reviewed
@@ -66,12 +67,13 @@ checked at the point it matters:
    `confirm` equal to the command key. At this point the runtime **re-verifies**
    that first-run acceptance is still on record for the device and region (not
    only trusting that it was checked at configuration time) and that the master
-   switch is armed — defence in depth. Every command is written to the audit log
-   before it is sent, and so is a refusal by the bridge's command loop or by the
-   integration, and an attempt that finds no Biscuit connected (`not_connected`).
+   switch is armed — defence in depth. Every command is written to the
+   [audit log](audit-log.md) before it is sent, and every refusal as well, with who
+   asked and by which way in. An attack that cannot be written there is not sent.
 
 A command is refused the moment any one condition is not met, with a specific
 reason: `terms_not_accepted`, `attacks_disabled`, or `attack_requires_confirm`.
+The one for an attack that cannot be put on record is `audit_unavailable`.
 
 ## Region-appropriate, versioned terms
 
@@ -124,7 +126,7 @@ On acceptance, two records are written:
    bridge's `accept_terms` command fails with an `AcceptanceError` that names
    the file and the reason.
 
-2. **The audit log** (`biscuit-audit.log`) — a `terms_accepted` line
+2. **[The audit log](audit-log.md)** (`biscuit-audit.log`) — a `terms_accepted` line
    cross-referencing the ledger entry (including its `record_hash`), in the same
    log that every offensive command attempt is written to, so one log tells the
    whole story.

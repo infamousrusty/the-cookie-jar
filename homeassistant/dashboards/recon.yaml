@@ -37,8 +37,9 @@ views:
       - type: markdown
         content: >
           **Device management** (see, select, connect, start/stop scans) is in
-          **The Cookie Jar** add-on's panel. These controls mirror the
-          same commands over MQTT.
+          **The Cookie Jar** add-on's panel. These controls send the scans
+          that only listen, and the stop, over MQTT. The rest of the
+          catalogue is in the panel.
 
       - type: markdown
         content: >

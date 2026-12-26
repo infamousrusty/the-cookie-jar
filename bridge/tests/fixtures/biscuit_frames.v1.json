@@ -2,84 +2,84 @@
   "version": 1,
   "catalogue": {
     "fw_updateall": {
-      "class": "manage",
+      "class": "managing",
       "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:updateall:"}
       ]
     },
     "bond_clearall": {
-      "class": "manage",
+      "class": "managing",
       "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:bondclearall:"}
       ]
     },
     "scan_ap": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:scanap:"}
       ]
     },
     "scan_sta": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:scansta:"}
       ]
     },
     "scan_all": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:scanall:"}
       ]
     },
     "sniff_beacon": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:sniffbeacon:"}
       ]
     },
     "sniff_probe": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:sniffprobe:"}
       ]
     },
     "sniff_deauth": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:sniffdeauth:"}
       ]
     },
     "sniff_pwn": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:sniffpwn:"}
       ]
     },
     "sniff_pinescan": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:sniffpinescan:"}
       ]
     },
     "sniff_multissid": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:sniffmultissid:"}
       ]
     },
     "sniff_pmkid": {
-      "class": "listen",
+      "class": "passive",
       "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:sniffpmkid:"}
@@ -100,7 +100,7 @@
       ]
     },
     "sniff_pmkid_channels": {
-      "class": "listen",
+      "class": "passive",
       "audited": true,
       "cases": [
         {"args": "channels=1", "frame": "CMD:sniffpmkid:channels=1"},
@@ -108,119 +108,119 @@
       ]
     },
     "packetmonitor": {
-      "class": "listen",
+      "class": "passive",
       "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:packetmonitor:"}
       ]
     },
     "packetcount": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:packetcount:"}
       ]
     },
     "channelanalyze": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:channelanalyze:"}
       ]
     },
     "stopscan": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:stopscan:"}
       ]
     },
     "stopscan_f": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:stopscan:-f"}
       ]
     },
     "scan_ping": {
-      "class": "transmit",
-      "audited": false,
+      "class": "active",
+      "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:scanping:"}
       ]
     },
     "scan_arp": {
-      "class": "transmit",
-      "audited": false,
+      "class": "active",
+      "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:scanarp:"}
       ]
     },
     "scan_ports": {
-      "class": "transmit",
-      "audited": false,
+      "class": "active",
+      "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:scanports:"}
       ]
     },
     "scan_ssh": {
-      "class": "transmit",
-      "audited": false,
+      "class": "active",
+      "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:scanssh:"}
       ]
     },
     "scan_telnet": {
-      "class": "transmit",
-      "audited": false,
+      "class": "active",
+      "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:scantelnet:"}
       ]
     },
     "wardrive": {
-      "class": "transmit",
-      "audited": false,
+      "class": "active",
+      "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:wardrive:"}
       ]
     },
     "wardrive5g": {
-      "class": "transmit",
-      "audited": false,
+      "class": "active",
+      "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:wardrive5g:"}
       ]
     },
     "btwardrive": {
-      "class": "transmit",
-      "audited": false,
+      "class": "active",
+      "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:btwardrive:"}
       ]
     },
     "flockwardrive": {
-      "class": "transmit",
-      "audited": false,
+      "class": "active",
+      "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:flockwardrive:"}
       ]
     },
     "btflockwardrive": {
-      "class": "transmit",
-      "audited": false,
+      "class": "active",
+      "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:btflockwardrive:"}
       ]
     },
     "wardriveall": {
-      "class": "transmit",
-      "audited": false,
+      "class": "active",
+      "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:wardriveall:"}
       ]
     },
     "sniffbt": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "type=all", "frame": "CMD:sniffbt:type=all"},
@@ -238,21 +238,21 @@
       ]
     },
     "sniffbt_all": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:sniffbt:type=all"}
       ]
     },
     "sniffskim": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "", "frame": "CMD:sniffskim:"}
       ]
     },
     "flocksig": {
-      "class": "listen",
+      "class": "passive",
       "audited": false,
       "cases": [
         {"args": "require_oui=true,band=2.4,full_sweep=false", "frame": "CMD:flocksig:require_oui=true,band=2.4,full_sweep=false"},
@@ -402,7 +402,7 @@
       ]
     },
     "portal_list": {
-      "class": "manage",
+      "class": "managing",
       "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:portallist:"}
@@ -417,7 +417,7 @@
       ]
     },
     "portal_stop": {
-      "class": "manage",
+      "class": "managing",
       "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:portalstop:"}
@@ -431,7 +431,7 @@
       ]
     },
     "portal_clearcreds": {
-      "class": "manage",
+      "class": "managing",
       "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:portalclearcreds:"}
@@ -441,18 +441,26 @@
       "class": "attack",
       "audited": true,
       "cases": [
-        {"args": "ssid=Example,password=not-a-password", "frame": "CMD:portalremote:ssid=Example,password=not-a-password"}
+        {
+          "args": "ssid=Example,password=not-a-password",
+          "frame": "CMD:portalremote:ssid=Example,password=not-a-password",
+          "shown": "CMD:portalremote:ssid=Example,password=(hidden)"
+        }
       ]
     },
     "portal_download": {
       "class": "attack",
       "audited": true,
       "cases": [
-        {"args": "ssid=Example,password=not-a-password,file=page.html", "frame": "CMD:portaldownload:ssid=Example,password=not-a-password,file=page.html"}
+        {
+          "args": "ssid=Example,password=not-a-password,file=page.html",
+          "frame": "CMD:portaldownload:ssid=Example,password=not-a-password,file=page.html",
+          "shown": "CMD:portaldownload:ssid=Example,password=(hidden),file=page.html"
+        }
       ]
     },
     "portal_delete": {
-      "class": "manage",
+      "class": "managing",
       "audited": true,
       "cases": [
         {"args": "file=page.html", "frame": "CMD:portaldelete:file=page.html"}
@@ -467,7 +475,7 @@
       ]
     },
     "karma_stop": {
-      "class": "manage",
+      "class": "managing",
       "audited": true,
       "cases": [
         {"args": "", "frame": "CMD:karmastop:"}

@@ -297,7 +297,7 @@ def test_every_bluetooth_error_code_has_words_in_the_devices_view():
     ``localProblem`` in biscuits.js also relies on how the bridge marks a failed
     search (``DISCOVER_FAILED``), so that is checked here too.
     """
-    from biscuit_bridge import ble_transport, runner
+    from biscuit_bridge import audit, ble_transport, runner
 
     codes = {
         ble_transport.NO_ADAPTER,
@@ -307,6 +307,7 @@ def test_every_bluetooth_error_code_has_words_in_the_devices_view():
         ble_transport.BLUETOOTH_FAILED,
         runner.INTERNAL_ERROR,
         runner.LINK_LOST,
+        audit.AUDIT_UNAVAILABLE,
     }
     source = (_STATIC / "biscuits.js").read_text(encoding="utf-8")
     start = source.index("const LOCAL_PROBLEMS = {")

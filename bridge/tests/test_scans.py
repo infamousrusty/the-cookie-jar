@@ -11,6 +11,7 @@ from itertools import chain, combinations
 
 import pytest
 
+from biscuit_bridge.catalogue import INDEX
 from biscuit_bridge.commands import plan
 from biscuit_bridge.scans import SCANS, TOPIC_IDS, TOPICS, Scan, turns
 
@@ -134,11 +135,14 @@ def test_no_topic_or_an_unknown_one_is_refused(topics):
 
 
 @pytest.mark.parametrize("scan", SCANS, ids=lambda scan: f"{scan.key} {scan.args}".strip())
-def test_a_scan_is_a_plain_command_anybody_may_run(scan):
+def test_a_scan_needs_no_interlock_and_captures_nothing(scan):
     p = planned(scan)
     assert p.bucket == "device"
     assert not p.is_attack
-    assert not p.audit
+    spec = INDEX[scan.key]
+    assert not spec.capture
+    # The wardriving scans transmit, so they are written to the audit log (ADR-0036).
+    assert p.audit is spec.active
 
 
 def test_the_table_speaks_of_known_topics_only():

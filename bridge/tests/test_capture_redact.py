@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from biscuit_bridge.capture.redact import _VOCABULARY, Redactor
@@ -258,9 +258,12 @@ def test_a_name_of_white_space_is_a_name(name):
     st.lists(st.integers(1, 999), min_size=2, max_size=8),
     st.sampled_from([" ", ",", "-", "_", "/", ";", ", "]),
 )
+@example("", [10] * 6, "-")
 def test_no_run_of_numbers_survives(prefix, numbers, separator):
     result = redact(prefix + separator.join(map(str, numbers)))
-    assert not re.search("[1-9]", re.sub(SYNTHETIC, "", result.text)), result.text
+    # Six pairs of digits are an address, and its stand-in is written the same way.
+    stand_in = SYNTHETIC.replace(":[", "[:-][")
+    assert not re.search("[1-9]", re.sub(stand_in, "", result.text)), result.text
 
 
 def test_an_ip_address_becomes_a_documentation_address():

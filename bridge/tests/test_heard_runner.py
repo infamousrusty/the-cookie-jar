@@ -14,6 +14,7 @@ import json
 import pytest
 
 from biscuit_bridge import runner as runner_module
+from biscuit_bridge.audit import REFUSED
 from biscuit_bridge.ble_transport import DEVICE_NOT_FOUND, BluetoothError
 from biscuit_bridge.commands import CommandError
 from biscuit_bridge.config import BridgeConfig
@@ -442,10 +443,14 @@ def test_an_attack_the_interface_refused_goes_on_record(cfg, tmp_path):
     log = tmp_path / "audit.jsonl"
     cfg.attacks.audit_log = str(log)
     runner = Runner(cfg, StubPublisher())
-    for key in ("atk_rickroll", "scan_all", "nonsense"):  # a scan is not, nor what is no command
-        runner.audit_refused(key, "attacks_disabled")
+
+    async def scenario():
+        for key in ("atk_rickroll", "scan_all", "nonsense"):  # a scan is not, nor no command
+            runner.note_from_interface(REFUSED, key, FROM_INTERFACE, "attacks_disabled")
+
+    asyncio.run(scenario())
     [entry] = map(json.loads, log.read_text(encoding="utf-8").splitlines())
-    assert (entry["command"], entry["attack"], entry["ok"]) == ("atk_rickroll", True, False)
+    assert (entry["event"], entry["command"]) == ("refused", "atk_rickroll")
     assert entry["detail"] == "attacks_disabled"
 
 
@@ -467,11 +472,12 @@ def test_an_attack_that_finds_no_biscuit_goes_on_record_too(cfg, ble, tmp_path):
 
     asyncio.run(scenario())
     entries = list(map(json.loads, log.read_text(encoding="utf-8").splitlines()))
-    assert {(entry["command"], entry["attack"]) for entry in entries} == {("atk_rickroll", True)}
-    assert [(entry["ok"], entry["detail"]) for entry in entries] == [
-        (True, "sent"),
-        (False, "not_connected"),
-        (False, "not_connected"),
+    assert {entry["command"] for entry in entries} == {"atk_rickroll"}
+    assert [(entry["event"], entry["detail"]) for entry in entries] == [
+        ("attempt", ""),
+        ("sent", ""),
+        ("refused", "not_connected"),
+        ("refused", "not_connected"),
     ]
 
 

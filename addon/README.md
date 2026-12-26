@@ -229,12 +229,15 @@ limits them. The app does what it can on its own side:
   internal network (`172.30.32.0/23`). Otherwise it sends nothing.
 - The service password is held in memory only: it is not written to `/data`
   and not logged.
-- Attack commands that arrive over MQTT are refused, on this profile and on
-  `tls`, because anything that can log in to the broker could have sent
-  them. A login of the app's own does not change that: the Mosquitto app
-  treats every login as a superuser, and an access list added through its
-  `customize` option is not applied. They remain available from the app's
-  own interface, with the same acceptance and confirmation as before.
+- Over MQTT the app accepts, on this profile and on `tls`, the commands that
+  listen and capture nothing, and every stop. Attacks, and commands that
+  transmit, capture handshakes or packets, or manage the Biscuit are refused,
+  because anything that can log in to the broker could have sent them. A login
+  of the app's own does not change that: the Mosquitto app treats every login
+  as a superuser, and an access list added through its `customize` option is
+  not applied. They remain available from the app's own interface, an attack
+  with the same acceptance and confirmation as before
+  ([who may use a command](https://github.com/infamousrusty/the-cookie-jar/blob/main/docs/command-catalogue.md)).
 - To keep devices on your local network off the broker's plain port, clear
   the host ports for 1883 and 1884 in the Mosquitto app's **Network**
   settings. Apps on the host, Home Assistant included, reach the broker on
@@ -272,7 +275,8 @@ What it accepts and what it costs:
   IPv4 range (RFC 1918), link-local, or IPv6 unique-local or link-local. A
   broker on an address routed on the internet is refused with `MQTT-09` and
   nothing is sent. The check is made again before every connection attempt.
-- Attack commands are never accepted over MQTT, as on every profile.
+- Over MQTT only the commands that listen and capture nothing, and every stop,
+  are accepted, as on every profile.
 - The log says so at every start, the Overview page shows the tier (`local`
   for a broker on this host, `plain` for one elsewhere on the network) and so
   do the support diagnostics and the **Broker connection** entity.
@@ -448,7 +452,7 @@ internet-facing port, put a reverse proxy in front and list it in
   comparable. To rotate, stop the app and delete the file (or change the
   option): observations made after the rotation cannot be linked to earlier
   ones.
-- The attack audit log and the terms-acceptance ledger are written to `/data`,
+- The audit log of commands and the terms-acceptance ledger are written to `/data`,
   which is included in Home Assistant backups. So is the hash key: protect
   backups accordingly.
 - The web UI opens from the app's page (**Open Web UI**) or its sidebar entry

@@ -27,6 +27,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import async_run_command, async_stop_scan
 from .const import CONF_ADDRESS
+from .core import audit
+from .core.audit import Caller
 from .core.catalogue import INDEX, CommandSpec
 from .entity import biscuit_device_info
 
@@ -63,12 +65,12 @@ BUTTONS: tuple[BiscuitButtonDescription, ...] = (
 
 
 def is_passive(spec: CommandSpec) -> bool:
-    """True for a command a button may offer: it only listens.
+    """True for a command a button may offer: one for everyone that asks for nothing.
 
-    Not an attack, not audited, no credential or handshake capture, nothing
-    that transmits or probes, and nothing that needs operator arguments.
+    Whoever may press a button may press this one, so it only listens or stops
+    (ADR-0036), transmits nothing, is not audited and needs no arguments.
     """
-    return not (spec.audited or spec.active or spec.requires_args)
+    return spec.for_everyone and not (spec.audited or spec.active or spec.requires_args)
 
 
 def offered_buttons() -> list[BiscuitButtonDescription]:
@@ -124,4 +126,6 @@ class BiscuitButton(ButtonEntity):
         if key is None:
             await async_stop_scan(self.hass, self._entry)
         else:
-            await async_run_command(self.hass, self._entry, key, allow_gated=False)
+            await async_run_command(
+                self.hass, self._entry, key, allow_gated=False, caller=Caller(audit.BUTTON)
+            )

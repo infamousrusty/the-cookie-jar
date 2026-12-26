@@ -44,13 +44,20 @@ class BiscuitCapture:
     """One capture window on one Biscuit. Implements ``CaptureSource``."""
 
     def __init__(
-        self, ha: HaDevices, device_id: str, *, scan: str = "", poll: float = _POLL_SECONDS
+        self,
+        ha: HaDevices,
+        device_id: str,
+        *,
+        scan: str = "",
+        user: str | None = None,
+        poll: float = _POLL_SECONDS,
     ) -> None:
         if scan and scan not in SCANS:
             raise ValueError("not a scan a capture may run")
         self._ha = ha
         self._device_id = device_id
         self._scan = scan
+        self._user = user  # who asked for the window
         self._scanning = False
         self._began = False  # that is known
         # How the scan is stopped at the end. The app puts another way here when
@@ -66,7 +73,9 @@ class BiscuitCapture:
     async def start(self, seconds: int, lines: int) -> None:
         window = seconds + round(TAIL_SECONDS) + _SPARE_SECONDS if self._scan else seconds
         try:
-            await self._ha.capture_start(self._device_id, seconds=window, lines=lines)
+            await self._ha.capture_start(
+                self._device_id, seconds=window, lines=lines, user=self._user
+            )
         except HaDevicesError as err:
             if err.code == UNAVAILABLE:
                 # The answer was lost, so the window may be open: close it if
@@ -82,7 +91,7 @@ class BiscuitCapture:
         # given up half way, must not leave it running.
         self._scanning = True
         try:
-            await self._ha.command(self._device_id, self._scan)
+            await self._ha.command(self._device_id, self._scan, user=self._user)
         except BaseException:
             try:
                 await self.close()

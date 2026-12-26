@@ -22,7 +22,12 @@ from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
 from biscuit_bridge import __version__  # noqa: E402
-from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, WRITE_HEADER  # noqa: E402
+from biscuit_bridge.access import (  # noqa: E402
+    REMOTE_USER_GROUPS_HEADER,
+    REMOTE_USER_ID_HEADER,
+    WRITE_HEADER,
+)
+from biscuit_bridge.audit import Caller  # noqa: E402
 from biscuit_bridge.catalogue import INDEX  # noqa: E402
 from biscuit_bridge.ha_devices import HaDevicesError  # noqa: E402
 from biscuit_bridge.heard import HeardTable  # noqa: E402
@@ -51,7 +56,8 @@ class StubRunner:
         self.scan_state = "idle"
         self.problem = ""
         self.last_error = ""
-        self.audited: list[tuple[str, str]] = []
+        self.audited: list[tuple] = []
+        self.callers: list[Caller | None] = []  # who each of these came from
 
     def doing(self) -> dict:
         return {
@@ -73,15 +79,18 @@ class StubRunner:
             "devices": [],
         }
 
-    def audit_refused(self, key: str, detail: str, *, ble: str = "(refused)") -> None:
+    def note_from_interface(self, event, key, caller, code, **about) -> None:
         if key in INDEX and INDEX[key].audited:
-            self.audited.append((key, detail, ble))
+            self.audited.append((event, key, code, about.get("device", LOCAL)))
+            self.callers.append(caller)
 
-    async def submit_command(self, payload: dict) -> None:
+    async def submit_command(self, payload: dict, caller=None) -> None:
         self.submitted.append(payload)
+        self.callers.append(caller)
 
-    async def carry_out(self, payload: dict, *, objection) -> str:
+    async def carry_out(self, payload: dict, caller, *, objection) -> str:
         assert objection() == ""
+        self.callers.append(caller)
         self.carried_out.append(payload)
         if not self.refusal:
             self.scan_state = payload["key"]
@@ -94,6 +103,7 @@ class FakeHa:
     def __init__(self) -> None:
         self.devices_calls = 0
         self.commands: list[tuple] = []
+        self.users: list[str | None] = []
         self.heard_calls: list[tuple] = []
         self.scan_state = "idle"
         self.gated = True  # its integration knows which commands are attacks
@@ -143,8 +153,9 @@ class FakeHa:
             raise self.gates_refusal
         return self.gated
 
-    async def command(self, device_id, key, *, args="", confirm=""):
+    async def command(self, device_id, key, *, args="", confirm="", user=None):
         self.commands.append((device_id, key, args, confirm))
+        self.users.append(user)
         if self.refusal is not None:
             raise self.refusal
         self.scan_state = "idle" if key == "stopscan" else key
@@ -791,7 +802,7 @@ def test_an_attack_refused_on_the_apps_own_bluetooth_goes_on_record(sent):
 
     status, data = _listen(body, runner=runner)
     assert (status, data["reason"]) == (422, "terms_not_accepted")
-    assert runner.audited == [("sniff_pmkid_d", "terms_not_accepted", "(refused)")]
+    assert runner.audited == [("refused", "sniff_pmkid_d", "terms_not_accepted", LOCAL)]
     assert runner.submitted == []
 
 
@@ -998,24 +1009,24 @@ def test_turns_that_a_lost_connection_ended_can_go_on_when_it_is_made_again():
 
 
 @pytest.mark.parametrize(
-    ("code", "status", "ble"),
+    ("code", "status", "event"),
     [
-        ("integration_missing", 503, "(not sent)"),
-        ("ha_device_not_found", 404, "(not sent)"),
-        ("ha_unauthorized", 503, "(not sent)"),
-        ("bad_request", 400, "(refused)"),
-        ("integration_outdated", 503, "(refused)"),
-        ("app_outdated", 503, "(refused)"),
+        ("integration_missing", 503, "refused"),
+        ("ha_device_not_found", 404, "refused"),
+        ("ha_unauthorized", 503, "refused"),
+        ("bad_request", 400, "refused"),
+        ("integration_outdated", 503, "refused"),
+        ("app_outdated", 503, "refused"),
         # It may have been sent: Home Assistant did not say.
-        ("ha_unavailable", 503, "(not confirmed)"),
-        ("ha_bad_response", 502, "(not confirmed)"),
+        ("ha_unavailable", 503, "failed"),
+        ("ha_bad_response", 502, "failed"),
         # The integration had it, and has it in its own log.
         ("biscuit_unreachable", 504, None),
         ("command_refused", 422, None),
     ],
 )
-@pytest.mark.parametrize("key", ["atk_rickroll", "scan_ap"])
-def test_an_attack_that_home_assistant_did_not_get_is_noted_by_the_app(key, code, status, ble):
+@pytest.mark.parametrize("key", ["atk_rickroll", "wardrive", "scan_ap"])
+def test_a_command_that_home_assistant_did_not_get_is_noted_by_the_app(key, code, status, event):
     ha, runner = FakeHa(), StubRunner()
     ha.refusal = HaDevicesError(code)
 
@@ -1023,8 +1034,8 @@ def test_an_attack_that_home_assistant_did_not_get_is_noted_by_the_app(key, code
         return await _post(client, THROUGH_HA + "/command", {"key": key, "confirm": key})
 
     assert _listen(body, ha=ha, runner=runner)[0] == status
-    noted = [(key, f"{code}; device_id={DEVICE}", ble)]
-    assert runner.audited == (noted if ble and key == "atk_rickroll" else [])
+    noted = [(event, key, code, DEVICE)]
+    assert runner.audited == (noted if event and key != "scan_ap" else [])
 
 
 @pytest.mark.parametrize(
@@ -1046,8 +1057,8 @@ def test_an_attack_that_is_not_understood_is_noted_too(biscuit, more, reason):
         return await _post(client, biscuit + "/command", sent)
 
     assert _listen(body, ha=ha, runner=runner) == (400, {"error": reason})
-    about = "" if biscuit == LOCAL else f"; device_id={DEVICE}"
-    assert runner.audited == [("atk_rickroll", reason + about, "(refused)")]
+    where = LOCAL if biscuit == LOCAL else DEVICE
+    assert runner.audited == [("refused", "atk_rickroll", reason, where)]
     assert (ha.commands, runner.submitted) == ([], [])
 
 
@@ -1062,7 +1073,7 @@ def test_an_attack_ends_the_turns_also_when_nobody_can_say_whether_it_is_known_f
 
     answered = _listen(body, ha=ha, runner=runner)
     assert answered == (503, {"error": "ha_unavailable", "rota": None})
-    assert [key for key, *_ in runner.audited] == ["sniff_pmkid_d"]
+    assert runner.audited == [("failed", "sniff_pmkid_d", "ha_unavailable", DEVICE)]
     assert [key for _, key, _, _ in ha.commands] == ["sniff_probe"]
 
 
@@ -1080,10 +1091,56 @@ def test_an_attack_needs_an_integration_that_knows_it_for_one(gated):
     (status, data), turns_go_on = _listen(body, ha=ha, runner=runner)
     assert status == (200 if gated else 503)
     assert gated or (data.pop("rota")["ended"], data) == ("", {"error": "integration_outdated"})
-    noted = ("sniff_pmkid_d", f"integration_outdated; device_id={DEVICE}", "(refused)")
+    noted = ("refused", "sniff_pmkid_d", "integration_outdated", DEVICE)
     assert runner.audited == ([] if gated else [noted])
     assert [key for _, key, _, _ in ha.commands] == ["sniff_probe", *["sniff_pmkid_d"] * gated]
     assert turns_go_on is not gated
+
+
+def test_a_scan_in_turns_that_home_assistant_did_not_get_is_noted_too():
+    """When it is one that is on record at all: this one transmits."""
+    ha, runner = FakeHa(), StubRunner()
+    ha.refusal = HaDevicesError("ha_unavailable")
+
+    async def body(client):
+        for topic in ("probes", "flock"):
+            await _post(client, THROUGH_HA + "/scan", {"listen": [topic], "seconds": 60})
+
+    _listen(body, ha=ha, runner=runner)
+    assert [key for _, key, _, _ in ha.commands] == ["sniff_probe", "flockwardrive"]
+    assert runner.audited == [("failed", "flockwardrive", "ha_unavailable", DEVICE)]
+
+
+USER = "0123456789abcdef" * 2
+
+
+@pytest.mark.parametrize(
+    ("header", "user"), [(USER, USER), (None, None), ("A Person", None), (USER + "0", None)]
+)
+def test_what_is_put_on_record_names_the_user_by_their_id(header, user):
+    """The Supervisor sets the header. What is not an id of Home Assistant is left out."""
+    ha, runner = FakeHa(), StubRunner()
+    ha.refusal = HaDevicesError("ha_unavailable")
+    headers = {**WRITE, **({REMOTE_USER_ID_HEADER: header} if header else {})}
+    run = {"command": "run", "key": "stopscan"}
+
+    async def body(client):
+        for path, sent in (
+            (LOCAL + "/command", run),
+            (LOCAL + "/scan", SEVERAL),
+            (LOCAL + "/command", {**run, "key": "atk_rickroll"}),
+            (LOCAL + "/command", {**run, "key": "atk_rickroll", "args": 5}),
+            (THROUGH_HA + "/command", {"key": "atk_rickroll"}),
+            (THROUGH_HA + "/command", {"key": "atk_rickroll", "args": 5}),
+            (THROUGH_HA + "/scan", {"listen": ["flock"], "seconds": 60}),
+        ):
+            async with client.post(path, json=sent, headers=headers):
+                pass
+
+    _listen(body, ha=ha, runner=runner)
+    assert runner.callers == [Caller("interface", user)] * 4 + [Caller("proxied", user)] * 3
+    # And Home Assistant is told: a command that was well formed, and a scan in turns.
+    assert ha.users == [user] * 2
 
 
 def test_the_turns_end_with_the_app():

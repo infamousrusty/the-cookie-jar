@@ -20,5 +20,30 @@
       "button": "terms_not_accepted"
     }
   },
-  "other_commands": "sent"
+  "other_commands": {
+    "for_everyone": [
+      "scan_ap", "scan_sta", "scan_all", "sniff_beacon", "sniff_probe", "sniff_deauth",
+      "sniff_pwn", "sniff_pinescan", "sniff_multissid", "packetcount", "channelanalyze",
+      "sniffbt", "sniffbt_all", "sniffskim", "flocksig",
+      "stopscan", "stopscan_f", "portal_stop", "karma_stop"
+    ],
+    "the_rest": {
+      "mqtt": "not_accepted_over_mqtt",
+      "action, not an administrator": "admin_required"
+    }
+  },
+  "outside_the_catalogue": {
+    "over_mqtt": [
+      {"command": "discover"},
+      {"command": "connect", "address": "02:00:00:00:00:02"},
+      {"command": "start_wifi_scan", "frame": "CMD:scanap:"},
+      {"command": "start_bt_scan", "frame": "CMD:sniffbt:type=all"},
+      {"command": "stop_scan", "frame": "CMD:stopscan:"},
+      {"command": "set_min_rssi", "value": -70},
+      {"command": "ping"},
+      {"command": "get_status"},
+      {"command": "reannounce"},
+      {"command": "disconnect"}
+    ]
+  }
 }

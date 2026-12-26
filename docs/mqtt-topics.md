@@ -277,23 +277,35 @@ or `bluetooth_failed`. A fault in the bridge itself returns `internal_error`;
 its detail is in the app's log only.
 
 **Full catalogue.** Any documented command can be run by catalogue key:
-`{"command":"run","key":"scan_all"}` (see `command-catalogue.md`). Attack
-commands are **gated**: they require the deployment master switch
-(`attacks_enabled`) **and** an explicit per-invocation confirmation
-(`"confirm":"<key>"`), e.g.
-`{"command":"run","key":"atk_rickroll","confirm":"atk_rickroll"}`. Every
-attack/sensitive command is written to an append-only audit log (allowed or
-refused). Unknown keys/commands are rejected — the bridge emits only the commands
-of its catalogue and never automates attacks.
+`{"command":"run","key":"scan_all"}` (see `command-catalogue.md`). Unknown
+keys and commands are refused — the bridge emits only the commands of its catalogue
+and never automates attacks. Every command that is more than listening is written to
+the [audit log](audit-log.md), whether it was sent or refused.
 
-**Attack commands are not accepted over MQTT.** On every connection
-profile an attack command that arrives on `cmd` is refused with
-`{"ok":false,"error":"attack_not_accepted_over_mqtt"}` and audited, whatever
-it carries: the bridge cannot check who may publish there, and on the
-Mosquitto app anything that can log in can (it treats every login as a
-superuser and applies no access list), so the confirmation says nothing about
-who sent it. The same command from the app's own interface is handled as
-before. Scanning commands are not affected.
+**What is accepted here is what is for everyone:** the commands that listen and
+capture nothing, and every stop. Everything else is refused and audited, on every
+connection profile and whatever it carries: an attack with
+`{"ok":false,"error":"attack_not_accepted_over_mqtt"}`, and a command that
+transmits, manages the Biscuit or captures handshakes or packets with
+`{"ok":false,"error":"not_accepted_over_mqtt"}`. The bridge cannot check who may
+publish here, and on the Mosquitto app anything that can log in can (it treats
+every login as a superuser and applies no access list), so nothing in the message
+says who sent it. The same commands run from the app's own interface
+([who may use a command](command-catalogue.md#who-may-use-a-command)).
+
+An automation that used to publish one of these calls the integration's action
+instead:
+
+```yaml
+actions:
+  - action: the_cookie_jar.run_command
+    data:
+      device_id: <the Biscuit's device>
+      key: wardrive
+```
+
+It is the same command for a Biscuit the integration reaches. A Biscuit on the
+app's own Bluetooth has no such way in: start these from the app's page.
 
 Example:
 

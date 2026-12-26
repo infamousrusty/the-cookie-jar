@@ -9,9 +9,7 @@ refuses a gated command whatever the options and the acceptance ledger say.
 from __future__ import annotations
 
 import dataclasses
-import json
 import logging
-from pathlib import Path
 
 import pytest
 from fakes import ADDRESS
@@ -21,18 +19,20 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from on_record import on_record
 
 import custom_components.the_cookie_jar as integration
 from custom_components.the_cookie_jar import button
 from custom_components.the_cookie_jar.const import (
-    AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
     DOMAIN,
     OPT_ATTACKS_ENABLED,
     OPT_REGION,
 )
+from custom_components.the_cookie_jar.core.audit import BUTTON, Caller
 from custom_components.the_cookie_jar.core.catalogue import (
     INDEX,
+    CommandClass,
     CommandSpec,
     ParamKind,
     ParamSpec,
@@ -41,6 +41,7 @@ from custom_components.the_cookie_jar.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
+BY_BUTTON = Caller(BUTTON)
 ATTACK = "atk_rickroll"  # a gated command that needs no arguments
 
 
@@ -166,16 +167,26 @@ def test_every_button_command_is_in_the_catalogue_and_passive():
             assert button.is_passive(INDEX[description.command_key]), description.key
 
 
-@pytest.mark.parametrize("flag", ["attack", "audit", "capture", "active"])
-def test_a_command_with_any_stronger_property_is_not_passive(flag):
-    plain = CommandSpec("k", "cmd", "Category", "Summary")
+@pytest.mark.parametrize(
+    "stronger",
+    [
+        {"kind": CommandClass.ATTACK},
+        {"kind": CommandClass.MANAGING},
+        {"kind": CommandClass.ACTIVE},
+        {"capture": True},
+        {"active": True},
+    ],
+    ids=str,
+)
+def test_a_command_with_any_stronger_property_is_not_passive(stronger):
+    plain = CommandSpec("k", "cmd", "Category", "Summary", CommandClass.PASSIVE)
     assert button.is_passive(plain) is True
-    assert button.is_passive(dataclasses.replace(plain, **{flag: True})) is False
+    assert button.is_passive(dataclasses.replace(plain, **stronger)) is False
 
 
 def test_a_command_that_needs_arguments_is_not_passive():
     # requires_args is derived from having a required operator parameter.
-    plain = CommandSpec("k", "cmd", "Category", "Summary")
+    plain = CommandSpec("k", "cmd", "Category", "Summary", CommandClass.PASSIVE)
     assert button.is_passive(plain) is True
     needs_args = dataclasses.replace(
         plain, params=(ParamSpec("x", ParamKind.ENUM, required=True, allowed=frozenset({"a"})),)
@@ -189,7 +200,7 @@ def test_a_button_whose_command_stops_being_passive_is_not_offered(monkeypatch, 
     """The catalogue is vendored from the bridge and can change under the buttons."""
     index = dict(INDEX)
     if change == "gated":
-        index["scan_all"] = dataclasses.replace(index["scan_all"], attack=True)
+        index["scan_all"] = dataclasses.replace(index["scan_all"], kind=CommandClass.ATTACK)
     else:
         del index["scan_all"]
     monkeypatch.setattr(button, "INDEX", index)
@@ -211,8 +222,8 @@ async def test_a_press_always_takes_the_path_with_gated_commands_switched_off(
     await press(hass, "scan_bt")
     await press(hass, "scan_wifi")
     assert calls == [
-        (entry.entry_id, "sniffbt_all", {"allow_gated": False}),
-        (entry.entry_id, "scan_all", {"allow_gated": False}),
+        (entry.entry_id, "sniffbt_all", {"allow_gated": False, "caller": BY_BUTTON}),
+        (entry.entry_id, "scan_all", {"allow_gated": False, "caller": BY_BUTTON}),
     ]
 
 
@@ -226,15 +237,16 @@ async def test_the_button_path_refuses_an_attack_even_when_every_interlock_is_op
     )
 
     with pytest.raises(HomeAssistantError, match="refused"):
-        await integration.async_run_command(hass, entry, ATTACK, confirm=ATTACK, allow_gated=False)
+        await integration.async_run_command(
+            hass, entry, ATTACK, confirm=ATTACK, allow_gated=False, caller=BY_BUTTON
+        )
     assert link.client.writes == []
-    [line] = Path(hass.config.path(AUDIT_LOG_FILENAME)).read_text().splitlines()
-    record = json.loads(line)
-    assert (record["command"], record["ok"], record["attack"]) == (ATTACK, False, True)
+    [record] = on_record(hass)
+    assert (record["event"], record["command"], record["source"]) == ("refused", ATTACK, "button")
 
     # The same call through the gated path is sent: the set-up above really
     # did open every interlock, so the refusal is the button path's own.
-    await integration.async_run_command(hass, entry, ATTACK, confirm=ATTACK)
+    await integration.async_run_command(hass, entry, ATTACK, confirm=ATTACK, caller=BY_BUTTON)
     assert link.client.writes == [b"CMD:attack:type=rickroll"]
 
     assert await hass.config_entries.async_unload(entry.entry_id)

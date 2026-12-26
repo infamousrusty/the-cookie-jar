@@ -7,15 +7,18 @@ core (vendored under ./core/), including the attack gating and audit logging.
 
 from __future__ import annotations
 
-import json
+import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
+from collections import Counter
+from concurrent.futures import Future
+from datetime import datetime, timedelta
+from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import EVENT_FLOW_DISCOVERED, ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import Context, Event, HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_track_time_interval
@@ -33,8 +36,9 @@ from .const import (
     OPT_REGION,
 )
 from .coordinator import BiscuitConnection
-from .core import legal
-from .core.catalogue import BT_SCAN_TYPES, INDEX, STOP_COMMANDS
+from .core import audit, legal
+from .core.audit import AuditLog, Caller
+from .core.catalogue import BT_SCAN_TYPES, INDEX
 from .core.commands import CommandError, catalogue_entry, plan
 from .core.heard import EXPIRE_EVERY_SECONDS
 from .core.identity import MacMode, generate_key_hex, key_from_hex
@@ -50,6 +54,10 @@ PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
 # ``ScanState.told`` by entry id, for while an entry is loaded anew, which saving
 # its options does: a Stop from just before that must not be forgotten.
 _TOLD: HassKey[dict[str, ScanState]] = HassKey(f"{DOMAIN}_told")
+_AUDIT: HassKey[AuditLog] = HassKey(f"{DOMAIN}_audit")
+# How often each entry's Biscuit was asked to stop. An attack that was still waiting
+# then is no longer wanted.
+_STOPS: HassKey[Counter[str]] = HassKey(f"{DOMAIN}_stops")
 
 
 def _entry_region(hass: HomeAssistant, entry: ConfigEntry) -> str:
@@ -177,41 +185,28 @@ async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-def _append_audit_line(path: str, line: str) -> None:
-    """Blocking file append; run in the executor, never on the event loop."""
-    try:
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-    except OSError as exc:
-        _LOGGER.error("audit write failed: %s", exc)
+def _audit_log(hass: HomeAssistant) -> AuditLog:
+    """The one audit log of this Home Assistant, whichever Biscuit it is about."""
+    if _AUDIT not in hass.data:
+        hass.data[_AUDIT] = AuditLog(hass.config.path(AUDIT_LOG_FILENAME), _LOGGER)
+    return hass.data[_AUDIT]
 
 
-async def _async_audit(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    *,
-    command: str,
-    ble: str,
-    is_attack: bool,
-    ok: bool,
-    detail: str,
-) -> None:
-    """Append one audit record. Awaited, so the record is on disk before the
-    command it describes is sent (or its refusal is reported)."""
-    record = {
-        "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
-        "address": entry.data.get(CONF_ADDRESS),
-        "command": command,
-        "ble": ble,
-        "attack": is_attack,
-        "ok": ok,
-        "detail": detail,
-    }
-    line = json.dumps(record)
-    await hass.async_add_executor_job(
-        _append_audit_line, hass.config.path(AUDIT_LOG_FILENAME), line
-    )
-    _LOGGER.warning("AUDIT %s", line)
+def _put_on_record(hass: HomeAssistant, record: dict[str, Any]) -> Future[bool]:
+    """Put one record in the audit log, in another thread: nothing waits for the disk."""
+    log = _audit_log(hass)
+    written = log.put(record)
+    hass.async_add_executor_job(log.drain)
+    return written
+
+
+async def _async_audit(hass: HomeAssistant, record: dict[str, Any]) -> bool:
+    """The same for what must be on disk before it happens; False when that failed."""
+    return await audit.on_record(_put_on_record(hass, record))
+
+
+def _stops(hass: HomeAssistant) -> Counter[str]:
+    return hass.data.setdefault(_STOPS, Counter())
 
 
 def _entry_for_device(hass: HomeAssistant, device_id: str) -> ConfigEntry:
@@ -240,7 +235,9 @@ def _connection_for(
     return conn
 
 
-async def _async_send(conn: BiscuitConnection, command: str, ble_command: str) -> None:
+async def _async_send(
+    conn: BiscuitConnection, command: str, ble_command: str, shown: str | None = None
+) -> None:
     """Write one command, turning a failure into an error the UI can show.
 
     A Biscuit that cannot be reached, or a link that fails mid-write, used to
@@ -248,7 +245,7 @@ async def _async_send(conn: BiscuitConnection, command: str, ble_command: str) -
     as an unknown error. The reason is kept in the message.
     """
     try:
-        await conn.async_send(ble_command)
+        await conn.async_send(ble_command, shown=shown)
     except Exception as exc:
         raise HomeAssistantError(f"could not send {command} to the Biscuit: {exc}") from exc
 
@@ -258,10 +255,10 @@ async def async_run_command(
     entry: ConfigEntry,
     key: str,
     *,
+    caller: Caller,
     args: str = "",
     confirm: str = "",
     allow_gated: bool = True,
-    by_app: bool = False,
 ) -> None:
     """Run one catalogue command on the Biscuit of ``entry``.
 
@@ -270,14 +267,23 @@ async def async_run_command(
     for callers that must never be able to run an attack whatever the options
     say (the buttons): the master switch and the terms acceptance are then
     treated as off, and the shared core refuses and audits any gated key.
-    ``by_app`` marks what the app asked for: anything else ends the turns that
-    its scans take (ADR-0035).
+    ``caller`` goes into the audit log. What the app did not ask for ends the
+    turns that its scans take (ADR-0035).
+
+    Only an attack waits for the disk, for the terms and for its record. Whatever
+    changes meanwhile (the options, or somebody presses Stop) ends it. Everything
+    else goes out before anything else can happen, a stop above all.
     """
-    checked: BiscuitConnection | None = getattr(entry, "runtime_data", None)
+    payload = {"command": "run", "key": key, "args": args, "confirm": confirm}
+    spec = catalogue_entry(payload)
+    stops = _stops(hass)
+    if spec is not None and spec.stops:
+        stops[entry.entry_id] += 1
+    checked, before = getattr(entry, "runtime_data", None), stops[entry.entry_id]
     address = entry.data[CONF_ADDRESS]
     attacks_enabled = False
     terms_accepted = False
-    if allow_gated:
+    if allow_gated and spec is not None and spec.attack:
         attacks_enabled = bool(entry.options.get(OPT_ATTACKS_ENABLED, False))
         # First interlock: re-verify the first-run terms acceptance at invocation
         # time (defence in depth — not only at the configuration phase).
@@ -285,61 +291,92 @@ async def async_run_command(
         terms_accepted = await hass.async_add_executor_job(
             ledger.is_accepted, address, _entry_region(hass, entry)
         )
-    payload = {"command": "run", "key": key, "args": args, "confirm": confirm}
     try:
         p = plan(payload, attacks_enabled=attacks_enabled, terms_accepted=terms_accepted)
     except CommandError as exc:
-        spec = catalogue_entry(payload)
         if spec is not None and spec.audited:
-            await _async_audit(
+            _put_on_record(
                 hass,
-                entry,
-                command=spec.key,
-                ble="(refused)",
-                is_attack=spec.attack,
-                ok=False,
-                detail=str(exc),
+                audit.of_command(audit.REFUSED, spec, caller, device=address, detail=str(exc)),
             )
         raise HomeAssistantError(f"command refused: {exc}") from exc
 
-    def loaded() -> bool:
-        # Saving the options loads the entry anew, and may close an interlock.
-        return checked is not None and getattr(entry, "runtime_data", None) is checked
+    spec = INDEX[p.command]
+    attempt = audit.of_command(audit.ATTEMPT, spec, caller, device=address, frame=p.shown)
 
-    async def on_record(ble: str, ok: bool, detail: str) -> None:
-        await _async_audit(
-            hass,
-            entry,
-            command=p.command,
-            ble=ble,
-            is_attack=p.is_attack,
-            ok=ok,
-            detail=detail,
-        )
+    def came_to(event: str, detail: str = "") -> None:
+        if p.audit:
+            _put_on_record(hass, audit.outcome(attempt, event, detail))
 
-    if p.audit:
-        if loaded():
-            await on_record(p.ble_command, True, "sent")
-        if not loaded():
-            anew = getattr(entry, "runtime_data", None) is not None
-            await on_record("(not sent)", False, "loaded anew" if anew else "not loaded")
-    conn = _connection_for(hass, entry, by_app=by_app)
-    if p.audit and conn is not checked:
-        raise HomeAssistantError("this Biscuit was loaded anew meanwhile, so nothing was sent")
-    if p.is_attack:
-        _LOGGER.warning("ATTACK command sent to %s: %s", address, p.ble_command)
-    await _async_send(conn, p.command, p.ble_command)
-    spec = INDEX.get(p.command)
-    if spec is not None:
-        stopped = spec.command in STOP_COMMANDS
-        conn.set_scan_state("idle" if stopped else spec.key, p.scan_type)
+    try:
+        if checked is not None and p.is_attack:
+            if not await _async_audit(hass, attempt):
+                came_to(audit.FAILED, audit.AUDIT_UNAVAILABLE)
+                raise HomeAssistantError(f"command refused: {audit.AUDIT_UNAVAILABLE}")
+            if stops[entry.entry_id] != before:
+                came_to(audit.FAILED, "stopped_meanwhile")
+                raise HomeAssistantError("command refused: stopped_meanwhile")
+        elif checked is not None and p.audit:
+            _put_on_record(hass, attempt)
+        try:
+            conn = _connection_for(hass, entry, by_app=caller.source == audit.PROXIED)
+        except HomeAssistantError:
+            came_to(audit.FAILED, "not_loaded")
+            raise
+        if p.is_attack and conn is not checked:
+            # Saving the options loads the entry anew, and may close an interlock.
+            came_to(audit.FAILED, "loaded_anew")
+            raise HomeAssistantError("this Biscuit was loaded anew meanwhile, so nothing was sent")
+        try:
+            await _async_send(conn, p.command, p.ble_command, p.shown)
+        except HomeAssistantError:
+            came_to(audit.FAILED, "send_failed")
+            raise
+    except asyncio.CancelledError:  # an automation that was started again, for one
+        came_to(audit.FAILED, "cancelled")
+        raise
+    conn.set_scan_state("idle" if spec.stops else spec.key, p.scan_type)
+    came_to(audit.SENT)
 
 
 async def async_stop_scan(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Stop whatever scan the Biscuit of ``entry`` is running."""
+    _stops(hass)[entry.entry_id] += 1
     conn = _connection_for(hass, entry)
     await _async_send(conn, "stop_scan", "CMD:stopscan:")
     conn.set_scan_state("idle")
+
+
+def _by_action(call: ServiceCall) -> Caller:
+    return Caller(audit.ACTION, call.context.user_id)
+
+
+async def async_check_caller(
+    hass: HomeAssistant, entry: ConfigEntry, key: str, caller: Caller, context: Context
+) -> None:
+    """Refuse a command that is not for everyone, unless an administrator asks (ADR-0036).
+
+    An automation calls without a user. Only an administrator can write one, so
+    what it does is what an administrator chose to offer. A script runs as the
+    person who started it, and is that person's call.
+    """
+    spec = catalogue_entry({"command": "run", "key": key})
+    if caller.user is None or spec is None or spec.for_everyone:
+        return
+    user = await hass.auth.async_get_user(caller.user)
+    if user is not None and user.is_admin:
+        return
+    refused = audit.of_command(
+        audit.REFUSED,
+        spec,
+        caller,
+        device=entry.data[CONF_ADDRESS],
+        detail="admin_required",
+    )
+    _put_on_record(hass, refused)
+    if user is None:
+        raise UnknownUser(context=context)
+    raise Unauthorized(context=context)
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
@@ -347,12 +384,16 @@ def _async_register_services(hass: HomeAssistant) -> None:
         return
 
     async def _run(call: ServiceCall) -> None:
+        entry = _entry_for_device(hass, call.data["device_id"])
+        caller = _by_action(call)
+        await async_check_caller(hass, entry, call.data["key"], caller, call.context)
         await async_run_command(
             hass,
-            _entry_for_device(hass, call.data["device_id"]),
+            entry,
             call.data["key"],
             args=call.data.get("args", ""),
             confirm=call.data.get("confirm", ""),
+            caller=caller,
         )
 
     async def _stop(call: ServiceCall) -> None:
@@ -366,6 +407,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             _entry_for_device(hass, call.data["device_id"]),
             "sniffbt",
             args=f"type={call.data.get('type', 'all')}",
+            caller=_by_action(call),
         )
 
     hass.services.async_register(DOMAIN, SERVICE_RUN, _run, schema=RUN_SCHEMA)
