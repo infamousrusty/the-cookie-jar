@@ -29,6 +29,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.util.dt import utcnow
 from pytest_homeassistant_custom_component.common import (
@@ -143,6 +144,14 @@ async def claim(hass, link):
     return result["result"]
 
 
+async def claim_beside(hass):
+    """An entry of The Cookie Jar for a Biscuit that is in the old integration as well."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=ADDRESS, data={CONF_ADDRESS: ADDRESS})
+    entry.add_to_hass(hass)
+    await load(hass, entry)
+    return entry
+
+
 def entity_id(hass, domain, suffix, address=ADDRESS):
     return er.async_get(hass).async_get_entity_id("sensor", domain, f"{address}_{suffix}")
 
@@ -239,9 +248,10 @@ async def test_a_biscuit_in_the_old_integration_is_taken_over_as_it_is(
     await load(hass, before)
     entities, devices = er.async_get(hass), dr.async_get(hass)
     area = ar.async_get(hass).async_create("Kitchen")
+    label = lr.async_get(hass).async_create("Radio").label_id
     (old_device,) = dr.async_entries_for_config_entry(devices, before.entry_id)
     devices.async_update_device(
-        old_device.id, name_by_user="On the shelf", area_id=area.id, labels={"radio"}
+        old_device.id, name_by_user="On the shelf", area_id=area.id, labels={label}
     )
     scan = entity_id(hass, LEGACY_DOMAIN, "scan")
 
@@ -262,7 +272,7 @@ async def test_a_biscuit_in_the_old_integration_is_taken_over_as_it_is(
     assert (device.name_by_user, device.area_id, device.labels) == (
         "On the shelf",
         area.id,
-        {"radio"},
+        {label},
     )
     # What it reports itself is there as well, not only what was kept.
     assert device.manufacturer
@@ -365,21 +375,122 @@ async def test_one_ignored_here_is_taken_over_all_the_same(hass, link, old_integ
     assert entry.state is ConfigEntryState.LOADED
 
 
-async def test_the_old_one_lets_go_before_the_new_one_connects(hass, link, old_integration):
+def watch_connecting(monkeypatch, link, look) -> None:
+    """Have ``look`` called whenever a connection to the Biscuit is about to be made."""
+
+    async def establish(*args, **kwargs):
+        look()
+        return await link.establish(*args, **kwargs)
+
+    monkeypatch.setattr("bleak_retry_connector.establish_connection", establish)
+
+
+async def test_the_old_one_lets_go_before_the_new_one_connects(
+    hass, link, old_integration, monkeypatch
+):
     """A Biscuit accepts one connection."""
     before = old_entry(hass)
     await load(hass, before)
     held = []
-    connect = link.establish
-
-    async def establish(*args, **kwargs):
-        held.append(before.state)
-        return await connect(*args, **kwargs)
-
-    link.establish = establish
+    watch_connecting(monkeypatch, link, lambda: held.append(before.state))
     await hass.config_entries.flow.async_configure(await open_take_over(hass), {})
     await hass.async_block_till_done()
-    assert ConfigEntryState.LOADED not in held
+    assert held == [ConfigEntryState.NOT_LOADED]
+
+
+async def cut_off(hass, before) -> MockConfigEntry:
+    """What is on the disk when the power goes seconds after a Biscuit was taken over.
+
+    Home Assistant writes its config entries a second after a change and its
+    registries after ten (three minutes while it starts), so the new entry can be
+    there with the old one gone, and every entity and device still as it was.
+    """
+    if before.state is ConfigEntryState.LOADED:
+        assert await hass.config_entries.async_unload(before.entry_id)
+    for state in hass.states.async_all("sensor"):
+        hass.states.async_remove(state.entity_id)
+    after = MockConfigEntry(
+        domain=DOMAIN, unique_id=ADDRESS, title=before.title, data=before.data, options={}
+    )
+    after.add_to_hass(hass)
+    del hass.config_entries._entries[before.entry_id]
+    return after
+
+
+async def test_a_take_over_that_was_cut_off_is_finished_at_the_next_start(
+    hass, link, old_integration
+):
+    before = old_entry(hass)
+    await load(hass, before)
+    entities, devices = er.async_get(hass), dr.async_get(hass)
+    area = ar.async_get(hass).async_create("Kitchen")
+    (old_device,) = dr.async_entries_for_config_entry(devices, before.entry_id)
+    devices.async_update_device(old_device.id, name_by_user="On the shelf", area_id=area.id)
+    scan = entity_id(hass, LEGACY_DOMAIN, "scan")
+    entities.async_update_entity(scan, new_entity_id="sensor.what_it_does", name="What it does")
+    off = entity_id(hass, LEGACY_DOMAIN, "ap")
+    entities.async_update_entity(off, disabled_by=er.RegistryEntryDisabler.USER)
+
+    after = await cut_off(hass, before)
+    await load(hass, after)
+
+    kept = entities.async_get("sensor.what_it_does")
+    assert (kept.platform, kept.config_entry_id, kept.name) == (
+        DOMAIN,
+        after.entry_id,
+        "What it does",
+    )
+    assert hass.states.get(kept.entity_id).state == "idle"
+    assert entities.async_get(off).platform == DOMAIN
+    assert entities.async_get(off).disabled_by is er.RegistryEntryDisabler.USER
+    device = devices.async_get(kept.device_id)
+    assert device.identifiers == {(DOMAIN, ADDRESS)}
+    assert (device.name_by_user, device.area_id) == ("On the shelf", area.id)
+    # Home Assistant then clears the device of the old entry, and nothing with it.
+    dr.async_cleanup(hass, devices, entities)
+    await hass.async_block_till_done()
+    assert devices.async_get(old_device.id) is None
+    assert entities.async_get("sensor.what_it_does") and entities.async_get(off)
+    assert {entity.platform for entity in entities.entities.values()} == {DOMAIN}
+
+
+async def test_one_that_was_disabled_and_cut_off_is_enabled(hass, link, old_integration):
+    before = old_entry(hass)
+    await load(hass, before)
+    scan = entity_id(hass, LEGACY_DOMAIN, "scan")
+    await hass.config_entries.async_set_disabled_by(before.entry_id, ConfigEntryDisabler.USER)
+    await hass.async_block_till_done()
+    await load(hass, await cut_off(hass, before))
+    assert er.async_get(hass).async_get(scan).disabled_by is None
+    assert hass.states.get(scan).state == "idle"
+
+
+async def test_nothing_is_adopted_from_an_entry_that_is_still_there(hass, link, old_integration):
+    """The same Biscuit in both, as when it was added to the old one again."""
+    before = old_entry(hass)
+    await load(hass, before)
+    await claim_beside(hass)
+    for name in ("scan", "ap"):
+        assert entity_id(hass, LEGACY_DOMAIN, name)
+        assert entity_id(hass, DOMAIN, name)
+
+
+async def test_the_device_is_taken_over_before_the_connection_is_tried(
+    hass, link, old_integration, monkeypatch
+):
+    """Connecting can take a minute, in which Home Assistant may be restarted."""
+    before = old_entry(hass)
+    await load(hass, before)
+    (old_device,) = dr.async_entries_for_config_entry(dr.async_get(hass), before.entry_id)
+    dr.async_get(hass).async_update_device(old_device.id, name_by_user="On the shelf")
+    seen = []
+    devices = dr.async_get(hass).devices
+    watch_connecting(
+        monkeypatch, link, lambda: seen.extend(device.name_by_user for device in devices.values())
+    )
+    await hass.config_entries.flow.async_configure(await open_take_over(hass), {})
+    await hass.async_block_till_done()
+    assert seen == ["On the shelf"]
 
 
 async def test_a_biscuit_deleted_while_the_form_was_open_is_claimed(hass, link, old_integration):

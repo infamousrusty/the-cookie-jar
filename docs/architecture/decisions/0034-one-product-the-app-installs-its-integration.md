@@ -61,7 +61,8 @@ or from the list, its config flow offers to take it over. The old entry is
 removed, which frees the Biscuit's one connection, and the new one is made from
 its data and options. The entities are kept by Home Assistant's own record of
 deleted ones, which `legacy.py` makes available under the new name; the
-device's name, area and labels are carried over. The app speaks to an
+device's name, area and labels are carried over. A take-over that a power cut
+stopped halfway is finished at the next start. The app speaks to an
 integration under either name, so the order of the updates does not matter.
 What stays as it was, because it is stored or subscribed to: the audit log and
 the acceptance record (`biscuit-*` files) and the MQTT topics.

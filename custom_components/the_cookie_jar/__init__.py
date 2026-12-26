@@ -114,6 +114,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         min_rssi=int(entry.options.get(OPT_MIN_RSSI, DEFAULT_MIN_RSSI)),
     )
     entry.runtime_data = conn
+    # First: connecting can take a minute, in which Home Assistant may be stopped.
+    async_adopt(hass, entry)
 
     # Connect lazily; a proxy may not have the device connectable yet. Try once
     # but don't fail setup if it isn't reachable this instant.
@@ -122,7 +124,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception as exc:
         _LOGGER.warning("initial connect to %s deferred: %s", address, exc)
 
-    async_adopt(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
 
