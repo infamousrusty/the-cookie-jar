@@ -5,8 +5,9 @@
 #
 # The integration is tested on the oldest release it supports as well
 # (requirements-ha-test-min.txt). Home Assistant installs what its components
-# need at run time, so neither brings the Bluetooth stack: scripts/ha_test_env.sh
-# makes an environment from one of the two files, with it.
+# need at run time, so neither harness brings the whole Bluetooth stack (this one
+# has what its own fixtures use, as an extra): scripts/ha_test_env.sh makes an
+# environment from one of the two files, with it.
 #
 #   scripts/ha_test_env.sh requirements-ha-test.txt .venv-ha
 #   .venv-ha/bin/pytest -c tests/ha_integration/pytest.ini tests/ha_integration

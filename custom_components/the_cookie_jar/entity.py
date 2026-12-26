@@ -16,11 +16,12 @@ def entry_for_device(hass: HomeAssistant, device_id: str) -> ConfigEntry | None:
     registry = dr.async_get(hass)
     # Asked by entry: how a device names its own differs between releases.
     for entry in hass.config_entries.async_entries(DOMAIN):
-        if any(
-            device.id == device_id
-            for device in dr.async_entries_for_config_entry(registry, entry.entry_id)
-        ):
-            return entry
+        for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+            # Home Assistant used to make one device of a Biscuit that two
+            # integrations had. It has split those since, and the id that the
+            # one had, which an automation may name, still stands for them.
+            if device_id in (device.id, getattr(device, "composite_device_id", None)):
+                return entry
     return None
 
 

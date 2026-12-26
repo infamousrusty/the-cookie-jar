@@ -1,9 +1,9 @@
 """A Biscuit that was set up before the integration was renamed (ADR-0034).
 
-Up to 1.0.0-alpha.8 the integration was Biscuit Recon, domain ``biscuit_recon``.
-Home Assistant cannot change the domain of a config entry, so the config flow
-offers to take the Biscuit over: the old entry is deleted and a new one made
-from its data and options.
+The integration used to be Biscuit Recon, domain ``biscuit_recon``. Home
+Assistant cannot change the domain of a config entry, so the config flow offers
+to take the Biscuit over: the old entry is deleted and a new one made from its
+data and options.
 
 What else a person set about it is carried across the rename here. Home
 Assistant keeps the registry record of a deleted entity for 30 days and restores
@@ -13,9 +13,10 @@ the old entry was deleted by hand. What was set for the device is kept from the
 moment of taking over.
 
 A power cut can come between the two: Home Assistant writes its config entries a
-second after a change, and its registries ten seconds after, or three minutes
-while it is starting. The entities and the device are then found as they were,
-belonging to an entry that is gone, and are adopted just the same.
+second after a change, and its registries ten seconds after, each when it is due,
+or three minutes while it is starting. What was not written is then found as it
+was, the entities, the device or both, belonging to an entry that is gone, and is
+adopted just the same.
 
 The old integration's files stay in Home Assistant until a person removes them.
 Until then Home Assistant also discovers every Biscuit for it, and offers it
@@ -29,8 +30,10 @@ from typing import TypedDict
 
 from homeassistant.config_entries import SOURCE_BLUETOOTH, ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
 from homeassistant.util.hass_dict import HassKey
 
 from .const import CONF_ADDRESS, DOMAIN, LEGACY_DOMAIN
@@ -46,13 +49,6 @@ class _DeviceSettings(TypedDict):
     labels: set[str]
     disabled_by: dr.DeviceEntryDisabler | None
 
-
-# An entity that was off because its entry or its device was. The new entry is on,
-# and Home Assistant looks at the device again when it adds the entity.
-_DISABLED_WITH_THE_OLD_ONE = (
-    er.RegistryEntryDisabler.CONFIG_ENTRY,
-    er.RegistryEntryDisabler.DEVICE,
-)
 
 # By address, between the old entry's deletion and the new one's set-up.
 _TAKEN_OVER: HassKey[dict[str, _DeviceSettings]] = HassKey(f"{DOMAIN}_taken_over")
@@ -70,15 +66,31 @@ def old_entry(hass: HomeAssistant, address: str) -> ConfigEntry | None:
     return next((entry for entry in old_entries(hass) if entry.unique_id == address), None)
 
 
-def _settings(device: dr.DeviceEntry) -> _DeviceSettings:
+def _settings(hass: HomeAssistant, device: dr.DeviceEntry) -> _DeviceSettings:
+    # An old device may name an area or a label that was deleted since. For a new
+    # one Home Assistant refuses that.
+    areas, labels = ar.async_get(hass), lr.async_get(hass)
     by_user = dr.DeviceEntryDisabler.USER
     return _DeviceSettings(
         name_by_user=device.name_by_user,
-        area_id=device.area_id,
-        labels=set(device.labels),
+        area_id=device.area_id if areas.async_get_area(device.area_id or "") else None,
+        labels={label for label in device.labels if labels.async_get_label(label)},
         # Not when it was off because its entry was: the new entry is on.
         disabled_by=by_user if device.disabled_by is by_user else None,
     )
+
+
+@callback
+def _device_left(hass: HomeAssistant, address: str) -> dr.DeviceEntry | None:
+    """The old integration's device for this Biscuit, once its entry is gone."""
+    if old_entry(hass, address) is not None:
+        return None
+    registry = dr.async_get(hass)
+    for item in registry.devices:  # the devices, or in earlier releases their ids
+        device = registry.async_get(item) if isinstance(item, str) else item
+        if device is not None and (LEGACY_DOMAIN, address) in device.identifiers:
+            return device
+    return None
 
 
 async def async_take_over(hass: HomeAssistant, old: ConfigEntry) -> None:
@@ -86,7 +98,7 @@ async def async_take_over(hass: HomeAssistant, old: ConfigEntry) -> None:
     address = old.data[CONF_ADDRESS]
     # An entry is one Biscuit, and has one device once it has been set up.
     for device in dr.async_entries_for_config_entry(dr.async_get(hass), old.entry_id):
-        hass.data.setdefault(_TAKEN_OVER, {})[address] = _settings(device)
+        hass.data.setdefault(_TAKEN_OVER, {})[address] = _settings(hass, device)
     result = await hass.config_entries.async_remove(old.entry_id)
     if result["require_restart"]:
         _LOGGER.warning(
@@ -105,6 +117,17 @@ def async_adopt(hass: HomeAssistant, entry: ConfigEntry) -> None:
     address = entry.data[CONF_ADDRESS]
     registry, devices = er.async_get(hass), dr.async_get(hass)
     prefix = f"{address}_"
+
+    settings = hass.data.get(_TAKEN_OVER, {}).pop(address, None)
+    if settings is None and not dr.async_entries_for_config_entry(devices, entry.entry_id):
+        left = _device_left(hass, address)
+        settings = _settings(hass, left) if left else None
+    if settings is not None:
+        device = devices.async_get_or_create(
+            config_entry_id=entry.entry_id, identifiers={(DOMAIN, address)}
+        )
+        devices.async_update_device(device.id, **settings)
+
     # What a power cut left: still there, and of an entry that is not.
     stranded = [
         entity
@@ -114,23 +137,10 @@ def async_adopt(hass: HomeAssistant, entry: ConfigEntry) -> None:
         and hass.config_entries.async_get_entry(entity.config_entry_id or "") is None
         and not registry.async_get_entity_id(entity.domain, entry.domain, entity.unique_id)
     ]
-
-    settings = hass.data.get(_TAKEN_OVER, {}).pop(address, None)
-    for entity in stranded:
-        if settings is None and (old_device := devices.async_get(entity.device_id or "")):
-            settings = _settings(old_device)
-    if settings is not None:
-        device = devices.async_get_or_create(
-            config_entry_id=entry.entry_id, identifiers={(DOMAIN, address)}
-        )
-        devices.async_update_device(device.id, **settings)
-
     for entity in stranded:
         registry.async_update_entity_platform(
             entity.entity_id, entry.domain, new_config_entry_id=entry.entry_id
         )
-        if entity.disabled_by in _DISABLED_WITH_THE_OLD_ONE:
-            registry.async_update_entity(entity.entity_id, disabled_by=None)
 
     kept = len(stranded)
     for domain, platform, unique_id in list(registry.deleted_entities):

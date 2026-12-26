@@ -5,9 +5,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import attr
 import pytest
 from fakes import ADDRESS
-from harness import MockConfigEntry
+from harness import OLDEST, MockConfigEntry
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 
@@ -39,6 +40,17 @@ def someone_elses_device(hass) -> str:
         config_entry_id=other.entry_id, identifiers={("another_integration", "lamp-1")}
     )
     return device.id
+
+
+@pytest.mark.skipif(OLDEST, reason="this release has not split the devices yet")
+async def test_the_id_from_before_home_assistant_split_the_device_still_works(hass, link, entry):
+    """What an automation names, written while the old integration had the Biscuit too."""
+    before = "a" * 32
+    device = dr.async_get(hass)._devices.data.get(biscuit_device(hass, entry))
+    dr.async_get(hass)._devices[device.id] = attr.evolve(device, composite_device_id=before)
+    data = {"device_id": before}
+    await hass.services.async_call(DOMAIN, "stop_scan", data, blocking=True)
+    assert link.client.writes
 
 
 @pytest.mark.parametrize("service", ["run_command", "stop_scan"])
