@@ -786,6 +786,22 @@ def test_turns_end_when_the_biscuit_gets_another_name():
     run(scenario)
 
 
+def test_whose_turns_have_ended_is_remembered_for_as_long_as_why():
+    now = [0.0]
+
+    async def scenario(rota):
+        await rota.start("goes on", FakeLine(), THREE, LONG)
+        await rota.start("ended", FakeLine(), THREE, LONG)
+        await rota.start("one scan", FakeLine(), ["networks"], LONG)
+        rota.saw("ended", rota.mark("ended"), "idle")
+        assert (rota.running(), rota.remembered()) == (["goes on"], ["goes on", "ended"])
+        now[0] += ENDED_FOR_SECONDS
+        assert rota.remembered() == ["goes on"]
+        assert rota.status("one scan")["ended"] == ""
+
+    run(scenario, clock=lambda: now[0])
+
+
 def test_why_the_turns_ended_is_said_for_a_while_and_then_forgotten():
     now = [0.0]
 

@@ -839,7 +839,7 @@ def test_a_biscuit_that_is_not_listed_can_be_stopped_while_scans_take_turns_on_i
 
     before, there, gone, stopped = _listen(body, ha=ha)
     assert before == there == (["Biscuit"], [])
-    assert gone == ([], [{"device_id": DEVICE, "name": "Biscuit"}])
+    assert gone == ([], [{"device_id": DEVICE, "name": "Biscuit", "address": ADDRESS}])
     assert stopped == ([], [])
 
 
@@ -885,7 +885,34 @@ def test_turns_wait_for_their_biscuit_beside_another_one(address):
                 waiting.append((await resp.json())["homeassistant"]["taking_turns"])
         return waiting
 
-    assert _listen(body, ha=ha) == [[], [{"device_id": DEVICE, "name": "Biscuit"}]]
+    waiting = {"device_id": DEVICE, "name": "Biscuit", "address": address and ADDRESS}
+    assert _listen(body, ha=ha) == [[], [waiting]]
+
+
+def test_why_turns_ended_before_is_kept_for_a_biscuit_that_has_another_id_now():
+    """Home Assistant was restarted, which ends them, and then it was taken over."""
+    ha, taken_over = FakeHa(), "0123456789abcdef"
+
+    async def listed(client):
+        async with client.get("/app/api/control/devices") as resp:
+            assert (await resp.json())["homeassistant"]["taking_turns"] == []
+
+    async def body(client):
+        await _post(client, THROUGH_HA + "/scan", SEVERAL)
+        await listed(client)
+        ha.scan_state = ""
+        before = await _rota(client, THROUGH_HA)
+        await listed(client)
+        ha.reloading = True  # neither integration has it while it changes sides
+        await listed(client)
+        ha.reloading, ha.device_id = False, taken_over
+        await listed(client)
+        assert await _rota(client, THROUGH_HA) is None
+        return before, await _rota(client, THROUGH_HA.replace(DEVICE, taken_over))
+
+    before, after = _listen(body, ha=ha)
+    assert before["ended"] == "restarted"
+    assert after == before
 
 
 def test_why_the_turns_ended_can_be_read_when_the_list_is_empty_again():

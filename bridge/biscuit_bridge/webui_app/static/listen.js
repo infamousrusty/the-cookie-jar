@@ -76,11 +76,11 @@ const LOST = Object.fromEntries([
     .map((code) => [code, "The app could not use the Biscuit through Home Assistant for a while."]),
 ]);
 
-/** Why the scans no longer take turns, or "" while they do. */
-export function endedText({ rota, connected }) {
+/** Why the scans no longer take turns, or "" while they do; `failing` is what stands in the way now, as a code. */
+export function endedText({ rota, connected }, failing = "") {
   if (!rota || !rota.ended) return "";
   return "The scans no longer take turns. " + (ENDED[rota.ended]
-    || (connected && LOST[rota.ended]) || reasonText(rota.ended)
+    || (connected && rota.ended !== failing && LOST[rota.ended]) || reasonText(rota.ended)
     || "The Biscuit did not take the next one.");
 }
 
@@ -102,7 +102,8 @@ export function roundSeconds(rota) {
 /**
  * The folded picker: `el`; `offer(target, topics, able)` for the Biscuit that is
  * shown, with every topic and the ids its side of the app can do;
- * `reflect(rota)` to show what is running; `quiet()` to take back why a start failed, once
+ * `reflect(rota)` to show what is running; `renamed(before, now)` for a Biscuit that has
+ * another target now; `quiet()` to take back why a start failed, once
  * something else has been done; and `focus()`. `start(ids, seconds, say)` is called to begin and
  * resolves to whether it did; it gives `say` the reason when it did not. `touched()` is
  * called when the operator makes a choice for the Biscuit that is shown.
@@ -258,5 +259,12 @@ export function listenPicker(start, touched) {
     show();
   }
 
-  return { el, offer, reflect, quiet: () => say(""), titles: () => titles, focus: () => summary.focus() };
+  /** The choice stays with the Biscuit. */
+  function renamed(before, now) {
+    if (!choices.has(before) || choices.has(now)) return;
+    choices.set(now, choices.get(before));
+    choices.delete(before);
+  }
+
+  return { el, offer, reflect, renamed, quiet: () => say(""), titles: () => titles, focus: () => summary.focus() };
 }

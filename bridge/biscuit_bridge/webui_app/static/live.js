@@ -83,7 +83,7 @@ function listBiscuits(data) {
   // Home Assistant is starting, say. The turns wait for it in the app, and it
   // must be possible to stop them meanwhile.
   for (const d of remote.taking_turns || []) {
-    found.push({ target: "ha:" + d.device_id, name: d.name || "Biscuit", link: NOT_CONNECTED, commands: true, topics: (data.topics || []).map((topic) => topic.id) });
+    found.push({ target: "ha:" + d.device_id, name: d.name || "Biscuit", address: d.address, link: NOT_CONNECTED, commands: true, topics: (data.topics || []).map((topic) => topic.id) });
   }
   const local = data.local || {};
   if (local.transport === "uart") {
@@ -235,6 +235,7 @@ export async function liveView(main, params) {
   let topics = []; // everything that can be listened for
   let heard = null; // the last answer about `target`
   let heardAt = 0; // when the list in it was as it is
+  let failing = ""; // why it cannot be asked for now, as a code
   let missingSince = null; // when Home Assistant turned out to have no integration for them
   const orders = new Map(); // by Biscuit: a number for the last thing that was asked of it
   let answers = 0; // how many requests to change something have been answered
@@ -412,6 +413,7 @@ export async function liveView(main, params) {
   function turnTo(next) {
     target = next;
     heard = null;
+    failing = "";
     lastSaid = "";
     [...scans.children, again, clear].forEach(release);
   }
@@ -505,7 +507,7 @@ export async function liveView(main, params) {
     turns.hidden = !text;
     const rota = heard && heard.rota;
     setText(missing, refusedText(rota, choice.titles()));
-    setText(over, heard ? endedText(heard) : "");
+    setText(over, heard ? endedText(heard, failing) : "");
     setText(overSince, rota && rota.ended ? "That was " + (rota.ended_age < 90 ? "just now" : ageText(rota.ended_age)) + "." : "");
     ended.classList.toggle("notice", Boolean(over.textContent));
     const { commands, topics: able } = current();
@@ -600,6 +602,8 @@ export async function liveView(main, params) {
     wanted = same.target;
     known = known.filter((b) => b.target !== before);
     if (said.target === before) said = { ...said, target: wanted };
+    if (failed === before) failed = wanted;
+    choice.renamed(before, wanted);
     history.replaceState(null, "", liveRoute(wanted));
   }
 
@@ -663,6 +667,9 @@ export async function liveView(main, params) {
     if (!main.isConnected || asked !== target || before !== answers) return;
     const now = Date.now();
     if (!r.ok) {
+      // Whether there are Biscuits to listen to at all is then the question, once.
+      if (APART.has(r.code) && r.code !== failing) round = 0;
+      failing = r.code || "";
       // The turns are the app's own: that is known all the same.
       if (r.data && (r.data.rota || (heard && r.data.rota === null))) {
         heard = { ...(heard || NOTHING_HEARD), rota: r.data.rota };
@@ -676,10 +683,9 @@ export async function liveView(main, params) {
       complain(r);
       drawBiscuit();
       draw();
-      // Whether there are Biscuits to listen to at all is then the question.
-      if (APART.has(r.code)) round = 0;
       return;
     }
+    failing = "";
     setText(problem, "");
     // Paused holds the list still, not what the Biscuit is doing.
     const { connected, scan_state, scan_known, problem: reported, rota } = r.data;

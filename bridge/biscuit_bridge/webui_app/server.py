@@ -548,25 +548,23 @@ def _control_routes(
 
         The turns wait for it here, and it must be possible to stop them. They
         do not wait for one that is listed under another id: The Cookie Jar has
-        taken it over from Biscuit Recon, and the old id does not come back.
+        taken it over from Biscuit Recon, and the old id does not come back. Why
+        they ended, there or before, is then said of the new one.
         """
         now = {_through_ha(device["device_id"]): device for device in listed}
         there = {device["address"]: target for target, device in now.items() if device["address"]}
-        for target in rota.running():
+        for target in rota.remembered():
             _, address = seen.get(target, ("", ""))
             if target not in now and address in there:
                 rota.renamed(target, there[address])
-        running = [target for target in rota.running() if target != _LOCAL]
-        for gone in seen.keys() - set(running):
+        for gone in seen.keys() - set(rota.remembered()):
             del seen[gone]
         seen.update({target: (device["name"], device["address"]) for target, device in now.items()})
+        waiting = [t for t in rota.running() if t != _LOCAL and t not in now]
+        names = {target: seen.get(target, ("", "")) for target in waiting}
         return [
-            {
-                "device_id": target.removeprefix(_through_ha("")),
-                "name": seen.get(target, ("", ""))[0],
-            }
-            for target in running
-            if target not in now
+            {"device_id": target.removeprefix(_through_ha("")), "name": name, "address": address}
+            for target, (name, address) in names.items()
         ]
 
     def local_turns() -> dict[str, Any] | None:

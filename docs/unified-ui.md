@@ -352,7 +352,7 @@ The list itself:
 | `GET api/control/scans/plan?listen=networks,flipper` | `{"turns": [["networks"], ["flipper"]]}`, the topics of each scan it would take; starts nothing. 400 `bad_request` for a topic that is not known |
 | `POST api/control/devices/local/scan`, `POST api/control/devices/ha/{device_id}/scan` | Body `{"listen": ["networks", "flipper"], "seconds": 60}`, `seconds` being a whole number from 15 to 300. 201 `{"rota"}` once the first scan has started; otherwise the error, as for a command. Turns that ran before it are over, unless the checks refused it. An error carries `rota` too |
 | `POST api/control/devices/ha/{device_id}/command` | As under Devices. An error carries `rota` too: null when the turns ended although the command did not arrive |
-| `GET api/control/devices` | Also carries `topics`: all of them as `{"id", "radio", "title", "hint"}`, and for each Biscuit the ids it can be asked for. `homeassistant.taking_turns` is `[{"device_id", "name"}]`: the Biscuits whose scans take turns and that Home Assistant does not list at the moment |
+| `GET api/control/devices` | Also carries `topics`: all of them as `{"id", "radio", "title", "hint"}`, and for each Biscuit the ids it can be asked for. `homeassistant.taking_turns` is `[{"device_id", "name", "address"}]`: the Biscuits whose scans take turns and that Home Assistant does not list at the moment |
 
 `frames` is null, or `{"beacons", "probes", "deauths", "data", "eapol",
 "weakest", "strongest", "age"}`. `rota` is null when nothing was chosen, or:

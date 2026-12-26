@@ -701,6 +701,8 @@ for family, kind in (
         socket.socket(getattr(socket, f"AF_{family}"), getattr(socket, f"SOCK_{kind}")).close()
     except PermissionError:
         continue
+    except OSError:
+        pass  # a kernel without IPv6, which asks the profile first
     print(family, kind)' | paste -s -d, -
   }
   internet="INET STREAM,INET DGRAM,INET6 STREAM,INET6 DGRAM"
@@ -710,7 +712,7 @@ for family, kind in (
     fail "the receiver's profile leaves it other sockets: $(sockets "${profile}//receiver")"
   [ "$(sockets "${profile}//integration")" = "UNIX STREAM" ] ||
     fail "the installer's profile leaves it other sockets: $(sockets "${profile}//integration")"
-  pass "the receiver has internet sockets and no other network ones, and the installer has none"
+  pass "the receiver has internet sockets and no netlink one, and the installer has neither"
   refused_so_far="$(refusals | wc -l)"
 fi
 pass "the receiver has neither the Supervisor's token nor anything else in its environment"

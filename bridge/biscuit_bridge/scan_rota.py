@@ -363,10 +363,10 @@ class ScanRota:
         rota = self._rotas.get(target)
         if rota is None or rota.whose.upper() != whose.upper():
             return None
-        now = self._clock()
-        if rota.ended and now - rota.ended_at >= ENDED_FOR_SECONDS:
+        if self._is_old(rota):
             del self._rotas[target]
             return None
+        now = self._clock()
         chosen = frozenset(rota.chosen)
         return {
             "chosen": list(rota.chosen),
@@ -409,6 +409,12 @@ class ScanRota:
             if rota.task is not None and not rota.ended
         ]
 
+    def remembered(self) -> list[str]:
+        """Those, and the ones whose turns have ended by themselves lately."""
+        for target in [target for target, rota in self._rotas.items() if self._is_old(rota)]:
+            del self._rotas[target]
+        return [target for target, rota in self._rotas.items() if rota.task is not None]
+
     def renamed(self, old: str, new: str) -> None:
         """The Biscuit has another name from now on.
 
@@ -432,6 +438,10 @@ class ScanRota:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     # -- internals -------------------------------------------------------------
+
+    def _is_old(self, rota: _Rota) -> bool:
+        """Whether its turns ended so long ago that nobody has to know why."""
+        return bool(rota.ended) and self._clock() - rota.ended_at >= ENDED_FOR_SECONDS
 
     def _lock(self, target: str) -> asyncio.Lock:
         lock = self._locks.get(target)

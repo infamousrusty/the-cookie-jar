@@ -149,9 +149,10 @@ with its own risks in section 4.
   archive, `/ssl` for its certificate, and internet sockets, UDP among them to look
   up the host of a lookup list. It can open neither the app's options, nor the key
   for hashed addresses, nor another process's environment, nor any other kind of
-  network socket (tried in `scripts/addon_smoke.sh`, section 4), and can start no
-  other program (`addon/start_receiver.py`). What it can still reach is in
-  section 4.
+  network socket, and can start no other program (`addon/start_receiver.py`). The
+  files and a netlink socket are tried in `scripts/addon_smoke.sh`, section 4, and
+  `bridge/tests/test_addon_apparmor.py` holds the profile to its rules one by one.
+  What the receiver can still reach is in section 4.
 - **The integration is installed whole or not at all** — compared by SHA-256,
   written elsewhere and checked, and moved into the place of the old one. A start
   that is cut short in between is finished or undone by the next. A copy that
