@@ -258,6 +258,12 @@ An access point is shown by its address in every mode, and so is the network tha
 client was heard with. A name is what the device announces: it can still say whose it
 is. The app's own log says that a line could not be read, and never what was in it.
 
+**Entity** means the attributes of the integration's two "last" sensors: the last one
+heard, until the next. Those sensors are off by default, and Home Assistant's recorder
+leaves these attributes out. Their state is a time, and so is that of the two sensors
+that the app announces over MQTT, which have no such attributes. So nothing in this
+table gets into Home Assistant's history (`tests/ha_integration/test_history.py`).
+
 ## 4. Residual risks & mitigations
 
 | Risk | Mitigation / note |
@@ -272,7 +278,7 @@ is. The app's own log says that a line could not be read, and never what was in 
 | A file in Home Assistant's configuration can be seen to exist, with its size and date, and its date can be changed | AppArmor does not mediate that. Its contents, name, permissions and owner are closed |
 | Whoever takes over the app can use Home Assistant's API as an administrator | True since the app reaches proxied Biscuits (ADR-0016), and not changed by the profile. The interface accepts only the ingress gateway, radio input is parsed defensively, and the profile keeps a foothold from changing the app |
 | The integration runs with Home Assistant's rights, so a compromised release would too | As with any integration. The image is signed and attested; [image publishing](security/image-publishing.md) says how to verify it |
-| Observation data at rest | Short `recorder` retention, with the last-observation sensors kept out of history, as the example configuration in `homeassistant/` sets it; consider disk encryption on the HAOS host |
+| Observation data at rest | None in Home Assistant's history since 1.0.0-alpha.10 ([what it has from before](legal-compliance.md#history-from-before-100-alpha10)); the receiver's archive has its own retention; consider disk encryption on the HAOS host |
 
 ### The `homeassistant` connection profile
 

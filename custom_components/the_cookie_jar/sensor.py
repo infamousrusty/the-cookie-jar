@@ -4,6 +4,11 @@ Observation sensors go ``unavailable`` when the Biscuit drops, so Home
 Assistant's device page / device-health reflects reality for proxy-only
 deployments. The health-oriented sensors (Link, Last seen, Connection path)
 stay available so they can report the dropout itself.
+
+Home Assistant's recorder keeps every state and every attribute, and its Activity
+page lists them. So no state here says what was heard: the two "last" sensors have
+the time as their state, are off until somebody switches them on, and mark what is
+known of the device or network as not for the recorder.
 """
 
 from __future__ import annotations
@@ -12,12 +17,14 @@ from datetime import UTC, datetime
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import CONF_ADDRESS
 from .coordinator import BiscuitConnection
+from .core.sighting import ACCESS_POINT, BLUETOOTH
 from .entity import biscuit_device_info
 
 
@@ -40,6 +47,7 @@ async def async_setup_entry(
 
 class _BiscuitSensor(SensorEntity):
     _attr_should_poll = False
+    _attr_has_entity_name = True
     # When False, the sensor follows the device's health (unavailable on drop).
     _always_available = False
 
@@ -63,7 +71,7 @@ class _BiscuitSensor(SensorEntity):
 
 
 class BiscuitLinkSensor(_BiscuitSensor):
-    _attr_name = "Link"
+    _attr_translation_key = "link"
     _attr_icon = "mdi:bluetooth-connect"
     _always_available = True  # must report the disconnected state itself
 
@@ -77,7 +85,7 @@ class BiscuitLinkSensor(_BiscuitSensor):
 
 
 class BiscuitScanStateSensor(_BiscuitSensor):
-    _attr_name = "Scan state"
+    _attr_translation_key = "scan"
     _attr_icon = "mdi:radar"
 
     @property
@@ -93,8 +101,17 @@ class BiscuitScanStateSensor(_BiscuitSensor):
         return dict(self._conn.counts)
 
 
-class BiscuitLastBtSensor(_BiscuitSensor):
-    _attr_name = "Last BT observation"
+class _LastHeardSensor(_BiscuitSensor):
+    """When something of one kind was last heard, with what it was for the moment only."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_registry_enabled_default = False
+    # Everything: a field that is added later is not for the recorder either.
+    _unrecorded_attributes = frozenset({MATCH_ALL})
+
+
+class BiscuitLastBtSensor(_LastHeardSensor):
+    _attr_translation_key = "bt"
     _attr_icon = "mdi:bluetooth"
 
     @property
@@ -102,16 +119,16 @@ class BiscuitLastBtSensor(_BiscuitSensor):
         return f"{self._address}_bt"
 
     @property
-    def native_value(self):
-        return (self._conn.last_bt or {}).get("id")
+    def native_value(self) -> datetime | None:
+        return self._conn.last_heard.get(BLUETOOTH)
 
     @property
     def extra_state_attributes(self) -> dict:
         return self._conn.last_bt or {}
 
 
-class BiscuitLastApSensor(_BiscuitSensor):
-    _attr_name = "Last Wi-Fi AP"
+class BiscuitLastApSensor(_LastHeardSensor):
+    _attr_translation_key = "ap"
     _attr_icon = "mdi:wifi"
 
     @property
@@ -119,8 +136,8 @@ class BiscuitLastApSensor(_BiscuitSensor):
         return f"{self._address}_ap"
 
     @property
-    def native_value(self):
-        return (self._conn.last_ap or {}).get("ssid")
+    def native_value(self) -> datetime | None:
+        return self._conn.last_heard.get(ACCESS_POINT)
 
     @property
     def extra_state_attributes(self) -> dict:
@@ -130,7 +147,7 @@ class BiscuitLastApSensor(_BiscuitSensor):
 class BiscuitLastSeenSensor(_BiscuitSensor):
     """When the node was last heard from — a core self-diagnostic signal."""
 
-    _attr_name = "Last seen"
+    _attr_translation_key = "last_seen"
     _attr_icon = "mdi:clock-check-outline"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -141,7 +158,7 @@ class BiscuitLastSeenSensor(_BiscuitSensor):
         return f"{self._address}_last_seen"
 
     @property
-    def native_value(self):
+    def native_value(self) -> datetime | None:
         if self._conn.last_seen is None:
             return None
         return datetime.fromtimestamp(self._conn.last_seen, tz=UTC)
@@ -155,7 +172,7 @@ class BiscuitLastSeenSensor(_BiscuitSensor):
 class BiscuitConnectionPathSensor(_BiscuitSensor):
     """How this Biscuit is reached (proxy vs local adapter) and via which scanner."""
 
-    _attr_name = "Connection path"
+    _attr_translation_key = "conn_path"
     _attr_icon = "mdi:transit-connection-variant"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _always_available = True

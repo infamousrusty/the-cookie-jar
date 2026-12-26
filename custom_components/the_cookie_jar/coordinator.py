@@ -273,6 +273,8 @@ class BiscuitConnection:
         )
         self.last_bt: dict | None = None
         self.last_ap: dict | None = None
+        # When each of the two was heard, by its kind.
+        self.last_heard: dict[str, datetime.datetime] = {}
         # A code, for the entities. What the Biscuit said about it is for the
         # app's interface only (``problem``).
         self.last_error: str = ""
@@ -567,6 +569,9 @@ class BiscuitConnection:
             self.last_bt = seen.published()
         elif seen.kind == ACCESS_POINT:
             self.last_ap = seen.published()
+        else:
+            return
+        self.last_heard[seen.kind] = datetime.datetime.fromisoformat(seen.at)
 
     async def _send_time_sync(self) -> None:
         now = datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")

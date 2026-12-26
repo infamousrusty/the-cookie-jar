@@ -1,9 +1,14 @@
 # Lovelace dashboard for The Cookie Jar.
 # Add as a dashboard via Settings > Dashboards > Add (YAML mode), or paste the
-# cards into an existing view. Entity names assume the discovery ids from the
-# bridge/ESPHome nodes.
+# cards into an existing view. The entity ids are the ones that a new install gets:
+# tests/ha_integration/test_examples.py compares them with a real Home Assistant.
+# Yours can differ. Home Assistant keeps the id an entity already has, over updates
+# too, and you may have changed it: look under Settings > Devices & services >
+# Entities, and put your ids and node names here.
 title: The Cookie Jar
 views:
+  # Nodes that report over MQTT (the app with a broker), here node-01 and node-02.
+  # The scripts and the selection are from packages/biscuit_fleet.yaml.
   - title: Fleet
     path: fleet
     cards:
@@ -26,24 +31,49 @@ views:
           - entity: sensor.biscuit_node_01_connected
           - entity: sensor.biscuit_node_01_scan
           - entity: binary_sensor.biscuit_node_02_link
+          - entity: sensor.biscuit_node_02_connected
+          - entity: sensor.biscuit_node_02_scan
 
-      - type: glance
-        title: Last observations
+      - type: markdown
+        content: >
+          **Device management** (see, select, connect, start/stop scans) and what
+          the scans hear are in **The Cookie Jar** add-on's panel. These controls
+          send the scans that only listen, and the stop, over MQTT. The rest of
+          the catalogue is in the panel.
+
+      - type: markdown
+        content: >
+          **Lawful use.** What a scan hears can be personal data. Use only within
+          an authorised scope (your own estate or a documented engagement) and
+          honour the retention limits configured in `recorder`. See
+          `docs/legal-compliance.md`.
+
+  # A Biscuit that Home Assistant itself reaches, through the integration, here one
+  # with the name "Biscuit".
+  - title: Biscuit
+    path: biscuit
+    cards:
+      - type: entities
+        title: Biscuit
         entities:
-          - entity: sensor.biscuit_node_01_bt
-          - entity: sensor.biscuit_node_01_ap
-          - entity: sensor.biscuit_node_02_bt
+          - entity: binary_sensor.biscuit_connectivity
+          - entity: sensor.biscuit_scan_state
+          - entity: button.biscuit_start_bluetooth_scan
+          - entity: button.biscuit_start_wi_fi_scan
+          - entity: button.biscuit_stop_scan
 
+      # Off until you switch it on: both sensors are disabled on the Biscuit's device
+      # page. Their state, which Home Assistant's history keeps, is the time. What was
+      # heard is in the attributes, for as long as it is the last, and the history
+      # leaves them out.
       - type: markdown
+        title: Heard last
         content: >
-          **Device management** (see, select, connect, start/stop scans) is in
-          **The Cookie Jar** add-on's panel. These controls send the scans
-          that only listen, and the stop, over MQTT. The rest of the
-          catalogue is in the panel.
-
-      - type: markdown
-        content: >
-          **Lawful use.** This dashboard surfaces device observations, which can
-          be personal data. Use only within an authorised scope (your own estate
-          or a documented engagement) and honour the retention limits configured
-          in `recorder`. See `docs/legal-compliance.md`.
+          {% set bt = 'sensor.biscuit_last_bt_observation' %}
+          {% set ap = 'sensor.biscuit_last_wi_fi_ap' %}
+          {% macro signal(of) %}
+          {%- if state_attr(of, 'rssi') is number %} ({{ state_attr(of, 'rssi') }} dBm)
+          {%- endif %}
+          {%- endmacro %}
+          {{ state_attr(bt, 'name') or state_attr(bt, 'id') or 'No device' }}{{ signal(bt) }},
+          {{ state_attr(ap, 'ssid') or state_attr(ap, 'bssid') or 'no network' }}{{ signal(ap) }}

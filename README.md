@@ -74,7 +74,7 @@ date ([ADR-0034](docs/architecture/decisions/0034-one-product-the-app-installs-i
 | Reach a Biscuit through a Bluetooth proxy | through the integration | the integration holds the link |
 | Reach a Biscuit with the host's own adapter | yes | with an adapter |
 | Scan, and run the documented commands | **Devices**, **Live results** | buttons and actions of the Biscuit's device |
-| See what a Biscuit hears, as it hears it | **Live results** | the last one heard, as a sensor |
+| See what a Biscuit hears, as it hears it | **Live results** | when a device and a network were last heard, and which, as sensors that you switch on |
 | Attack commands on your own equipment, behind [three interlocks](docs/legal-interlock.md) | **Devices**, for a Biscuit that the integration holds | actions |
 | Automations, dashboards, history | | entities and actions |
 | Wardrive uploads, observations, map, export | yes ([receiver](receiver/README.md)) | counters, and an event for a new device if you want it |

@@ -75,6 +75,44 @@
       "ledger_unusable": "Your acceptance could not be recorded, so attack commands stay off. The acceptance record (biscuit-acceptance.jsonl in the Home Assistant configuration folder) is damaged or cannot be written. The Home Assistant log names the reason. Do not edit the file: move it aside, keeping it as the record of earlier acceptances, and accept the terms again."
     }
   },
+  "entity": {
+    "binary_sensor": {
+      "connectivity": {
+        "name": "Connectivity"
+      }
+    },
+    "button": {
+      "scan_bt": {
+        "name": "Start Bluetooth scan"
+      },
+      "scan_wifi": {
+        "name": "Start Wi-Fi scan"
+      },
+      "stop_scan": {
+        "name": "Stop scan"
+      }
+    },
+    "sensor": {
+      "link": {
+        "name": "Link"
+      },
+      "scan": {
+        "name": "Scan state"
+      },
+      "bt": {
+        "name": "Last BT observation"
+      },
+      "ap": {
+        "name": "Last Wi-Fi AP"
+      },
+      "last_seen": {
+        "name": "Last seen"
+      },
+      "conn_path": {
+        "name": "Connection path"
+      }
+    }
+  },
   "services": {
     "run_command": {
       "name": "Run Biscuit command",

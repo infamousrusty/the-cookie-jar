@@ -71,10 +71,10 @@ def expected_lingering_timers() -> bool:
     return True
 
 
-def _published(*, receiver: bool) -> list[tuple[str, str]]:
+def _published(*, receiver: bool, node_id: str = "node-01") -> list[tuple[str, str]]:
     """Every (topic, payload) the bridge publishes when the broker accepts it."""
     cfg = BridgeConfig()
-    cfg.node.node_id = "node-01"
+    cfg.node.node_id = node_id
     cfg.node.name = "Attic node"
     # Nothing connects here: the publisher is only asked what it would send.
     # Plain MQTT is accepted for a broker on this machine only, and the
@@ -110,11 +110,66 @@ async def test_home_assistant_accepts_every_discovery_message(hass):
     messages = _published(receiver=True)
     await _feed(hass, messages)
 
-    assert len(messages) == 6 + 2 + len(receiver_entities.SENSORS)
-    for topic, payload in messages:
-        platform = topic.split("/")[1]
-        unique_id = json.loads(payload)["unique_id"]
-        assert _entity_id(hass, platform, unique_id), f"{topic} was not turned into an entity"
+    announced = {topic: json.loads(payload) for topic, payload in messages if payload}
+    assert len(announced) == 6 + 2 + len(receiver_entities.SENSORS)
+    for topic, config in announced.items():
+        made = _entity_id(hass, topic.split("/")[1], config["unique_id"])
+        assert made == config["default_entity_id"], f"{topic} was not turned into that entity"
+
+
+@pytest.mark.parametrize("node_id", ["Attic__Node-01_", "A" * 64])
+async def test_an_entity_gets_its_id_whatever_the_node_is_called(hass, node_id):
+    announced = [json.loads(p) for _, p in _published(receiver=False, node_id=node_id) if p]
+    await _feed(hass, _published(receiver=False, node_id=node_id))
+    made = {e.unique_id: e.entity_id for e in er.async_get(hass).entities.values()}
+    assert made == {config["unique_id"]: config["default_entity_id"] for config in announced}
+
+
+async def test_an_entity_that_is_there_already_keeps_its_id(hass):
+    er.async_get(hass).async_get_or_create(
+        "sensor", "mqtt", "biscuit_node-01_scan", suggested_object_id="what_it_does"
+    )
+    await _feed(hass, _published(receiver=False))
+    assert _entity_id(hass, "sensor", "biscuit_node-01_scan") == "sensor.what_it_does"
+
+
+async def test_an_entity_that_was_gone_in_between_comes_back_with_the_documented_id(hass):
+    """Home Assistant's own rule for one that was withdrawn (docs/mqtt-topics.md)."""
+    er.async_get(hass).async_get_or_create(
+        "sensor", "mqtt", "biscuit_node-01_receiver_uploads", suggested_object_id="my_uploads"
+    )
+    ids = []
+    for receiver in (True, False, True):
+        await _feed(hass, _published(receiver=receiver))
+        ids.append(_entity_id(hass, "sensor", "biscuit_node-01_receiver_uploads"))
+    assert ids == ["sensor.my_uploads", None, "sensor.biscuit_node_01_receiver_uploads"]
+
+
+async def test_what_showed_the_last_sighting_goes_when_the_app_is_updated(hass, caplog):
+    """The entity of 1.0.0-alpha.9, in a Home Assistant that runs on meanwhile."""
+    topic = f"{BASE}/observation/ap"
+    before = {
+        "name": "Last Wi-Fi AP",
+        "unique_id": "biscuit_node-01_ap",
+        "state_topic": topic,
+        "value_template": "{{ value_json.ssid | default('(hidden)') }}",
+        "json_attributes_topic": topic,
+        "availability_topic": BRIDGE_STATUS,
+        "device": {"identifiers": ["biscuit_node-01"], "name": "Attic node"},
+    }
+    heard = json.dumps({"ssid": "Example", "ts": "2026-12-13T07:00:00.000+00:00"})
+    await _feed(hass, [("homeassistant/sensor/biscuit_node-01/ap/config", json.dumps(before))])
+    await _feed(hass, [(BRIDGE_STATUS, "online"), (topic, heard)])
+    entity = _entity_id(hass, "sensor", "biscuit_node-01_ap")
+    assert hass.states.get(entity).state == "Example"
+
+    caplog.clear()
+    await _feed(hass, _published(receiver=False))
+    await _feed(hass, [(BRIDGE_STATUS, "online"), (topic, heard)])
+
+    assert _entity_id(hass, "sensor", "biscuit_node-01_ap") is None
+    assert "Example" not in str([state.as_dict() for state in hass.states.async_all()])
+    assert "Example" not in "".join(r.getMessage() for r in caplog.records if r.levelno > 10)
 
 
 async def test_receiver_entities_show_the_published_numbers(hass):

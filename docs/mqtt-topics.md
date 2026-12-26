@@ -335,8 +335,10 @@ Result on `biscuit/<node_id>/cmd/result`:
 Each node publishes retained discovery configs under the HA discovery prefix
 (default `homeassistant`):
 
-- `homeassistant/sensor/biscuit_<node_id>/bt/config` — "Last BT observation".
-- `homeassistant/sensor/biscuit_<node_id>/ap/config` — "Last Wi-Fi AP".
+- `homeassistant/sensor/biscuit_<node_id>/last_bt_observation/config` — "Last BT
+  observation": when a Bluetooth device was last heard, the `ts` of the message.
+- `homeassistant/sensor/biscuit_<node_id>/last_wi_fi_ap/config` — "Last Wi-Fi AP":
+  the same for an access point.
 - `homeassistant/sensor/biscuit_<node_id>/connected/config` — "Connected Biscuit".
 - `homeassistant/sensor/biscuit_<node_id>/scan/config` — "Scan state".
 - `homeassistant/sensor/biscuit_<node_id>/broker_connection/config` — "Broker
@@ -344,6 +346,30 @@ Each node publishes retained discovery configs under the HA discovery prefix
   `connection` topic.
 - `homeassistant/binary_sensor/biscuit_<node_id>/link/config` — "Node link"
   (connectivity, driven by the LWT `status` topic).
+
+The two "last" sensors are off until you switch them on, on the device's page. They
+say nothing about what was heard, because Home Assistant's recorder keeps every state
+and every attribute of an MQTT entity. What was heard is on the `observation` topics
+and in the app's Live results. Up to 1.0.0-alpha.9 two other entities (`bt` and `ap`
+instead of the names above) showed it: the bridge withdraws them on every connect with
+an empty retained message. To have a name on a dashboard all the same, define a
+sensor of your own on the `observation` topic, and leave it out of the recorder.
+Home Assistant still keeps that sensor's last value in `.storage/core.restore_state`,
+and so in a backup.
+
+While a sensor on one of those topics is on, Home Assistant's diagnostics of the MQTT
+integration or device have the last ten messages of the topic in them, with names and
+addresses as they were published: do not attach such a file to a public report.
+
+**Entity ids.** Each configuration asks for an id that does not depend on the names:
+`biscuit_`, the node id and the last part of the names above, in small letters and
+with `_` for everything else. Node `node-01` gets `sensor.biscuit_node_01_scan`,
+`binary_sensor.biscuit_node_01_link` and `sensor.biscuit_node_01_receiver_uploads`.
+Home Assistant uses it for a new entity only: one that it already has keeps its id.
+One that was gone in between, as the receiver's are while it is switched off, comes
+back with the id above, whatever id it had.
+The examples in `homeassistant/` use these ids, and a test compares them with a real
+Home Assistant.
 
 With the upload receiver switched on, the bridge also announces a second
 device, "<node name> upload receiver", linked to the node's device:
