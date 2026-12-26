@@ -179,7 +179,7 @@ CATALOGUE: list[CommandSpec] = [
     _c("scan_ports", "scanports", "Wi-Fi Scanners", "Port scan", active=True),
     _c("scan_ssh", "scanssh", "Wi-Fi Scanners", "SSH service scan", active=True),
     _c("scan_telnet", "scantelnet", "Wi-Fi Scanners", "Telnet service scan", active=True),
-    # -- Wardriving (active + GPS logging) -------------------------------
+    # -- Wardriving (active; the records carry no position) --------------
     _c("wardrive", "wardrive", "Wardriving", "Wi-Fi wardrive", active=True),
     _c("btwardrive", "btwardrive", "Wardriving", "Bluetooth wardrive", active=True),
     _c("flockwardrive", "flockwardrive", "Wardriving", "Flock-camera wardrive", active=True),

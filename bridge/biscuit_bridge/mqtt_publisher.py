@@ -527,14 +527,16 @@ class MqttPublisher:
             qos=0,
         )
 
-    def publish_sta(self, obs: STAObservation) -> None:
+    def publish_sta(self, obs: STAObservation, display_id: str) -> None:
         self._publish(
             f"{self.base}/observation/sta",
             json.dumps(
                 {
-                    "mac": obs.mac,
+                    "id": display_id,
+                    "bssid": obs.bssid,
+                    "channel": obs.channel,
+                    "band": obs.band,
                     "rssi": obs.rssi,
-                    "fields": list(obs.fields),
                     "ts": obs.observed_at,
                 }
             ),

@@ -237,6 +237,7 @@ def _heard_item(raw: object) -> dict[str, Any] | None:
         "detail": _text(raw.get("detail"))[:_MAX_DETAIL],
         "channel": _whole(raw.get("channel"), 0, 999),
         "band": _text(raw.get("band"))[:_MAX_DETAIL],
+        "network": _text(raw.get("network"))[:_MAX_DETAIL],
         "rssi": _whole(raw.get("rssi"), -200, 50),
         "best": _whole(raw.get("best"), -200, 50),
         "seen": _count(raw.get("seen")),

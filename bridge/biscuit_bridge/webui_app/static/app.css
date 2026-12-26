@@ -863,6 +863,7 @@ meter { width: 100%; min-width: 5rem; }
 .live-table td > div { overflow: hidden; }
 .live-name { overflow-wrap: anywhere; font-weight: 600; }
 .live-name.muted { font-size: inherit; font-weight: 400; }
+.live-kind { overflow-wrap: anywhere; }
 .table.live-table .mono { white-space: normal; overflow-wrap: anywhere; }
 .live-signal, .live-heard, .live-channel { white-space: nowrap; }
 .live-table meter { max-width: 8.75rem; }

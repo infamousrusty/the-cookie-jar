@@ -125,6 +125,12 @@ def test_decode_sta_with_mac(adapter) -> None:
     assert env.payload["id"] == "AA:BB:CC:DD:EE:01" and env.payload["rssi"] == -70
 
 
+def test_decode_sta_with_channel(adapter) -> None:
+    (env,) = adapter.decode("DATA:STA:AA:BB:CC:DD:EE:01,AA:BB:CC:DD:EE:02,6,2", _ctx())
+    assert env.payload["id"] == "AA:BB:CC:DD:EE:01"
+    assert (env.payload["channel"], env.payload["rssi"]) == (6, 2)
+
+
 def test_decode_sta_without_mac_is_dropped(adapter) -> None:
     assert adapter.decode("DATA:STA:field1,field2", _ctx()) == []
 

@@ -16,8 +16,9 @@ const REFRESH_MS = 2000;
 const BISCUITS_EVERY = 5;
 // Why there is no Biscuit to listen to, although Home Assistant answers.
 const UNUSABLE = new Set(["integration_missing", "integration_outdated", "app_outdated"]);
-// A device not heard for this long is shown as quiet.
-const QUIET_SECONDS = 60;
+// A device not heard for this long is shown as quiet. A Biscuit that scans Wi-Fi
+// reports a network once or twice a minute, and a client many times.
+const QUIET_SECONDS = { ap: 180, bt: 60, sta: 60 };
 
 const KINDS = [
   ["ap", "Access points", "Access point"],
@@ -79,7 +80,14 @@ function detailText(item) {
   return item.detail.replace(/[[\]]+/g, " ").replace(/_/g, " ").trim();
 }
 
-/** One device's row: `el`, and `update(item)` which changes only what is different. */
+/** The network a client is on: by its name where that is in the list (`names`, by address), or else by its address. */
+function networkText(item, names) {
+  // An older integration does not say it.
+  if (!item.network) return "";
+  return "On " + (names.get(item.network.toUpperCase()) || item.network);
+}
+
+/** One device's row: `el`, and `update(item, about)` which changes only what is different. */
 function deviceRow() {
   const name = h("div", { class: "live-name" });
   const id = h("div", { class: "muted mono" });
@@ -102,14 +110,14 @@ function deviceRow() {
   ]);
   return {
     el,
-    update(item) {
+    update(item, about) {
       const client = item.kind === "sta";
       setText(name, item.name || (client ? item.id : UNNAMED[item.kind]));
       name.classList.toggle("muted", !item.name && !client);
       name.classList.toggle("mono", client);
       setText(id, client ? "" : item.id);
       setText(kind, KIND_LABEL[item.kind]);
-      setText(detail, detailText(item));
+      setText(detail, about);
       setText(channel, item.channel === null ? "" : "Channel " + item.channel);
       setText(band, item.band);
       setText(signal, signalText(item.rssi));
@@ -118,12 +126,12 @@ function deviceRow() {
       setText(best, item.best === null || item.best === item.rssi ? "" : "best " + item.best);
       setText(last, ageText(item.last_age));
       setText(seen, item.seen === 1 ? "once" : formatNumber(item.seen) + " times");
-      el.classList.toggle("live-quiet", item.last_age > QUIET_SECONDS);
+      el.classList.toggle("live-quiet", item.last_age > QUIET_SECONDS[item.kind]);
     },
   };
 }
 
-/** The table of heard devices: `el`, and `show(items)` in the order given. */
+/** The table of heard devices: `el`, and `show(items, about)` in the order given, with what `about` says of each. */
 function deviceTable() {
   const body = h("tbody", { attrs: { role: "rowgroup" } });
   const heading = (text) => h("th", { text, attrs: { scope: "col", role: "columnheader" } });
@@ -146,7 +154,7 @@ function deviceTable() {
     return Boolean(selection) && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(body);
   }
 
-  function show(items) {
+  function show(items, about) {
     const wanted = new Set(items.map((item) => item.ref));
     for (const [ref, row] of rows) {
       if (!wanted.has(ref)) {
@@ -164,7 +172,7 @@ function deviceTable() {
         row = deviceRow();
         rows.set(item.ref, row);
       }
-      row.update(item);
+      row.update(item, about(item));
       if (still && fresh) body.append(row.el);
       else if (!still && body.children[index] !== row.el) body.insertBefore(row.el, body.children[index] || null);
     });
@@ -360,21 +368,23 @@ export async function liveView(main, params) {
   }
 
   /** What a row says about its device, for the search to look in. */
-  function wordsOf(item) {
-    return [item.name || UNNAMED[item.kind] || "", item.id, detailText(item), item.detail, KIND_LABEL[item.kind]];
+  function wordsOf(item, about) {
+    return [item.name || UNNAMED[item.kind] || "", item.id, about, item.detail, KIND_LABEL[item.kind]];
   }
 
   function draw() {
     const items = heard ? heard.items : [];
     kinds.update(items);
+    const names = new Map(items.filter((item) => item.kind === "ap").map((item) => [item.id.toUpperCase(), item.name]));
+    const about = (item) => (item.kind === "sta" ? networkText(item, names) : detailText(item));
     const words = search.value.trim().toLowerCase();
     const shown = items.filter((item) =>
       (!kinds.chosen() || item.kind === kinds.chosen())
-      && (!words || wordsOf(item).some((text) => text.toLowerCase().includes(words))));
+      && (!words || wordsOf(item, about(item)).some((text) => text.toLowerCase().includes(words))));
     const compare = SORTS.find(([value]) => value === order.value)[2];
     // Equal ones keep one order from round to round, instead of trading places.
     shown.sort((a, b) => compare(a, b) || a.ref.localeCompare(b.ref));
-    list.show(shown);
+    list.show(shown, about);
 
     empty.hidden = !heard || shown.length > 0;
     if (heard) {

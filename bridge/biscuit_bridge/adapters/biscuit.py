@@ -137,7 +137,9 @@ class BiscuitAdapter:
         if isinstance(result, parser.STAObservation):
             if result.mac is None:
                 return []  # no stable identifier -> cannot form a valid observation
-            return self._observation(ctx, "wifi_sta", result.mac, rssi=result.rssi)
+            return self._observation(
+                ctx, "wifi_sta", result.mac, rssi=result.rssi, channel=result.channel
+            )
         if isinstance(result, parser.BTObservation):
             kind = "bt_classic" if result.dev_type == _BT_CLASSIC_TYPE else "ble"
             return self._observation(

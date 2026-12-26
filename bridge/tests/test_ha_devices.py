@@ -846,6 +846,7 @@ def heard_item(**overrides: Any) -> dict[str, Any]:
         "detail": "[WPA2_PSK]",
         "channel": 36,
         "band": "5GHz",
+        "network": "",
         "rssi": -50,
         "best": -45,
         "seen": 3,
@@ -899,7 +900,10 @@ def test_the_list_as_the_shared_table_writes_it_arrives_whole():
     table = HeardTable()
     table.access_point(APObservation("Home", "66:55:44:33:22:11", 36, -50, "[WPA2_PSK]"))
     table.bluetooth(BTObservation("02:00:00:00:00:01", -60, "BLE", "Speaker"), "shown")
-    table.station(STAObservation(fields=(), mac="02:00:00:00:00:02"), "other")
+    table.station(
+        STAObservation(mac="02:00:00:00:00:02", bssid="66:55:44:33:22:11", channel=36, rssi=2),
+        "other",
+    )
     answer = {
         **table.snapshot(300),
         "connected": True,
@@ -927,6 +931,7 @@ def test_a_heard_device_is_reduced_to_known_fields_of_known_types():
                 detail="y" * 100,
                 channel="six",
                 band=5,
+                network="z" * 100,
                 rssi=-9999,
                 best=True,
                 seen=-4,
@@ -950,6 +955,7 @@ def test_a_heard_device_is_reduced_to_known_fields_of_known_types():
         assert set(item) == set(heard_item())
         assert item["name"] == ("Net[31m" + "x" * 100)[:64]
         assert item["detail"] == "y" * 32
+        assert item["network"] == "z" * 32
         assert (item["channel"], item["band"]) == (None, "")
         assert (item["rssi"], item["best"], item["seen"]) == (None, None, 0)
         assert (heard["total"], heard["connected"], heard["scan_state"]) == (1, False, "")

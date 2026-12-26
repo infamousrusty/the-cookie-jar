@@ -513,7 +513,7 @@ async def observations(client, hass, entry, **extra):
 async def test_the_observations_list_each_device_heard(hass, hass_ws_client, link, entry):
     link.client.send(
         f"DATA:AP:Home,66:55:44:33:22:11,36,-50,[WPA2_PSK]\nDATA:BT:Speaker,{PHONE},-60,BLE\n"
-        f"DATA:BT:Speaker,{PHONE},-55,BLE\nDATA:STA:{PHONE},-70\n".encode()
+        f"DATA:BT:Speaker,{PHONE},-55,BLE\nDATA:STA:{PHONE},66:55:44:33:22:11,36,2\n".encode()
     )
     await hass.async_block_till_done()
     client = await hass_ws_client(hass)
@@ -526,7 +526,8 @@ async def test_the_observations_list_each_device_heard(hass, hass_ws_client, lin
     assert (network["channel"], network["band"], network["detail"]) == (36, "5GHz", "[WPA2_PSK]")
     assert (speaker["kind"], speaker["name"], speaker["seen"]) == ("bt", "Speaker", 2)
     assert (speaker["rssi"], speaker["best"]) == (-55, -55)
-    assert station["kind"] == "sta"
+    assert (station["kind"], station["network"], station["rssi"]) == ("sta", network["id"], 2)
+    assert (station["channel"], station["band"]) == (36, "5GHz")
     # The entry's MAC privacy (hashed by default) holds here as in the entities.
     assert PHONE not in str(result)
     assert speaker["id"] == entry.runtime_data.last_bt["id"] == station["id"]
