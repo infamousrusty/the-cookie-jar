@@ -98,17 +98,19 @@ with its own risks in section 4.
   credential is sent, and the reason is reported as a coded set-up finding in
   the log and the interface (`bridge/biscuit_bridge/preflight.py`).
 - **Command allow-list** — the bridge emits only the `CMD:` commands of its
-  catalogue, with parameters it has checked; anything else is refused and never
-  becomes a frame. Offensive commands are in the catalogue behind three
-  interlocks (terms accepted, master switch, a confirmation for each), and are
-  refused over MQTT (`bridge/biscuit_bridge/commands.py`,
-  `docs/command-catalogue.md`). The two PMKID commands that send
-  deauthentication frames are among them. What enforces the interlocks, the app's
-  bridge or the integration, has every attempt that reaches it in its audit log,
-  also one that was refused or found no Biscuit. An attempt from the app that does
-  not get as far as the integration is in the app's log, with the reason: a request
-  in a form that is not taken, no answer from Home Assistant, or an integration from
-  before those two commands were attacks, to which they are not sent.
+  catalogue, each with the arguments it declares, checked one by one; anything
+  else is refused and never becomes a frame
+  (`bridge/biscuit_bridge/commands.py`, `catalogue.py`). The catalogue includes
+  attack commands, behind three interlocks (terms accepted, master switch, a
+  confirmation for each) and refused over MQTT, and commands that transmit
+  without being attacks, which the interlocks do not cover
+  ([what the commands can do](command-catalogue.md#what-the-commands-can-do)).
+  What enforces the interlocks, the app's bridge or the integration, has every
+  attempt that reaches it in its audit log, also one that was refused or found no
+  Biscuit. An attempt from the app that does not get as far as the integration is
+  in the app's log, with the reason: a request in a form that is not taken, no
+  answer from Home Assistant, or an integration from before the two PMKID commands
+  that send deauthentication frames were attacks, to which they are not sent.
 - **BLE control constraints** — the Biscuit's GATT link is unauthenticated/
   unencrypted until bonded, and only one central may connect at a time. Treat
   BLE as a local, physical-proximity control plane: site the node where only
@@ -159,8 +161,14 @@ with its own risks in section 4.
   gates the app, not the integration's `biscuit_recon/capture/*` commands: those
   give raw lines to any Home Assistant administrator, and every window and its
   first read are in the audit log.
-- **Non-root, hardened runtime** — container runs as uid 10001; the systemd unit
-  uses `ProtectSystem=strict`, dropped capabilities, and a device allow-list.
+- **Runtime** — the standalone bridge runs without root: its container as uid
+  10001, its systemd unit with `ProtectSystem=strict`, dropped capabilities and a
+  device allow-list. **The app runs as root inside its container**, as Home
+  Assistant apps do: the Supervisor owns `/data`, and the init system starts as
+  root. What limits it is its manifest: no privileged mode, no full access, no
+  Supervisor API role, and only `/ssl` mapped, read-only. It does hold two wide
+  permissions: the host's D-Bus, for Bluetooth, and Home Assistant's API
+  ([ADR-0016](architecture/decisions/0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md)).
 - **Authenticated, integrity-checked OTA** for ESPHome nodes (native OTA with
   password), unlike the stock firmware's unsigned OTA.
 
@@ -172,7 +180,7 @@ with its own risks in section 4.
 | ESP-NOW mesh join/spoof via shared PSK | Don't rely on the mesh; if mesh participation is ever needed, treat all mesh data as unauthenticated |
 | Lost/stolen field node exposes its cert | Per-node certs + revocation; scope each node's ACL so one node's compromise can't read the fleet |
 | MAC hash brute-force (≈2^48 space) | Keyed hash with a secret per-deployment key; rotate to break linkability; prefer `truncated` where counting suffices |
-| Observation data at rest | Short `recorder` retention + nightly purge; consider disk encryption on the HAOS host |
+| Observation data at rest | Short `recorder` retention, with the last-observation sensors kept out of history, as the example configuration in `homeassistant/` sets it; consider disk encryption on the HAOS host |
 
 ### The `homeassistant` connection profile
 
@@ -184,7 +192,7 @@ host's internal network, and at each minor release of this project.
 |---|---|---|
 | Traffic between the app and the broker can be read and altered by another app on the host that can spoof ARP | Plain MQTT on the network every app shares | Installations created on a current Supervisor drop `NET_RAW` for apps; Home Assistant Core's own broker connection has the same exposure; this app's connection cannot leave the host |
 | The app holds an account that can read and write every topic on the broker | The Supervisor's service account is shared by all apps and unrestricted. A login of the app's own (`mqtt_password`) is no narrower: the Mosquitto app treats every login as a superuser and does not apply an access list | A login of its own still separates the app's credential from the one every app receives, so it can be changed or withdrawn on its own; the bridge parses radio input defensively; an AppArmor profile is on the roadmap |
-| Any broker client can read observations and send this node commands, including a device on the local network holding any Home Assistant user's credentials | The Mosquitto app applies no access list (every login is a superuser), and publishes its plain listener on the host | Addresses are hashed by default; attack-class commands are refused over MQTT on every profile; the command allow-list; the plain ports can be taken off the local network in the Mosquitto app's Network settings (other apps on the host are unaffected). Scanning commands are still accepted from any client |
+| Any broker client can read observations and send this node commands, including a device on the local network holding any Home Assistant user's credentials | The Mosquitto app applies no access list (every login is a superuser), and publishes its plain listener on the host | The addresses of Bluetooth devices and Wi-Fi clients are hashed by default, those of access points are not; attack-class commands are refused over MQTT on every profile; the command allow-list; the plain ports can be taken off the local network in the Mosquitto app's Network settings (other apps on the host are unaffected). Scanning commands are still accepted from any client |
 | Another app registers itself as the MQTT service | The first registration wins | Provider allow-list and the internal-address check |
 
 ### Plain MQTT to the operator's own broker (`mqtt_plain_text`)
@@ -194,7 +202,7 @@ above.
 
 | Risk | Why it exists | What limits it |
 |---|---|---|
-| The broker password, every observation and every command can be read by anything on the local network | No TLS, by the operator's choice | Off unless set, hidden, and warned of at every start and wherever the tier is shown; confined to this host and local networks (never an internet address); addresses in observations are hashed by default |
+| The broker password, every observation and every command can be read by anything on the local network | No TLS, by the operator's choice | Off unless set, hidden, and warned of at every start and wherever the tier is shown; confined to this host and local networks (never an internet address); in observations, the addresses of Bluetooth devices and Wi-Fi clients are hashed by default, those of access points are not |
 | Anything on the local network can alter traffic, impersonate the broker or send the node scanning commands | No broker authentication without TLS | Attack-class commands are refused over MQTT; the command allow-list; the address check stops the name being pointed off the network, though not at another device on it |
 | A broker name that later resolves somewhere else | DNS is not authenticated | Resolved and checked before every attempt, and the bridge connects to the checked address only |
 

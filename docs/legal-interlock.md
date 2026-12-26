@@ -5,6 +5,10 @@ interlocks**. All three must be satisfied for any offensive command to execute.
 This document describes them, how each is enforced at the right phase, and the
 audit trail they produce.
 
+They cover the 26 attack commands of the catalogue and no others. Which commands
+transmit without being covered is listed in
+[what the commands can do](command-catalogue.md#what-the-commands-can-do).
+
 > This document and the terms in `legal/terms/` are engineering/compliance
 > framing and **templates** — not vetted legal advice. Have the terms reviewed
 > by a qualified lawyer before distributing this software. See
@@ -48,10 +52,12 @@ checked at the point it matters:
    device. In the HA integration this is a mandatory step in the options flow:
    enabling `attacks_enabled` without a current acceptance on record routes the
    user through the terms step, and the switch cannot be armed until they
-   accept. In the add-on, acceptance is recorded with
-   `python -m biscuit_bridge.accept_terms --accept`.
-   The acceptance is written to the **immutable ledger** and mirrored to the
-   **audit log**.
+   accept. The standalone bridge records it with
+   `python -m biscuit_bridge.accept_terms --config bridge.toml --accept --by "<name/role>"`,
+   run from a checkout of this repository, which holds the texts. **The app
+   cannot record it yet**, so on the app's own Bluetooth path this interlock
+   stays closed and every offensive command is refused. The acceptance is
+   written to the **immutable ledger** and mirrored to the **audit log**.
 
 2. **Arming phase.** The master switch (`attacks_enabled`) is a deliberate,
    explicit action, off by default. It cannot be set without phase 1.
@@ -60,12 +66,12 @@ checked at the point it matters:
    `confirm` equal to the command key. At this point the runtime **re-verifies**
    that first-run acceptance is still on record for the device and region (not
    only trusting that it was checked at configuration time) and that the master
-   switch is armed — defence in depth. Every attempt, allowed or refused, is
-   written to the audit log.
+   switch is armed — defence in depth. Every command is written to the audit log
+   before it is sent, and so is a refusal by the bridge's command loop or by the
+   integration, and an attempt that finds no Biscuit connected (`not_connected`).
 
-A command is refused (and the refusal audited) the moment any one condition is
-not met, with a specific reason: `terms_not_accepted`, `attacks_disabled`, or
-`attack_requires_confirm`.
+A command is refused the moment any one condition is not met, with a specific
+reason: `terms_not_accepted`, `attacks_disabled`, or `attack_requires_confirm`.
 
 ## Region-appropriate, versioned terms
 

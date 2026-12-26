@@ -145,9 +145,9 @@ sidebar and a large monitor
 Offensive commands remain hard to trigger. They are disabled by default and
 gated by three server-side interlocks (first-run legal acceptance, the master
 `attacks_enabled` switch, and an explicit per-invocation confirmation), with a
-mandatory audit-log entry for every attempt. The UI only exposes the gated
-controls when the server reports attacks are armed, and adds deliberate friction
-on top; it never automates or trigger-fires an attack. See
+mandatory audit-log entry for every such command before it is sent. The UI only
+exposes the gated controls when the server reports attacks are armed, and adds
+deliberate friction on top; it never automates or trigger-fires an attack. See
 [Attack-command gating](architecture/decisions/0005-attack-command-gating.md).
 
 ## Staged implementation

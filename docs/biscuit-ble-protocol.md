@@ -178,8 +178,9 @@ those are possible Biscuits.
 
 ## What this build maps
 
-Home Assistant / the add-on UI issue high-level commands that the bridge
-translates to the confirmed `CMD:` strings:
+Home Assistant and the app's interface issue high-level commands that the bridge
+translates to the confirmed `CMD:` strings. These are the short names for
+scanning:
 
 | HA command | Biscuit CMD |
 |---|---|
@@ -190,7 +191,8 @@ translates to the confirmed `CMD:` strings:
 | `stop_scan` | `CMD:stopscan:` |
 
 `run` sends any other entry of the [command catalogue](command-catalogue.md) by
-its key.
+its key. That includes attack commands, which are off by default and gated
+([what the commands can do](command-catalogue.md#what-the-commands-can-do)).
 
 ## Deliberately NOT mapped (no guessing)
 
@@ -207,6 +209,3 @@ its key.
 - **`DATA:CHANACT:`** (`channelanalyze`) and **`DATA:PKTMON:`** (`packetmonitor`,
   read from the firmware). The commands are in the catalogue, but their records
   are not read.
-
-Offensive commands are mapped, and gated: see the
-[command catalogue](command-catalogue.md#safety-controls-owners-handling-rules).

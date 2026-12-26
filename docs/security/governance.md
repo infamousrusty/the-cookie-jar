@@ -224,6 +224,39 @@ This happened once, on 14 December 2026: promotion PR #29 was merged, which put
 a squash commit on `main` and deleted `staging`. Both were recovered as above
 before any release was cut from the stray commit.
 
+### 1c. The repository is public
+
+The owner made the repository public on **14 December 2026**, during the alpha.
+Everything published since then (images, bundles, release notes) is a public
+pre-release. The [roadmap](../ROADMAP.md) had made this step wait for
+conditions. This entry was written on 26 December 2026, after the fact, and was
+confirmed by the owner when it was merged. It records which of the conditions
+were met then or later, and which are still open.
+
+| Condition | State |
+| --- | --- |
+| Code scanning, secret scanning with push protection, dependency review, build provenance, private vulnerability reporting, required reviewer for a release | In place |
+| The first interface retired | Done: its routes answer 404 |
+| HACS listing prerequisites | Met |
+| Data-protection impact assessment and privacy notice, signed off | **Open** |
+| Legal review of the terms of use in `legal/terms/` | **Open** |
+| Notice to the device's vendor about the published firmware analysis | **Open** |
+| Provenance confirmed for the imported receiver modules and the bundled registry data | **Open** |
+
+**The accepted risk.** Anyone can install a pre-release that handles personal
+data and can send attack commands, before a lawyer has reviewed the terms and
+the notice. What limits it: attacks are off by default and need three separate
+steps; the addresses of Bluetooth devices and Wi-Fi clients are pseudonymised by
+default (those of access points, and everything in an upload, are not); the
+upload receiver is off by default; the data stays with whoever runs the app, and
+nothing is sent to this project; the app is marked experimental in the store;
+and [the compliance page](../legal-compliance.md) says what is stored, where and
+for how long. This is a record of a decision, not a legal opinion.
+
+**Reviewed again** before the first beta, and at once if the vendor, an
+authority or a person concerned objects, or if a release would store or publish
+a new kind of personal data.
+
 ## 2. Branch-protection rulesets (apply in Settings → Rules → Rulesets)
 
 Four rulesets are active: one per protected branch and one for release tags.
@@ -263,11 +296,10 @@ promotion until the owner adds them ([repo setup §3c](repo-setup.md)).
 
 **The three visibility-gated contexts** — `HACS validation (integration)`,
 `Analyze (Python)` (CodeQL) and `Dependency review (PR diff)` — are required on
-`staging` and `main`. While the repository is private their jobs are skipped on
-a pull request, and a skipped job satisfies a required check, so they pass
-vacuously today and start to bite when the repository goes public. They never
-exist on a push-promoted commit, which is why the Promote gate uses the 16 and
-not this longer list (§1a).
+`staging` and `main`. While the repository was private their jobs were skipped
+on a pull request, which satisfied the check; since 14 December 2026 they run,
+and gate. They never exist on a push-promoted commit, which is why the Promote
+gate uses the 16 and not this longer list (§1a).
 
 > Use the check names exactly as they appear on a recent PR (Settings →
 > Rulesets autocompletes from observed checks). The OSV-Scanner check reports
@@ -410,10 +442,8 @@ that was pushed:
    - produces **SHA-256 checksums** (`SHA256SUMS`);
    - generates an **SBOM** (CycloneDX + SPDX via Syft);
    - produces **build provenance** (GitHub Artifact Attestations, aiming at
-     **SLSA Build L2**) — **gated off while the repo is private** (the
-     attestation API is unavailable for user-owned private repos; see
-     `quality-gates.md`), so on the private phase this step is skipped and the
-     checksums + SBOMs still ship;
+     **SLSA Build L2**); it was skipped while the repository was private (see
+     `quality-gates.md`);
    - attaches all of the above to the **draft** release (`gh release upload
      --clobber`, which resolves the draft by its stored tag name);
    - verifies the expected assets are present;

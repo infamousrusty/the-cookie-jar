@@ -73,8 +73,9 @@ configuration:
   mac_mode:
     name: MAC address handling
     description: >-
-      "hashed" replaces each address with a keyed hash, "truncated" keeps the
-      vendor prefix only, "raw" publishes addresses unchanged.
+      For the addresses of Bluetooth devices and Wi-Fi clients. "hashed"
+      replaces each one with a keyed hash, "truncated" keeps the vendor prefix
+      only, "raw" publishes them unchanged. Access points always keep theirs.
   mac_hash_key:
     name: MAC hash key
     description: >-
@@ -101,9 +102,10 @@ configuration:
   attacks_enabled:
     name: Enable offensive commands
     description: >-
-      Master switch. Off by default. Each use additionally requires the recorded
-      terms acceptance and an explicit confirmation, and is written to the
-      audit log.
+      Master switch for this app's own Bluetooth. Off by default. It has no
+      effect yet: the app cannot record the acceptance of the terms, so these
+      commands stay refused. For a Biscuit the integration reaches, the
+      integration's own options apply.
   capture_enabled:
     name: Allow capturing a Biscuit's lines
     description: >-

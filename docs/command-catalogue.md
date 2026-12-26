@@ -7,14 +7,50 @@ reference and were read from the published firmware. The machine-readable source
 of truth is `bridge/biscuit_bridge/catalogue.py`.
 
 Commands are sent over the documented BLE grammar `CMD:<command>:<params>`
-(see `biscuit-ble-protocol.md`). Over MQTT, run any entry that is not an
-attack with the payload below. Attack entries are refused over MQTT
-(`attack_not_accepted_over_mqtt`) and run from the app's own interface only
-(ADR-0014, rule 7):
+(see `biscuit-ble-protocol.md`). Attack entries are refused over MQTT
+(`attack_not_accepted_over_mqtt`; ADR-0014, rule 7). They run through the Home
+Assistant integration, with its action `biscuit_recon.run_command` or from the
+app's interface for a Biscuit the integration reaches, and from the interface of
+a standalone bridge. Over MQTT, run any other entry with:
 
 ```json
 {"command":"run","key":"<catalogue key>","args":"<optional params>"}
 ```
+
+## What the commands can do
+
+The catalogue holds **64 commands, and 26 of them are attacks**:
+deauthentication and two other attacks on Wi-Fi clients (bad message,
+association sleep), two PMKID captures that send deauthentication frames, floods
+of beacons, probes and Bluetooth advertisements, a spoofed AirTag, and evil
+portal and karma, with fetching the pages of a portal and reading the
+credentials it has collected. Attacks are **off by default**.
+Each one needs three things: the terms of use accepted for that device, the
+master switch on, and a confirmation that repeats the command's own key
+([the three interlocks](legal-interlock.md)). None is taken over MQTT, and none
+starts by itself.
+
+**The interlocks cover those 26 commands only.** The other 38 run when someone
+with access asks for them:
+
+- **11 of them transmit**, although the catalogue does not class them as attacks:
+  five network scanners (`scan_ping`, `scan_arp`, `scan_ports`, `scan_ssh`,
+  `scan_telnet`) and six wardriving modes (`wardrive`, `wardrive5g`, `btwardrive`,
+  `flockwardrive`, `btflockwardrive`, `wardriveall`).
+- **7 manage the Biscuit** or end an attack, and are written to the audit log:
+  `fw_updateall`, `bond_clearall`, `portal_list`, `portal_stop`,
+  `portal_clearcreds`, `portal_delete` and `karma_stop`. With `fw_updateall` the
+  Biscuit sends firmware to its nodes, so that one transmits too.
+- The other 20 listen, or stop a scan. The Bluetooth scans among them also send
+  the ordinary request for more details to the devices they hear, as a phone does
+  (read from the firmware). Those that capture handshakes or packets are written to
+  the audit log as well: `sniff_pmkid`, `sniff_pmkid_channels` and `packetmonitor`.
+
+Who has access is decided elsewhere: in the app by Home Assistant's ingress,
+through the integration by who can sign in to Home Assistant, and over MQTT by
+the broker ([security](security.md)). The attack commands cannot be armed on the
+app's own Bluetooth path yet, because the app has no step that records the
+acceptance of the terms; through the Home Assistant integration they can.
 
 ## Argument syntax and validation
 
@@ -50,11 +86,13 @@ length limits, so nothing an operator types can inject a second command.
    `attacks_enabled`, env `ATTACKS_ENABLED`). Default **off**.
 3. **Explicit per-invocation confirmation.** Even with the master switch on,
    every attack command must carry `"confirm": "<the exact catalogue key>"`.
-   Missing/wrong confirm → refused. In HA this is the `biscuit_attack_arm` flag,
-   which the fire script turns off immediately after use.
-4. **Audit log.** Every attack/sensitive command — **allowed or refused** — is
-   written to an append-only audit log (`attacks.audit_log`, default
-   `/config/biscuit-audit.log`) and to the add-on log.
+   Missing/wrong confirm → refused. The fleet package's `biscuit_attack_arm` flag
+   and fire script date from before attacks were refused over MQTT: the script
+   sends that way, so what it sends is refused.
+4. **Audit log.** Every attack, capture or managing command is written to an
+   append-only audit log (`attacks.audit_log`, default
+   `/config/biscuit-audit.log`) and to the add-on log before it is sent, and so
+   is a refusal by the bridge's command loop or by the integration.
 
 These are defence in depth: the master switch, the per-invocation confirm, and
 the audit log are independent. The bridge emits only the commands in this
