@@ -116,7 +116,7 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
     # The only paths in Home Assistant's configuration that the app can reach.
     /homeassistant/custom_components/ rw,
     /homeassistant/custom_components/the_cookie_jar/{,**} rw,
-    /homeassistant/.the_cookie_jar-install/{,**} rw,
+    /homeassistant/.the_cookie_jar/{,**} rw,
   }
 
   profile receiver flags=(attach_disconnected,mediate_deleted) {

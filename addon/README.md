@@ -123,6 +123,11 @@ it does at each start:
   an integration while something is set up in it, so delete the folder by hand.
   From then on, leave its updates in the Marketplace alone: one would replace the
   app's copy with one of its own.)
+- **The app's copy, changed by you**, is replaced with the app's own at the next
+  start of the app. The changed copy is kept in `.the_cookie_jar` in the
+  configuration folder, the last three of them, and the app says so under
+  **Devices** and in a notification. To work on the integration, set the option to
+  `leave` first.
 - **Coming from Biscuit Recon**, the integration's name up to 1.0.0-alpha.8: see
   the [quick start](../docs/quickstart.md#coming-from-biscuit-recon).
 - **Uninstalling the app** does not remove the integration, because Home Assistant
@@ -141,8 +146,8 @@ kernel:
   included, except one small program,
   [`install_integration.py`](install_integration.py).
 - That program runs once, at each start. It can reach the integration's own
-  folder, a work folder beside it, and `custom_components` itself to put it in. It
-  cannot read `secrets.yaml` or `.storage` either.
+  folder, a folder of the app's (`.the_cookie_jar`), and `custom_components` itself
+  to put it in. It cannot read `secrets.yaml` or `.storage` either.
 - No process in the app can change that program, what it installs or what it says
   came of it.
 - Of the host's system bus, which the app has for the host's Bluetooth adapter,
@@ -179,7 +184,7 @@ a line that begins `integration:`. The app tries again each time it is started.
 | --- | --- |
 | `no_access` | The folder is missing or read-only for the app. Check that Home Assistant's configuration can be written to, and that the log of the host names no refusal for `the_cookie_jar` |
 | `no_space` | Make room on Home Assistant's disk |
-| `unusual_folder` | `custom_components` is a link, which the app does not follow. Install the integration by hand and set the option to `leave` |
+| `unusual_folder` | `custom_components`, or the app's `.the_cookie_jar` beside it, is a link, which the app does not follow. Install the integration by hand and set the option to `leave` |
 | `not_an_integration` | There is a file or folder `custom_components/the_cookie_jar` that Home Assistant could not load either, for example a copy that was cut short. The app leaves it alone. Delete it and restart the app |
 | `incomplete` | The app's image is damaged. Install the app again |
 | `write_failed` | The log line above it has the cause |

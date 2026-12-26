@@ -846,7 +846,7 @@ arrived="$(cd "${ha_folder}/custom_components" && as_root sh -c "find the_cookie
   fail "what the app installed in Home Assistant is not custom_components/the_cookie_jar"
 grep -q -F "integration: installed version ${version} in Home Assistant" "${work}/first.log" ||
   fail "the app does not say that it installed the integration"
-[ ! -e "${ha_folder}/.the_cookie_jar-install" ] || fail "the installer left its work folder behind"
+[ ! -e "${ha_folder}/.the_cookie_jar" ] || fail "the installer left its work folder behind"
 installer_said() { docker exec "${app}" cat /run/the-cookie-jar/integration.json | jq -r "$1"; }
 [ "$(installer_said '.outcome + " " + .version')" = "installed ${version}" ] ||
   fail "the installer's outcome is not recorded for the interface"
@@ -856,6 +856,15 @@ install_again() { docker exec "${app}" env -i HOME=/ /usr/local/bin/install-inte
 install_again install
 [ "$(installer_said .outcome)" = "current" ] || fail "an integration that is in place is not left as it is"
 pass "the first start puts the integration into Home Assistant, whole; the next one leaves it as it is"
+
+as_root sh -c "echo '# mine' >>'${ha_folder}/custom_components/the_cookie_jar/const.py'"
+install_again install
+[ "$(installer_said '.outcome + " " + .changed')" = "updated .the_cookie_jar/changed-1" ] ||
+  fail "a copy somebody has changed is not reported"
+[ "$(tail -n 1 "${ha_folder}/.the_cookie_jar/changed-1/const.py")" = "# mine" ] || fail "the changed copy is not kept"
+cmp -s "${repo}/custom_components/the_cookie_jar/const.py" "${ha_folder}/custom_components/the_cookie_jar/const.py" ||
+  fail "the app's own copy is not back in its place"
+pass "a copy somebody has changed is replaced, kept and reported"
 
 if [ "${#confined[@]}" -gt 0 ]; then
   [ "$(installer_said .confined)" = "true" ] || fail "the installer does not run in its own profile"

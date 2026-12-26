@@ -24,8 +24,9 @@ step that comes next. The interface has the words for it, and offers the step:
 
 When a restart is due, the app also says so once in Home Assistant's own
 notifications: an update of the app is often installed without opening it. So it
-does when the system does not hold the app to its AppArmor profile, which the
-installer finds out as well.
+does with two other things the installer finds out: that the copy it replaced had
+been changed by somebody, and where that one is kept; and that the system does
+not hold the app to its AppArmor profile.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -49,6 +51,7 @@ log = logging.getLogger("biscuit_bridge.ha_setup")
 
 NOTIFICATION_ID = "the_cookie_jar_restart"
 UNCONFINED_ID = "the_cookie_jar_unconfined"
+CHANGED_ID = "the_cookie_jar_changed"
 
 # Set-up finding: nothing but the app's own code keeps it where it belongs.
 UNCONFINED = "HOST-01"
@@ -66,6 +69,8 @@ _REASONS = frozenset(
         "write_failed",
     }
 )
+# Where the installer keeps a copy that had been changed.
+_KEPT = re.compile(r"\.the_cookie_jar/changed-[0-9]{1,6}")
 _MAX_STATUS = 4096
 # How long to wait before asking Home Assistant again whether it has loaded the
 # integration, when it does not answer. After a reboot it takes its time.
@@ -119,6 +124,11 @@ class HaSetup:
             return "", ""
         return outcome, reason if outcome == "failed" and reason in _REASONS else ""
 
+    def changed(self) -> str:
+        """Where this start of the app put a copy that somebody had changed; "" if none was."""
+        where = str(_said(self._status).get("changed"))
+        return where if _KEPT.fullmatch(where) else ""
+
     async def next_step(self, *, found: bool, biscuits: int) -> dict[str, Any]:
         """The step that comes next, given what asking for the Biscuits brought.
 
@@ -134,7 +144,13 @@ class HaSetup:
                 step = "idle" if await self._ha.added() else "add"
             else:
                 step = "ready" if loaded == self._version else "differs"
-        return {"step": step, "loaded": loaded or "", "installer": outcome, "reason": reason}
+        return {
+            "step": step,
+            "loaded": loaded or "",
+            "installer": outcome,
+            "reason": reason,
+            "changed": self.changed(),
+        }
 
     def _to_load(self, outcome: str, loaded: str | None) -> str:
         """The step left before Home Assistant has the integration, or is rid of it; "" for none."""
@@ -154,6 +170,7 @@ class HaSetup:
         """Say in Home Assistant's notifications what its administrator has to know."""
         await asyncio.gather(
             self._tell(self._warn, "that this system does not enforce the app's AppArmor profile"),
+            self._tell(self._say_what_was_kept, "where a changed copy of the integration is"),
             self._tell(self._ask_for_restart, "that it needs a restart"),
         )
 
@@ -170,6 +187,17 @@ class HaSetup:
         for finding in host_findings(str(self._status or "")):
             text = f"{finding.problem}. The app works all the same. {finding.fix}."
             await self._ha.notify(UNCONFINED_ID, "The Cookie Jar", text[0].upper() + text[1:])
+
+    async def _say_what_was_kept(self) -> None:
+        if where := self.changed():
+            await self._ha.notify(
+                CHANGED_ID,
+                "The Cookie Jar",
+                "The app has put its own integration back in place of a copy that had been "
+                "changed. The changed one is kept in Home Assistant's configuration folder, "
+                f"under {where}. To look after the integration yourself, set the app's option "
+                "Home Assistant integration to leave.",
+            )
 
     async def _ask_for_restart(self) -> None:
         outcome = self.installed()[0]

@@ -139,8 +139,10 @@ with its own risks in section 4.
   no other program (`addon/start_receiver.py`; tried in `scripts/addon_smoke.sh`,
   section 4).
 - **The integration is installed whole or not at all** — compared by SHA-256,
-  written beside the old copy, checked, and put in place with one rename. A copy
-  that somebody else installed is never changed. The installer follows no link in
+  written elsewhere and checked, and moved into the place of the old one. A start
+  that is cut short in between is finished or undone by the next. A copy that
+  somebody else installed is never changed, and what somebody changed in the app's
+  copy is kept and reported. The installer follows no link in
   the folder it shares with the app's other processes.
 - **Raw device lines are never shown, stored or exported** — the capture tool
   (`capture_enabled`, off by default) holds a bounded window in memory, for

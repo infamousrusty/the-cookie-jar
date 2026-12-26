@@ -46,6 +46,9 @@ to it directly would cut Home Assistant off.
    2026.11), with links and checks in the app.
 3. **Have the Marketplace install it**, asked by the app over the WebSocket API.
 4. **A second, tiny installer app** that alone holds the folder.
+5. **The other way round: the integration installs the app**, through the
+   Supervisor, as some of Home Assistant's own integrations do. It would be
+   installed from the Marketplace.
 
 ## Decision outcome
 
@@ -65,9 +68,13 @@ the acceptance record (`biscuit-*` files) and the MQTT topics.
 
 **The installer.** `addon/install_integration.py` runs before the bridge at
 every start. It compares the image's copy with the one in Home Assistant by
-SHA-256, and when they differ it writes the new one beside it, checks it and
-puts it in place with one rename. It leaves a note in the folder, and changes
-only a copy that has it. The option `integration` is `install`, `leave` or
+SHA-256, and when they differ it writes the new one to a folder of its own
+(`.the_cookie_jar`), checks it, moves the old one out and the new one in. If the
+power goes between those two moves, the next start puts the old one back first.
+It leaves a note in the folder, with the digest of every file, and changes only a
+copy that has it. If the files are no longer the ones in the note, somebody has
+changed them: the app's own are put back, because a half-changed copy is of no
+known version, and the changed copy is kept in `.the_cookie_jar` and reported. The option `integration` is `install`, `leave` or
 `remove`. An app that could not install it starts all the same and says why.
 
 **The confinement.** The folder is mapped for writing, and the app has an
@@ -75,7 +82,7 @@ AppArmor profile (`addon/apparmor.txt`), which was on the
 [roadmap](../../ROADMAP.md). It denies the folder to every process in the
 container, root included. One child profile, entered only by running the
 installer and with a cleaned environment, may write to `custom_components`, to
-the integration's own folder and to a work folder. No process may write to the
+the integration's own folder and to `.the_cookie_jar`. No process may write to the
 installer, to the files it installs or to where it records the outcome. So by way
 of these files a taken-over bridge, interface or receiver can at most have the
 image's own integration installed again, or taken away. Of the host's system bus,
@@ -99,6 +106,14 @@ Home Assistant checks its configuration first and refuses if that has an error.
   the renamed one until it has been uninstalled.
 - **An installer app** is a second installation again, and one that must be kept
   updated in step.
+- **The integration installs the app** needs no write access to Home Assistant's
+  configuration, and so has the smaller attack surface. It starts in the
+  Marketplace, with the account and the warning named above, and goes on with a
+  restart before anything can be installed, a consent and a confirmation; it adds
+  a repository to the app store by program; and the integration would then hold the
+  right to install an app with access to the host's system bus. The owner chose the
+  shorter way (2026-12-25). This one is the way to go if the profile turns out not
+  to be enforced where many people run the app.
 - **Mapping only our folder** is not something the Supervisor offers.
 - **Restarting Home Assistant by itself** would stop automations at a moment
   nobody chose.
@@ -109,11 +124,17 @@ Home Assistant checks its configuration first and refuses if that has an error.
 
 - Good: one installation, one update, one name. The two halves are always of the
   same release.
-- Good: the profile confines the whole app, not only the installer: nothing in
-  the container can change a program, load a module or use a raw socket.
+- Good: the profile confines the whole app, not only the installer: no process of
+  the app can change a program or library of the image, load a kernel module or
+  use a raw socket.
 - Trade-off: the integration works in Home Assistant after a restart, and each
   release of the app needs one more, because the version is part of the
   integration. Until then the loaded one keeps working.
+- Trade-off: there is no way back but a backup from before the update, with Home
+  Assistant's settings and the app in it. The
+  [quick start](../../quickstart.md#coming-from-biscuit-recon) asks for one first
+  and says how to go back. The release is in the manifest's `breaking_versions`,
+  so that the Supervisor does not install it by itself.
 - Trade-off: Home Assistant's Marketplace refuses to update an integration whose
   domain has changed. With the app that does not matter; without it, the new one
   is copied in by hand once, so that it can take the Biscuits over.
@@ -138,6 +159,12 @@ Home Assistant checks its configuration first and refuses if that has an error.
 - Unchanged: the app may call Home Assistant's API (`homeassistant_api`), as it
   has since it began to reach proxied Biscuits. That access is a Home Assistant
   administrator's, and is the larger of the two powers.
+
+This refines [ADR-0004](0004-proxy-node-custom-integration.md) and
+[ADR-0011](0011-integration-as-proxy-transport.md) and supersedes neither: the
+integration is still the way through a Bluetooth proxy, and still has no interface
+of its own. What changes is that it is no longer a deployment to choose beside the
+app. It is part of it, under its name.
 
 ## More information
 

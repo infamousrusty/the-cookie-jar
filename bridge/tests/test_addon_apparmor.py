@@ -75,7 +75,7 @@ def test_the_installer_reaches_its_own_folder_and_nothing_else_there():
     assert opened == {
         "/homeassistant/custom_components/": "rw",
         "/homeassistant/custom_components/the_cookie_jar/{,**}": "rw",
-        "/homeassistant/.the_cookie_jar-install/{,**}": "rw",
+        "/homeassistant/.the_cookie_jar/{,**}": "rw",
     }
 
 

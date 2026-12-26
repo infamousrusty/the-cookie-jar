@@ -4,7 +4,8 @@ Subjects: that the one next step is named, from what the installer wrote down
 and what Home Assistant answers; that a restart is offered to an administrator
 who confirms it, and to nobody else; that a restart that is due is also said in
 Home Assistant's notifications, once; that a system which does not hold the app
-to its AppArmor profile is named as well; and that what the installer wrote, which
+to its AppArmor profile is named as well, and so is a copy that somebody had
+changed and the app kept; and that what the installer wrote, which
 other processes in the container could have written too, is only ever read as
 one of the known words.
 """
@@ -24,6 +25,7 @@ from test_ha_devices import WRITE, StubRunner, run  # noqa: E402
 from biscuit_bridge import ha_setup  # noqa: E402
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER  # noqa: E402
 from biscuit_bridge.ha_setup import (  # noqa: E402
+    CHANGED_ID,
     NOTIFICATION_ID,
     UNCONFINED,
     UNCONFINED_ID,
@@ -106,6 +108,7 @@ def test_the_next_step(status, outcome, loaded, found, entries, biscuits, step):
             "loaded": loaded or "",
             "installer": outcome,
             "reason": "no_space" if outcome == "failed" else "",
+            "changed": "",
         }
 
     run(scenario)
@@ -275,6 +278,35 @@ def test_a_restart_and_the_missing_profile_are_two_notifications(unconfined, imp
         assert (len(calls), ids) == (2, {NOTIFICATION_ID, UNCONFINED_ID})
 
     run(scenario)
+
+
+KEPT = ".the_cookie_jar/changed-2"
+
+
+def test_a_changed_copy_is_named_with_the_step_and_in_a_notification(tmp_path, impatient):
+    path = tmp_path / "integration.json"
+    path.write_text(json.dumps({"outcome": "updated", "version": VERSION, "changed": KEPT}))
+
+    async def scenario(fake, client, _server):
+        fake.loaded["the_cookie_jar"] = VERSION
+        setup = HaSetup(client, str(path), VERSION)
+        assert (await setup.next_step(found=True, biscuits=1))["changed"] == KEPT
+        await setup.remind()
+        (call,) = [m for m in fake.received if m["type"] == "call_service"]
+        assert call["service_data"]["notification_id"] == CHANGED_ID
+        assert f"under {KEPT}." in call["service_data"]["message"]
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["/etc", ".the_cookie_jar/changed-", f"{KEPT}/../x", f"{KEPT}\n", "<b>", 3, None, [KEPT]],
+)
+def test_only_the_installers_own_folder_is_passed_on(tmp_path, said):
+    path = tmp_path / "integration.json"
+    path.write_text(json.dumps({"outcome": "updated", "changed": said}))
+    assert HaSetup(None, str(path)).changed() == ""
 
 
 def test_it_gives_up_on_one_that_never_answers(status, impatient, caplog):

@@ -16,7 +16,7 @@ const SEE_IN_HA = "/config/integrations/integration/the_cookie_jar";
 const FAILURES = {
   no_access: "it was not allowed to write to Home Assistant's configuration folder.",
   no_space: "there is no space left on Home Assistant's disk. Make room first.",
-  unusual_folder: "the custom_components folder is a link, which the app does not follow.",
+  unusual_folder: "the custom_components folder, or the app's own .the_cookie_jar beside it, is a link, which the app does not follow.",
   not_an_integration: "there is something else in its place, which Home Assistant cannot load either."
     + " Delete custom_components/the_cookie_jar in Home Assistant's configuration folder and restart the app.",
   incomplete: "the integration in this app is damaged. Install the app again.",
@@ -69,6 +69,15 @@ const WORDS = {
     + (FAILURES[setup.reason] || FAILURES.write_failed) + " The app's log has the details. It tries again when the app is restarted.",
 };
 
+/** Where a copy is that somebody had changed and the app has replaced; "" if there was none. */
+function keptText(setup) {
+  return setup && setup.changed
+    ? "The integration in Home Assistant had been changed since the app put it there. The app's own is back in its place,"
+      + " and the changed copy is kept in Home Assistant's configuration folder, under " + setup.changed + "."
+      + " To look after the integration yourself, set the option \"Home Assistant integration\" to \"leave\" first."
+    : "";
+}
+
 /** The button that restarts Home Assistant, on a second press. */
 function restartButton(refresh, say) {
   return confirmButton("Restart Home Assistant", "Press again to restart it", async () => {
@@ -113,10 +122,12 @@ export function setupHint(setup, version) {
 /** The step in words with the way to take it, or null. `refresh` asks the server again. */
 export function setupStep(setup, version, refresh) {
   const { text, action } = stepOf(setup, version);
-  if (!text) return null;
+  const kept = keptText(setup);
+  if (!text && !kept) return null;
   const said = h("p", { class: "form-message", attrs: { role: "status" } });
   return h("div", {}, [
-    h("p", { class: "notice", text }),
+    kept ? h("p", { class: "notice", text: kept }) : null,
+    text ? h("p", { class: "notice", text }) : null,
     action ? h("div", { class: "row" }, [action(refresh, (words) => setText(said, words))]) : null,
     action ? said : null,
   ]);

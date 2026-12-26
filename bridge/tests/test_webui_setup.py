@@ -94,6 +94,27 @@ def test_with_nothing_left_to_do_nothing_is_said(tmp_path):
     )
 
 
+@pytest.mark.parametrize("step", ["restart", "ready", "differs", "renew"])
+def test_a_changed_copy_that_was_kept_is_named_whatever_comes_next(tmp_path, step):
+    setup = {"step": step, "loaded": "1.0.0", "installer": "updated", "reason": ""}
+    kept = {**setup, "changed": ".the_cookie_jar/changed-2"}
+    _run(
+        tmp_path,
+        f"""
+        const el = setupStep({json.dumps(kept)}, "1.1.0", refresh);
+        const said = text(el);
+        assert.match(said, /under \\.the_cookie_jar\\/changed-2\\./);
+        assert.match(said, /set the option "Home Assistant integration" to "leave"/);
+        assert.doesNotMatch(said, /undefined|null/);
+        // The step and its button are there as without it.
+        const without = setupStep({json.dumps({**setup, "changed": ""})}, "1.1.0", refresh);
+        const button = (e) => (e && pressable(e) ? pressable(e).textContent : null);
+        assert.equal(button(el), button(without));
+        assert.equal(without === null, {json.dumps(step == "ready")});
+        """,
+    )
+
+
 def test_the_restart_is_asked_for_once_on_the_second_press(tmp_path):
     _run(
         tmp_path,

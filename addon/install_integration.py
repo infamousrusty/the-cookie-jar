@@ -13,9 +13,10 @@ option):
 It is the only part of the app that reaches Home Assistant's configuration
 folder. The app's AppArmor profile (``apparmor.txt``) gives this program, and
 nothing else in the container, three paths there: the integration's own folder,
-a work folder beside it, and ``custom_components`` itself to put it in
-(ADR-0034). It takes no path, no file name and no content from an option, the
-network or the other processes.
+a folder of the app's (``.the_cookie_jar``) to work in, and
+``custom_components`` itself to put the integration in (ADR-0034). It takes no
+path, no file name and no content from an option, the network or the other
+processes.
 
 What it will not do:
 
@@ -23,8 +24,12 @@ What it will not do:
   knows its own by the note it leaves in the folder, and says which version the
   other one is. A folder that Home Assistant could not load either is left alone
   as well, and reported;
-* leave half a copy: the new folder is written and checked beside the old one,
-  and takes its place in one rename.
+* throw away what somebody has changed in its own copy. The app's files are put
+  back in place, and the changed copy is kept in ``.the_cookie_jar``, the last
+  few of them, and reported;
+* leave half a copy: the new folder is written and checked elsewhere, the old one
+  is moved out and the new one in. If the power goes between the two, the next
+  start puts the old one back first.
 
 The outcome goes to ``STATUS``, where the bridge reads what to tell the
 operator. The exit status is 0 whatever happened, except for a wrong call: the
@@ -56,6 +61,9 @@ NOTE = ".installed-by-the-app.json"
 # Read at most this much of a file that somebody else may have written.
 MAX_JSON = 256 * 1024
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,63}")
+# The copies that somebody had changed: numbered, and the last few of them.
+_CHANGED = re.compile(r"changed-([0-9]{1,6})")
+MAX_CHANGED = 3
 
 ACTIONS = ("install", "leave", "remove")
 
@@ -134,6 +142,12 @@ def _is_folder(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink()
 
 
+def _was_changed(copy: Path) -> bool:
+    """Whether a copy is no longer what this program wrote, going by its note."""
+    found = _digests(copy)
+    return bool(found) and found != _read_json(copy / NOTE).get("files")
+
+
 class Installer:
     """The three actions on one Home Assistant configuration folder."""
 
@@ -144,8 +158,11 @@ class Installer:
         # Beside custom_components, not in it: Home Assistant takes every
         # folder in there with a manifest for an integration. On the same file
         # system, so that moving a folder between the two is one rename.
-        self.work = components.parent / f".{DOMAIN}-install"
+        self.own = components.parent / f".{DOMAIN}"
+        self.work = self.own / "work"
         self.version = _version(source)
+        # Where a copy that somebody had changed was put at this start.
+        self.changed = ""
 
     def run(self, action: str) -> dict[str, str]:
         if action == "leave":
@@ -168,15 +185,49 @@ class Installer:
             return self._outcome(FAILED, reason=reasons.get(err.errno or 0, "write_failed"))
 
     def _outcome(self, outcome: str, *, version: str = "", reason: str = "") -> dict[str, str]:
-        return {"outcome": outcome, "version": version, "reason": reason}
+        return {
+            "outcome": outcome,
+            "version": version,
+            "reason": reason,
+            "changed": self.changed,
+        }
 
     def _tidy(self) -> None:
         """Finish or undo what a start that was cut short left behind."""
+        if self.own.is_symlink():
+            raise Refused("unusual_folder")
         before = self.work / "before"
-        if before.is_dir() and not os.path.lexists(self.target):
+        if _is_folder(before) and not os.path.lexists(self.target):
             before.rename(self.target)
+        self._clear()
+
+    def _clear(self) -> None:
+        """Delete the work folder, and keep a copy in it that somebody has changed."""
+        for name in ("before", "removed"):
+            old = self.work / name
+            if _is_folder(old):
+                if _was_changed(old):
+                    self._keep(old)
+                else:
+                    # By another name first: half deleted, it would pass for changed.
+                    old.rename(self.work / "done")
         if os.path.lexists(self.work):
             shutil.rmtree(self.work)
+        with contextlib.suppress(OSError):  # not there, or there is something in it
+            self.own.rmdir()
+
+    def _keep(self, copy: Path) -> None:
+        names = [_CHANGED.fullmatch(path.name) for path in self.own.iterdir()]
+        numbers = sorted(int(name[1]) for name in names if name)
+        new = self.own / f"changed-{numbers[-1] + 1 if numbers else 1}"
+        copy.rename(new)
+        self.changed = f"{self.own.name}/{new.name}"
+        for number in numbers[: 1 - MAX_CHANGED]:
+            shutil.rmtree(self.own / f"changed-{number}")
+
+    def _start_work(self) -> None:
+        self.own.mkdir(mode=0o755, exist_ok=True)
+        self.work.mkdir(mode=0o700)
 
     def _install(self) -> dict[str, str]:
         if not self.version:
@@ -216,7 +267,7 @@ class Installer:
     def _copy(self, wanted: dict[str, str]) -> None:
         """Write the new folder beside the old one, and check it."""
         new = self.work / "new"
-        self.work.mkdir(mode=0o700)
+        self._start_work()
         new.mkdir(mode=0o755)
         for relative in wanted:
             path = new / relative
@@ -254,7 +305,7 @@ class Installer:
                 before.rename(self.target)
             raise
         _sync(self.components)
-        self._discard()
+        self._clear_or_later()
 
     def _remove(self) -> dict[str, str]:
         if not os.path.lexists(self.target):
@@ -263,16 +314,16 @@ class Installer:
             if self._is_no_integration():
                 return self._outcome(REMOVED)
             return self._outcome(ELSEWHERE, version=_version(self.target))
-        self.work.mkdir(mode=0o700)
+        self._start_work()
         # Out of Home Assistant's sight in one step, then deleted.
         self.target.rename(self.work / "removed")
-        self._discard()
+        self._clear_or_later()
         return self._outcome(REMOVED)
 
-    def _discard(self) -> None:
-        """Delete the work folder. It is tried again at the next start."""
+    def _clear_or_later(self) -> None:
+        """What was asked for is done. The next start tries again to clear up."""
         with contextlib.suppress(OSError):
-            shutil.rmtree(self.work)
+            self._clear()
 
 
 WORDS = {
@@ -328,6 +379,12 @@ def main(argv: list[str], installer: Installer | None = None, status: Path = STA
             version=outcome["version"] or "unknown", reason=outcome["reason"]
         )
     )
+    if outcome["changed"]:
+        _say(
+            "the copy that was there had been changed since the app put it there; it is kept in "
+            f"Home Assistant's configuration folder, under {outcome['changed']}. To look after the "
+            "integration yourself, set the option integration to leave"
+        )
     try:
         # Whether the kernel holds the app to its profile as well: the bridge
         # says so, as the set-up finding HOST-01, where it does not.
