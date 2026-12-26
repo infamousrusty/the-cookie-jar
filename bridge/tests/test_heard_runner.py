@@ -487,15 +487,21 @@ def test_a_command_that_came_over_mqtt_is_told_apart_from_the_apps_own(cfg, ble)
     asyncio.run(scenario())
 
 
-def test_a_bluetooth_device_is_listed_with_the_scan_that_looked_for_it(cfg, ble):
+@pytest.mark.parametrize(
+    ("looking_for", "reported", "found_by"),
+    [("flipper", "BLE", "flipper"), ("axon", "AXON", "axon"), ("axon", "BLE", "")],
+)
+def test_a_bluetooth_device_is_listed_with_the_scan_that_looked_for_it(
+    cfg, ble, looking_for, reported, found_by
+):
     async def scenario():
         runner = Runner(cfg, StubPublisher())
         await runner._connect("AA:BB:CC:00:00:01")
-        for key, args in (("stopscan", ""), ("sniffbt", "type=flipper")):
+        for key, args in (("stopscan", ""), ("sniffbt", f"type={looking_for}")):
             await runner._execute({"command": "run", "key": key, "args": args})
-        runner._on_line(f"DATA:BT:x,{FIXED},-60,BLE")
+        runner._on_line(f"DATA:BT:x,{FIXED},-60,{reported}")
         [item] = heard(runner)
-        assert (item["kind"], item["found_by"]) == ("bt", "flipper")
+        assert (item["kind"], item["found_by"]) == ("bt", found_by)
 
     asyncio.run(scenario())
 

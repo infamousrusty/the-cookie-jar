@@ -94,10 +94,11 @@ class ScanState:
             self.told = REJECTED
         return True
 
-    @property
-    def looked_for(self) -> str:
-        """The topic (``scans``) that a Bluetooth device reported now was found for.
+    def looked_for(self, device_type: str) -> str:
+        """The topic (``scans``) that a device of this type, reported now, was found for.
 
         "" when the scan reports every device, or says itself what it found.
         """
-        return looked_for(self.key, self.kind) if self._clock() >= self._since else ""
+        if self._clock() < self._since:
+            return ""
+        return looked_for(self.key, self.kind, device_type)

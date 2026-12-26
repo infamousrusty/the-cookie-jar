@@ -150,7 +150,7 @@ except the five network scanners:
 | `channelanalyze` | It measures one channel. The documented command does not say which one, and the app does not read its record (`DATA:CHANACT:`) |
 | `sniff_multissid` | It sends nothing over Bluetooth: it writes to the Biscuit's serial port only (read from the firmware for boards with one chip) |
 | `scan_ping`, `scan_arp`, `scan_ports`, `scan_ssh`, `scan_telnet` | They need a network's name and password, which this build cannot send, and what they find is not read |
-| `sniffbt` with `type=flock` | `flockwardrive` hears the same cameras over Bluetooth, and over Wi-Fi as well |
+| `sniffbt` with `type=flock` | `flockwardrive` hears the same cameras. On a board with one radio chip it is the same scan |
 | `scan_sta` | `scan_all` hears the same clients without a scan before it |
 | `wardrive`, `wardrive5g`, `btwardrive` | The scans above hear the same |
 

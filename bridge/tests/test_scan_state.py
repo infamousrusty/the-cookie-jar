@@ -122,25 +122,25 @@ def test_other_answers_change_nothing(scan, answer):
 
 def test_a_device_found_belongs_to_the_scan_that_looked_for_it(scan, clock):
     start(scan, "sniffbt", "sniffbt:type=airtag", "airtag")
-    assert scan.looked_for == ""  # nothing is known of what it did before
+    assert scan.looked_for("BLE") == ""  # nothing is known of what it did before
     clock.now += 2
-    assert scan.looked_for == "airtag"
+    assert scan.looked_for("BLE") == "airtag"
     start(scan, "sniffbt", "sniffbt:type=flipper", "flipper")
-    assert scan.looked_for == ""  # it can still be an AirTag
+    assert scan.looked_for("BLE") == ""  # it can still be an AirTag
     clock.now += 2
-    assert scan.looked_for == "flipper"
+    assert scan.looked_for("BLE") == "flipper"
     start(scan, "sniffbt_all", "sniffbt:type=all")
     clock.now += 2
-    assert scan.looked_for == ""
+    assert scan.looked_for("BLE") == ""
 
 
 def test_after_a_stop_there_is_nothing_left_of_the_scan_before(scan, clock):
     start(scan, "scan_ap", "scanap")
     start(scan, "idle", "stopscan")
     start(scan, "sniffbt", "sniffbt:type=airtag", "airtag")
-    assert scan.looked_for == "airtag"
+    assert scan.looked_for("BLE") == "airtag"
     assert say(scan, "RSP:sniffbt:ERROR") is True
-    assert scan.looked_for == ""
+    assert scan.looked_for("BLE") == ""
 
 
 def test_what_reports_its_finds_as_any_device_says_what_it_looks_for():
@@ -149,8 +149,16 @@ def test_what_reports_its_finds_as_any_device_says_what_it_looks_for():
     for topic in TOPICS:
         [scan] = turns([topic.id])
         kind = scan.args.partition("=")[2]
-        if found := looked_for(scan.key, kind):
+        if found := looked_for(scan.key, kind, scan.device_type or "BLE"):
             named[topic.id] = found
     assert named and all(topic == found for topic, found in named.items())
     assert set(named) == {"airtag", "flipper", "skimmer", "axon", "meshtastic", "smarttag"}
-    assert looked_for("idle", "") == looked_for("no such key", "airtag") == ""
+    assert looked_for("idle", "", "BLE") == looked_for("no such key", "airtag", "BLE") == ""
+
+
+def test_a_search_that_reports_every_device_names_only_what_it_was_for():
+    """The one for Axon cameras: on a board with one radio chip it is the scan of everything."""
+    found = {of: looked_for("sniffbt", "axon", of) for of in ("AXON", "BLE", "CLASSIC", "")}
+    assert found == {"AXON": "axon", "BLE": "", "CLASSIC": "", "": ""}
+    # And one of those that another scan reports was not found by a search.
+    assert looked_for("wardriveall", "", "AXON") == looked_for("sniffbt_all", "", "AXON") == ""

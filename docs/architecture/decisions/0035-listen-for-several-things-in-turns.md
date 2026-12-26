@@ -47,10 +47,21 @@ Chosen option: 1.
 
 **Topics into scans** (`bridge/biscuit_bridge/scans.py`). The app works out the
 fewest scans that hear all that was ticked, and the page shows the result before
-anything starts. A scan that hears several things is used only when everything
-it would fill the list with was asked for: "Networks" alone does not bring in
-every Bluetooth device nearby. The one exception is "Devices on a network": the
-only scan that finds them well lists the networks too, and the page says so.
+anything starts. A scan that hears several things is used when that saves a turn,
+and of two ways that take as many turns the one that brings less besides:
+"Networks" alone never lists every Bluetooth device nearby. Four topics can bring
+more than was asked for, and the page says so of each. "Devices on a network" lists
+the networks too, since the only scan that finds them well does. Flock cameras,
+Meta glasses and Axon cameras can list every network and Bluetooth device: on a
+board with one radio chip, firmware v1.7.52 runs `flockwardrive`,
+`btflockwardrive` and the `sniffbt` types `flock`, `meta` and `axon` as
+`wardriveall`, whatever the vendor's description of each says.
+
+**What goes on the air.** No attack is offered, but not every scan is silent. The
+Biscuit asks the Bluetooth devices that it hears for their scan response, which
+often has the name, as a phone does. In v1.7.52 every scan for Bluetooth devices
+that is offered here does so, except the one for iBeacons. `wardriveall` is one of
+them. The page says it above the topics.
 
 **Turns** (`scan_rota.py`). What one scan cannot hear takes turns, each for the
 same time: 60 seconds unless the operator chooses otherwise, from 15 to 300. The
@@ -134,7 +145,9 @@ page says which of these had to make room.
 skimmers, Axon cameras and Meshtastic radios report an ordinary Bluetooth
 record. The list adds which of them was running, and the page shows it: "Found
 by the scan “Axon body cameras”". It is not called more than that, since
-firmware that does not know a type reports every device. In the first two
+firmware that does not know a type reports every device. The scan for Axon cameras
+can report every other device as well, as above, so there it is added only to those
+that the Biscuit itself gives the type `AXON`. In the first two
 seconds of such a scan nothing is added, because the results of the scan before
 it can still arrive.
 

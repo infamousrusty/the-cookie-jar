@@ -79,6 +79,17 @@ from the firmware. So are `samsung` and `ibeacon`, which the vendor does not
 describe at all. Firmware that does not know a type runs
 the general scan (`all`) instead of refusing.
 
+**On a board with one radio chip several commands are the same scan.** Firmware
+v1.7.52 runs `flockwardrive`, `btflockwardrive` and the `sniffbt` types `flock`,
+`meta` and `axon` as `wardriveall`, so each reports every access point and
+Bluetooth device as well (read from the firmware). An Axon device then has the type
+`AXON` in its `DATA:BT:` record, and the others have `BLE`. The table gives what the
+vendor says of each.
+
+**The Bluetooth scans are not silent.** Nearly all of them ask the devices that
+they hear for a scan response, as a phone does. The one for iBeacons does not. The
+combined scans do, since they include one (read from the firmware).
+
 The whole set of commands, with how each is gated, is in the
 [command catalogue](command-catalogue.md).
 

@@ -29,7 +29,7 @@ DEVICE = "02:00:00:00:02:01"
 def _found_as_any_device(topic: str) -> bool:
     """Whether a scan for ``topic`` reports its finds as any Bluetooth device."""
     [scan] = turns([topic])
-    return looked_for(scan.key, scan.args.partition("=")[2]) == topic
+    return looked_for(scan.key, scan.args.partition("=")[2], scan.device_type) == topic
 
 
 def _run(tmp_path: Path, script: str) -> str:

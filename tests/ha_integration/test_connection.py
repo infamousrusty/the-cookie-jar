@@ -738,17 +738,23 @@ async def test_a_link_that_is_lost_during_the_write_leaves_no_scan_running(hass,
     assert conn.scan.told == "scan_ap"  # which is what somebody wants of it
 
 
-async def test_a_bluetooth_device_is_listed_with_the_scan_that_looked_for_it(hass, link):
+@pytest.mark.parametrize(
+    ("looking_for", "reported", "found_by"),
+    [("airtag", "BLE", "airtag"), ("axon", "AXON", "axon"), ("axon", "BLE", "")],
+)
+async def test_a_bluetooth_device_is_listed_with_the_scan_that_looked_for_it(
+    hass, link, looking_for, reported, found_by
+):
     conn = await connected(hass, link)
     for command, key, kind in (
         ("CMD:stopscan:", "idle", ""),
-        ("CMD:sniffbt:type=airtag", "sniffbt", "airtag"),
+        (f"CMD:sniffbt:type={looking_for}", "sniffbt", looking_for),
     ):
         await conn.async_send(command)
         conn.set_scan_state(key, kind)
-    link.client.send(BT_LINE)
+    link.client.send(f"DATA:BT:Example,{DEVICE},-60,{reported}\n".encode())
     [item] = conn.heard.snapshot(10)["items"]
-    assert (item["kind"], item["found_by"]) == ("bt", "airtag")
+    assert (item["kind"], item["found_by"]) == ("bt", found_by)
 
 
 @pytest.mark.parametrize(

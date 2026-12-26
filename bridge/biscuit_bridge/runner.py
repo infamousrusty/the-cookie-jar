@@ -754,7 +754,7 @@ class Runner:
             return
         display_id = self._shown_id(obs.mac)
         self.counts["bt"] += 1
-        self.heard.bluetooth(obs, display_id, looked_for=self.scan.looked_for)
+        self.heard.bluetooth(obs, display_id, looked_for=self.scan.looked_for(obs.dev_type))
         self.pub.publish_observation(obs, display_id)
 
     def _handle_station(self, obs: STAObservation) -> None:

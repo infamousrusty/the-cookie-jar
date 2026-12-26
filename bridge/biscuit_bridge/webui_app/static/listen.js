@@ -138,7 +138,7 @@ export function listenPicker(start, touched) {
   }, "secondary");
   const el = h("details", { class: "listen" }, [
     summary,
-    h("p", { class: "muted", text: "Tick as much as you like. A Biscuit runs one scan at a time: where one scan hears several of these it is used, and scans that cannot be combined take turns and fill the same list." }),
+    h("p", { class: "muted", text: "Tick as much as you like. A Biscuit runs one scan at a time: where one scan hears several of these it is used, and scans that cannot be combined take turns and fill the same list. The Bluetooth scans also ask the devices nearby for their name, as a phone does." }),
     older,
     groups,
     preview,

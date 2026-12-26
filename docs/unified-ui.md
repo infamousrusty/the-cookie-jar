@@ -254,6 +254,10 @@ The operator chooses what to hear, and the app which scans that takes.
 
 - **It says what the choice comes to before it starts**: that one scan hears all
   of it, or how many scans take turns, in which order, and how long a round takes.
+  A topic whose scan can list more than was asked for says so: with Flock cameras,
+  Meta glasses or Axon cameras, that is every network and Bluetooth device.
+- **It says that the Bluetooth scans also send something**: they ask the devices
+  nearby for their name, as a phone does.
 - **Time for each turn** is 15 or 30 seconds, or 1, 2 or 5 minutes; 1 minute
   unless changed. It is asked only when there are turns.
 - **A line says whose turn it is**, for how long still, and what comes next. The
@@ -307,9 +311,11 @@ The list itself:
 - **Some searches report an ordinary Bluetooth device**: those for AirTags,
   SmartTags, Flipper Zeros, card skimmers, Axon cameras and Meshtastic radios. Its
   row says which scan found it, and it is listed under Detections as well as under
-  Bluetooth. It is counted and published like any other Bluetooth device. Firmware that does not know one of these searches reports every
-  Bluetooth device instead. Find My trackers and iBeacons are listed under Bluetooth
-  only.
+  Bluetooth. It is counted and published like any other Bluetooth device. Firmware
+  that does not know one of these searches reports every Bluetooth device instead.
+  The one for Axon cameras can report every device anyway, so only those that the
+  Biscuit gives the type `AXON` are named as found by it. Find My trackers and
+  iBeacons are listed under Bluetooth only.
 - **Disconnect frames** are pointed out when more than ten came from one sender
   within a minute, which can be an attack, with how long ago that was.
 - **Frame counts** stand above the list, as the Biscuit last reported them.

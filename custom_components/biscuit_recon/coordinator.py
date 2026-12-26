@@ -523,7 +523,9 @@ class BiscuitConnection:
                 return
             display_id = self._shown_id(result.mac)
             self.counts["bt"] += 1
-            self.heard.bluetooth(result, display_id, looked_for=self.scan.looked_for)
+            self.heard.bluetooth(
+                result, display_id, looked_for=self.scan.looked_for(result.dev_type)
+            )
             self.last_bt = {
                 "id": display_id,
                 "name": result.name,
