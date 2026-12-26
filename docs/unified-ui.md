@@ -212,16 +212,19 @@ Home Assistant can reach a Biscuit, the card says what (see
   of the node state (no internal fields leak through the UI).
 - **Set-up findings.** `api/overview` carries `setup`: a list, empty when
   nothing is wrong, of `{"code", "problem", "fix", "rechecked"}` for each
-  broker setting the bridge cannot use (`preflight.py`), for a host without
-  usable Bluetooth and for one that does not enforce the app's AppArmor profile
-  (`ha_setup.py`). The Overview page
+  broker setting the bridge cannot use (`preflight.py`), for Bluetooth the host
+  cannot offer (`BLE-01`), for a host that does not enforce the app's AppArmor
+  profile (`HOST-01`, `ha_setup.py`), and for a part of the app that ended and
+  was started again (`APP-01`, `loops.py`; it clears by itself 15 minutes after
+  the last time). The Overview page
   shows them in a "Set-up needed" card between the Biscuits and the status
   tiles, announced to assistive technology (`role="alert"`, redrawn only when
   it changes), and the Broker tile reads "set-up needed". Each finding says
-  which part of the app it stops: publishing to MQTT, or the app's own
-  Bluetooth. A Biscuit that Home Assistant reaches needs neither, and when
-  there is one the card says so. The one about the profile stops nothing, and
-  the card says that instead. `rechecked` is true for a condition the
+  which part of the app it stops, publishing to MQTT or the app's own
+  Bluetooth, or names the part that was started again. A Biscuit that Home
+  Assistant reaches needs none of these, and when there is one the card says so.
+  The one about the profile stops nothing, and the card says that instead.
+  `rechecked` is true for a condition the
   bridge keeps checking by
   itself (no broker registered yet); the card then does not ask for a
   restart. The text names settings and paths only, never a secret, and is set

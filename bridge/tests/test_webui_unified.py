@@ -339,15 +339,17 @@ def test_the_overview_shows_the_set_up_findings():
 
 def test_the_setup_card_names_what_each_kind_of_finding_stops():
     """Every finding code belongs to a part of the app the card can name, or to the system."""
-    from biscuit_bridge import preflight, runner
+    from biscuit_bridge import loops, preflight, runner
     from biscuit_bridge.ha_setup import UNCONFINED
 
     codes = [v for v in vars(preflight).values() if isinstance(v, str) and v.startswith("MQTT-")]
     assert len(codes) >= 12
     source = (_STATIC / "app.js").read_text(encoding="utf-8")
     start = source.index("const FINDING_STOPS = [")
-    prefixes = re.findall(r'\["([A-Z]+-)", "Stops: ', source[start : source.index("];", start)])
-    for code in [*codes, runner.BLUETOOTH_NOT_USABLE]:
+    prefixes = re.findall(
+        r'\["([A-Z]+-)", "(?:Stops|Affects): ', source[start : source.index("];", start)]
+    )
+    for code in [*codes, runner.BLUETOOTH_NOT_USABLE, loops.LOOP_ENDED]:
         assert sum(code.startswith(prefix) for prefix in prefixes) == 1, code
     # That one stops nothing, and the card does not say that it does, nor that a
     # Biscuit reached through Home Assistant is none the worse for it.

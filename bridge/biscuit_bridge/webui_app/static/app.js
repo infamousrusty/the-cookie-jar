@@ -118,18 +118,21 @@ const FINDING_STOPS = [
   ["HOST-", "Stops nothing, and leaves the app less protected"],
   ["MQTT-", "Stops: publishing to an MQTT broker"],
   ["BLE-", "Stops: this app's own Bluetooth"],
+  ["APP-", "Affects: the part of the app named here"],
 ];
 
 /**
  * What stops the broker connection (MQTT-*) or the app's own Bluetooth
- * (BLE-*), or is wrong with the system itself (HOST-*), each with the one
- * action that resolves it and the part it affects, so that nobody configures a
- * broker they do not need to get a scan running.
+ * (BLE-*), what is wrong with the system itself (HOST-*), or that a part of the
+ * app had to be started again (APP-*). Each comes with the one action that
+ * resolves it and the part it affects, so that nobody configures a broker they
+ * do not need to get a scan running.
  * The text comes from the bridge and is set as text, never as markup.
  *
  * `reassure(viaHomeAssistant)` says that a Biscuit Home Assistant reaches
- * needs none of it, unless the system itself is what is listed. That is known a moment later than the findings, so it is
- * kept out of the alert, which would otherwise be announced twice.
+ * needs none of it, unless the system itself is what is listed. That is known a
+ * moment later than the findings, so it is kept out of the alert, which would
+ * otherwise be announced twice.
  */
 function setupCard(findings) {
   const note = h("p", { class: "setup-lead", attrs: { hidden: true }, text: "Your Biscuit works through Home Assistant without this." });
@@ -137,7 +140,7 @@ function setupCard(findings) {
     h("h2", { class: "setup-title", id: "setup-title", text: "Set-up needed" }),
     note,
     h("div", { attrs: { role: "alert", "aria-labelledby": "setup-title" } }, [
-      h("p", { class: "setup-lead", text: "The app is running. What is listed here stops only the part it names, until it is resolved." }),
+      h("p", { class: "setup-lead", text: "The app is running. What is listed here affects only the part it names." }),
       h(
         "ul",
         { class: "setup-list" },

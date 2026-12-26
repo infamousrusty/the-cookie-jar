@@ -28,7 +28,7 @@ const RESTARTS = new Set(["restart", "unload"]);
 // How long after a restart was asked for one of them still means that it is on
 // its way, and not that it is wanted again.
 const RESTART_MS = 5 * 60 * 1000;
-let restartAskedAt = 0;
+let restartAskedAt = -Infinity;
 
 /** Whether Home Assistant is on its way through a restart this page asked for. */
 export function restarting() {
@@ -132,7 +132,7 @@ const ACTIONS = {
 /** What to say about the step, and what to press for it, if there is anything. */
 function stepOf(setup, version) {
   const step = setup ? setup.step : "";
-  if (step && !RESTARTS.has(step)) restartAskedAt = 0;
+  if (step && !RESTARTS.has(step)) restartAskedAt = -Infinity;
   if (step && restarting()) return { text: ERRORS.ha_restarting };
   return { text: WORDS[step] ? WORDS[step](setup, version) : "", action: ACTIONS[step] };
 }

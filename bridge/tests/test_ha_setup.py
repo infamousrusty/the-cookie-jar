@@ -500,13 +500,19 @@ def test_the_bridge_reports_a_kept_copy_and_remembers_it(tmp_path, monkeypatch):
 
     class Runner:
         def __init__(self, *_a, **_k) -> None:
-            pass
+            self.also = []
 
-        async def run(self) -> None:
-            for _ in range(200):
-                if marker.exists() and asked:
-                    return
-                await asyncio.sleep(0.01)
+        def look_after(self, name, loop):
+            self.also.append((name, loop))
+
+        async def run(self) -> int:
+            [(_name, introduce)] = self.also
+            introducing = asyncio.create_task(introduce())
+            async with asyncio.timeout(5):
+                while not (marker.exists() and asked):
+                    await asyncio.sleep(0.01)
+            introducing.cancel()
+            return 0
 
     monkeypatch.setattr(entry_point, "Runner", Runner)
     monkeypatch.setattr("biscuit_bridge.ha_devices.HaDevices.from_environment", HomeAssistant)
@@ -519,6 +525,21 @@ def test_the_bridge_reports_a_kept_copy_and_remembers_it(tmp_path, monkeypatch):
     assert said == [CHANGED_ID]
     assert asked  # the integration has heard of the app as well
     assert json.loads(marker.read_text()) == {"changed": [KEPT]}
+
+
+def test_a_fault_in_one_of_the_notes_leaves_the_others(status, impatient, caplog):
+    """Nobody waits for them to be sent, so a fault is logged where it happens."""
+
+    async def scenario(fake, client, _server):
+        setup = HaSetup(client, status("installed"), VERSION)
+        setup.changed = lambda: 1 / 0
+        fake.loaded["the_cookie_jar"] = "0.9.0"
+        await setup.remind()
+        assert [m["type"] for m in fake.asked].count("call_service") == 1
+
+    run(scenario)
+    assert "a fault in the app: Home Assistant was not told where a changed copy" in caplog.text
+    assert "ZeroDivisionError" in caplog.text
 
 
 def test_it_gives_up_on_one_that_never_answers(status, impatient, caplog):
@@ -544,7 +565,7 @@ def test_the_integration_hears_of_the_app_without_anyone_opening_it(status, impa
 
         fake.loaded["the_cookie_jar"] = VERSION
         fake.close_on = "the_cookie_jar/devices"  # still starting
-        running = asyncio.create_task(HaSetup(client, status("current"), VERSION).run())
+        running = asyncio.create_task(HaSetup(client, status("current"), VERSION).introduce())
         while not fake.received:
             await asyncio.sleep(0)
         fake.close_on = ""
@@ -583,7 +604,7 @@ def test_how_often_the_integration_is_told_the_apps_version(monkeypatch):
 
     monkeypatch.setattr(ha_setup, "asyncio", SimpleNamespace(sleep=sleep))
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(HaSetup(HomeAssistant())._introduce())
+        asyncio.run(HaSetup(HomeAssistant()).introduce())
     now_and_then = ha_setup._NOW_AND_THEN
     first, second, third, *_ = ha_setup._PATIENCE
     assert waits == [
@@ -605,7 +626,7 @@ def test_how_often_the_integration_is_told_the_apps_version(monkeypatch):
 
     monkeypatch.setattr(ha_setup, "asyncio", SimpleNamespace(sleep=longer))
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(HaSetup(HomeAssistant())._introduce())
+        asyncio.run(HaSetup(HomeAssistant()).introduce())
     assert waits == [*ha_setup._PATIENCE, *[now_and_then] * 3]
 
 

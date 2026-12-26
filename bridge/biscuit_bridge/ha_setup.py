@@ -201,19 +201,15 @@ class HaSetup:
             return "restart" if outcome == "elsewhere" else "absent"
         return ""
 
-    async def run(self) -> None:
-        """What this does by itself for as long as the app runs."""
-        await asyncio.gather(self.remind(), self._introduce())
-
     async def remind(self) -> None:
-        """Say in Home Assistant's notifications what its administrator has to know."""
+        """Say in Home Assistant's notifications what its administrator has to know, once."""
         await asyncio.gather(
             self._tell(self._warn, "that this system does not enforce the app's AppArmor profile"),
             self._tell(self._say_what_was_kept, "where a changed copy of the integration is"),
             self._tell(self._ask_for_restart, "that it needs a restart"),
         )
 
-    async def _introduce(self) -> None:
+    async def introduce(self) -> None:
         """Ask for the list now and then, which tells the integration the app's version.
 
         It says in Home Assistant's Repairs when the two do not go together, and
@@ -240,6 +236,10 @@ class HaSetup:
                 return await tell()
             except HaDevicesError as err:
                 log.debug("Home Assistant was not told %s yet: %s", what, err.code)
+            except Exception:
+                # Nobody waits for this to end, and the interface says it as well.
+                log.exception("a fault in the app: Home Assistant was not told %s", what)
+                return
         log.warning("Home Assistant could not be told %s", what)
 
     async def _warn(self) -> None:

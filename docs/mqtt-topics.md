@@ -206,6 +206,11 @@ broker is connected.
   failed attempt.
 - On a clean stop the bridge publishes `offline` itself; if it dies, the
   broker publishes the Last Will.
+- `node_id` has to be different for every bridge on one broker. Two with the
+  same one end each other's connection again and again, and each logs `MQTT
+  broker connection lost (Unspecified error); reconnecting`.
+- The bridge asks for a keepalive of 30 seconds. A Mosquitto with a lower
+  `max_keepalive` refuses it with `Client identifier not valid`.
 
 ## Commands (HA → node)
 
@@ -222,6 +227,28 @@ Published to `biscuit/<node_id>/cmd`:
 | `set_min_rssi` | `value` (−120…0) | local | — | ✅ |
 | `ping` / `get_status` | — | local | — | ✅ |
 | `reannounce` | — | local | — | ✅ |
+
+**What is taken as a command.** One JSON object of at most 4,096 bytes, in
+UTF-8. Publish it **without the retain flag**: with the flag it is carried out
+once if the bridge is connected, because the broker does not say that the flag was
+set, and the copy that the broker keeps is refused at every later connection.
+Every command is a flat object; nesting of more than eight levels is refused. An
+empty message is ignored. Anything else is answered on `cmd/result` with `"ok":false`, `"command":null` and one of these codes, and
+counted in the app's log (on the 1st, 2nd, 4th, 8th … of a kind). The commands
+behind it are taken as usual.
+
+The bridge connects with MQTT 3.1.1, so the broker does not pass on MQTT 5
+properties (a response topic, for example), and none is read. The limit of 4,096
+bytes is the bridge's own, applied once a message has arrived. How large a message
+the broker takes at all is the broker's setting (`max_packet_size` in Mosquitto:
+2 MB by default since 2.1, no limit before that; 1 MB in EMQX).
+
+| `error` | The message was |
+|---|---|
+| `invalid_json` | not UTF-8, not JSON (`NaN` and `Infinity` are not), nested too deep, or with a number out of range |
+| `payload_not_object` | JSON, but a number, a string, a list, `true`, `false` or `null` |
+| `command_too_long` | longer than 4,096 bytes |
+| `retained_not_accepted` | a retained copy that the broker had kept. It would come back at every connection, so it is never carried out. An empty retained message to the same topic removes it: `mosquitto_pub -r -n -t biscuit/<node_id>/cmd` |
 
 Device (scan) commands require a connected Biscuit; if none is connected they
 return `{"ok":false,"error":"not_connected"}`.

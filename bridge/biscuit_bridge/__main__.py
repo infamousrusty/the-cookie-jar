@@ -62,7 +62,7 @@ async def _amain(cfg) -> int:
     # token, and only when the configuration asks for it.
     ha_devices = None
     ha_setup = None
-    looking_after = None
+    reminding = None
     if cfg.homeassistant.devices:
         from .ha_devices import HaDevices
         from .ha_setup import HaSetup
@@ -78,7 +78,8 @@ async def _amain(cfg) -> int:
                 cfg.homeassistant.integration_status,
                 changed_marker=cfg.homeassistant.changed_marker,
             )
-            looking_after = asyncio.create_task(ha_setup.run())
+            reminding = asyncio.create_task(ha_setup.remind())
+            runner.look_after("telling Home Assistant this app's version", ha_setup.introduce)
 
     # Recording a Biscuit's raw lines (ADR-0027). Only where the operator has
     # turned it on: without it the interface has nothing to call.
@@ -143,17 +144,16 @@ async def _amain(cfg) -> int:
             pass
 
     try:
-        await runner.run()
+        return await runner.run()
     finally:
-        if looking_after is not None:
-            looking_after.cancel()
+        if reminding is not None:
+            reminding.cancel()
         if aiorunner is not None:
             await aiorunner.cleanup()
         if capture is not None:
             await capture.aclose()
         if ha_devices is not None:
             await ha_devices.close()
-    return 0
 
 
 def main(argv=None) -> int:

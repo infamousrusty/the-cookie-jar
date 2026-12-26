@@ -133,7 +133,7 @@ async def test_the_app_running_is_enough_for_the_note(hass, entry, app_client, m
                 await asyncio.sleep(0.01)
 
     monkeypatch.setattr(ha_setup, "_NOW_AND_THEN", 0.01)
-    running = asyncio.create_task(ha_setup.HaSetup(app_client).run())
+    running = asyncio.create_task(ha_setup.HaSetup(app_client).introduce())
     for api, note in ((2, "app_newer"), (1, None), (2, "app_newer")):
         monkeypatch.setattr(app, "API", api)
         await until(note)
