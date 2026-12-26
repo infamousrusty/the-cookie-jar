@@ -616,12 +616,7 @@ class Runner:
             self.heard.access_point(result)
             self.pub.publish_ap(result)
         elif isinstance(result, STAObservation):
-            if result.rssi is not None and result.rssi < self.min_rssi:
-                return
-            self.counts["sta"] += 1
-            if result.mac and not self._drops(result.mac):
-                self.heard.station(result, self._shown_id(result.mac))
-            self.pub.publish_sta(result)
+            self._handle_station(result)
         elif isinstance(result, Telemetry):
             self.pub.publish_telemetry(result)
         elif isinstance(result, RspFrame):
@@ -659,6 +654,18 @@ class Runner:
         self.counts["bt"] += 1
         self.heard.bluetooth(obs, display_id)
         self.pub.publish_observation(obs, display_id)
+
+    def _handle_station(self, obs: STAObservation) -> None:
+        if obs.rssi is not None and obs.rssi < self.min_rssi:
+            return
+        self.counts["sta"] += 1
+        # A phone or laptop: its address leaves here only as the operator's
+        # privacy mode shows it, and not at all when they chose to drop it.
+        if obs.mac is None or self._drops(obs.mac):
+            return
+        display_id = self._shown_id(obs.mac)
+        self.heard.station(obs, display_id)
+        self.pub.publish_sta(obs, display_id)
 
     # -- helpers ---------------------------------------------------------
 

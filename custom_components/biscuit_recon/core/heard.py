@@ -67,6 +67,7 @@ class _Entry:
     detail: str
     channel: int | None
     band: str
+    network: str
     rssi: int | None
     best: int | None
     seen: int
@@ -114,7 +115,17 @@ class HeardTable:
     def station(self, obs: STAObservation, shown_id: str) -> None:
         """A Wi-Fi client. One reported without an address cannot be told apart: left out."""
         if obs.mac:
-            self._note(STATION, obs.mac, shown_id, "", "", rssi=obs.rssi)
+            self._note(
+                STATION,
+                obs.mac,
+                shown_id,
+                "",
+                "",
+                rssi=obs.rssi,
+                channel=obs.channel,
+                band=obs.band,
+                network=obs.bssid or "",
+            )
 
     def clear(self) -> None:
         with self._lock:
@@ -153,6 +164,7 @@ class HeardTable:
                         "detail": e.detail,
                         "channel": e.channel,
                         "band": e.band,
+                        "network": e.network,
                         "rssi": e.rssi,
                         "best": e.best,
                         "seen": e.seen,
@@ -179,6 +191,7 @@ class HeardTable:
         rssi: int | None,
         channel: int | None = None,
         band: str = "",
+        network: str = "",
     ) -> None:
         message = f"{kind}:{address.upper()}".encode("utf-8", "surrogatepass")
         ref = hashlib.blake2b(message, key=self._key, digest_size=8).hexdigest()
@@ -194,14 +207,28 @@ class HeardTable:
                     self._entries.popitem(last=False)
                     self._crowded_out += 1
                 self._entries[ref] = _Entry(
-                    ref, kind, shown_id, name, detail, channel, band, rssi, rssi, 1, now, now
+                    ref=ref,
+                    kind=kind,
+                    shown_id=shown_id,
+                    name=name,
+                    detail=detail,
+                    channel=channel,
+                    band=band,
+                    network=network,
+                    rssi=rssi,
+                    best=rssi,
+                    seen=1,
+                    first=now,
+                    last=now,
                 )
                 return
             # A device does not say its name every time; keep the one it gave.
             entry.name = name or entry.name
             entry.detail = detail or entry.detail
             entry.shown_id = shown_id
-            entry.channel, entry.band = channel, band
+            if channel is not None:
+                entry.channel, entry.band = channel, band
+            entry.network = network or entry.network
             if rssi is not None:
                 entry.rssi = rssi
                 entry.best = rssi if entry.best is None else max(entry.best, rssi)

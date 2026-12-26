@@ -737,7 +737,9 @@ def test_what_the_bridge_publishes_and_where(broker, tmp_path):
             parse_line("DATA:BT:Speaker,AA:BB:CC:DD:EE:FF,-60,BLE"), "id-1"
         )
         publisher.publish_ap(parse_line("DATA:AP:MyNet,aa:bb:cc:dd:ee:ff,36,-40,[WPA2-PSK]"))
-        publisher.publish_sta(parse_line("DATA:STA:11:22:33:44:55:66,-61,aa:bb:cc:dd:ee:ff"))
+        publisher.publish_sta(
+            parse_line("DATA:STA:11:22:33:44:55:66,aa:bb:cc:dd:ee:ff,36,-61"), "id-2"
+        )
         publisher.publish_telemetry(parse_line('{"v":1,"c5Connected":true,"temperatureC":41}'))
         publisher.publish_devices([{"address": "AA:BB:CC:DD:EE:FF", "name": "Biscuit"}])
         publisher.publish_connected("AA:BB:CC:DD:EE:FF")
@@ -750,7 +752,15 @@ def test_what_the_bridge_publishes_and_where(broker, tmp_path):
         # The pseudonymised id goes out; the address the node saw does not.
         assert bluetooth["id"] == "id-1" and "AA:BB:CC:DD:EE:FF" not in json.dumps(bluetooth)
         assert json.loads(observer.latest(f"{base}/observation/ap"))["ssid"] == "MyNet"
-        assert json.loads(observer.latest(f"{base}/observation/sta"))["mac"] == "11:22:33:44:55:66"
+        station = json.loads(observer.latest(f"{base}/observation/sta"))
+        assert station.pop("ts")
+        assert station == {
+            "id": "id-2",
+            "bssid": "AA:BB:CC:DD:EE:FF",
+            "channel": 36,
+            "band": "5GHz",
+            "rssi": -61,
+        }
         assert json.loads(observer.latest(f"{base}/telemetry"))["temperatureC"] == 41
         assert json.loads(observer.latest(f"{base}/devices"))["devices"][0]["name"] == "Biscuit"
         assert observer.latest(f"{base}/connected") == "AA:BB:CC:DD:EE:FF"

@@ -120,12 +120,75 @@ def test_ap_bad_bssid():
 # -- Station records (DATA:STA:) -------------------------------------------
 
 
-def test_sta_record_extracts_mac_and_rssi():
-    r = parse_line("DATA:STA:11:22:33:44:55:66,AA:BB:CC:00:11:22,-60")
-    assert isinstance(r, STAObservation)
-    assert r.mac == "11:22:33:44:55:66"
-    assert r.rssi == -60
-    assert len(r.fields) == 3
+STATION = "02:00:00:00:00:0a"
+NETWORK = "02:00:00:00:01:0b"
+
+
+def station(line: str) -> tuple:
+    r = parse_line("DATA:STA:" + line)
+    assert isinstance(r, STAObservation), r
+    return r.mac, r.bssid, r.channel, r.rssi
+
+
+def test_sta_record_is_station_network_channel_signal():
+    assert station(f"{STATION},{NETWORK},6,-60") == (STATION.upper(), NETWORK.upper(), 6, -60)
+
+
+@pytest.mark.parametrize(
+    ("channel", "band"), [(1, "2.4GHz"), (14, "2.4GHz"), (36, "5GHz"), (124, "5GHz")]
+)
+def test_sta_band_follows_the_channel(channel, band):
+    r = parse_line(f"DATA:STA:{STATION},{NETWORK},{channel},-60")
+    assert (r.channel, r.band) == (channel, band)
+
+
+@pytest.mark.parametrize(
+    "bssid", ["", "none", "00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF", "01:00:5E:00:00:01"]
+)
+def test_sta_without_one_network_has_none(bssid):
+    assert station(f"{STATION},{bssid},6,-60") == (STATION.upper(), None, 6, -60)
+
+
+@pytest.mark.parametrize(
+    ("numbers", "expected"),
+    [
+        ("6,2", (6, 2)),
+        ("6,20", (6, 20)),
+        ("6,21", (6, None)),
+        ("6,-121", (6, None)),
+        ("256,-60", (None, -60)),
+        ("x,-60", (None, -60)),
+        ("6,x", (6, None)),
+        ("6,-60,later", (6, -60)),
+    ],
+)
+def test_a_field_that_cannot_be_read_does_not_lose_the_station(numbers, expected):
+    assert station(f"{STATION},{NETWORK},{numbers}") == (
+        STATION.upper(),
+        NETWORK.upper(),
+        *expected,
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "mac", "rssi"),
+    [
+        (f"{STATION},-60", STATION.upper(), -60),
+        (f"{STATION},{NETWORK},-60", STATION.upper(), -60),
+        (f"{STATION},{NETWORK},6", STATION.upper(), None),  # a channel is no signal
+        (f"x,{STATION},6,-60", STATION.upper(), -60),
+        ("x,y", None, None),
+    ],
+)
+def test_a_sta_record_in_another_layout_keeps_what_is_certain(record, mac, rssi):
+    r = parse_line("DATA:STA:" + record)
+    assert (r.mac, r.bssid, r.channel, r.band, r.rssi) == (mac, None, None, "", rssi)
+
+
+def test_a_transmitter_beside_the_device_reads_above_zero():
+    assert parse_line(f"DATA:AP:x,{NETWORK},6,2,[OPEN]").rssi == 2
+    assert parse_line(f"DATA:BT:x,{STATION},20,BLE").rssi == 20
+    assert parse_line(f"DATA:AP:x,{NETWORK},6,21,[OPEN]").reason == "rssi_out_of_range"
 
 
 # -- Control frames --------------------------------------------------------

@@ -17,6 +17,7 @@ from biscuit_bridge.parser import APObservation, BTObservation, STAObservation
 
 PHONE = "02:00:00:00:00:01"
 OTHER = "02:00:00:00:00:02"
+HOME = "02:00:00:00:00:03"
 
 
 class Clock:
@@ -62,6 +63,7 @@ def test_an_access_point_says_what_was_reported(table, clock):
         "detail": "[WPA2_PSK]",
         "channel": 36,
         "band": "5GHz",
+        "network": "",
         "rssi": -50,
         "best": -50,
         "seen": 1,
@@ -100,20 +102,34 @@ def test_two_devices_shown_alike_stay_two(table):
 
 def test_one_address_heard_as_two_kinds_is_two_entries(table):
     table.access_point(ap(PHONE))
-    table.station(STAObservation(fields=(), mac=PHONE, rssi=-40), "shown")
+    table.station(STAObservation(mac=PHONE, rssi=-40), "shown")
     assert {i["kind"] for i in items(table)} == {"ap", "sta"}
 
 
 def test_a_station_without_an_address_is_left_out(table):
-    table.station(STAObservation(fields=("x",), mac=None, rssi=-40), "")
+    table.station(STAObservation(mac=None, rssi=-40), "")
     assert len(table) == 0
 
 
+def test_a_station_is_listed_with_its_network_and_channel(table):
+    table.station(STAObservation(mac=PHONE, bssid=OTHER, channel=36, rssi=2), "shown")
+    [item] = items(table)
+    assert (item["network"], item["channel"], item["band"]) == (OTHER, 36, "5GHz")
+    assert (item["rssi"], item["best"]) == (2, 2)
+    # A record that leaves them out does not take them away; a new one replaces them.
+    table.station(STAObservation(mac=PHONE, rssi=-50), "shown")
+    [item] = items(table)
+    assert (item["network"], item["channel"], item["band"]) == (OTHER, 36, "5GHz")
+    table.station(STAObservation(mac=PHONE, bssid=HOME, channel=6), "shown")
+    [item] = items(table)
+    assert (item["network"], item["channel"], item["band"]) == (HOME, 6, "2.4GHz")
+
+
 def test_a_station_without_a_signal_keeps_the_last_one_it_had(table):
-    table.station(STAObservation(fields=(), mac=PHONE), "s")
+    table.station(STAObservation(mac=PHONE), "s")
     assert (items(table)[0]["rssi"], items(table)[0]["best"]) == (None, None)
-    table.station(STAObservation(fields=(), mac=PHONE, rssi=-44), "s")
-    table.station(STAObservation(fields=(), mac=PHONE), "s")
+    table.station(STAObservation(mac=PHONE, rssi=-44), "s")
+    table.station(STAObservation(mac=PHONE), "s")
     assert (items(table)[0]["rssi"], items(table)[0]["best"]) == (-44, -44)
 
 

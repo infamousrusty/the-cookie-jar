@@ -120,8 +120,6 @@ Design decisions trace back to the firmware analysis in
 - ESP-NOW mesh keyed by a single hard-coded PSK (`BiscuitNode2026`) — strong
   string adjacency, not disassembly-confirmed. **Treated as untrusted either
   way** (see `security.md`).
-- `DATA:STA:` station-record field semantics (documented to exist via
-  `scanall`, but field order not fixed publicly) — raw fields preserved.
 - Board pin-outs (LED/GPS/UART pins are compile-time constants). Confirm from
   the board schematic before wiring; the ESPHome `substitutions` carry
   placeholders.
