@@ -24,6 +24,7 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from .acceptance import AcceptanceLedger
 from .ble_transport import (
@@ -38,12 +39,18 @@ from .catalogue import INDEX, STOP_COMMANDS, CommandSpec
 from .commands import CommandError, plan
 from .config import BridgeConfig
 from .heard import EXPIRE_EVERY_SECONDS, HeardTable
-from .identity import is_locally_administered, pseudonymise
+from .identity import device_words, is_locally_administered, pseudonymise
 from .mqtt_publisher import MqttPublisher
 from .parser import (
+    BISCUIT_ERROR,
+    BISCUIT_REFUSED,
     APObservation,
     BTObservation,
+    Detection,
+    DisconnectObservation,
     ErrorFrame,
+    FrameCounts,
+    ProbeObservation,
     RspFrame,
     STAObservation,
     StatusFrame,
@@ -54,6 +61,7 @@ from .parser import (
 )
 from .preflight import Finding
 from .receiver_entities import ReceiverMonitor, StatusSource
+from .scan_state import ELSEWHERE, ScanState
 from .stream import TIME_SYNC_MIN_INTERVAL, MinInterval
 
 log = logging.getLogger("biscuit_bridge.runner")
@@ -144,21 +152,26 @@ class Runner:
         self._receiver = (
             ReceiverMonitor(receiver_status, pub) if receiver_status is not None else None
         )
-        self._queue: asyncio.Queue = asyncio.Queue()
+        # Each command with where it came from, what may still stand against it
+        # when its turn comes (``carry_out``) and, when somebody waits for its
+        # outcome, the future that gets it.
+        self._queue: asyncio.Queue[
+            tuple[dict, str, Callable[[], str] | None, asyncio.Future[str] | None]
+        ] = asyncio.Queue()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ble: BiscuitBleClient | None = None
         self._stop = asyncio.Event()
         # The search for Biscuits now running, and the one a command asked for
         # (see _search and _search_on_request); None when there is none.
         self._searching: asyncio.Task[None] | None = None
-        self._requested_search: asyncio.Task[None] | None = None
+        self._requested_search: asyncio.Task[str] | None = None
         # First-run legal interlock: the immutable acceptance ledger.
         self._legal = AcceptanceLedger(cfg.legal.acceptance_log)
 
         # live state (surfaced to the web UI and MQTT)
         self.devices: list[DiscoveredDevice] = []
         self.connected: str = ""
-        self.scan_state: str = "idle"
+        self.scan = ScanState()
         self.min_rssi: int = cfg.privacy.min_rssi
         self.counts = {"bt": 0, "ap": 0, "sta": 0}
         # What the Biscuit on this transport has heard lately, for the live
@@ -166,7 +179,10 @@ class Runner:
         # or this loop, read from this loop.
         self.heard = HeardTable()
         self.heard_from: str = ""  # the address of the Biscuit it is about
+        # A code of this app, for MQTT and the log. What the Biscuit said about it
+        # is for the interface only (``problem``).
         self.last_error: str = ""
+        self._said = ""
         # Set while this host's Bluetooth cannot be used (BLE-01).
         self._bluetooth_finding: Finding | None = None
         # A device can ask for the time as often as it likes; answer sparingly.
@@ -177,11 +193,42 @@ class Runner:
     def enqueue_threadsafe(self, payload: dict) -> None:
         """Called from the paho MQTT thread; hand the command to the loop."""
         if self._loop is not None:
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, (payload, OVER_MQTT))
+            self._loop.call_soon_threadsafe(
+                self._queue.put_nowait, (payload, OVER_MQTT, None, None)
+            )
 
     async def submit_command(self, payload: dict) -> None:
         """Called from the web UI (same loop)."""
-        await self._queue.put((payload, FROM_INTERFACE))
+        await self._queue.put((payload, FROM_INTERFACE, None, None))
+
+    async def carry_out(self, payload: dict, *, objection: Callable[[], str] | None = None) -> str:
+        """Like ``submit_command``, and wait for the outcome: an error code, or "".
+
+        ``objection`` is asked when the turn of the command comes, which can be
+        after a connect or a Stop that waited before it. The command is refused
+        with the code it gives, "" being none. A caller that stops waiting
+        before that takes the command back.
+        """
+        outcome: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        await self._queue.put((payload, FROM_INTERFACE, objection, outcome))
+        return await outcome
+
+    def doing(self) -> dict[str, Any]:
+        """What the connected Biscuit was last told to do (``scan_state``)."""
+        # Somebody has connected to it since, or to another: that is told too.
+        told = self.scan.told or ELSEWHERE
+        return {
+            "connected": bool(self.connected),
+            "scan_state": self.scan.key,
+            "scan_known": self.scan.known,
+            "scan_told": told if self.connected else None,
+        }
+
+    @property
+    def problem(self) -> str:
+        """What went wrong last, in the Biscuit's words where it said so, or as a code."""
+        said = self.last_error in (BISCUIT_REFUSED, BISCUIT_ERROR) and self._said
+        return said or self.last_error
 
     def state_snapshot(self) -> dict:
         return {
@@ -190,7 +237,7 @@ class Runner:
             "transport": self.cfg.transport,
             "devices": [d.as_dict() for d in self.devices],
             "connected": self.connected,
-            "scan_state": self.scan_state,
+            "scan_state": self.scan.key,
             "min_rssi": self.min_rssi,
             "counts": dict(self.counts),
             "mqtt_connected": self.pub.is_connected,
@@ -258,8 +305,8 @@ class Runner:
         if self.cfg.transport == "ble":
             tasks.append(asyncio.create_task(self._discovery_loop()))
             if self.cfg.ble.auto_connect:
-                await self._queue.put(
-                    ({"command": "connect", "address": self.cfg.ble.auto_connect}, FROM_INTERFACE)
+                await self.submit_command(
+                    {"command": "connect", "address": self.cfg.ble.auto_connect}
                 )
         await self._stop.wait()
         for t in (*tasks, self._requested_search, self._searching):
@@ -285,7 +332,7 @@ class Runner:
         """
         self.pub.publish_devices([d.as_dict() for d in self.devices])
         self.pub.publish_connected(self.connected)
-        self.pub.publish_scan_state(self.scan_state)
+        self.pub.publish_scan_state(self.scan.key)
         if self._receiver is not None:
             self._receiver.restate()
 
@@ -375,17 +422,25 @@ class Runner:
 
     async def _command_loop(self) -> None:
         while not self._stop.is_set():
-            payload, source = await self._queue.get()
-            await self._attempt(payload, self._execute, payload, source)
+            payload, source, objection, outcome = await self._queue.get()
+            if outcome is not None and outcome.done():
+                continue  # nobody waits for it any more: it is no longer wanted
+            error = await self._attempt(payload, self._execute, payload, source, objection)
+            if outcome is not None and not outcome.done():
+                outcome.set_result(error)
 
     async def _attempt(
         self, payload: dict, work: Callable[..., Awaitable[None]], *args: object
-    ) -> None:
-        """Do the work of one command; a failure becomes its reply, never an exception."""
+    ) -> str:
+        """Do the work of one command; a failure becomes its reply, never an exception.
+
+        Returns the error code it replied with, "" when it worked.
+        """
         try:
             await work(*args)
         except CommandError as exc:
             self._reply(payload, ok=False, error=str(exc))
+            return str(exc)
         except BluetoothError as exc:
             # Expected on a host without (working) Bluetooth, or a device
             # out of range: one line, no traceback. The reply carries the
@@ -394,10 +449,13 @@ class Runner:
             self._bluetooth_failed(exc)
             self._reply(payload, ok=False, error=exc.code)
             log.warning("%s command failed: %s", _command_name(payload), exc)
+            return exc.code
         except Exception:
             self.last_error = INTERNAL_ERROR
             self._reply(payload, ok=False, error=INTERNAL_ERROR)
             log.exception("%s command failed", _command_name(payload))
+            return INTERNAL_ERROR
+        return ""
 
     # -- execution -------------------------------------------------------
 
@@ -432,7 +490,14 @@ class Runner:
         spec = _catalogue_entry(payload)
         return spec is not None and spec.attack
 
-    async def _execute(self, payload: dict, source: str = FROM_INTERFACE) -> None:
+    async def _execute(
+        self,
+        payload: dict,
+        source: str = FROM_INTERFACE,
+        objection: Callable[[], str] | None = None,
+    ) -> None:
+        if objection is not None and (code := objection()):
+            raise CommandError(code)
         if self._refused_over_mqtt(payload, source):
             self._audit_if_sensitive(payload, ok=False, detail=ATTACK_NOT_OVER_MQTT)
             log.warning(
@@ -456,7 +521,7 @@ class Runner:
         if p.bucket == "conn":
             return await self._execute_conn(p)
         if p.bucket in ("device", "attack"):
-            return await self._execute_device(p)
+            return await self._execute_device(p, source)
 
     def _execute_local(self, p, payload) -> None:
         if p.command == "set_min_rssi":
@@ -480,13 +545,21 @@ class Runner:
         elif p.command == "disconnect":
             await self._disconnect()
 
-    async def _execute_device(self, p) -> None:
+    async def _execute_device(self, p, source: str) -> None:
         if self._ble is None or not self._ble.is_connected:
             if self._ble is not None:
                 # The link has dropped since: say so, instead of still showing
                 # it as connected with a command that came to nothing.
                 await self._disconnect()
                 self.last_error = LINK_LOST
+            if p.audit:
+                self._audit(
+                    command=p.command,
+                    ble="(not sent)",
+                    is_attack=p.is_attack,
+                    ok=False,
+                    detail="not_connected",
+                )
             raise CommandError("not_connected")
         # Audit attack/sensitive commands BEFORE sending, so an attempt is logged
         # even if the write then fails.
@@ -497,6 +570,8 @@ class Runner:
         if p.is_attack:
             log.warning("ATTACK command sent: %s -> %s", p.command, p.ble_command)
         self.last_error = ""  # it was about an earlier command
+        self.scan.asked(by_app=source != OVER_MQTT)
+        self.scan.writing(p.ble_command)
         await self._ble.send(p.ble_command)
         self._update_scan_state(p)
         self._reply(
@@ -514,7 +589,23 @@ class Runner:
             return self._set_scan_state("bt")
         spec = INDEX.get(p.command)
         if spec is not None:
-            self._set_scan_state("idle" if spec.command in STOP_COMMANDS else spec.key)
+            stopped = spec.command in STOP_COMMANDS
+            self._set_scan_state("idle" if stopped else spec.key, p.scan_type)
+
+    def _note_refusal(self, answer: RspFrame) -> None:
+        """The Biscuit has answered a command; what matters is when it rejects one."""
+        if answer.refusal is None:
+            log.debug("RSP %s=%s", answer.command, answer.result)
+            return
+        self._biscuit_says(BISCUIT_REFUSED, answer.refusal)
+        log.warning("the Biscuit refused a command")
+        if self.scan.rejected(answer):
+            self.pub.publish_scan_state(self.scan.key)
+
+    def _biscuit_says(self, code: str, text: str) -> None:
+        # Its text can name a network or a device: not for MQTT or the log.
+        self._said = device_words(text)
+        self.last_error = code
 
     async def _connect(self, address: str) -> None:
         if self.cfg.transport != "ble":
@@ -560,7 +651,9 @@ class Runner:
         # It was about the link that has just ended (or the attempt before the
         # one now starting); kept, it would read as a problem with the next.
         self.last_error = ""
-        self._set_scan_state("idle")
+        # The next one may be another Biscuit.
+        self.scan = ScanState()
+        self.pub.publish_scan_state(self.scan.key)
         self.pub.publish_connected("")
 
     # -- line handling (from BLE notify or UART) -------------------------
@@ -572,18 +665,25 @@ class Runner:
         elif isinstance(result, APObservation):
             self.counts["ap"] += 1
             self.heard.access_point(result)
-            self.pub.publish_ap(result)
+            # Not each beacon: a network sends about ten a second, and every one
+            # would be a new state for Home Assistant to keep.
+            if not result.beacon:
+                self.pub.publish_ap(result)
         elif isinstance(result, STAObservation):
             self._handle_station(result)
+        elif isinstance(result, ProbeObservation | DisconnectObservation | Detection):
+            self._handle_live_only(result)
+        elif isinstance(result, FrameCounts):
+            self.heard.count_frames(result)
         elif isinstance(result, Telemetry):
             self.pub.publish_telemetry(result)
         elif isinstance(result, RspFrame):
-            log.debug("RSP %s=%s", result.command, result.result)
+            self._note_refusal(result)
         elif isinstance(result, StatusFrame):
             log.debug("STATUS %s %s", result.code, result.text)
         elif isinstance(result, ErrorFrame):
-            self.last_error = result.error
-            log.warning("device error: %s", result.error)
+            self._biscuit_says(BISCUIT_ERROR, result.error)
+            log.warning("the Biscuit reported an error")
         elif isinstance(result, TimeRequest):
             self._answer_time_request()
         elif isinstance(result, Unknown):
@@ -610,7 +710,7 @@ class Runner:
             return
         display_id = self._shown_id(obs.mac)
         self.counts["bt"] += 1
-        self.heard.bluetooth(obs, display_id)
+        self.heard.bluetooth(obs, display_id, looked_for=self.scan.looked_for)
         self.pub.publish_observation(obs, display_id)
 
     def _handle_station(self, obs: STAObservation) -> None:
@@ -625,6 +725,25 @@ class Runner:
         self.heard.station(obs, display_id)
         self.pub.publish_sta(obs, display_id)
 
+    def _handle_live_only(self, obs: ProbeObservation | DisconnectObservation | Detection) -> None:
+        """What the live list shows and nothing else gets: not counted, not published."""
+        if obs.rssi is not None and obs.rssi < self.min_rssi:
+            return
+        if isinstance(obs, ProbeObservation):
+            if not self._drops(obs.mac):
+                self.heard.probe(obs, self._shown_id(obs.mac))
+        elif isinstance(obs, DisconnectObservation):
+            # A phone that leaves its network says so under its own address.
+            # What claims to come from the network itself is always kept.
+            if obs.source != obs.bssid and self._drops(obs.source):
+                return
+            self.heard.disconnect(obs, obs.shown_id(self._shown_id))
+        else:
+            # Kept even when ``drop_randomised`` is on: that option is about
+            # people's devices, and to leave out what was searched for because
+            # of the kind of address it uses would read as "nothing here".
+            self.heard.detection(obs, obs.shown_id(self._shown_id))
+
     # -- helpers ---------------------------------------------------------
 
     def _drops(self, mac: str) -> bool:
@@ -634,9 +753,9 @@ class Runner:
     def _shown_id(self, mac: str) -> str:
         return pseudonymise(mac, self.cfg.privacy.mac_mode, self.cfg.privacy.mac_hash_key)
 
-    def _set_scan_state(self, state: str) -> None:
-        self.scan_state = state
-        self.pub.publish_scan_state(state)
+    def _set_scan_state(self, state: str, kind: str = "") -> None:
+        self.scan.written(state, kind)
+        self.pub.publish_scan_state(self.scan.key)
 
     # -- audit log -------------------------------------------------------
 
@@ -663,12 +782,16 @@ class Runner:
         # Also to the process log, so it reaches HA's add-on log.
         log.warning("AUDIT %s", line)
 
-    def _audit_if_sensitive(self, payload: dict, ok: bool, detail: str) -> None:
+    def audit_refused(self, key: str, detail: str, *, ble: str = "(refused)") -> None:
+        """Put on record that an attack, or another audited command, did not get past the app."""
+        self._audit_if_sensitive({"command": "run", "key": key}, ok=False, detail=detail, ble=ble)
+
+    def _audit_if_sensitive(
+        self, payload: dict, ok: bool, detail: str, ble: str = "(refused)"
+    ) -> None:
         spec = _catalogue_entry(payload)
         if spec is not None and spec.audited:
-            self._audit(
-                command=spec.key, ble="(refused)", is_attack=spec.attack, ok=ok, detail=detail
-            )
+            self._audit(command=spec.key, ble=ble, is_attack=spec.attack, ok=ok, detail=detail)
 
     def _reply(self, payload: dict, ok: bool, error: str = "", extra: dict | None = None) -> None:
         result = {"ok": ok, "command": payload.get("command")}

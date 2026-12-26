@@ -134,7 +134,9 @@ class BiscuitAdapter:
                 channel=result.channel,
                 security=result.security or None,
             )
-        if isinstance(result, parser.STAObservation):
+        if isinstance(result, parser.STAObservation | parser.ProbeObservation):
+            # The network names a client asks for are left out: they say where
+            # its owner has been, and the contract has no field that says so.
             if result.mac is None:
                 return []  # no stable identifier -> cannot form a valid observation
             return self._observation(
@@ -166,7 +168,9 @@ class BiscuitAdapter:
             return [self._event(ctx, "telemetry", dict(result.raw))]
         if isinstance(result, parser.TimeRequest):
             return [self._event(ctx, "status", {"biscuit": "time_request"})]
-        return []  # Unknown: untrusted/unrecognised input is dropped
+        # Unknown: untrusted/unrecognised input is dropped. So is what the
+        # contract has no kind for: detections, disconnect frames, frame counts.
+        return []
 
     def _event(self, ctx: DecodeContext, event_type, payload) -> Envelope:
         return Envelope(

@@ -59,7 +59,9 @@ class StubRunner:
     def __init__(self) -> None:
         self.submitted: list[dict] = []
         self.heard = HeardTable()
+        self.connected = ""
         self.heard_from = ""
+        self.problem = ""
 
     def state_snapshot(self) -> dict:
         return {
@@ -70,7 +72,6 @@ class StubRunner:
             "scan_state": "idle",
             "min_rssi": -95,
             "counts": {"bt": 0, "ap": 0, "sta": 0},
-            "last_error": "",
         }
 
     async def submit_command(self, payload: dict) -> None:

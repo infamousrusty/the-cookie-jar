@@ -38,6 +38,7 @@ from custom_components.biscuit_recon.const import (
     OPT_REGION,
 )
 from custom_components.biscuit_recon.core.heard import EXPIRE_EVERY_SECONDS, KEEP_SECONDS
+from custom_components.biscuit_recon.core.scans import TOPIC_IDS
 from custom_components.biscuit_recon.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
@@ -115,8 +116,12 @@ async def test_the_list_describes_each_loaded_biscuit(hass, hass_ws_client, link
         "reachability": device["reachability"],
         "seconds_since_seen": device["seconds_since_seen"],
         "scan_state": "idle",
+        "scan_known": False,  # nobody has told it anything yet
+        "scan_told": "",
+        "problem": "",
         "counts": {"bt": 0, "ap": 0, "sta": 0},
         "attacks_enabled": False,
+        "topics": sorted(TOPIC_IDS),
     }
 
 
@@ -160,6 +165,9 @@ async def test_an_unloaded_biscuit_is_not_listed(hass, hass_ws_client, link, ent
         ("stopscan", b"CMD:stopscan:", "idle"),
         ("scan_ap", b"CMD:scanap:", "scan_ap"),
         ("sniffbt_all", b"CMD:sniffbt:type=all", "sniffbt_all"),
+        # These two listen to frames and keep none of them.
+        ("sniff_pwn", b"CMD:sniffpwn:", "sniff_pwn"),
+        ("packetcount", b"CMD:packetcount:", "packetcount"),
     ],
 )
 async def test_a_benign_command_is_sent(hass, hass_ws_client, link, entry, key, written, state):
@@ -170,7 +178,7 @@ async def test_a_benign_command_is_sent(hass, hass_ws_client, link, entry, key, 
     assert reply["success"], reply
     assert reply["result"] == {"sent": key}
     assert link.client.writes == [written]
-    assert entry.runtime_data.scan_state == state
+    assert (entry.runtime_data.scan.key, entry.runtime_data.scan.known) == (state, True)
     # A benign command is not audited.
     assert audit_lines(hass) == []
 
@@ -281,7 +289,28 @@ async def test_an_unreachable_biscuit_is_reported_without_the_exception_text(
     )
     assert reply["error"] == {"code": "unreachable", "message": "send_failed"}
     assert "secret internal detail" not in str(reply)
-    assert entry.runtime_data.scan_state == "idle"
+    assert entry.runtime_data.scan.known is False
+
+
+async def test_a_command_the_biscuit_rejects_is_reported_with_the_device(
+    hass, hass_ws_client, link, entry
+):
+    """Its answer comes after the one to the command, so it is in the next list."""
+    client = await hass_ws_client(hass)
+    device = device_id(hass, entry)
+    await call(client, type="biscuit_recon/command", device_id=device, key="scan_ap")
+    seen = []
+    for line in (b"RSP:scanap:OK\n", b"RSP:scanap:ERROR:wifi_busy\n"):
+        link.client.send(line)
+        await hass.async_block_till_done()
+        [listed] = (await call(client, type="biscuit_recon/devices"))["result"]["devices"]
+        heard = (await observations(client, hass, entry))["result"]
+        for said in (listed, heard):
+            seen.append((said["scan_state"], said["scan_known"], said["problem"]))
+    assert seen == [("scan_ap", True, "")] * 2 + [("idle", False, "wifi_busy")] * 2
+    await call(client, type="biscuit_recon/command", device_id=device, key="stopscan")
+    [listed] = (await call(client, type="biscuit_recon/devices"))["result"]["devices"]
+    assert (listed["scan_known"], listed["problem"]) == (True, "")
 
 
 # -- who may use them -----------------------------------------------------------
@@ -533,6 +562,46 @@ async def test_the_observations_list_each_device_heard(hass, hass_ws_client, lin
     assert speaker["id"] == entry.runtime_data.last_bt["id"] == station["id"]
 
 
+async def test_the_observations_say_what_a_client_asks_for_and_what_was_found(
+    hass, hass_ws_client, link, entry
+):
+    client_mac, network = "02:00:00:00:00:01", "02:00:00:00:00:AA"
+    asked = ["First", "Second", "Second", "", "Third, Floor", "Fourth"]
+    link.client.send(
+        "".join(
+            [
+                f"DATA:DEAUTH:{network},FF:FF:FF:FF:FF:FF,{network},6,-60,deauth\n",
+                f"DATA:DEAUTH:{network},{client_mac},{network},6,-61,disassoc\n",
+                f"DATA:NYANBOX:{client_mac},Badge,-62,4,1.2,Novice,name,1\n",
+                *(f"DATA:PROBE:{client_mac},{name},11,-63\n" for name in asked),
+                "DATA:STATS:25,6,3,180,1,-91,-38\n",
+            ]
+        ).encode()
+    )
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    result = (await observations(client, hass, entry))["result"]
+
+    asking, badge, to_one, to_all = result["items"]
+    assert (asking["kind"], asking["seen"], asking["channel"]) == ("sta", 6, 11)
+    # The last three names, newest first, each once.
+    assert asking["asks"] == ["Fourth", "Third, Floor", "Second"]
+    assert (badge["kind"], badge["what"], badge["name"]) == ("find", "nyanbox", "Badge")
+    assert badge["detail"] == "level 4, Novice, 1.2, jammer unlocked"
+    assert badge["asks"] == []
+    for item, detail in ((to_all, "deauth all"), (to_one, "disassoc one")):
+        assert (item["kind"], item["what"], item["detail"]) == ("find", "disconnect", detail)
+        assert item["network"] == item["id"] == network
+    # Neither whose device it is nor which one a frame was for.
+    assert client_mac not in str(result)
+
+    frames = result["frames"]
+    assert (frames["beacons"], frames["eapol"], frames["weakest"]) == (25, 1, -91)
+    await call(client, type="biscuit_recon/observations/clear", device_id=device_id(hass, entry))
+    cleared = (await observations(client, hass, entry))["result"]
+    assert (cleared["items"], cleared["frames"]) == ([], None)
+
+
 async def test_the_observations_can_be_limited_and_cleared(hass, hass_ws_client, link, entry):
     link.client.send(
         b"".join(b"DATA:BT:n%d,00:00:00:00:00:%02X,-60,BLE\n" % (i, i) for i in range(5))
@@ -625,13 +694,17 @@ async def test_the_observations_say_why_a_command_came_to_nothing(
     client = await hass_ws_client(hass)
     # Without the address a Biscuit may put in it.
     for said, shown in (
-        (f"busy with {PHONE}", "busy with"),
-        (f"deauth:{PHONE}", "deauth:"),
-        (f"{PHONE}: timeout", ": timeout"),
+        (f"busy with {PHONE}", "busy with (address)"),
+        (f"deauth:{PHONE}", "deauth:(address)"),
+        (f"{PHONE}: timeout", "(address): timeout"),
     ):
         link.client.send(f"ERROR:{said}\n".encode())
         await hass.async_block_till_done()
         assert (await observations(client, hass, entry))["result"]["problem"] == shown
+        # What an entity shows is kept by the recorder, and anybody can read it.
+        states = json.dumps([state.as_dict() for state in hass.states.async_all()], default=str)
+        assert "biscuit_error" in states
+        assert "busy with" not in states and "deauth" not in states
     # A new command starts afresh.
     sent = await call(
         client, type="biscuit_recon/command", device_id=device_id(hass, entry), key="scan_all"

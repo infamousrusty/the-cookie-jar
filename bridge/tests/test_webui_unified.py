@@ -315,17 +315,22 @@ def test_every_bluetooth_error_code_has_words_in_the_devices_view():
     assert f'problem.startsWith("{runner.DISCOVER_FAILED}")' in source
 
 
-def test_the_live_results_buttons_run_passive_catalogue_commands():
-    """One press starts them, so none may be an attack or need an argument."""
+def test_the_live_results_buttons_take_one_scan_each():
+    """They are for everyday use: no turns, and never more than listening."""
     from biscuit_bridge.catalogue import INDEX, STOP_COMMANDS
+    from biscuit_bridge.scans import turns
 
     source = (_STATIC / "live.js").read_text(encoding="utf-8")
-    start = source.index("const SCANS = [")
-    scans = re.findall(r'(?m)^  \["(\w+)", "', source[start : source.index("];", start)])
+    start = source.index("const EVERYDAY = [")
+    table = source[start : source.index("\n];", start)]
+    choices = re.findall(r'(?m)^  \["[^"]+", (\[[^\]]+\])\],$', table)
+    assert len(choices) == 3
+    # Each of those scans has words of its own for when it was started elsewhere.
+    words = source[source.index("const SCANNING = {") :]
+    for topics in choices:
+        [scan] = turns(json.loads(topics))
+        assert re.search(rf'(?m)^  {scan.key}: "', words[: words.index("};")]), scan.key
     [stop] = re.findall(r'(?m)^const STOP = "(\w+)";', source)
-    assert len(scans) == 2
-    for key in (*scans, stop):
-        assert not INDEX[key].attack and not INDEX[key].requires_args, key
     assert INDEX[stop].command in STOP_COMMANDS
 
 

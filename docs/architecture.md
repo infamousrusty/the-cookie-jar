@@ -110,8 +110,9 @@ Design decisions trace back to the firmware analysis in
 
 - The **BLE GATT control grammar** — service/characteristic UUIDs, the
   `CMD:<command>:[params]` syntax, the confirmed commands
-  (`scanap`/`scanall`/`sniffbt:type=all`/`stopscan`), the `DATA:`/`RSP:`/
-  `STATUS:`/`ERROR:`/`TIME:` response prefixes, and the one-central rule. This
+  (`scanap`/`scanall`/`sniffbt:type=all`/`stopscan` and the others of the
+  Commands Reference), the `DATA:`/`RSP:`/`STATUS:`/`ERROR:`/`TIME:` response
+  prefixes, the layout of most `DATA:` records, and the one-central rule. This
   is the documented 3rd-party integration surface the Manager app uses, so
   Route 2 controls the device over BLE with confirmed commands — no guessing.
 
@@ -120,12 +121,15 @@ Design decisions trace back to the firmware analysis in
 - ESP-NOW mesh keyed by a single hard-coded PSK (`BiscuitNode2026`) — strong
   string adjacency, not disassembly-confirmed. **Treated as untrusted either
   way** (see `security.md`).
+- The layout of the Find My, Meta, nyanBOX, Biscuit and iBeacon records, and the
+  `sniffbt` types that ask for them: read from the published firmware v1.7.52,
+  not seen from a device yet.
 - Board pin-outs (LED/GPS/UART pins are compile-time constants). Confirm from
   the board schematic before wiring; the ESPHome `substitutions` carry
   placeholders.
-- Whether undocumented firmware functions (GPS/GPX, 802.15.4, offensive modes)
-  are reachable over the BLE surface — not emitted until a documented command
-  exists for each.
+- How the firmware's 802.15.4 scan and Foxhunt are started over the BLE surface,
+  and what they send: the vendor describes them without a command, so neither is
+  emitted.
 
 ## 4. Data flow
 
@@ -136,6 +140,9 @@ Design decisions trace back to the firmware analysis in
    the native API / bluetooth_proxy. **Route 2:** the Biscuit emits
    `DATA:AP:`/`DATA:STA:`/`DATA:BT:` lines; the bridge parses them, applies data
    minimisation (hash/truncate MAC, RSSI floor), and publishes JSON to MQTT.
+   Detections, probe requests and disconnect frames are shown in the app's Live
+   results only
+   ([ADR-0035](architecture/decisions/0035-listen-for-several-things-in-turns.md)).
 3. HAOS creates/updates entities via MQTT discovery and stores a short history
    (retention-limited in `recorder`).
 4. Command acknowledgements come back on `cmd/result`; scan/connection state is

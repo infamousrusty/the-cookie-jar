@@ -8,21 +8,22 @@ these commands are **confirmed**, not inferred. This supersedes the earlier
 
 ## Sources
 
-- **CodeHedge Biscuit-Wiki** — the vendor's documentation and 3rd-party
-  integration pages: `https://codehedge.github.io/Biscuit-Wiki/`
-  (Commands Reference, Devices: DIY/Node, Wardrive integration).
+- **CodeHedge Biscuit-Wiki** — the vendor's documentation:
+  <https://codehedge.github.io/Biscuit-Wiki/>. The pages used here are the
+  [Commands Reference](https://codehedge.github.io/Biscuit-Wiki/3rd-party-integration/commands.html),
+  the [GATT Reference](https://codehedge.github.io/Biscuit-Wiki/3rd-party-integration/gatt-reference.html)
+  and [Wardrive](https://codehedge.github.io/Biscuit-Wiki/3rd-party-integration/wardrive.html)
+  (read on 2026-12-25).
 - **nsmiller007/biscuit-ble-scanner** — an independent, MIT-licensed reference
   client that drives a Biscuit over BLE from Python using `bleak`:
   `https://github.com/nsmiller007/biscuit-ble-scanner`
-  (`README.md`, `biscuit_scan.py`). The UUIDs, command strings and record
-  formats below are taken verbatim from these.
+  (`README.md`, `biscuit_scan.py`).
+- **The published firmware v1.7.52** (the image for boards with one ESP32-C5),
+  for what the vendor does not write down. It was read, not run. Everything
+  that rests on it alone is marked "read from the firmware" below and **has not
+  been seen from a device yet**.
 - Project firmware analysis (`firmware/c5-eval/`) for the complementary
   inter-MCU UART telemetry frames.
-
-> The command set below is the core this build started with. The wiki's
-> Commands Reference and Wardrive Integration pages document more commands and
-> records; [the command catalogue](command-catalogue.md) has those the app
-> offers. We do **not** guess any.
 
 ## GATT
 
@@ -47,26 +48,118 @@ Connection rules:
 
 ## Commands
 
-Grammar: `CMD:<command>:[param=value,...]` (line-delimited text).
+Grammar: `CMD:<command>:[param=value,...]` (line-delimited text). The commands
+that listen:
 
-| Command | Purpose | Emits |
+| Command | Hears | Record |
 |---|---|---|
-| `CMD:scanap:` | Wi-Fi AP scan (dual-band 2.4/5 GHz) | `DATA:AP:SSID,BSSID,Channel,RSSI,Security` |
-| `CMD:scanall:` | Wi-Fi APs **and** stations | `DATA:AP:...` and `DATA:STA:...` |
-| `CMD:sniffbt:type=all` | Bluetooth scan (BLE + Classic) | `DATA:BT:Name,MAC,RSSI,Type[,PayloadHex][,SF=XX]` |
-| `CMD:wardrive:` | Wi-Fi APs, repeated until stopped (2.4 GHz only in the vendor's docs; a dual-band device also reported 5 GHz) | `DATA:AP:...`, without any position |
-| `CMD:stopscan:` | Stop the current scan | `RSP:stopscan:OK`, then `STATUS:1:Ready` |
+| `CMD:scanap:` | Access points, 2.4 and 5 GHz | `DATA:AP:` |
+| `CMD:scansta:` | Clients of the access points a scan found before; run `scanap` first | `DATA:STA:` |
+| `CMD:scanall:` | Access points **and** clients | `DATA:AP:`, `DATA:STA:` |
+| `CMD:sniffbeacon:` | Every single beacon | `DATA:BEACON:` |
+| `CMD:sniffprobe:` | Devices looking for a network | `DATA:PROBE:` |
+| `CMD:sniffdeauth:` | Deauthentication and disassociation frames | `DATA:DEAUTH:` |
+| `CMD:sniffpinescan:` | Suspected Wi-Fi Pineapples | `DATA:PINE:` |
+| `CMD:sniffpwn:` | Pwnagotchis | `DATA:PWN:` |
+| `CMD:packetcount:` | How many frames of each kind | `DATA:STATS:` |
+| `CMD:sniffbt:type=all` | Bluetooth, Low Energy and Classic | `DATA:BT:` |
+| `CMD:sniffbt:type=<type>` | One kind of Bluetooth device, see below | `DATA:BT:` or its own |
+| `CMD:sniffskim:` | Bluetooth modules found in card skimmers | `DATA:BT:` |
+| `CMD:flockwardrive:` | Flock cameras | `DATA:FLOCK:` |
+| `CMD:flocksig:require_oui=…,band=…,full_sweep=…` | Flock cameras by their fingerprint; experimental | `DATA:FLOCKSIG:` |
+| `CMD:btflockwardrive:` | Bluetooth and Flock cameras | `DATA:BT:`, `DATA:FLOCK:` |
+| `CMD:wardriveall:` | Access points on 2.4 and 5 GHz, Bluetooth, Flock cameras, Meta glasses | `DATA:AP:`, `DATA:BT:`, `DATA:FLOCK:`, `DATA:META:` |
+| `CMD:wardrive:` | Access points, repeated until stopped (2.4 GHz only in the vendor's docs; a dual-band device also reported 5 GHz); no position | `DATA:AP:` |
+| `CMD:stopscan:` | Stops the current scan | `RSP:stopscan:OK`, then `STATUS:1:Ready` |
+
+The vendor documents the `sniffbt` types `all`, `airtag`, `flipper`, `flock`,
+`axon` and `meshtastic`. Its feature pages describe finding other devices without
+giving the command: the types `findmy`, `meta`, `nyanbox` and `biscuit` are read
+from the firmware. So are `samsung` and `ibeacon`, which the vendor does not
+describe at all. Firmware that does not know a type runs
+the general scan (`all`) instead of refusing.
+
+The whole set of commands, with how each is gated, is in the
+[command catalogue](command-catalogue.md).
+
+### One scan at a time
+
+A Biscuit runs one scan. A new scan command replaces the running one, without an
+error and without a separate stop (read from the firmware). `RSP:<command>:OK`
+only says that the command was accepted. `RSP:<command>:ERROR`, with a reason after
+a colon or a comma, says that it was not: the app then takes it that nothing is
+known of what the Biscuit runs.
+
+To hear more than one thing there are the combined scans in the table. The
+vendor says that on a board with one radio chip they may be less thorough than
+on the Pro and Ultra, which have two. What no single scan hears, the app listens
+for in turns
+([ADR-0035](architecture/decisions/0035-listen-for-several-things-in-turns.md)).
+
+## Records
 
 Band labelling: channels in 32–177 are treated as 5 GHz, otherwise 2.4 GHz
-(matches the reference client).
+(matches the reference client). A line of more than 512 characters, or a signal
+outside −120 to 20 dBm, is not accepted.
 
-## Response line prefixes
+### Documented by the vendor
 
-| Prefix | Meaning | Parsed as |
+| Record | Parsed as |
+|---|---|
+| `DATA:AP:SSID,BSSID,Channel,RSSI,Security` | `APObservation` |
+| `DATA:BEACON:SSID,BSSID,Channel,RSSI,Security` | `APObservation`, marked as a beacon |
+| `DATA:STA:Station,BSSID,Channel,RSSI` | `STAObservation` |
+| `DATA:PROBE:Client,SSID,Channel,RSSI` | `ProbeObservation` |
+| `DATA:DEAUTH:Source,Destination,BSSID,Channel,RSSI,Type` | `DisconnectObservation` |
+| `DATA:PWN:Name,MAC,Channel,RSSI,Identity,Captures` | `Detection` |
+| `DATA:PINE:SSID,MAC,Channel,RSSI,Reason` | `Detection` |
+| `DATA:FLOCK:MAC,Name,RSSI,Serial,Method[,Radio]` | `Detection` |
+| `DATA:FLOCKSIG:MAC,RSSI,Channel,Method,FY1` | `Detection` |
+| `DATA:BT:Name,MAC,RSSI,Type[,PayloadHex][,SF=XX]` | `BTObservation`; the `SF` hint is not used |
+| `DATA:STATS:Beacons,Probes,Deauths,Data,EAPOL,MinRSSI,MaxRSSI` | `FrameCounts` |
+
+- **PROBE.** An empty SSID asks for any network. A name says that the device
+  has been on a network of that name, so the record says something about where
+  its owner has been.
+- **DEAUTH.** `Type` is `deauth` or `disassoc`. A broadcast destination means
+  that everybody on the network was told to leave. The source is what the frame
+  claims, and an attacker claims to be the access point.
+- **PINE.** `Reason` is `SUSP_OUI` (the manufacturer's prefix of the address),
+  `TAG+SUSP_CAP` (unusual settings) or `OTHER`. The vendor says that a hit does
+  not guarantee that the device is a Pineapple: it is a lead.
+- **FLOCK.** `Method` says how it was told: `MFR` by the manufacturer's data it
+  announces, the strongest; `NAME` and `WPROBE` with high confidence; `SNAME` as a
+  suspicion; `OUI`, `SOUI`, `COUI`, `WADDR1` and `WADDR2` by the manufacturer's
+  prefix alone, which the vendor calls a lead to inspect and not a confirmed
+  camera. `Radio` is `WIFI`, `BLE` or `UNKNOWN`.
+- **FLOCKSIG.** `WIE4` is the exact fingerprint with a known prefix, `WIEC` the
+  fingerprint without one, which is experimental.
+- **STATS.** Every five seconds, counted since the scan began.
+
+### Read from the firmware, not seen from a device yet
+
+The vendor describes these scans, except the one for iBeacons, and not their
+records. A device may print something else.
+
+| Record | Parsed as |
+|---|---|
+| `DATA:FINDMY:MAC,RSSI,Kind,1` | `BTObservation` of that kind |
+| `DATA:IBEACON:MAC,RSSI,UUID,Major,Minor,TxPower,Count` | `BTObservation`; the UUID, major and minor are for the live list only |
+| `DATA:META:MAC,Name,RSSI,CompanyId,Method` | `Detection` |
+| `DATA:NYANBOX:MAC,Name,RSSI,Level,Version,Rank,Match,Unlocked` | `Detection` |
+| `DATA:BISCUIT:MAC,Name,RSSI,Method,Board` | `Detection` |
+
+`Kind` is `AIRTAG`, `FMNA` (another device on Apple's network) or `DULT` (the
+standard for trackers of several makers). All but the first three fields of
+`NYANBOX` are empty or `-1` when only a part of its announcement was heard. `Method`
+in `BISCUIT` is `MODEL` when it announced which board it is. `NAME`, `SNAME` and
+`UUID` go by its name or by a service identifier that other ESP32 devices use too:
+those are possible Biscuits.
+
+### Other lines
+
+| Line | Meaning | Parsed as |
 |---|---|---|
-| `DATA:AP:` | Wi-Fi AP record | `APObservation` |
-| `DATA:STA:Station,BSSID,Channel,RSSI` | Wi-Fi station heard with an access point (the vendor's layout, confirmed on a device) | `STAObservation` |
-| `DATA:BT:` | Bluetooth device record | `BTObservation` (optional PayloadHex) |
 | `RSP:<cmd>:<result>` | Command acknowledgement | `RspFrame` |
 | `STATUS:<code>:<text>` | Device status | `StatusFrame` |
 | `ERROR:<text>` | Device error | `ErrorFrame` |
@@ -80,16 +173,29 @@ translates to the confirmed `CMD:` strings:
 | HA command | Biscuit CMD |
 |---|---|
 | `start_wifi_scan` (`mode=ap`) | `CMD:scanap:` |
+| `start_wifi_scan` (`mode=sta`) | `CMD:scansta:` |
 | `start_wifi_scan` (`mode=all`) | `CMD:scanall:` |
-| `start_bt_scan` | `CMD:sniffbt:type=all` |
+| `start_bt_scan` (`type`, `all` when left out) | `CMD:sniffbt:type=<type>` |
 | `stop_scan` | `CMD:stopscan:` |
+
+`run` sends any other entry of the [command catalogue](command-catalogue.md) by
+its key.
 
 ## Deliberately NOT mapped (no guessing)
 
-The firmware carries more capability than the documented BLE surface exposes —
-GPS/GPX logging, 802.15.4 (Zigbee/Thread/Meshtastic) scanning, and offensive
-modes (deauth, beacon spam, spoofing, foxhunt). These are **not** part of the
-documented integration protocol, so the bridge does not emit commands for them.
-They remain future work pending a documented/confirmed command for each. BLE and
-Classic (including Meshtastic/Axon-classified) devices are still observed via
-`sniffbt:type=all`; Wi-Fi covers both bands via `scanap`/`scanall`.
+- **Mesh Recon** (802.15.4: Zigbee, Thread, Matter) and **Foxhunt**. The vendor
+  describes both features, and not their commands. The firmware has them, but
+  how to start them and what they print has not been worked out here. Meshtastic
+  radios are found over Bluetooth.
+- **Drone detection** (Remote ID, over Wi-Fi and Bluetooth). The vendor describes
+  the feature and not its command. The firmware has `dronedetect` and prints
+  `DATA:DRONE2:`; the layout of that record has not been worked out here. It carries
+  positions, the operator's among them, so it needs a decision of its own.
+- **Firmware update** (`CMD:ota:…`): see the
+  [command catalogue](command-catalogue.md#not-yet-exposed-firmware-update-ota).
+- **`DATA:CHANACT:`** (`channelanalyze`) and **`DATA:PKTMON:`** (`packetmonitor`,
+  read from the firmware). The commands are in the catalogue, but their records
+  are not read.
+
+Offensive commands are mapped, and gated: see the
+[command catalogue](command-catalogue.md#safety-controls-owners-handling-rules).

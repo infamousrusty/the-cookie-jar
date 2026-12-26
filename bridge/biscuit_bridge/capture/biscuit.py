@@ -13,9 +13,10 @@ the browser has gone.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from ..ha_devices import CAPTURE_PAGE, UNAVAILABLE, HaDevices, HaDevicesError
+from ..scan_state import IDLE
 from .service import ENDED_LOST, RawLine
 
 _POLL_SECONDS = 1.0
@@ -40,6 +41,10 @@ class BiscuitCapture:
         self._device_id = device_id
         self._scan = scan
         self._scanning = False
+        self._began = False  # that is known
+        # How the scan is stopped at the end. The app puts another way here when
+        # that must not stop a scan the operator has started since.
+        self.stop_scan: Callable[[], Awaitable[object]] = self._send_stop
         self._poll = poll
         self._stopped = asyncio.Event()
         self.ended = ENDED_LOST
@@ -69,6 +74,7 @@ class BiscuitCapture:
             except HaDevicesError:
                 pass
             raise
+        self._began = True
 
     async def lines(self) -> AsyncIterator[RawLine]:
         cursor = failures = 0
@@ -102,10 +108,26 @@ class BiscuitCapture:
         await self._ha.capture_stop(self._device_id)
         self._stopped.set()
 
+    async def _send_stop(self) -> None:
+        if not (self._began and await self._runs_another()):
+            await self._ha.command(self._device_id, _STOP_SCAN)
+
+    async def _runs_another(self) -> bool:
+        """Whether the Biscuit is known to run a scan that somebody has started since.
+
+        From Home Assistant, or from the app when the answer to that was lost.
+        """
+        try:
+            devices = await self._ha.devices()
+        except HaDevicesError:
+            return False
+        runs = {d["device_id"]: d["scan_state"] for d in devices if d["scan_known"]}
+        return runs.get(self._device_id, IDLE) not in (IDLE, self._scan)
+
     async def close(self) -> None:
         try:
             if self._scanning:
-                await self._ha.command(self._device_id, _STOP_SCAN)
+                await self.stop_scan()
                 self._scanning = False
         finally:
             await self._ha.capture_clear(self._device_id)

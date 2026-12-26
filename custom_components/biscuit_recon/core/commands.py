@@ -76,6 +76,16 @@ class CommandPlan:
     audit: bool = False  # must be written to the audit log
     is_attack: bool = False  # offensive capability
 
+    @property
+    def scan_type(self) -> str:
+        """The kind of device a ``sniffbt`` scan is for; "" for every other command."""
+        return str(self.args.get("type", ""))
+
+
+def command_word(ble_command: str) -> str:
+    """The word that ``RSP:<word>:`` names the command by: "scanap" of ``CMD:scanap:``."""
+    return ble_command.split(":", 2)[1].lower()
+
 
 def plan(
     payload: dict, attacks_enabled: bool = False, *, terms_accepted: bool = False

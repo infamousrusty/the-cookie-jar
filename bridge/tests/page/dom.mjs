@@ -1,0 +1,152 @@
+// Enough of a document for the interface's modules to run in Node as shipped.
+//
+// Only what those modules use, and only as far as they rely on it: elements in
+// a tree, the properties that mirror attributes, a select that has the value of
+// one of its options, events, and which element has the focus. It draws nothing.
+// How the page looks is checked in a browser, by hand (docs/testing.md).
+
+const MIRRORED = ["hidden", "disabled", "checked", "open"];
+
+class Text {
+  constructor(text) {
+    this.own = text;
+    this.parent = null;
+  }
+  get textContent() { return this.own; }
+}
+
+export class Element {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.parent = null;
+    this.childNodes = [];
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.dataset = {};
+    this.changes = []; // what its text was set to, one after another
+    for (const name of MIRRORED) this[name] = false;
+    const classes = () => this.className.split(" ").filter(Boolean);
+    this.className = "";
+    this.classList = {
+      contains: (name) => classes().includes(name),
+      add: (name) => this.classList.toggle(name, true),
+      remove: (name) => this.classList.toggle(name, false),
+      toggle: (name, on) => {
+        this.className = [...classes().filter((each) => each !== name), ...(on ? [name] : [])].join(" ");
+      },
+    };
+  }
+
+  // -- the tree
+  get children() { return this.childNodes.filter((node) => node instanceof Element); }
+  get firstChild() { return this.childNodes[0] || null; }
+  get isConnected() { return this === document.body || Boolean(this.parent && this.parent.isConnected); }
+  get textContent() { return this.childNodes.map((node) => node.textContent).join(""); }
+  set textContent(text) {
+    this.changes.push(text);
+    this.replaceChildren(...(text ? [new Text(text)] : []));
+  }
+  insertBefore(node, before) {
+    if (node.parent) node.remove();
+    const at = before ? this.childNodes.indexOf(before) : this.childNodes.length;
+    this.childNodes.splice(at, 0, node);
+    node.parent = this;
+  }
+  append(...nodes) {
+    for (const node of nodes) this.insertBefore(typeof node === "string" ? new Text(node) : node, null);
+  }
+  replaceChildren(...nodes) {
+    for (const node of [...this.childNodes]) node.parent = null;
+    this.childNodes = [];
+    this.append(...nodes);
+  }
+  remove() {
+    // An element that leaves the page takes the focus with it.
+    if (this.contains(document.activeElement)) document.activeElement = document.body;
+    this.parent.childNodes = this.parent.childNodes.filter((node) => node !== this);
+    this.parent = null;
+  }
+  contains(other) {
+    return Boolean(other) && (other === this || this.contains(other.parent));
+  }
+
+  // -- attributes and values
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+    if (MIRRORED.includes(name)) this[name] = true;
+    if (name === "id") this.id = value;
+  }
+  getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
+  removeAttribute(name) { this.attributes.delete(name); }
+  get options() { return this.children.map((option) => option.getAttribute("value")); }
+  get value() {
+    if (this.tagName !== "SELECT") return this.typed || "";
+    return this.options.includes(this.typed) ? this.typed : this.options[0] || "";
+  }
+  set value(value) { this.typed = String(value); }
+
+  // -- events
+  addEventListener(type, listener) {
+    this.listeners.set(type, [...(this.listeners.get(type) || []), listener]);
+  }
+  fire(type) {
+    for (const listener of this.listeners.get(type) || []) listener({ currentTarget: this, target: this });
+  }
+  focus() {
+    if (!this.isConnected || this.disabled) return;
+    document.activeElement = this;
+  }
+}
+
+/** Every element below `root` that passes. */
+export function all(root, passes) {
+  return root.children.flatMap((el) => [...(passes(el) ? [el] : []), ...all(el, passes)]);
+}
+
+/** Whether somebody at the page can see it: nothing around it is hidden, or folded. */
+export function visible(el) {
+  for (let node = el; node && node !== document.body; node = node.parent) {
+    if (node.hidden) return false;
+    const { parent } = node;
+    if (parent && parent.tagName === "DETAILS" && !parent.open && node.tagName !== "SUMMARY") return false;
+  }
+  return el.isConnected;
+}
+
+/** Press a button as an operator does: one that can be seen and is not disabled. */
+export function press(label, root = document.body) {
+  const [el, ...more] = all(root, (each) => each.tagName === "BUTTON" && visible(each) && each.textContent === label);
+  if (!el || more.length) throw new Error((el ? "more than one" : "no") + " button " + JSON.stringify(label));
+  if (el.disabled) throw new Error(JSON.stringify(label) + " is disabled");
+  el.focus();
+  el.fire("click");
+  return el;
+}
+
+/** Tick, or untick, the box with this id. */
+export function tick(id, on = true) {
+  const [box] = all(document.body, (el) => el.id === id);
+  if (!box || !visible(box) || box.disabled) throw new Error("cannot tick " + id);
+  box.focus();
+  box.checked = on;
+  box.fire("change");
+}
+
+/** Choose this value in a select. */
+export function choose(el, value) {
+  if (!el.options.includes(value)) throw new Error("no option " + value);
+  el.focus();
+  el.value = value;
+  el.fire("change");
+}
+
+globalThis.Node = Element;
+globalThis.document = {
+  hidden: false,
+  createElement: (tag) => new Element(tag),
+  createTextNode: (text) => new Text(text),
+  getSelection: () => null,
+};
+document.body = new Element("body");
+document.activeElement = document.body;
+globalThis.history = { replaceState: (_state, _title, url) => { history.url = url; } };

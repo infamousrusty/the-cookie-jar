@@ -162,8 +162,9 @@ is proven before any data touches the DOM:
    Saved searches, Export and Review behind `data/*`.
 3. **Control views** — Devices, Scan and Catalogue behind `control/*`, with the
    command allow-list. *(Devices is done and carries the whole catalogue,
-   offensive commands included behind their interlocks. Live results lists what
-   a scan hears. The catalogue reference view is next.)*
+   offensive commands included behind their interlocks. Live results lets the
+   operator choose what to listen for and lists what is heard. The catalogue
+   reference view is next.)*
 4. **Attack area** — the gated section wired to the server-side interlocks and
    audit log.
 5. **Accessibility and map-fallback pass**, then retire the HA integration
@@ -200,7 +201,7 @@ only, so it has a line with its counts and no link state. Below it, this
 node's own state, with the signal floor (`min_rssi`) beside the counts, since
 weaker sightings are dropped before they are counted. The page
 keeps itself up to date while it is open. When Home Assistant does not know
-the integration's two commands (it is not installed, not set up, or older than
+the integration's commands for the app (it is not installed, not set up, or older than
 the app), the card says so and names the version to install: the app's own,
 which the integration is released with.
 
@@ -236,27 +237,94 @@ which the integration is released with.
 ### Live results
 
 **Control → Live results** (`#/control/live`) lists what one Biscuit has heard
-in the last half hour, a row for each access point, Bluetooth device and Wi-Fi
-client ([ADR-0028](architecture/decisions/0028-list-what-a-biscuit-hears-in-the-app.md)).
+in the last half hour, a row for each access point, Bluetooth device, Wi-Fi
+client and detection
+([ADR-0028](architecture/decisions/0028-list-what-a-biscuit-hears-in-the-app.md)).
 It works for a Biscuit behind Home Assistant, on this app's own Bluetooth and on
-a serial cable, and has the two everyday scans and Stop at the top.
+a serial cable. At the top are **Scan Wi-Fi**, **Scan Bluetooth**, **Scan both**
+and **Stop**, and under them a picker for everything else.
 
-- **From memory.** The list is held where the Biscuit is connected, 500 devices
-  at most, and is neither written nor published. A device is dropped half an hour
-  after it was last heard, and **Clear list** drops all of them.
+**Choose what to listen for**
+([ADR-0035](architecture/decisions/0035-listen-for-several-things-in-turns.md))
+opens a list of topics to tick, under Wi-Fi, Bluetooth, and Wi-Fi and Bluetooth.
+The operator chooses what to hear, and the app which scans that takes.
+
+- **It says what the choice comes to before it starts**: that one scan hears all
+  of it, or how many scans take turns, in which order, and how long a round takes.
+- **Time for each turn** is 15 or 30 seconds, or 1, 2 or 5 minutes; 1 minute
+  unless changed. It is asked only when there are turns.
+- **A line says whose turn it is**, for how long still, and what comes next. The
+  turns run in the app and go on when the page is closed.
+- **Any other command ends them.** That is Stop, another scan, a command sent
+  under Devices, or a capture that starts a scan; a refused command does not. A button
+  or an automation in Home Assistant, or a command over MQTT, ends them too, by the
+  same rules, and the page says so.
+- **A scan that does not start does not end them.** One that the Biscuit refuses is
+  passed over, and after three in a row the turns end. The page names what is not
+  listened for, and why, until that scan runs. When Home Assistant or the Biscuit
+  cannot be reached, the app tries the same scan again for up to half an hour, and
+  the page says why it waits. On the app's own Bluetooth a lost connection ends the
+  turns, at the latest when the next one is due, also when it was made again by then.
+- **A restart of Home Assistant ends them**, since it no longer knows whether
+  somebody stopped the Biscuit meanwhile. A restart of the app does too.
+- **When they ended by themselves**, the page says why and when, for twelve hours,
+  and **Listen again** starts the same choice. When that fails, it can be pressed
+  again. It is not offered while Home Assistant's integration cannot do all of it.
+- **Stop works while Home Assistant is starting.** A Biscuit whose scans take turns
+  is listed although Home Assistant does not name it yet. So is one that the page
+  had listed before, as not connected and for ten minutes: after that the page says
+  what to install. When Stop cannot be passed on, no further scan is started, and
+  the page says that the Biscuit may still run the last one.
+- **An older integration offers fewer topics.** What it cannot do is greyed out,
+  with the version to install. Turns also end when the Biscuit goes out of range or
+  its options are saved, because such an integration then no longer knows what it was
+  told.
+- **A choice that was not started yet stays** when another scan is started
+  meanwhile, here or elsewhere, and when another Biscuit is looked at in between.
+- Commands the picker leaves out, and why, are in the
+  [command catalogue](command-catalogue.md#what-live-results-offers).
+
+The list itself:
+
+- **From memory.** The list is held where the Biscuit is connected and is neither
+  written nor published. It has room for 500 devices, and apart from them for 100
+  detections, 100 devices that a search reported and 50 entries of disconnect
+  frames. When one of these is full, those heard longest ago make way, and the page
+  says which it was. A device is dropped half an hour after it was last heard, and
+  **Clear list** drops all of them.
 - **A Wi-Fi client says where it is**: its channel, and the network it was last
   heard with, by name when that network is in the list. A client right beside the
-  Biscuit can read slightly above 0 dBm.
+  Biscuit can read slightly above 0 dBm. One that was heard looking for networks
+  has up to three of the names it asked for in the last half hour.
+- **Detections** are Flock cameras, Pineapples, Pwnagotchis, Meta glasses,
+  nyanBOX badges, other Biscuits and disconnect frames. Where the Biscuit says how
+  one was told, so does the row. One that is only a lead, such as a Pineapple, a
+  camera known by its address alone or a Biscuit that did not announce its model, is
+  called "Possible". These are neither counted on the Overview nor published.
+- **Some searches report an ordinary Bluetooth device**: those for AirTags,
+  SmartTags, Flipper Zeros, card skimmers, Axon cameras and Meshtastic radios. Its
+  row says which scan found it, and it is listed under Detections as well as under
+  Bluetooth. It is counted and published like any other Bluetooth device. Firmware that does not know one of these searches reports every
+  Bluetooth device instead. Find My trackers and iBeacons are listed under Bluetooth
+  only.
+- **Disconnect frames** are pointed out when more than ten came from one sender
+  within a minute, which can be an attack, with how long ago that was.
+- **Frame counts** stand above the list, as the Biscuit last reported them.
 - **The privacy options hold**, those of whatever holds the connection. Bluetooth
   devices and Wi-Fi clients are listed under the identifier `mac_mode` gives them,
   and `min_rssi` leaves out here what it leaves out elsewhere. For a Biscuit
   behind Home Assistant both are options of its integration entry; for one on
   this app's own Bluetooth or cable they are the app's, and `drop_randomised`
-  counts there too. An access point is listed with its BSSID.
+  counts there too. It does not apply to detections, but it does to trackers and
+  iBeacons, which often use a random address: leave it off to search for those. An access point is listed with its
+  BSSID, and so is a suspected Pineapple.
 - **It says what went wrong.** A scan is sent and answered later. When the
   Biscuit then reports an error, or the app's own Bluetooth failed, the reason
-  stands under the buttons until the next command. When Home Assistant does not
-  answer, the list stays, marked as possibly out of date.
+  stands under the buttons until the next command. Of several commands to one
+  Biscuit, only the last is spoken of. The page stays with a Biscuit that it could
+  not stop, also when Home Assistant does not list it any more, until the operator
+  does something else. When Home Assistant does not answer, the list stays, marked
+  as possibly out of date, and grows old as it would otherwise.
 - **It keeps still when you need it to.** Rows change in place every two seconds.
   **Pause** freezes them, and they do not move while text in the list is
   selected. The page asks for nothing while its tab is in the background.
@@ -265,8 +333,30 @@ a serial cable, and has the two everyday scans and Stop at the top.
 
 | Route | Answer |
 | --- | --- |
-| `GET api/control/devices/local/heard`, `GET api/control/devices/ha/{id}/heard` | `{"items", "total", "crowded_out", "keep_seconds", "connected", "scan_state", "problem"}`, the 300 heard most recently, newest first. An item is `{"ref", "kind", "id", "name", "detail", "channel", "band", "rssi", "best", "seen", "first_age", "last_age"}`, its ages in seconds. `problem` is the last error reported, or empty. 503 `integration_outdated` when Home Assistant's integration is older than this app |
+| `GET api/control/devices/local/heard`, `GET api/control/devices/ha/{device_id}/heard` | `{"items", "total", "full", "keep_seconds", "frames", "connected", "scan_state", "scan_known", "problem", "rota"}`: 300 entries at most, newest first, being every detection and the devices heard most recently. `full` names the places that had to make room: `devices`, `found`, `searched`, `disconnects`. `scan_known` is false when the Biscuit has not been told anything over the present link, or rejected it. An item is `{"ref", "kind", "what", "id", "name", "detail", "network", "asks", "found_by", "burst", "burst_age", "channel", "band", "rssi", "best", "seen", "first_age", "last_age"}`, its ages in seconds; `kind` is `ap`, `bt`, `sta` or `find`, and `what` says which detection. `found_by` is the topic whose scan reported a Bluetooth device, or empty, and `burst` the most disconnect frames from that sender within a minute when there were more than ten, else 0, `burst_age` seconds ago. `problem` is the last error reported, or empty. 503 `integration_outdated` when Home Assistant's integration is older than this app; an error about Home Assistant carries `rota` as well, since the turns are the app's own |
 | `POST …/heard/clear` | `{"cleared": true}` |
+| `GET api/control/scans/plan?listen=networks,flipper` | `{"turns": [["networks"], ["flipper"]]}`, the topics of each scan it would take; starts nothing. 400 `bad_request` for a topic that is not known |
+| `POST api/control/devices/local/scan`, `POST api/control/devices/ha/{device_id}/scan` | Body `{"listen": ["networks", "flipper"], "seconds": 60}`, `seconds` being a whole number from 15 to 300. 201 `{"rota"}` once the first scan has started; otherwise the error, as for a command. Turns that ran before it are over, unless the checks refused it. An error carries `rota` too |
+| `POST api/control/devices/ha/{device_id}/command` | As under Devices. An error carries `rota` too: null when the turns ended although the command did not arrive |
+| `GET api/control/devices` | Also carries `topics`: all of them as `{"id", "radio", "title", "hint"}`, and for each Biscuit the ids it can be asked for. `homeassistant.taking_turns` is `[{"device_id", "name"}]`: the Biscuits whose scans take turns and that Home Assistant does not list at the moment |
+
+`frames` is null, or `{"beacons", "probes", "deauths", "data", "eapol",
+"weakest", "strongest", "age"}`. `rota` is null when nothing was chosen, or:
+
+| Field | Meaning |
+| --- | --- |
+| `chosen` | The topics that were ticked |
+| `turns` | The topics of each scan, in the order they are run |
+| `now` | Which of `turns` it is, from 0; null after one was refused, until the next has started |
+| `next` | Which one comes after it |
+| `seconds` | The time for each turn |
+| `left` | Seconds left of this one; null when one scan hears everything |
+| `waiting` | Empty, or the code of why `next` could not be started, while the app tries it again |
+| `refused` | `[{"turn", "why"}]`: the scans that were refused when they were last tried |
+| `ended` | Empty, or why the turns ended by themselves: `taken_over`, `restarted` when Home Assistant does not know (any more) what the Biscuit was told, `not_taken` when the Biscuit rejected the scans, or the code of the error. It is kept for twelve hours |
+| `ended_age` | Seconds since then, or null |
+
+All of these routes are for administrators only.
 
 ### What's new
 
@@ -388,8 +478,8 @@ takes.
   refusal is reported at once instead of vanishing into the queue; the runner
   re-plans and is the authority. What goes wrong after a command was queued (a
   connect that timed out, an error the Biscuit sent back, a search on a host
-  without a Bluetooth adapter) is in the answer's `problem`, a short code the
-  view puts into words. It is taken back when a later search or connect works.
+  without a Bluetooth adapter) is in the answer's `problem`: a short code the
+  view puts into words, or what the Biscuit said, with addresses replaced. It is taken back when a later search or connect works.
 - **Live without getting in the way.** The view asks for the state of both
   paths every five seconds. A Biscuit's figures (link, scan, counts, signal)
   are redrawn in place; its controls are not touched, so a command that has
@@ -405,15 +495,18 @@ takes.
   of date, and takes that back when a refresh works again.
 - **Through Home Assistant.** The Biscuits the `biscuit_recon` integration is
   connected to through Home Assistant's Bluetooth proxies. The bridge reaches
-  them through two WebSocket commands the integration registers, over the
+  them through WebSocket commands the integration registers, over the
   Supervisor's proxy to Core, authenticated with the token the Supervisor
-  issues to the app's container (`homeassistant_api: true`). Both commands
-  require a Home Assistant administrator.
+  issues to the app's container (`homeassistant_api: true`). All of them
+  require a Home Assistant administrator. Two serve this view, `biscuit_recon/devices`
+  and `biscuit_recon/command`; those under `biscuit_recon/observations` serve Live
+  results and those under `biscuit_recon/capture` the capture tool.
 - **One gate, in the integration.** `biscuit_recon/command` names a catalogue
   key and routes it through the integration's own `async_run_command` — the
   same path the `biscuit_recon.run_command` action uses. An offensive command
   runs only with the first-run terms accepted, the `attacks_enabled` master
-  switch on, and a `confirm` that echoes the key; every attempt is audited
+  switch on, and a `confirm` that echoes the key; every attempt is audited, there
+  or, when it does not get that far, by the app
   ([ADR-0005](architecture/decisions/0005-attack-command-gating.md),
   [ADR-0015](architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md)).
   The app is a second **admin** surface, not a weaker path: it adds no gate of
@@ -423,15 +516,17 @@ takes.
   taken back when another attack is chosen — but the authority is the gated path,
   which checks all three interlocks again. Attacks are still refused over MQTT
   (owner decision 3); this is the WebSocket interface, not MQTT.
-- **What comes back.** Each Biscuit's device id, name, address, firmware,
+- **What this view gets.** Each Biscuit's device id, name, address, firmware,
   link health, proxy name (without its hardware address), scan state, counts
-  and whether its attack master switch is on. Nothing the Biscuit observed is
-  sent. The bridge reduces the answer again to known fields of known types,
+  and whether its attack master switch is on. Nothing it observed is sent, but
+  `problem` can be its own words about what went wrong, with addresses replaced.
+  The bridge reduces the answer again to known fields of known types,
   maps Home Assistant's errors to a fixed list and never echoes them; a
   refusal carries only the shared core's own token.
 - **One connection.** The bridge holds one WebSocket connection to Core,
-  opened on first use and reopened after a failure, and sends one request at
-  a time. The view refreshes every five seconds while it is open, and stops
+  opened on first use and reopened after a failure. Requests run side by side on
+  it, so that a Biscuit that is hard to reach does not hold up a Stop for another;
+  commands to one Biscuit go one after another. The view refreshes every five seconds while it is open, and stops
   when the operator leaves it.
 - **Outside Home Assistant** (no Supervisor token), the second path says so
   and every command to it answers 404.

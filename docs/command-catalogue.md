@@ -2,8 +2,9 @@
 
 The full documented command set copied from the Biscuit firmware's Terminal
 Commands reference (supplied by the device owner), grouped by category, with the
-safety controls this build enforces. The machine-readable source of truth is
-`bridge/biscuit_bridge/catalogue.py`.
+safety controls this build enforces. Six types of `sniffbt` are not in that
+reference and were read from the published firmware. The machine-readable source
+of truth is `bridge/biscuit_bridge/catalogue.py`.
 
 Commands are sent over the documented BLE grammar `CMD:<command>:<params>`
 (see `biscuit-ble-protocol.md`). Over MQTT, run any entry that is not an
@@ -56,8 +57,8 @@ length limits, so nothing an operator types can inject a second command.
    `/config/biscuit-audit.log`) and to the add-on log.
 
 These are defence in depth: the master switch, the per-invocation confirm, and
-the audit log are independent. The bridge emits only documented commands; it
-never automates attacks or fires them from a trigger.
+the audit log are independent. The bridge emits only the commands in this
+catalogue; it never automates attacks or fires them from a trigger.
 
 ## Categories
 
@@ -73,12 +74,14 @@ Legend: **gated** = attack (master switch + confirm + audit); *audit* = logged;
 ### Wi-Fi Scanning (default surface)
 
 `scan_ap` `scanap` · `scan_sta` `scansta` · `scan_all` `scanall` ·
-`sniff_beacon` · `sniff_probe` · `sniff_deauth` · `sniff_pwn` (`capture`) ·
+`sniff_beacon` · `sniff_probe` · `sniff_deauth` · `sniff_pwn` ·
 `sniff_pinescan` · `sniff_multissid` · `sniff_pmkid` (`capture`) ·
-`sniff_pmkid_d` (`-d`, `capture`,`active`) · `sniff_pmkid_dl` (`-d -l`) ·
-`sniff_pmkid_channels` (`channels=…`) · `packetmonitor` (`capture`) ·
-`packetcount` (`capture`, `DATA:STATS` statistics) · `channelanalyze` ·
+`sniff_pmkid_channels` (`channels=…`, `capture`) · `packetmonitor` (`capture`) ·
+`packetcount` (`DATA:STATS` statistics) · `channelanalyze` ·
 `stopscan` · `stopscan_f` (`-f`).
+
+`sniff_pwn` hears what a Pwnagotchi says of itself, and `packetcount` counts
+frames. Neither records a handshake, so they are no longer marked `capture`.
 
 ### Device management
 
@@ -87,11 +90,17 @@ the Biscuit, then disconnects.
 
 ### Wi-Fi Scanners (active)
 
-`scan_ping` `scan_arp` `scan_ports` `scan_ssh` `scan_telnet` — all `active`.
+`scan_ping` `scan_arp` `scan_ports` `scan_ssh` `scan_telnet` — all `active`. The
+Biscuit has to join a network first, and takes its name and password with the
+command (`SSID,PASSWORD`, read from the firmware). This build does not send them,
+so the Biscuit answers with an error.
 
 ### Wardriving (active)
 
-`wardrive` `btwardrive` `flockwardrive` `btflockwardrive` `wardriveall`.
+`wardrive` (2.4 GHz according to the vendor; a dual-band device also reported
+5 GHz) · `wardrive5g` (5 GHz) · `btwardrive` · `flockwardrive` ·
+`btflockwardrive` (Bluetooth and Flock) · `wardriveall` (2.4 and 5 GHz,
+Bluetooth, Flock and Meta).
 
 The records carry no position: in the vendor's own set-up the phone app adds it.
 A Biscuit driven from Home Assistant therefore lists what it hears, but not where.
@@ -101,20 +110,52 @@ A Biscuit driven from Home Assistant therefore lists what it hears, but not wher
 `sniffbt` (`type=…`) · `sniffbt_all` (no-argument preset, used by the device
 button) · `sniffskim`.
 
-The `sniffbt` key takes a required `type` from the allow-list
-`{all, airtag, flipper, flock, axon, meshtastic}` (the single source of truth is
-`catalogue.BT_SCAN_TYPES`). Run it either way:
+The `sniffbt` key takes a required `type` from an allow-list (the single source
+of truth is `catalogue.BT_SCAN_TYPES`):
+
+- documented by the vendor: `all`, `airtag`, `flipper`, `flock`, `axon`,
+  `meshtastic`;
+- read from firmware v1.7.52, and not tried on a device yet: `findmy`,
+  `samsung`, `meta`, `nyanbox`, `biscuit`, `ibeacon`. Firmware that does not know
+  a type runs the general scan instead.
+
+Run it either way:
 
 ```json
 {"command":"run","key":"sniffbt","args":"type=airtag"}
 ```
 
 or, in Home Assistant, with the dedicated `biscuit_recon.start_bt_scan` action,
-which offers the same list as a dropdown. An undocumented type is refused.
+which offers the same list as a dropdown. Any other type is refused.
 
 `flocksig` is the Flock IE-fingerprint scan (C5 firmware 1.5.8+, dual-radio
 also WROOM 1.5.7+). All three arguments are mandatory:
 `require_oui=<true|false>,band=<2.4|5|both>,full_sweep=<true|false>`.
+
+### What Live results offers
+
+The app's Live results asks what to listen for and picks the commands itself
+([ADR-0035](architecture/decisions/0035-listen-for-several-things-in-turns.md)).
+It uses `scan_ap`, `scan_all`, `sniff_beacon`, `sniff_probe`, `sniff_deauth`,
+`sniff_pinescan`, `sniff_pwn`, `packetcount`, `sniffbt`, `sniffbt_all`,
+`sniffskim`, `flockwardrive`, `flocksig`, `btflockwardrive` and `wardriveall`. It
+leaves these out. Those that are not attacks can still be run under **Devices**,
+except the five network scanners:
+
+| Not offered | Why |
+|---|---|
+| Every attack | An attack is chosen on its own and confirmed each time, never ticked in a list |
+| `sniff_pmkid`, `sniff_pmkid_channels` | They record handshakes |
+| `packetmonitor` | It captures raw frames. What it sends is not documented, and the app does not read it |
+| `channelanalyze` | It measures one channel. The documented command does not say which one, and the app does not read its record (`DATA:CHANACT:`) |
+| `sniff_multissid` | It sends nothing over Bluetooth: it writes to the Biscuit's serial port only (read from the firmware for boards with one chip) |
+| `scan_ping`, `scan_arp`, `scan_ports`, `scan_ssh`, `scan_telnet` | They need a network's name and password, which this build cannot send, and what they find is not read |
+| `sniffbt` with `type=flock` | `flockwardrive` hears the same cameras over Bluetooth, and over Wi-Fi as well |
+| `scan_sta` | `scan_all` hears the same clients without a scan before it |
+| `wardrive`, `wardrive5g`, `btwardrive` | The scans above hear the same |
+
+`sniffesp`, which the firmware also takes, is not in the catalogue at all: in the
+same image it starts nothing.
 
 ### Wi-Fi Attacks — GATED
 
@@ -132,6 +173,22 @@ also WROOM 1.5.7+). All three arguments are mandatory:
 | `atk_probe` | `attack` | `type=probe,targets=SSID,BSSID,CH;...` |
 | `atk_badmsg` | `attack` | `type=badmsg[,targeted=true],targets=STA,BSSID,CH,SSID;...` |
 | `atk_sleep` | `attack` | `type=sleep[,targeted=true],targets=STA,BSSID,CH,SSID;...` |
+| `sniff_pmkid_d` | `sniffpmkid` | `-d` (`capture`): sends deauthentication frames to obtain the PMKID |
+| `sniff_pmkid_dl` | `sniffpmkid` | `-d -l` (`capture`): the same, only for the access points selected on the Biscuit (read from the firmware) |
+
+**Changed:** `sniff_pmkid_d` and `sniff_pmkid_dl` were listed as ordinary scans.
+They disconnect devices, so they are attacks now and need what every attack
+needs: accepted terms, the master switch and `confirm`. Over MQTT they are
+refused, as every attack is. An automation that runs one of them through the
+integration has to add the confirmation:
+
+```yaml
+action: biscuit_recon.run_command
+data:
+  device_id: <pick the Biscuit in the UI>
+  key: sniff_pmkid_d
+  confirm: sniff_pmkid_d
+```
 
 A target list carries at most 25 entries (the firmware maximum). A command
 goes out as one Bluetooth write, so the app takes at most 480 characters of

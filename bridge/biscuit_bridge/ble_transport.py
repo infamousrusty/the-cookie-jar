@@ -64,6 +64,7 @@ CONNECT_TIMEOUT = "connect_timeout"
 BLUETOOTH_FAILED = "bluetooth_failed"
 # Codes that describe this host rather than one device or one attempt.
 HOST_CODES = frozenset({NO_ADAPTER, BLUETOOTH_UNAVAILABLE})
+BLUETOOTH_CODES = HOST_CODES | {DEVICE_NOT_FOUND, CONNECT_TIMEOUT, BLUETOOTH_FAILED}
 
 
 class BluetoothError(Exception):

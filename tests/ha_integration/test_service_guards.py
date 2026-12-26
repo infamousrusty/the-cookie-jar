@@ -1,8 +1,11 @@
 """What the two services refuse before anything reaches a Biscuit: a device
-that is not one, and a command that is not in the catalogue."""
+that is not one, a command that is not in the catalogue, and an attack that is
+missing one of its three interlocks."""
 
 from __future__ import annotations
 
+import json
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -11,14 +14,28 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.biscuit_recon.const import AUDIT_LOG_FILENAME, CONF_ADDRESS, DOMAIN
+from custom_components.biscuit_recon.const import (
+    AUDIT_LOG_FILENAME,
+    CONF_ADDRESS,
+    DOMAIN,
+    OPT_ATTACKS_ENABLED,
+    OPT_REGION,
+)
+from custom_components.biscuit_recon.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
 
 @pytest.fixture
-async def entry(hass, link):
-    entry = MockConfigEntry(domain=DOMAIN, title="Biscuit", data={CONF_ADDRESS: ADDRESS})
+def options() -> dict:
+    return {}
+
+
+@pytest.fixture
+async def entry(hass, link, options):
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Biscuit", data={CONF_ADDRESS: ADDRESS}, options=options
+    )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -73,3 +90,72 @@ async def test_a_key_outside_the_catalogue_is_refused_and_nothing_is_sent(hass, 
     assert link.client.writes == []
     # Not a catalogued command, so there is no command to audit.
     assert not Path(hass.config.path(AUDIT_LOG_FILENAME)).exists()
+
+
+# These record handshakes, and send deauthentication frames to get them.
+DEAUTH_CAPTURES = {
+    "sniff_pmkid_d": b"CMD:sniffpmkid:-d",
+    "sniff_pmkid_dl": b"CMD:sniffpmkid:-d -l",
+}
+SWITCHED_ON = {OPT_ATTACKS_ENABLED: True, OPT_REGION: "uk_eu"}
+
+
+async def accept_terms(hass) -> None:
+    ledger = AcceptanceLedger(hass.config.config_dir)
+    await hass.async_add_executor_job(
+        lambda: ledger.record(device_id=ADDRESS, region="uk_eu", accepted_by="test")
+    )
+
+
+async def run_and_read_audit(hass, entry, key, confirm, refusal=None) -> dict:
+    """Run it with the action, and return the one audit record this leaves."""
+    data = {"device_id": biscuit_device(hass, entry), "key": key, "confirm": confirm}
+    expected = pytest.raises(HomeAssistantError, match=refusal) if refusal else nullcontext()
+    with expected:
+        await hass.services.async_call(DOMAIN, "run_command", data, blocking=True)
+    [line] = Path(hass.config.path(AUDIT_LOG_FILENAME)).read_text().splitlines()
+    return json.loads(line)
+
+
+@pytest.mark.parametrize("key", DEAUTH_CAPTURES)
+@pytest.mark.parametrize(
+    ("options", "accepted", "confirmed", "reason"),
+    [
+        (SWITCHED_ON, False, True, "terms_not_accepted"),
+        ({OPT_REGION: "uk_eu"}, True, True, "attacks_disabled"),
+        (SWITCHED_ON, True, False, "attack_requires_confirm"),
+    ],
+)
+async def test_a_capture_that_deauthenticates_is_refused_without_all_three_interlocks(
+    hass, link, entry, key, accepted, confirmed, reason
+):
+    if accepted:
+        await accept_terms(hass)
+    record = await run_and_read_audit(
+        hass, entry, key, key if confirmed else "", refusal=f"command refused: {reason}"
+    )
+    assert link.client.writes == []
+    assert entry.runtime_data.scan.known is False
+    assert (record["command"], record["ble"], record["detail"]) == (key, "(refused)", reason)
+    assert (record["attack"], record["ok"]) == (True, False)
+
+
+@pytest.mark.parametrize("options", [SWITCHED_ON])
+async def test_a_refused_attack_is_audited_however_its_key_was_written(hass, link, entry):
+    """``plan`` reads it without the spaces round it, and so must what records a refusal."""
+    record = await run_and_read_audit(
+        hass, entry, "  sniff_pmkid_d ", "", refusal="command refused: terms_not_accepted"
+    )
+    assert link.client.writes == []
+    assert (record["command"].strip(), record["attack"]) == ("sniff_pmkid_d", True)
+
+
+@pytest.mark.parametrize("key", DEAUTH_CAPTURES)
+@pytest.mark.parametrize("options", [SWITCHED_ON])
+async def test_a_capture_that_deauthenticates_runs_with_all_three_and_is_audited(
+    hass, link, entry, key
+):
+    await accept_terms(hass)
+    record = await run_and_read_audit(hass, entry, key, key)
+    assert link.client.writes == [DEAUTH_CAPTURES[key]]
+    assert (record["command"], record["attack"], record["ok"]) == (key, True, True)

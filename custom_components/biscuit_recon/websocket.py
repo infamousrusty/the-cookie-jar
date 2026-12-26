@@ -6,7 +6,8 @@ Supervisor's Core proxy with the token issued to its container:
 ``biscuit_recon/devices``
     Each loaded Biscuit's identity, link health, scan state, observation counts
     and whether its attack master switch is on. Nothing the Biscuit observed is
-    included, and the proxy is named without its hardware address.
+    included, and the proxy is named without its hardware address. What it said
+    went wrong last is, in its own words with addresses replaced.
 
 ``biscuit_recon/command``
     Run one catalogue command on a Biscuit, by ``key``, with optional ``args``
@@ -57,6 +58,7 @@ from homeassistant.helpers import device_registry as dr
 from .capture import DEFAULT_LINES, DEFAULT_SECONDS, FETCH_LIMIT, CaptureBusy
 from .const import CONF_ADDRESS, CONF_FIRMWARE, DOMAIN, OPT_ATTACKS_ENABLED
 from .coordinator import BiscuitConnection
+from .core.scans import TOPIC_IDS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -93,7 +95,7 @@ _MAX_TEXT = 64
 _MAX_KEY = 64
 _MAX_ARGS = 480
 _MAX_CONFIRM = 64
-# Devices in one answer. An entry is at most about 700 bytes of JSON, so an
+# Devices in one answer. An entry is at most about 800 bytes of JSON, so an
 # answer this long always fits in the 256 KiB the app accepts.
 OBSERVATIONS_LIMIT = 300
 
@@ -119,6 +121,19 @@ def _loaded_entries(hass: HomeAssistant) -> list[ConfigEntry]:
     ]
 
 
+def _scan_details(conn: BiscuitConnection) -> dict[str, Any]:
+    return {
+        # False until it has been told what to do over this connection, and when
+        # it rejected that: "idle" then does not mean that somebody stopped it.
+        "scan_known": conn.scan.known,
+        # What somebody last wanted of it (``ScanState.told``), also when it is
+        # not connected now: the app's turns are not to undo a Stop.
+        "scan_told": conn.scan.told,
+        # Why the last command came to nothing, when the Biscuit said so.
+        "problem": _text(conn.problem),
+    }
+
+
 def device_summary(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any] | None:
     """What the app may know about one Biscuit, or ``None`` without a device."""
     device_id = _device_id(hass, entry)
@@ -139,12 +154,16 @@ def device_summary(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any] | 
         "proxy": _text(conn.connection_source),
         "reachability": _text(conn.reachability),
         "seconds_since_seen": round(since, 1) if since is not None else None,
-        "scan_state": _text(conn.scan_state) or "idle",
+        "scan_state": _text(conn.scan.key) or "idle",
+        **_scan_details(conn),
         "counts": {kind: int(conn.counts.get(kind, 0)) for kind in ("bt", "ap", "sta")},
         # The attack master switch for this Biscuit. The app offers the attack
         # controls only when it is on; the terms acceptance and the per-command
         # confirm are enforced by async_run_command when one is pressed.
         "attacks_enabled": bool(entry.options.get(OPT_ATTACKS_ENABLED, False)),
+        # What this version can listen for and understands the results of. The
+        # app may be newer, and offers no more than this.
+        "topics": sorted(TOPIC_IDS),
     }
 
 
@@ -209,7 +228,9 @@ async def ws_command(
     from . import async_run_command
 
     try:
-        await async_run_command(hass, entry, msg["key"], args=msg["args"], confirm=msg["confirm"])
+        await async_run_command(
+            hass, entry, msg["key"], args=msg["args"], confirm=msg["confirm"], by_app=True
+        )
     except HomeAssistantError as exc:
         code, reason = _refusal(exc)
         connection.send_error(msg["id"], code, reason)
@@ -244,9 +265,8 @@ def ws_observations(
         {
             **conn.heard.snapshot(msg["limit"]),
             "connected": bool(conn.connected),
-            "scan_state": _text(conn.scan_state) or "idle",
-            # Why the last command came to nothing, when the Biscuit said so.
-            "problem": _text(conn.last_error),
+            "scan_state": _text(conn.scan.key) or "idle",
+            **_scan_details(conn),
         },
     )
 

@@ -40,6 +40,9 @@ ACCEPTANCE_LOG_FILENAME = "biscuit-acceptance.jsonl"
 
 # Device is considered to have dropped if nothing has been seen for this long.
 STALE_AFTER_SECONDS = 120
+# A Biscuit answers a command within a tenth of a second, through a proxy in a
+# little more.
+ANSWER_WITHIN_SECONDS = 10
 
 # Entity state is written at most once per this many seconds while notifications
 # stream in (the first update is immediate, the rest are merged).

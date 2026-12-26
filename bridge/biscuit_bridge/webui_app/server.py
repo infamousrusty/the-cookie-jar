@@ -61,7 +61,13 @@ from ..capture.biscuit import SCANS, BiscuitCapture
 from ..capture.service import MAX_LINES, MAX_SECONDS
 from ..catalogue import CATALOGUE
 from ..commands import CONN_COMMANDS, CommandError, plan
-from ..ha_devices import HEARD_LIMIT, MAX_ARGS, HaDevices, HaDevicesError
+from ..ha_devices import (
+    HEARD_LIMIT,
+    INTEGRATION_OUTDATED,
+    MAX_ARGS,
+    HaDevices,
+    HaDevicesError,
+)
 from ..map_tiles import MapSettings
 from ..receiver_admin import (
     MAX_EXPORT_BYTES,
@@ -71,6 +77,8 @@ from ..receiver_admin import (
     ReceiverUnavailable,
     read_limited,
 )
+from ..scan_rota import HomeAssistantLine, Line, LocalLine, ScanError, ScanRota
+from ..scans import TOPIC_IDS, TOPICS, turns
 from .changes import Changelog
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -400,19 +408,27 @@ def _catalogue() -> list[dict[str, Any]]:
     ]
 
 
-def _run_fields(body: dict[str, Any]) -> tuple[str, str, str]:
-    """``(key, args, confirm)`` from a run request body, or a refusal."""
+def _run_fields(runner: Runner, body: dict[str, Any], about: str = "") -> tuple[str, str, str]:
+    """``(key, args, confirm)`` from a run request body, or a refusal.
+
+    An attack that is refused here gets no further, so it is put on record here,
+    with what ``about`` says of the Biscuit.
+    """
     key = body.get("key")
     args = body.get("args", "")
     confirm = body.get("confirm", "")
     if not isinstance(key, str) or not _KEY.fullmatch(key):
         raise ReceiverError(400, "bad_request")
+    wrong = ""
     if not isinstance(args, str):
-        raise ReceiverError(400, "bad_request")
-    if len(args) > MAX_ARGS:
-        raise ReceiverError(400, "args_too_long")
-    if not isinstance(confirm, str) or len(confirm) > _MAX_CONFIRM:
-        raise ReceiverError(400, "bad_request")
+        wrong = "bad_request"
+    elif len(args) > MAX_ARGS:
+        wrong = "args_too_long"
+    elif not isinstance(confirm, str) or len(confirm) > _MAX_CONFIRM:
+        wrong = "bad_request"
+    if wrong:
+        runner.audit_refused(key, f"{wrong}; {about}" if about else wrong)
+        raise ReceiverError(400, wrong)
     return key, args, confirm
 
 
@@ -422,7 +438,7 @@ def _problem(text: object) -> str:
     return _HARDWARE_ADDRESS.sub("(address)", shown)[:_LOCAL_ERROR_TEXT]
 
 
-def _local_devices(runner: Runner) -> dict[str, Any]:
+def _local_devices(runner: Runner, turns_ended: bool) -> dict[str, Any]:
     """The Biscuits this app's own Bluetooth reaches, as the Devices view shows them."""
     state = runner.state_snapshot()
     counts = state.get("counts", {}) or {}
@@ -431,14 +447,15 @@ def _local_devices(runner: Runner) -> dict[str, Any]:
         "connected": str(state.get("connected") or ""),
         "scan_state": str(state.get("scan_state") or "idle"),
         "counts": {kind: int(counts.get(kind, 0)) for kind in ("bt", "ap", "sta")},
-        # The Biscuit the live list is about, while there is anything in it: it
-        # can still be read after that Biscuit has gone.
-        "heard_from": runner.heard_from if len(runner.heard) else "",
+        # The Biscuit the live list is about, while there is anything in it, or
+        # to be said about its scans: that can still be read after it has gone.
+        "heard_from": runner.heard_from if len(runner.heard) or turns_ended else "",
         # This bridge's own attack master switch and whether the terms are
         # accepted, so the view offers the offensive controls the same way it
         # does for a proxied Biscuit. The runner's planner is the authority.
         "attacks_enabled": bool(state.get("attacks_enabled")),
         "terms_accepted": bool(state.get("terms_accepted")),
+        "topics": sorted(TOPIC_IDS),
         "devices": [
             {
                 "address": str(d.get("address", "")),
@@ -450,7 +467,7 @@ def _local_devices(runner: Runner) -> dict[str, Any]:
         ],
         # Why nothing is found, when that is the case: on a host without a
         # Bluetooth adapter this says so. Shown as text.
-        "problem": _problem(state.get("last_error")),
+        "problem": _problem(runner.problem),
     }
 
 
@@ -468,7 +485,26 @@ _HA_STATUS = {
 }
 
 
-def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
+# With these the integration had the command, and has put an attack on record itself.
+_ON_RECORD_IN_HA = frozenset({"command_refused", "biscuit_unreachable"})
+# With these it had not, and the app puts it on record. With any other, it may have.
+_NEVER_ARRIVED = {
+    "bad_request": "(refused)",
+    "integration_outdated": "(refused)",
+    "integration_missing": "(not sent)",
+    "ha_device_not_found": "(not sent)",
+    "ha_unauthorized": "(not sent)",
+}
+
+
+# How long one of several scans may have its turn, in seconds. Shorter, and the
+# Biscuit has not been through the Wi-Fi channels; longer, and the list has
+# forgotten what the first turn heard by the time it comes round again.
+_TURN_SECONDS = range(15, 301)
+_MAX_TOPICS_TEXT = 512
+
+
+def _control_routes(runner: Runner, ha: HaDevices | None, rota: ScanRota) -> list[web.RouteDef]:
     """The Devices view: Biscuits on this app's Bluetooth and behind Home Assistant.
 
     Full control on both paths, the same a Biscuit gets through the integration
@@ -482,10 +518,38 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
     ``heard`` is what a Biscuit has heard lately, one entry for each device,
     for the live list (ADR-0028). It is personal data: administrators only,
     never cached, and held in memory at its source.
+
+    ``scan`` starts what it takes to hear the topics it is given: one scan, or
+    several that take turns (``scan_rota``, ADR-0035). It takes topics, never a
+    command, and no topic is an attack. Any other command to the same Biscuit
+    ends the turns.
     """
 
     def answer(data: dict[str, Any], status: int = 200) -> web.Response:
         return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
+
+    # What the Biscuits behind Home Assistant are called, by their name in the rota.
+    names: dict[str, str] = {}
+
+    def taking_turns(listed: list[dict[str, Any]]) -> list[dict[str, str]]:
+        """The Biscuits that scans take turns on, and that Home Assistant does not list now.
+
+        The turns wait for it here, and it must be possible to stop them.
+        """
+        running = [target for target in rota.running() if target != _LOCAL]
+        for gone in names.keys() - set(running):
+            del names[gone]
+        names.update({_through_ha(device["device_id"]): device["name"] for device in listed})
+        missing = set(running) - {_through_ha(device["device_id"]) for device in listed}
+        return [
+            {"device_id": target.removeprefix(_through_ha("")), "name": names.get(target, "")}
+            for target in running
+            if target in missing
+        ]
+
+    def local_turns() -> dict[str, Any] | None:
+        """What was chosen for the Biscuit on this app's own Bluetooth, and not for another."""
+        return rota.status(_LOCAL, runner.connected or runner.heard_from)
 
     async def devices(request: web.Request) -> web.StreamResponse:
         if (refused := _not_admin(request)) is not None:
@@ -497,15 +561,20 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
                 remote["reachable"] = True
             except HaDevicesError as err:
                 remote.update(reachable=False, error=err.code, devices=[])
+            remote["taking_turns"] = taking_turns(remote["devices"])
+        local_rota = local_turns()
         return answer(
             {
                 # This app's version, which the integration is released with:
                 # the view names it when Home Assistant's copy is missing or
                 # older, so the operator knows which one to install.
                 "version": __version__,
-                "local": _local_devices(runner),
+                "local": _local_devices(runner, bool(local_rota and local_rota["ended"])),
                 "homeassistant": remote,
                 "catalogue": _catalogue(),
+                "topics": [
+                    {"id": t.id, "radio": t.radio, "title": t.title, "hint": t.hint} for t in TOPICS
+                ],
             }
         )
 
@@ -514,17 +583,29 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
             return refused
         if ha is None:
             return answer({"error": "ha_not_enabled"}, 404)
+        device_id = request.match_info["device_id"]
+        target = _through_ha(device_id)
+        about = f"device_id={device_id}"
         try:
             body = await _json_object(request, frozenset({"key", "args", "confirm"}))
-            key, args, confirm = _run_fields(body)
+            key, args, confirm = _run_fields(runner, body, about)
         except ReceiverError as err:
             return answer({"error": err.code}, err.status)
         try:
-            sent = await ha.command(
-                request.match_info["device_id"], key, args=args, confirm=confirm
-            )
+            async with rota.handover(target):
+                # The integration refuses an attack that lacks one of its three
+                # interlocks, and puts the attempt on record. One from before this
+                # command was known to be an attack would run it.
+                if not await ha.gates(device_id, key):
+                    raise HaDevicesError(INTEGRATION_OUTDATED)
+                sent = await ha.command(device_id, key, args=args, confirm=confirm)
         except HaDevicesError as err:
-            reply = {"error": err.code}
+            if err.code not in _ON_RECORD_IN_HA:
+                runner.audit_refused(
+                    key, f"{err.code}; {about}", ble=_NEVER_ARRIVED.get(err.code, "(not confirmed)")
+                )
+            # Whether a Stop that did not arrive has ended the turns all the same.
+            reply: dict[str, Any] = {"error": err.code, "rota": rota.status(target)}
             if err.reason and err.code == "command_refused":
                 reply["reason"] = err.reason
             return answer(reply, _HA_STATUS.get(err.code, 502))
@@ -543,9 +624,9 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
         if not isinstance(command, str):
             return answer({"error": "bad_request"}, 400)
         if command == "run":
-            return await _local_run(runner, body, answer)
+            return await _local_run(runner, rota, body, answer)
         if command in CONN_COMMANDS:
-            return await _local_conn(runner, command, body, answer)
+            return await _local_conn(runner, rota, command, body, answer)
         return answer({"error": "bad_request"}, 400)
 
     async def remote_heard(request: web.Request) -> web.StreamResponse:
@@ -553,10 +634,18 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
             return refused
         if ha is None:
             return answer({"error": "ha_not_enabled"}, 404)
+        device_id = request.match_info["device_id"]
+        target = _through_ha(device_id)
+        mark = rota.mark(target)
         try:
-            return answer(await ha.heard(request.match_info["device_id"]))
+            heard = await ha.heard(device_id)
         except HaDevicesError as err:
-            return answer({"error": err.code}, _HA_STATUS.get(err.code, 502))
+            # The turns are this app's, whether or not Home Assistant answers.
+            return answer(
+                {"error": err.code, "rota": rota.status(target)}, _HA_STATUS.get(err.code, 502)
+            )
+        rota.saw(target, mark, heard.pop("scan_told"))
+        return answer({**heard, "rota": rota.status(target)})
 
     async def remote_heard_clear(request: web.Request) -> web.StreamResponse:
         if (refused := _not_admin(request)) is not None:
@@ -575,14 +664,16 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
     async def local_heard(request: web.Request) -> web.StreamResponse:
         if (refused := _not_admin(request)) is not None:
             return refused
+        doing = runner.doing()
+        rota.saw(_LOCAL, rota.mark(_LOCAL), doing.pop("scan_told"))
         return answer(
             {
                 **runner.heard.snapshot(HEARD_LIMIT),
-                "connected": bool(runner.connected),
-                "scan_state": runner.scan_state,
+                **doing,
+                "rota": local_turns(),
                 # A command to this transport is only queued, so why it failed
                 # is known after its answer: said here, next to the list.
-                "problem": _problem(runner.last_error),
+                "problem": _problem(runner.problem),
             }
         )
 
@@ -596,25 +687,97 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
         runner.heard.clear()
         return answer({"cleared": True})
 
+    async def scan_plan(request: web.Request) -> web.StreamResponse:
+        """The turns it would take to hear some topics; starts nothing."""
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        text = request.rel_url.query.get("listen", "")
+        if len(text) > _MAX_TOPICS_TEXT:
+            return answer({"error": "bad_request"}, 400)
+        wanted = frozenset(text.split(","))
+        try:
+            scans = turns(wanted)
+        except ValueError:
+            return answer({"error": "bad_request"}, 400)
+        return answer({"turns": [[t for t in scan.hears if t in wanted] for scan in scans]})
+
+    async def start_scan(
+        request: web.Request, target: str, line: Line, whose: str = ""
+    ) -> web.StreamResponse:
+        try:
+            listen, seconds = _scan_fields(
+                await _json_object(request, frozenset({"listen", "seconds"}))
+            )
+            started = await rota.start(target, line, listen, seconds, whose=whose)
+            return answer({"rota": started}, 201)
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        except ScanError as err:
+            reply: dict[str, Any] = {"error": err.code, "rota": rota.status(target, whose)}
+            if err.code == "command_refused" and err.reason:
+                reply["reason"] = err.reason if _SAFE_REASON.fullmatch(err.reason) else "refused"
+            return answer(reply, _HA_STATUS.get(err.code, 502))
+
+    async def remote_scan(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        if ha is None:
+            return answer({"error": "ha_not_enabled"}, 404)
+        device_id = request.match_info["device_id"]
+        return await start_scan(request, _through_ha(device_id), HomeAssistantLine(ha, device_id))
+
+    async def local_scan(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        return await start_scan(request, _LOCAL, LocalLine(runner), runner.connected)
+
     return [
         web.get("/api/control/devices", devices),
+        web.get("/api/control/scans/plan", scan_plan),
         web.post("/api/control/devices/ha/{device_id}/command", remote_command),
+        web.post("/api/control/devices/ha/{device_id}/scan", remote_scan),
         web.get("/api/control/devices/ha/{device_id}/heard", remote_heard),
         web.post("/api/control/devices/ha/{device_id}/heard/clear", remote_heard_clear),
         web.post("/api/control/devices/local/command", local_command),
+        web.post("/api/control/devices/local/scan", local_scan),
         web.get("/api/control/devices/local/heard", local_heard),
         web.post("/api/control/devices/local/heard/clear", local_heard_clear),
     ]
 
 
+# What the rota calls each Biscuit.
+_LOCAL = "local"
+
+
+def _through_ha(device_id: str) -> str:
+    return "ha:" + device_id
+
+
+def _scan_fields(body: dict[str, Any]) -> tuple[frozenset[str], int]:
+    """``(topics, seconds)`` from a request to listen for something, or a refusal."""
+    listen, seconds = body.get("listen"), body.get("seconds")
+    if (
+        not isinstance(listen, list)
+        or not listen
+        or not all(isinstance(topic, str) and topic in TOPIC_IDS for topic in listen)
+        or type(seconds) is not int
+        or seconds not in _TURN_SECONDS
+    ):
+        raise ReceiverError(400, "bad_request")
+    return frozenset(listen), seconds
+
+
 async def _local_run(
-    runner: Runner, body: dict[str, Any], answer: Callable[..., web.Response]
+    runner: Runner,
+    rota: ScanRota,
+    body: dict[str, Any],
+    answer: Callable[..., web.Response],
 ) -> web.Response:
     """Run a catalogue command on this app's own Biscuit, through the planner."""
     if set(body) - {"command", "key", "args", "confirm"}:
         return answer({"error": "bad_request"}, 400)
     try:
-        key, args, confirm = _run_fields(body)
+        key, args, confirm = _run_fields(runner, body)
     except ReceiverError as err:
         return answer({"error": err.code}, err.status)
     payload = {"command": "run", "key": key, "args": args, "confirm": confirm}
@@ -631,13 +794,19 @@ async def _local_run(
     except CommandError as exc:
         token = str(exc)
         reason = token if _SAFE_REASON.fullmatch(token) else "refused"
+        runner.audit_refused(key, reason)
         return answer({"error": "command_refused", "reason": reason}, 422)
-    await runner.submit_command(payload)
+    async with rota.handover(_LOCAL):
+        await runner.submit_command(payload)
     return answer({"queued": key}, 202)
 
 
 async def _local_conn(
-    runner: Runner, command: str, body: dict[str, Any], answer: Callable[..., web.Response]
+    runner: Runner,
+    rota: ScanRota,
+    command: str,
+    body: dict[str, Any],
+    answer: Callable[..., web.Response],
 ) -> web.Response:
     """Search for Biscuits in range, connect to a found one, or disconnect."""
     if command in ("discover", "disconnect"):
@@ -648,7 +817,11 @@ async def _local_conn(
         # radio to search with, and the view offers it on no other.
         if command == "discover" and runner.state_snapshot().get("transport") != "ble":
             return answer({"error": "bad_request"}, 400)
-        await runner.submit_command({"command": command})
+        if command == "discover":  # leaves the connected Biscuit, and its scan, alone
+            await runner.submit_command({"command": command})
+        else:
+            async with rota.handover(_LOCAL):
+                await runner.submit_command({"command": command})
         return answer({"queued": command}, 202)
     # connect: only to a Biscuit this app has found; the view offers no free text.
     if set(body) - {"command", "address"}:
@@ -658,7 +831,8 @@ async def _local_conn(
         return answer({"error": "bad_request"}, 400)
     if address not in {d.address for d in runner.devices}:
         return answer({"error": "unknown_device"}, 404)
-    await runner.submit_command({"command": "connect", "address": address})
+    async with rota.handover(_LOCAL, connects=True):
+        await runner.submit_command({"command": "connect", "address": address})
     return answer({"queued": "connect"}, 202)
 
 
@@ -894,7 +1068,9 @@ _CAPTURE_STATUS = {
 _USER_ID = re.compile(r"[0-9a-f]{32}")
 
 
-def _capture_routes(capture: CaptureService | None, ha: HaDevices | None) -> list[web.RouteDef]:
+def _capture_routes(
+    capture: CaptureService | None, ha: HaDevices | None, rota: ScanRota
+) -> list[web.RouteDef]:
     """Record a short window of a Biscuit's lines, review it, download a choice.
 
     The service holds redacted lines only (ADR-0027), so no answer here can
@@ -945,7 +1121,14 @@ def _capture_routes(capture: CaptureService | None, ha: HaDevices | None) -> lis
             return answer({"error": "bad_request"}, 400)
         if scan and scan not in SCANS:
             return answer({"error": "bad_request"}, 400)
-        await service.start(BiscuitCapture(ha, device_id, scan=scan), seconds=seconds)
+        source = BiscuitCapture(ha, device_id, scan=scan)
+        if scan:
+            target = _through_ha(device_id)
+            async with rota.handover(target):
+                await service.start(source, seconds=seconds)
+            source.stop_scan = rota.stopper(target, source.stop_scan)
+        else:  # only listens to what the Biscuit is doing already
+            await service.start(source, seconds=seconds)
         record(request, "started")
         return answer(service.status(), 201)
 
@@ -1104,6 +1287,7 @@ def build_shell_app(
     """
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
+    rota = ScanRota()
     tile_origin = settings.tiles.origin if settings.tiles is not None else None
     app = web.Application(
         middlewares=[security_middleware(tile_origin), same_origin_writes, _revalidate_assets]
@@ -1136,9 +1320,9 @@ def build_shell_app(
                 receiver_admin,
                 lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
             ),
-            *_control_routes(runner, ha_devices),
+            *_control_routes(runner, ha_devices, rota),
             *_data_routes(receiver_admin),
-            *_capture_routes(capture, ha_devices),
+            *_capture_routes(capture, ha_devices, rota),
             # Static assets under a dedicated, non-root prefix so they never
             # shadow the explicit routes above. index.html references them as
             # ``assets/app.css`` / ``assets/app.js`` (relative to /app/).
@@ -1151,4 +1335,9 @@ def build_shell_app(
             ),
         ]
     )
+
+    async def end_turns(_app: web.Application) -> None:
+        await rota.aclose()
+
+    app.on_cleanup.append(end_turns)
     return app
