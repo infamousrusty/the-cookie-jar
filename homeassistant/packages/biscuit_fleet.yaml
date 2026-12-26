@@ -167,4 +167,5 @@ automation:
         data:
           keep_days: 2
           entity_globs:
-            - sensor.biscuit_*_bt
+            - sensor.*last_bt_observation*
+            - sensor.*last_wi_fi_ap*

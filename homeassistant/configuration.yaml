@@ -20,10 +20,13 @@ recorder:
   commit_interval: 30
   exclude:
     entity_globs:
-      - sensor.biscuit_*_bt    # don't retain every sighting in long-term history
+      # The last device and access point heard: no history of every sighting.
+      - sensor.*last_bt_observation*
+      - sensor.*last_wi_fi_ap*
 
 # Logbook/history noise control for the fleet.
 logbook:
   exclude:
     entity_globs:
-      - sensor.biscuit_*_bt
+      - sensor.*last_bt_observation*
+      - sensor.*last_wi_fi_ap*

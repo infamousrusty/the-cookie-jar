@@ -52,7 +52,9 @@ On Home Assistant OS, with a Biscuit in range of a Bluetooth proxy:
 
 1. [Add this repository to the app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar)
    and install and start **The Cookie Jar**. It adds itself to the sidebar and
-   starts with the host from then on.
+   starts with the host from then on. On Home Assistant 2026.3 or earlier,
+   switch on **Advanced mode** in your user profile first: its store does not
+   list an experimental app otherwise.
 2. [Add this repository to HACS](https://my.home-assistant.io/redirect/marketplace_repository/?owner=infamousrusty&repository=the-cookie-jar&category=integration),
    download **Biscuit Recon** and restart Home Assistant. The integration holds
    the Bluetooth connection.
@@ -85,19 +87,26 @@ adapter, do step 1, press **Connect** beside it under **Devices**, then step 4.
 
 ## Design principles
 
-- **Security-first.** TLS everywhere, per-node credentials + ACLs, non-root
-  runtime. The Biscuit ESP-NOW mesh's shared static key is **not** used as a
+- **Security-first.** TLS with verification to your own broker, and per-node
+  credentials and ACLs. Plain MQTT is used only where you choose it, inside the
+  host or on the local network, and is shown as such
+  ([security](docs/security.md)). The Biscuit ESP-NOW mesh's shared static key is **not** used as a
   trust boundary; every node is treated as an untrusted host.
-- **Data minimisation by default.** MAC hashing/truncation, RSSI floor, short
-  retention — observations are personal data.
-- **Honest about unknowns.** The bridge emits only the Biscuit's *documented*
-  BLE commands. Firmware functions outside that surface (GPS/GPX, 802.15.4,
-  offensive modes) are not driven from here — no guessed frames.
+- **Data minimisation by default.** The addresses of Bluetooth devices and Wi-Fi
+  clients are hashed, weak signals dropped, and retention is short: observations
+  are personal data ([what is stored](docs/legal-compliance.md)).
+- **Documented commands only.** Nothing but the firmware's own documented
+  commands is sent, with every argument checked. **They include attacks**, which
+  are off by default and need three separate steps; some other commands transmit
+  too. Read [what the commands can do](docs/command-catalogue.md#what-the-commands-can-do)
+  before you connect a Biscuit.
 
 ## Status
 
-Working and tested: the bridge's parser, command translation, data minimisation
-and web UI (`cd bridge && python -m pytest` → 54 tests). Node control uses the
+Pre-release (alpha), built and tested without a real Biscuit in the loop. The
+automated tests cover the bridge and its interface, the upload receiver, the
+integration inside a real Home Assistant core, and the app's image against a real
+broker ([testing](docs/testing.md)). Node control uses the
 confirmed BLE GATT grammar (`docs/biscuit-ble-protocol.md`). Reference configs
 for the broker, HA, ESPHome and the add-on are in place. Open items — an
 end-to-end run needs a BLE adapter + a live Biscuit; ESP32-C5 ESPHome support
