@@ -488,7 +488,7 @@ class Biscuit(Window):
         super().__init__(fake)
         self.obeys = obeys
         self.calls: list[str] = []
-        fake.answers["biscuit_recon/command"] = self.command
+        fake.answers["the_cookie_jar/command"] = self.command
 
     def add(self, *lines: str) -> None:
         if not self.running:  # like the integration, which records nothing then
@@ -540,7 +540,7 @@ def test_the_end_is_waited_for_without_asking_all_the_time():
         await source.start(30, 100)
         await source.stop()
         await collect(source)
-        asked = [m for m in fake.received if m["type"] == "biscuit_recon/capture/fetch"]
+        asked = [m for m in fake.received if m["type"] == "the_cookie_jar/capture/fetch"]
         assert len(asked) == 2  # after the stop, and when the window was closed
 
     run(scenario)
@@ -582,10 +582,10 @@ def test_a_window_that_cannot_be_closed_is_waited_for():
         window = Biscuit(fake)
         source = BiscuitCapture(ha, DEVICE_ID, scan="scan_all", poll=0.01)
         await source.start(0, 100)
-        fake.answers["biscuit_recon/capture/stop"] = refuse("unreachable")
+        fake.answers["the_cookie_jar/capture/stop"] = refuse("unreachable")
         task = asyncio.create_task(collect(source))
         async with asyncio.timeout(10):
-            while "biscuit_recon/capture/stop" not in [m["type"] for m in fake.received]:
+            while "the_cookie_jar/capture/stop" not in [m["type"] for m in fake.received]:
                 await asyncio.sleep(0.01)
         await asyncio.sleep(0.05)
         assert not task.done()
@@ -601,7 +601,7 @@ def test_a_failed_stop_does_not_lose_the_lines_and_is_reported():
         window = Window(fake, RAW)
         resp, _ = await call("POST", "/start", {**START, "scan": "scan_all"})
         assert resp.status == 201
-        fake.answers["biscuit_recon/command"] = refuse("unreachable")
+        fake.answers["the_cookie_jar/command"] = refuse("unreachable")
         _, status = await call("POST", "/stop")
         assert (status["state"], status["ended"], status["lines"]) == ("ready", "stopped", 1)
         assert status["released"] is False
