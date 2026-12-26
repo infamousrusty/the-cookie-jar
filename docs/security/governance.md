@@ -596,8 +596,11 @@ older version cannot read, or the oldest Home Assistant it runs on.
 
 If it does:
 
-- the commit says so (`feat!:` or a `BREAKING CHANGE:` footer), which gives the
-  release a **BREAKING CHANGES** section in the changelog, with what to do;
+- the commit says so (`feat!:`), and says what to do in **one** `BREAKING CHANGE:`
+  paragraph, which becomes the **BREAKING CHANGES** section in the changelog. The
+  description of the pull request is the commit's text, wrapped at 72 characters:
+  keep the lines of that paragraph shorter, and indent all but the first, or the
+  changelog has the first line alone;
 - the release's version is in `breaking_versions` in `addon/config.yaml`, **and it
   already is in the release before it**. The Supervisor reads the list of the
   release that is installed, not of the one that is offered. It then leaves the
