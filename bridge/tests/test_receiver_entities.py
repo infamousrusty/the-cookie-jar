@@ -20,7 +20,7 @@ import logging
 
 import pytest
 
-from biscuit_bridge import receiver_entities
+from biscuit_bridge import __version__, receiver_entities
 from biscuit_bridge.config import BridgeConfig
 from biscuit_bridge.mqtt_publisher import MqttPublisher
 from biscuit_bridge.receiver_entities import (
@@ -194,6 +194,7 @@ def test_the_receiver_is_a_device_of_its_own_behind_the_bridge():
             "name": "Attic node upload receiver",
             "manufacturer": "The Cookie Jar",
             "model": "Wardrive upload receiver",
+            "sw_version": __version__,
             "via_device": "biscuit_node-01",
         }
 
@@ -619,7 +620,21 @@ def test_with_a_receiver_its_entities_are_announced_with_the_bridges_own():
         for topic, payload, qos, retain in sent
         if "/receiver_" in topic
     }
-    assert announced == {topic: (config, 1, True) for topic, config in expected.items()}
+    # Each says which program announced it, and in which version.
+    origin = {
+        "name": "The Cookie Jar",
+        "sw_version": __version__,
+        "support_url": "https://github.com/infamousrusty/the-cookie-jar",
+    }
+    assert announced == {
+        topic: ({**config, "origin": origin}, 1, True) for topic, config in expected.items()
+    }
+    assert all(
+        json.loads(payload)["origin"] == origin
+        and json.loads(payload)["device"]["sw_version"] == __version__
+        for topic, payload, _, _ in sent
+        if topic.endswith("/config")
+    )
     # The bridge's own six are still there, and nothing is cleared.
     assert len(sent) == 6 + len(expected)
     assert all(payload for _, payload, _, _ in sent)

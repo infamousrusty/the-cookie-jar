@@ -99,8 +99,7 @@ def _bluetooth_finding(code: str) -> Finding:
         "Give the host a working Bluetooth adapter (on a virtual machine, pass a USB "
         "Bluetooth adapter through to it), or set transport to uart for a Biscuit on a "
         "serial port. A Biscuit reached through ESPHome Bluetooth proxies is used "
-        "through the Biscuit Recon integration, not this transport. This is checked "
-        "again by itself",
+        "through Home Assistant, not this transport. This is checked again by itself",
         rechecked=True,
     )
 
@@ -135,10 +134,17 @@ def _command_name(payload: dict) -> str:
 
 class Runner:
     def __init__(
-        self, cfg: BridgeConfig, pub: MqttPublisher, *, receiver_status: StatusSource | None = None
+        self,
+        cfg: BridgeConfig,
+        pub: MqttPublisher,
+        *,
+        receiver_status: StatusSource | None = None,
+        host_findings: tuple[Finding, ...] = (),
     ):
         self.cfg = cfg
         self.pub = pub
+        # What is wrong with the system itself (HOST-*), known at the start.
+        self._host_findings = host_findings
         # The upload receiver's counters as Home Assistant entities; only when
         # the receiver is switched on (see receiver_entities).
         self._receiver = (
@@ -202,8 +208,8 @@ class Runner:
                 "shared_account": self.pub.shared_account,
             },
             # What stops the broker connection (MQTT-*, preflight.py) or the
-            # Bluetooth transport (BLE-01), each with its fix; empty when
-            # nothing does.
+            # Bluetooth transport (BLE-01), and what is wrong with the system
+            # itself (HOST-01, ha_setup.py), each with its fix.
             "setup": [finding.as_dict() for finding in self._findings()],
             "last_error": self.last_error,
             "attacks_enabled": self.cfg.attacks.enabled,
@@ -217,7 +223,7 @@ class Runner:
 
     def _findings(self) -> tuple[Finding, ...]:
         ble = (self._bluetooth_finding,) if self._bluetooth_finding is not None else ()
-        return tuple(self.pub.findings) + ble
+        return self._host_findings + tuple(self.pub.findings) + ble
 
     def _bluetooth_failed(self, exc: BluetoothError) -> None:
         """Record a Bluetooth failure that is about this host, once."""

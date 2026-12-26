@@ -35,7 +35,10 @@ with its own risks in section 4.
 | Node ↔ broker, `tls` profile | MQTT over **TLS 1.2+**, per-node username + **mutual TLS** (client cert), per-node **ACL** limiting each node to `biscuit/<its id>/#` |
 | App ↔ the host's own broker, `homeassistant` profile | **No transport protection.** Plain MQTT that cannot leave the host: the broker is the one the Supervisor's service registry names, registered by an allow-listed app, at an address checked to be inside `172.30.32.0/23` on every attempt. Identity is the Supervisor's shared service account unless the operator gives the app its own. The Mosquitto app applies no access list: every login can read and write every topic. Attack-class commands are not accepted across this boundary (nor over MQTT on any profile) |
 | App ↔ the operator's own broker, plain MQTT (`mqtt_plain_text`) | **No transport protection, and it can cross the local network.** Only by an explicit, hidden opt-in. Every address the broker resolves to must be on this host or a local network (RFC 1918, link-local, IPv6 unique-local), checked and pinned before every attempt; an internet address is refused. Identity is the node's own login, sent in clear. Attack-class commands are not accepted across this boundary |
-| App ↔ Supervisor | The app's own token, used for one read (`GET /services/mqtt`). No Supervisor API role |
+| App ↔ Supervisor | The app's own token, used for one read (`GET /services/mqtt`) and, once, to show the app in the sidebar (`POST /addons/self/options`). No Supervisor API role |
+| App ↔ Home Assistant's API | The same token, which Home Assistant gives an administrator's rights (`homeassistant_api`). The app uses a fixed set of calls: the Biscuits, the version of its integration, how many Biscuits are set up in it, its notifications, and the restart an administrator presses for |
+| App ↔ Home Assistant's configuration folder | Mapped for writing, because the Supervisor maps it whole or not at all. An **AppArmor profile** closes it to every process in the container except the installer, which reaches three paths in it: the integration's own folder, the app's `.the_cookie_jar`, and `custom_components` itself to put the integration in. It cannot read `secrets.yaml` or `.storage` |
+| App ↔ the host's system bus | For the host's own Bluetooth adapter (`host_dbus`). The AppArmor profile allows BlueZ and no other service, where the bus enforces such rules (section 4) |
 | ESPHome node ↔ HA | Encrypted **native API** (per-node PSK) + authenticated OTA |
 | Node internals (add-on ↔ stock host) | Add-on **holds its own keys**; does not inherit trust from host firmware |
 | ESP-NOW mesh | **Out of the trust boundary.** Shared static PSK (`BiscuitNode2026`, inferred) is assumed compromised; never used to authenticate anything that matters |
@@ -117,16 +120,43 @@ with its own risks in section 4.
   `mac_mode` says. A flood of made-up devices replaces entries and cannot grow the
   list, and names are reduced to short printable text at the source
   (`bridge/biscuit_bridge/heard.py`, ADR-0028).
+- **The app is confined by the kernel** — `addon/apparmor.txt`. No process may
+  write to a program, a library or the integration's files in the image; write
+  anywhere but the app's data and temporary folders; use a raw socket; mount;
+  speak to anything but Bluetooth on the host's system bus, where that bus
+  enforces it; or touch Home Assistant's configuration. The one exception to the last is
+  `install-integration`, a program without options, which the app's processes can
+  start but not change. The image is started under this profile on every pull
+  request, tried against the folder, and nothing it does there may be refused
+  (`scripts/addon_smoke.sh`, section 5; ADR-0034). That container has no system
+  bus: the rules for Bluetooth were tried by hand, against a real bus with a
+  stand-in for BlueZ.
+- **The upload receiver is confined by itself** — it is the part that reads files
+  from the network. It gets no environment but a home and the time zone, so not
+  the Supervisor's token, and runs in a profile of its own: its settings, its
+  archive, `/ssl` for its certificate, and TCP over IPv4. It can open neither the
+  app's options, nor the key for hashed addresses, nor another process's
+  environment (tried in `scripts/addon_smoke.sh`, section 4), and can start no
+  other program (`addon/start_receiver.py`). What it can still reach is in
+  section 4.
+- **The integration is installed whole or not at all** — compared by SHA-256,
+  written elsewhere and checked, and moved into the place of the old one. A start
+  that is cut short in between is finished or undone by the next. A copy that
+  somebody else installed is never changed, and what somebody changed in the app's
+  copy is kept and reported. The installer follows no link in
+  the folder it shares with the app's other processes.
 - **Raw device lines are never shown, stored or exported** — the capture tool
   (`capture_enabled`, off by default) holds a bounded window in memory, for
   administrators only. An allow-list redaction replaces everything the protocol
   does not define before a line reaches the interface, and there is no way to
   reveal the original (`bridge/biscuit_bridge/capture/`, ADR-0027). The option
-  gates the app, not the integration's `biscuit_recon/capture/*` commands: those
+  gates the app, not the integration's `the_cookie_jar/capture/*` commands: those
   give raw lines to any Home Assistant administrator, and every window and its
   first read are in the audit log.
-- **Non-root, hardened runtime** — container runs as uid 10001; the systemd unit
-  uses `ProtectSystem=strict`, dropped capabilities, and a device allow-list.
+- **Non-root, hardened runtime for the standalone bridge** — its container runs as
+  uid 10001; the systemd unit uses `ProtectSystem=strict`, dropped capabilities,
+  and a device allow-list. The app's programs run as root, held by the AppArmor
+  profile above (section 4).
 - **Authenticated, integrity-checked OTA** for ESPHome nodes (native OTA with
   password), unlike the stock firmware's unsigned OTA.
 
@@ -138,6 +168,12 @@ with its own risks in section 4.
 | ESP-NOW mesh join/spoof via shared PSK | Don't rely on the mesh; if mesh participation is ever needed, treat all mesh data as unauthenticated |
 | Lost/stolen field node exposes its cert | Per-node certs + revocation; scope each node's ACL so one node's compromise can't read the fleet |
 | MAC hash brute-force (≈2^48 space) | Keyed hash with a secret per-deployment key; rotate to break linkability; prefer `truncated` where counting suffices |
+| Without AppArmor enforcement, whoever takes over a process of the app can read Home Assistant's passwords and tokens, and write to its configuration | Home Assistant OS enforces it. Elsewhere the app says so: in its log, on its Overview page (`HOST-01`) and in Home Assistant's notifications. It does not refuse to run. The option `integration: leave` does not take the folder away, so on such a system run the app only if you accept this |
+| Whoever takes over the upload receiver can read every file in `/ssl`, the keys of the bridge and of other apps included, and can connect to other hosts | The names of its two files are options, and a profile cannot tell them from the others, nor listening from connecting. The receiver is off until you switch it on. Keep in `/ssl` only what is in use |
+| Where the host's system bus does not enforce AppArmor, whoever takes over a process of the app, the upload receiver included, may ask other services of the host for what the host allows its root user | Not confirmed either way for Home Assistant OS. The access is as old as the app's own Bluetooth. Running the app's programs without root is on the [roadmap](ROADMAP.md) |
+| A file in Home Assistant's configuration can be seen to exist, with its size and date, and its date can be changed | AppArmor does not mediate that. Its contents, name, permissions and owner are closed |
+| Whoever takes over the app can use Home Assistant's API as an administrator | True since the app reaches proxied Biscuits (ADR-0016), and not changed by the profile. The interface accepts only the ingress gateway, radio input is parsed defensively, and the profile keeps a foothold from changing the app |
+| The integration runs with Home Assistant's rights, so a compromised release would too | As with any integration. The image is signed and attested; [image publishing](security/image-publishing.md) says how to verify it |
 | Observation data at rest | Short `recorder` retention + nightly purge; consider disk encryption on the HAOS host |
 
 ### The `homeassistant` connection profile
@@ -149,7 +185,7 @@ host's internal network, and at each minor release of this project.
 | Risk | Why it exists | What limits it |
 |---|---|---|
 | Traffic between the app and the broker can be read and altered by another app on the host that can spoof ARP | Plain MQTT on the network every app shares | Installations created on a current Supervisor drop `NET_RAW` for apps; Home Assistant Core's own broker connection has the same exposure; this app's connection cannot leave the host |
-| The app holds an account that can read and write every topic on the broker | The Supervisor's service account is shared by all apps and unrestricted. A login of the app's own (`mqtt_password`) is no narrower: the Mosquitto app treats every login as a superuser and does not apply an access list | A login of its own still separates the app's credential from the one every app receives, so it can be changed or withdrawn on its own; the bridge parses radio input defensively; an AppArmor profile is on the roadmap |
+| The app holds an account that can read and write every topic on the broker | The Supervisor's service account is shared by all apps and unrestricted. A login of the app's own (`mqtt_password`) is no narrower: the Mosquitto app treats every login as a superuser and does not apply an access list | A login of its own still separates the app's credential from the one every app receives, so it can be changed or withdrawn on its own; the bridge parses radio input defensively; the app's AppArmor profile |
 | Any broker client can read observations and send this node commands, including a device on the local network holding any Home Assistant user's credentials | The Mosquitto app applies no access list (every login is a superuser), and publishes its plain listener on the host | Addresses are hashed by default; attack-class commands are refused over MQTT on every profile; the command allow-list; the plain ports can be taken off the local network in the Mosquitto app's Network settings (other apps on the host are unaffected). Scanning commands are still accepted from any client |
 | Another app registers itself as the MQTT service | The first registration wins | Provider allow-list and the internal-address check |
 
@@ -164,9 +200,8 @@ above.
 | Anything on the local network can alter traffic, impersonate the broker or send the node scanning commands | No broker authentication without TLS | Attack-class commands are refused over MQTT; the command allow-list; the address check stops the name being pointed off the network, though not at another device on it |
 | A broker name that later resolves somewhere else | DNS is not authenticated | Resolved and checked before every attempt, and the bridge connects to the checked address only |
 
-Not yet in place, and tracked on the [roadmap](ROADMAP.md): the AppArmor
-profile. Not possible on the Mosquitto
-app as shipped: holding a login to its own topics. The app applies no access
+Not possible on the Mosquitto app as shipped: holding a login to its own
+topics. The app applies no access
 list (measured in the smoke test, section 7), so this record assumes every
 login on that broker can read and write every topic.
 
@@ -182,5 +217,7 @@ login on that broker can read and write every topic.
 - [ ] `MQTT_PASSWORD` and `MAC_HASH_KEY` supplied via env/secret, not in the repo.
 - [ ] ESPHome `api` encryption key and `ota` password set per node in `secrets.yaml`.
 - [ ] `recorder.purge_keep_days` set to your lawful retention period.
+- [ ] The app's Overview page does not show `HOST-01`: the system enforces the
+      app's AppArmor profile.
 - [ ] HAOS host on a trusted network segment / VLAN; broker not exposed to WAN.
 - [ ] Node sited so only trusted parties are within BLE range of its control plane.

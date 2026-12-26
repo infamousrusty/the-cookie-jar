@@ -90,6 +90,12 @@ class HomeAssistantConfig:
     # remember here that it was done (supervisor.offer_sidebar_entry). Empty:
     # never. Needs a Supervisor.
     sidebar_marker: str = ""
+    # Where the app's installer of the Home Assistant integration says what
+    # came of it (ha_setup.py, ADR-0034). Empty: nothing installs it here.
+    integration_status: str = ""
+    # Remember here which of the changed copies that the installer has kept were
+    # reported in Home Assistant (ha_setup.py). Empty: report them at every start.
+    changed_marker: str = ""
 
 
 @dataclass
@@ -162,7 +168,7 @@ class NodeConfig:
     # Stable identifier for this node; becomes the MQTT topic root segment.
     node_id: str = "node-01"
     # Human label surfaced to Home Assistant.
-    name: str = "Biscuit Recon Node 01"
+    name: str = "Cookie Jar Node 01"
     # MQTT discovery prefix Home Assistant listens on.
     discovery_prefix: str = "homeassistant"
     # Root of this fleet's own topic tree.
@@ -290,7 +296,18 @@ def load(path: str | None = None) -> BridgeConfig:
     sidebar_marker = ha.get("sidebar_marker", "")
     if not isinstance(sidebar_marker, str):
         raise ValueError("homeassistant.sidebar_marker must be a path")
-    cfg.homeassistant = HomeAssistantConfig(devices=ha_devices, sidebar_marker=sidebar_marker)
+    integration_status = ha.get("integration_status", "")
+    if not isinstance(integration_status, str):
+        raise ValueError("homeassistant.integration_status must be a path")
+    changed_marker = ha.get("changed_marker", "")
+    if not isinstance(changed_marker, str):
+        raise ValueError("homeassistant.changed_marker must be a path")
+    cfg.homeassistant = HomeAssistantConfig(
+        devices=ha_devices,
+        sidebar_marker=sidebar_marker,
+        integration_status=integration_status,
+        changed_marker=changed_marker,
+    )
 
     a = data.get("attacks", {})
     # Env override is explicit and uppercase so enabling attacks is deliberate.

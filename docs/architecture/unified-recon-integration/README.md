@@ -12,6 +12,11 @@ it is not itself an implementation. Each programme PR lands separately against
 answered on 2026-12-16 and are reflected throughout (see
 [16-final-recommendations.md](16-final-recommendations.md) §2).
 
+> The integration these pages call `biscuit_recon` is `the_cookie_jar` since
+> 2026-12-25, and the app installs it
+> ([ADR-0034](../decisions/0034-one-product-the-app-installs-its-integration.md)).
+> The pages keep the names of the day they were written.
+>
 > These pages use Mermaid diagrams, which GitHub renders natively when you
 > browse this folder. They are deliberately excluded from the MkDocs site
 > build (`mkdocs.yml` → `exclude_docs`): the site has no Mermaid renderer, and

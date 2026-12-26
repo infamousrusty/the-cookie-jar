@@ -19,17 +19,17 @@ whatever Python the current Home Assistant release ships.
 ## Run the checks locally
 
 ```bash
-ruff check bridge custom_components scripts receiver tests           # lint
-ruff format --check bridge custom_components scripts receiver tests  # formatting
-mypy                                         # type analysis (bridge core)
-bandit -r bridge/biscuit_bridge custom_components/biscuit_recon -c pyproject.toml
+ruff check addon bridge custom_components scripts receiver tests           # lint
+ruff format --check addon bridge custom_components scripts receiver tests  # formatting
+mypy                                         # type analysis (bridge, receiver, installer)
+bandit -r addon/install_integration.py addon/start_receiver.py bridge/biscuit_bridge custom_components/the_cookie_jar -c pyproject.toml
 pytest --cov                                 # unit tests + coverage gate (MQTT tests need mosquitto installed)
 yamllint --strict .                          # YAML
 npx --yes markdownlint-cli2 "**/*.md"        # Markdown (or use your editor plug-in)
 ```
 
 The integration is also tested inside a real Home Assistant core. That suite
-needs its own environment (`requirements-ha-test.txt`); see
+needs its own environment, made by `scripts/ha_test_env.sh`; see
 [docs/testing.md](docs/testing.md#running-locally).
 
 GitHub Actions and shell scripts are validated in CI by actionlint, zizmor,
@@ -44,7 +44,7 @@ The pure-logic core (`parser.py`, `catalogue.py`, `commands.py`, `heard.py`,
 `identity.py`, `legal.py`, `onboarding.py`, `stream.py`)
 has a single source of truth in `bridge/biscuit_bridge/`. The Home Assistant
 integration vendors **byte-identical** copies under
-`custom_components/biscuit_recon/core/`. After changing any core module:
+`custom_components/the_cookie_jar/core/`. After changing any core module:
 
 ```bash
 bash scripts/sync_core.sh
@@ -55,7 +55,7 @@ CI (`ci.yml`) and `tests/test_core_sync.py` fail if the copies drift.
 ## Brand images
 
 The app's `addon/icon.png` and `addon/logo.png`, and the integration's
-`custom_components/biscuit_recon/brand/*.png`, are drawn by
+`custom_components/the_cookie_jar/brand/*.png`, are drawn by
 `scripts/render_brand.py`, which also writes the SVG masters in
 `assets/brand/`. Change the artwork in the script, never in the generated
 files:
@@ -99,7 +99,7 @@ disagree. The script asks PyPI only and skips anything uploaded in the last 7
 days.
 
 Container images are pinned by tag **and digest**. Dependabot proposes bumps
-for the base images in `addon/Dockerfile` and `bridge/Dockerfile`. Four pins it
+for the base images in `addon/Dockerfile` and `bridge/Dockerfile`. Three pins it
 cannot see are bumped by hand, tag and digest together:
 
 - the test broker in `scripts/addon_smoke.sh` (`broker_image`; the registries
@@ -107,7 +107,6 @@ cannot see are bumped by hand, tag and digest together:
   serves it when you bump);
 - in `.github/actions/addon-image/action.yml`, which builds the image in CI and
   for a release:
-  - the QEMU binfmt image, which runs privileged on the runner;
   - the BuildKit image (`driver-opts`), which builds the image that ships;
   - the BuildKit Syft scanner (`sbom: generator=`), which writes the SBOM
     attached to a published image.

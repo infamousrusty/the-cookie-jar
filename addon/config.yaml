@@ -5,6 +5,16 @@
 name: The Cookie Jar
 version: "1.0.0-alpha.8" # x-release-please-version
 slug: the_cookie_jar
+# Shown as a badge in the app store. It goes with the first stable release.
+stage: experimental
+# Releases that ask something of the person who updates: one that changes an
+# option, a name or a topic they may have built on. Coming from this version, the
+# Supervisor installs none of these by itself, also where automatic updates are
+# on: so a release has to be listed in the one before it. Every release with a
+# BREAKING CHANGES section in the changelog is listed, which a test sees to
+# (docs/security/governance.md, section 4c).
+breaking_versions:
+  - "1.0.0-alpha.10"
 description: >-
   Connect to Biscuit devices over BLE, scan, publish to MQTT, and optionally
   receive wardrive uploads from nodes
@@ -40,10 +50,12 @@ panel_title: The Cookie Jar
 host_dbus: true
 
 # Biscuits behind Home Assistant's Bluetooth proxies are connected to Home
-# Assistant (the biscuit_recon integration), not to this app. The app reaches
+# Assistant (The Cookie Jar integration), not to this app. The app reaches
 # them through Core's WebSocket API via the Supervisor's proxy, with the token
-# the Supervisor issues to this container, and sends the passive commands only
-# (ADR-0016). This does not change the app's security rating.
+# the Supervisor issues to this container; the integration's own interlocks
+# decide what may run (ADR-0016). It also asks there which version of the
+# integration is loaded, and restarts Home Assistant when an administrator
+# presses for it (ADR-0034). This does not change the app's security rating.
 homeassistant_api: true
 
 # The optional UART passive-tap transport needs a serial device; uncomment to
@@ -70,12 +82,26 @@ services:
 # shared SSL store is mapped read-only for the broker CA certificate, with
 # mutual TLS this node's client certificate and key, and the receiver's server
 # certificate and key.
+#
+# Home Assistant's configuration folder is mapped so that the app can install
+# its integration there and update it, which makes the app the only thing to
+# install. The Supervisor maps that folder as a whole or not at all, and it also
+# holds passwords and sign-in tokens. apparmor.txt therefore closes it to every
+# process in the container except the installer, which reaches three paths in it:
+# the integration's own folder, the app's .the_cookie_jar, and custom_components
+# itself to put the integration in (ADR-0034).
 map:
-  - ssl:ro
+  - type: ssl
+    read_only: true
+  - type: homeassistant_config
+    read_only: false
+# The oldest Home Assistant the integration is tested on, at each change
+# (requirements-ha-test-min.txt; hacs.json says the same).
+homeassistant: "2026.3.0"
 options:
   transport: "ble"
   node_id: "node-01"
-  name: "Biscuit Recon Node 01"
+  name: "Cookie Jar Node 01"
   # How the broker is reached. `ask` connects to nothing until one of the
   # other two is chosen; no install is put on a profile it did not choose.
   mqtt_connection: "ask"
@@ -87,6 +113,7 @@ options:
   min_rssi: -95
   drop_randomised: false
   ble_discover_interval: 30
+  integration: "install"
   attacks_enabled: false
   capture_enabled: false
   legal_region: "international"
@@ -122,6 +149,9 @@ schema:
   min_rssi: int
   drop_randomised: bool
   ble_discover_interval: int
+  # The app's integration in Home Assistant: installed and kept at this app's
+  # version, left to the operator, or taken away again before an uninstall.
+  integration: list(install|leave|remove)
   attacks_enabled: bool
   # Let an administrator record a short window of a Biscuit's raw lines in the
   # app, to write a decoder from. Redacted before anyone sees it (ADR-0027).

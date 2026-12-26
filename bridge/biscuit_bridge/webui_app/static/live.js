@@ -7,12 +7,15 @@
 // and copied while a scan is running. Names come from other people's radios
 // and are only ever set as text.
 
-import { api, button, ERRORS, field, formatNumber, h, integrationHelp, once, render, select, viewHeader } from "./ui.js";
-import { DEVICES_ROUTE, linkState, liveRoute, localProblem, refusalText, scanLabel, signalText } from "./biscuits.js";
+import { api, button, ERRORS, field, formatNumber, h, once, render, select, setText, viewHeader } from "./ui.js";
+import { setupHint } from "./setup.js";
+import { DEVICES_ROUTE, isScanning, linkState, liveRoute, localProblem, refusalText, scanLabel, signalText } from "./biscuits.js";
 
 const REFRESH_MS = 2000;
 // The Biscuits themselves (names, links) change seldom: every fifth round.
 const BISCUITS_EVERY = 5;
+// Why there is no Biscuit to listen to, although Home Assistant answers.
+const UNUSABLE = new Set(["integration_missing", "integration_outdated", "app_outdated"]);
 // A device not heard for this long is shown as quiet. A Biscuit that scans Wi-Fi
 // reports a network once or twice a minute, and a client many times.
 const QUIET_SECONDS = { ap: 180, bt: 60, sta: 60 };
@@ -82,10 +85,6 @@ function networkText(item, names) {
   // An older integration does not say it.
   if (!item.network) return "";
   return "On " + (names.get(item.network.toUpperCase()) || item.network);
-}
-
-function setText(el, text) {
-  if (el.textContent !== text) el.textContent = text;
 }
 
 /** One device's row: `el`, and `update(item, about)` which changes only what is different. */
@@ -213,7 +212,6 @@ export async function liveView(main, params) {
   let wanted = params.get("device") || "";
   let target = wanted;
   let known = []; // the Biscuits last listed
-  let version = "";
   let summaries = new Map(); // what each catalogue command does, by key
   let heard = null; // the last answer about `target`
   let paused = false;
@@ -326,8 +324,7 @@ export async function liveView(main, params) {
 
   /** Say what keeps the page from being current; once, not on every round. */
   function complain(r) {
-    const help = r.code === "integration_outdated" || r.code === "integration_missing";
-    notice(problem, r.error + (help ? " " + integrationHelp(version) : known.length ? " What is shown may be out of date." : ""));
+    notice(problem, r.error + (heard ? " What is shown may be out of date." : ""));
   }
 
   const current = () => known.find((b) => b.target === target);
@@ -358,7 +355,7 @@ export async function liveView(main, params) {
     scan.hidden = !biscuit.link || !heard;
     if (heard) {
       setText(scan, doing(heard.scan_state));
-      scan.className = "pill" + (heard.scan_state === "idle" ? "" : " ok");
+      scan.className = "pill" + (isScanning(heard.scan_state) ? " ok" : "");
     }
     scans.hidden = !biscuit.commands;
     cable.hidden = biscuit.commands;
@@ -395,7 +392,7 @@ export async function liveView(main, params) {
         ? "Nothing in the list matches."
         : paused
           ? "Nothing in the list. Resume to see what the Biscuit hears."
-          : heard.scan_state !== "idle"
+          : isScanning(heard.scan_state)
             ? "Listening. What the Biscuit hears appears here within seconds."
             : "Nothing heard yet." + (current().commands ? " Start a scan above." : ""));
       const parts = [];
@@ -416,11 +413,11 @@ export async function liveView(main, params) {
     const remote = data.homeassistant || {};
     const local = data.local || {};
     const unreachable = remote.enabled && !remote.reachable;
+    const hint = setupHint(remote.setup, data.version);
     render(nothing, [
       h("h2", { class: "card-title", text: "No Biscuit to listen to" }),
       h("p", { text: "Connect a Biscuit first: through Home Assistant and a Bluetooth proxy, or to this app's own Bluetooth." }),
-      unreachable ? h("p", { class: "notice", text: ERRORS[remote.error] || ERRORS.ha_unavailable }) : null,
-      unreachable && remote.error === "integration_missing" ? h("p", { class: "muted", text: integrationHelp(version) }) : null,
+      hint || unreachable ? h("p", { class: "notice", text: hint || ERRORS[remote.error] || ERRORS.ha_unavailable }) : null,
       local.problem && !(remote.devices || []).length ? h("p", { class: "muted", text: "This app's own Bluetooth: " + localProblem(local.problem) }) : null,
       h("div", { class: "row" }, [h("a", { class: "btn", href: DEVICES_ROUTE, text: "Open Devices" })]),
     ]);
@@ -435,13 +432,12 @@ export async function liveView(main, params) {
       complain(r);
       return;
     }
-    version = r.data.version || "";
     summaries = new Map((r.data.catalogue || []).map((c) => [c.key, c.summary]));
     const remote = r.data.homeassistant || {};
     const found = listBiscuits(r.data);
     // Home Assistant not answering says nothing about its Biscuits: keep them.
-    // That it has no integration for them is an answer.
-    known = remote.enabled && !remote.reachable && remote.error !== "integration_missing"
+    // That it has no integration for them that this app can use is an answer.
+    known = remote.enabled && !remote.reachable && !UNUSABLE.has(remote.error)
       ? [...known.filter((b) => b.target !== "local"), ...found]
       : found;
     const before = target;
@@ -482,6 +478,8 @@ export async function liveView(main, params) {
     if (!main.isConnected || asked !== target) return;
     if (!r.ok) {
       complain(r);
+      // Whether there are Biscuits to listen to at all is then the question.
+      if (heard && UNUSABLE.has(r.code)) round = 0;
       return;
     }
     notice(problem, "");

@@ -203,7 +203,7 @@ def test_no_adapter_is_one_finding_and_two_log_lines_however_long_it_lasts(
     assert [f["code"] for f in setup] == ["BLE-01"]
     assert setup[0]["rechecked"] is True
     assert "no Bluetooth adapter" in setup[0]["problem"]
-    assert "Biscuit Recon integration" in setup[0]["fix"]
+    assert "through Home Assistant" in setup[0]["fix"]
     assert runner.last_error == "discover: no_bluetooth_adapter"
 
 

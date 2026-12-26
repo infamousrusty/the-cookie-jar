@@ -57,7 +57,7 @@ class Window:
         self.reason = "stopped"
         self.cleared = 0
         for verb in ("start", "fetch", "stop", "clear"):
-            fake.answers[f"biscuit_recon/capture/{verb}"] = getattr(self, verb)
+            fake.answers[f"the_cookie_jar/capture/{verb}"] = getattr(self, verb)
 
     @staticmethod
     def ok(result):
@@ -85,7 +85,7 @@ class Window:
 
 
 def scans(fake) -> list[str]:
-    return [m["key"] for m in fake.received if m["type"] == "biscuit_recon/command"]
+    return [m["key"] for m in fake.received if m["type"] == "the_cookie_jar/command"]
 
 
 def refuse(code: str):
@@ -128,9 +128,9 @@ def test_a_capture_from_start_to_download(caplog):
         start = {**START, "scan": "scan_all"}
         resp, status = await call("POST", "/start", start, **{REMOTE_USER_ID_HEADER: "ab" * 16})
         assert (resp.status, status["state"]) == (201, "running")
-        assert fake.received[0] == {
-            "id": 1,
-            "type": "biscuit_recon/capture/start",
+        assert fake.asked[0] == {
+            "id": 2,
+            "type": "the_cookie_jar/capture/start",
             "device_id": DEVICE_ID,
             "seconds": 30,
             "lines": 2000,
@@ -252,7 +252,7 @@ def test_a_malformed_request_is_refused(path, body, status, code):
 def test_a_refusal_by_home_assistant_is_reported(said, status, code):
     async def scenario(fake, call):
         Window(fake)
-        fake.answers["biscuit_recon/capture/start"] = refuse(said)
+        fake.answers["the_cookie_jar/capture/start"] = refuse(said)
         resp, answer = await call("POST", "/start", START)
         assert (resp.status, answer) == (status, {"error": code})
         _, overview = await call("GET", "")
@@ -338,9 +338,9 @@ def test_a_lost_answer_to_start_does_not_leave_a_window_open(reachable):
 def test_a_scan_that_does_not_start_leaves_nothing_open(cleared):
     async def scenario(fake, ha, _server):
         window = Window(fake)
-        fake.answers["biscuit_recon/command"] = refuse("unreachable")
+        fake.answers["the_cookie_jar/command"] = refuse("unreachable")
         if not cleared:
-            fake.answers["biscuit_recon/capture/clear"] = refuse("not_found")
+            fake.answers["the_cookie_jar/capture/clear"] = refuse("not_found")
         with pytest.raises(HaDevicesError, match="biscuit_unreachable"):
             await BiscuitCapture(ha, DEVICE_ID, scan="scan_all").start(5, 5)
         # Its answer may only have been lost, so it is stopped all the same.
@@ -355,7 +355,7 @@ def test_a_scan_that_cannot_be_stopped_is_reported_and_the_lines_still_dropped()
         window = Window(fake)
         source = BiscuitCapture(ha, DEVICE_ID, scan="sniffbt_all")
         await source.start(5, 5)
-        fake.answers["biscuit_recon/command"] = refuse("unreachable")
+        fake.answers["the_cookie_jar/command"] = refuse("unreachable")
         with pytest.raises(HaDevicesError, match="biscuit_unreachable"):
             await source.close()
         assert window.cleared == 1
@@ -398,7 +398,7 @@ def test_lines_that_arrive_later_are_waited_for():
 )
 def test_a_page_that_is_not_understood_is_refused(answer):
     async def scenario(fake, ha, _server):
-        fake.answers["biscuit_recon/capture/fetch"] = Window.ok(answer)
+        fake.answers["the_cookie_jar/capture/fetch"] = Window.ok(answer)
         with pytest.raises(HaDevicesError, match="ha_bad_response"):
             await ha.capture_fetch(DEVICE_ID, 0)
 

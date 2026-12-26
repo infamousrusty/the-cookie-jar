@@ -14,21 +14,21 @@ from unittest.mock import patch
 
 import pytest
 from fakes import ADDRESS, Scanner, ScannerDevice
+from harness import async_fire_time_changed
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
-from custom_components.biscuit_recon import coordinator
-from custom_components.biscuit_recon.const import (
+from custom_components.the_cookie_jar import coordinator
+from custom_components.the_cookie_jar.const import (
     STALE_AFTER_SECONDS,
     UPDATE_COOLDOWN_SECONDS,
 )
-from custom_components.biscuit_recon.coordinator import (
+from custom_components.the_cookie_jar.coordinator import (
     BiscuitConnection,
     BiscuitUnreachableError,
     Reachability,
 )
-from custom_components.biscuit_recon.core.identity import MacMode
-from custom_components.biscuit_recon.core.stream import MAX_LINE_BYTES, TIME_SYNC_MIN_INTERVAL
+from custom_components.the_cookie_jar.core.identity import MacMode
+from custom_components.the_cookie_jar.core.stream import MAX_LINE_BYTES, TIME_SYNC_MIN_INTERVAL
 
 KEY = bytes(range(32))
 BT_LINE = b"DATA:BT:Tag,11:22:33:44:55:66,-60,BLE\n"

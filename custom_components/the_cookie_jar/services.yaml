@@ -1,0 +1,80 @@
+run_command:
+  name: Run Biscuit command
+  description: >-
+    Run a documented Biscuit command by catalogue key. Attack commands require
+    the integration's "attacks_enabled" option AND an explicit confirm matching
+    the command key; every attack/sensitive command is written to the audit log.
+  fields:
+    device_id:
+      name: Device
+      description: The Biscuit device to command.
+      required: true
+      selector:
+        device:
+          integration: the_cookie_jar
+    key:
+      name: Command key
+      description: >-
+        Catalogue key (see docs/command-catalogue.md), e.g. scan_all, sniffbt.
+      required: true
+      example: sniffbt
+      selector:
+        text:
+    args:
+      name: Arguments
+      description: >-
+        Command parameters as name=value, comma-separated. Each command declares
+        the parameters it accepts and their allowed values; anything else is
+        refused. Examples: "type=airtag" (sniffbt), "channels=1,6,11", or
+        "targets=AA:BB:CC:DD:EE:FF,6".
+      example: "type=airtag"
+      selector:
+        text:
+    confirm:
+      name: Attack confirmation
+      description: >-
+        For attack commands only — must equal the command key, e.g. atk_rickroll.
+        Leave blank for non-attack commands.
+      example: atk_rickroll
+      selector:
+        text:
+
+start_bt_scan:
+  name: Start Bluetooth scan
+  description: >-
+    Start a passive Bluetooth scan on a Biscuit, optionally narrowed to one
+    device family. Equivalent to run_command with key "sniffbt".
+  fields:
+    device_id:
+      name: Device
+      description: The Biscuit device to scan with.
+      required: true
+      selector:
+        device:
+          integration: the_cookie_jar
+    type:
+      name: Scan type
+      description: Which Bluetooth devices to scan for.
+      default: all
+      selector:
+        select:
+          mode: dropdown
+          options:
+            - all
+            - airtag
+            - flipper
+            - flock
+            - axon
+            - meshtastic
+
+stop_scan:
+  name: Stop scan
+  description: Stop the current scan on a Biscuit.
+  fields:
+    device_id:
+      name: Device
+      description: The Biscuit device.
+      required: true
+      selector:
+        device:
+          integration: the_cookie_jar

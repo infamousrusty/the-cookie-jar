@@ -40,7 +40,7 @@ from typing import Any
 
 import paho.mqtt.client as mqtt
 
-from . import receiver_entities, supervisor
+from . import __version__, receiver_entities, supervisor
 from .access import IpNetwork
 from .config import BridgeConfig
 from .parser import APObservation, BTObservation, STAObservation, Telemetry
@@ -56,6 +56,12 @@ from .preflight import (
 log = logging.getLogger("biscuit_bridge.mqtt")
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+# Who announces an entity: Home Assistant names it in its log and diagnostics.
+_ORIGIN = {
+    "name": "The Cookie Jar",
+    "sw_version": __version__,
+    "support_url": "https://github.com/infamousrusty/the-cookie-jar",
+}
 # How paho words a socket error in its own log; dropped, the cause stands alone.
 _PAHO_SOCKET_PREFIX = re.compile(r"^failed to (?:receive|send) on socket: ")
 
@@ -588,7 +594,7 @@ class MqttPublisher:
             node_name=self.cfg.node.name,
             bridge_status_topic=self.status_topic,
         )
-        self._publish(topic, json.dumps(config), qos=1, retain=True)
+        self._announce(topic, config)
 
     def publish_receiver_event(self, event: Mapping[str, Any]) -> bool:
         """One first-seen event. Not retained: it happened once."""
@@ -620,7 +626,11 @@ class MqttPublisher:
             bridge_status_topic=self.status_topic,
         )
         for topic, config in configs.items():
-            self._publish(topic, json.dumps(config), qos=1, retain=True)
+            self._announce(topic, config)
+
+    def _announce(self, topic: str, config: Mapping[str, Any]) -> None:
+        """One entity's discovery message, with which program and version sent it."""
+        self._publish(topic, json.dumps({**config, "origin": _ORIGIN}), qos=1, retain=True)
 
     def _publish_discovery(self) -> None:
         """Announce entities to Home Assistant via MQTT discovery."""
@@ -628,113 +638,90 @@ class MqttPublisher:
         device = {
             "identifiers": [f"biscuit_{node_slug}"],
             "name": self.cfg.node.name,
-            "manufacturer": "BiscuitProject (bridge add-on)",
-            "model": "Biscuit recon node (UART->MQTT bridge)",
+            "manufacturer": "The Cookie Jar",
+            "model": "The Cookie Jar node (BLE/UART to MQTT bridge)",
+            "sw_version": __version__,
         }
         dp = self.cfg.node.discovery_prefix
 
         # Availability sensor: last BT observation as JSON attributes.
-        self._publish(
+        self._announce(
             f"{dp}/sensor/biscuit_{node_slug}/bt/config",
-            json.dumps(
-                {
-                    "name": "Last BT observation",
-                    "unique_id": f"biscuit_{node_slug}_bt",
-                    "state_topic": f"{self.base}/observation/bt",
-                    "value_template": "{{ value_json.id }}",
-                    "json_attributes_topic": f"{self.base}/observation/bt",
-                    "availability_topic": self.status_topic,
-                    "device": device,
-                }
-            ),
-            qos=1,
-            retain=True,
+            {
+                "name": "Last BT observation",
+                "unique_id": f"biscuit_{node_slug}_bt",
+                "state_topic": f"{self.base}/observation/bt",
+                "value_template": "{{ value_json.id }}",
+                "json_attributes_topic": f"{self.base}/observation/bt",
+                "availability_topic": self.status_topic,
+                "device": device,
+            },
         )
 
         # Last Wi-Fi AP observation.
-        self._publish(
+        self._announce(
             f"{dp}/sensor/biscuit_{node_slug}/ap/config",
-            json.dumps(
-                {
-                    "name": "Last Wi-Fi AP",
-                    "unique_id": f"biscuit_{node_slug}_ap",
-                    "state_topic": f"{self.base}/observation/ap",
-                    "value_template": "{{ value_json.ssid | default('(hidden)') }}",
-                    "json_attributes_topic": f"{self.base}/observation/ap",
-                    "availability_topic": self.status_topic,
-                    "device": device,
-                }
-            ),
-            qos=1,
-            retain=True,
+            {
+                "name": "Last Wi-Fi AP",
+                "unique_id": f"biscuit_{node_slug}_ap",
+                "state_topic": f"{self.base}/observation/ap",
+                "value_template": "{{ value_json.ssid | default('(hidden)') }}",
+                "json_attributes_topic": f"{self.base}/observation/ap",
+                "availability_topic": self.status_topic,
+                "device": device,
+            },
         )
 
         # How the broker connection is protected (tls-mutual / tls / local / plain).
-        self._publish(
+        self._announce(
             f"{dp}/sensor/biscuit_{node_slug}/broker_connection/config",
-            json.dumps(
-                {
-                    "name": "Broker connection",
-                    "unique_id": f"biscuit_{node_slug}_broker_connection",
-                    "state_topic": self.connection_topic,
-                    "availability_topic": self.status_topic,
-                    "entity_category": "diagnostic",
-                    "icon": "mdi:lan-connect",
-                    "device": device,
-                }
-            ),
-            qos=1,
-            retain=True,
+            {
+                "name": "Broker connection",
+                "unique_id": f"biscuit_{node_slug}_broker_connection",
+                "state_topic": self.connection_topic,
+                "availability_topic": self.status_topic,
+                "entity_category": "diagnostic",
+                "icon": "mdi:lan-connect",
+                "device": device,
+            },
         )
 
         # Currently connected Biscuit device (BLE address or empty).
-        self._publish(
+        self._announce(
             f"{dp}/sensor/biscuit_{node_slug}/connected/config",
-            json.dumps(
-                {
-                    "name": "Connected Biscuit",
-                    "unique_id": f"biscuit_{node_slug}_connected",
-                    "state_topic": f"{self.base}/connected",
-                    "availability_topic": self.status_topic,
-                    "device": device,
-                }
-            ),
-            qos=1,
-            retain=True,
+            {
+                "name": "Connected Biscuit",
+                "unique_id": f"biscuit_{node_slug}_connected",
+                "state_topic": f"{self.base}/connected",
+                "availability_topic": self.status_topic,
+                "device": device,
+            },
         )
 
         # Scan state (idle / wifi / bt).
-        self._publish(
+        self._announce(
             f"{dp}/sensor/biscuit_{node_slug}/scan/config",
-            json.dumps(
-                {
-                    "name": "Scan state",
-                    "unique_id": f"biscuit_{node_slug}_scan",
-                    "state_topic": f"{self.base}/scan",
-                    "availability_topic": self.status_topic,
-                    "device": device,
-                }
-            ),
-            qos=1,
-            retain=True,
+            {
+                "name": "Scan state",
+                "unique_id": f"biscuit_{node_slug}_scan",
+                "state_topic": f"{self.base}/scan",
+                "availability_topic": self.status_topic,
+                "device": device,
+            },
         )
 
         # Connectivity binary_sensor driven by the LWT status topic.
-        self._publish(
+        self._announce(
             f"{dp}/binary_sensor/biscuit_{node_slug}/link/config",
-            json.dumps(
-                {
-                    "name": "Node link",
-                    "unique_id": f"biscuit_{node_slug}_link",
-                    "state_topic": self.status_topic,
-                    "payload_on": "online",
-                    "payload_off": "offline",
-                    "device_class": "connectivity",
-                    "device": device,
-                }
-            ),
-            qos=1,
-            retain=True,
+            {
+                "name": "Node link",
+                "unique_id": f"biscuit_{node_slug}_link",
+                "state_topic": self.status_topic,
+                "payload_on": "online",
+                "payload_off": "offline",
+                "device_class": "connectivity",
+                "device": device,
+            },
         )
 
         # The upload receiver's entities, or their removal if it is off.

@@ -5,7 +5,7 @@
 # [build-system] table: the repository is not published as a Python
 # distribution. Runtime dependencies live in bridge/requirements.txt; the
 # Home Assistant custom integration declares its own requirements in
-# custom_components/biscuit_recon/manifest.json. Developer/CI tool versions are
+# custom_components/the_cookie_jar/manifest.json. Developer/CI tool versions are
 # pinned in requirements-dev.txt.
 
 # ---------------------------------------------------------------------------
@@ -38,7 +38,7 @@ ignore = [
 # The vendored core copies must stay byte-identical to bridge/biscuit_bridge/
 # (enforced by tests/test_core_sync.py and scripts/sync_core.sh), so they are
 # linted at source, not independently patched.
-"custom_components/biscuit_recon/core/*" = ["ALL"]
+"custom_components/the_cookie_jar/core/*" = ["ALL"]
 "**/tests/*" = ["B011"]
 # The Atheris harness uses the required instrument-imports pattern.
 "bridge/tests/fuzz/*" = ["E402"]
@@ -50,13 +50,13 @@ ignore = [
 known-first-party = ["biscuit_bridge", "wardrive_receiver"]
 
 # ---------------------------------------------------------------------------
-# mypy — static type analysis. Scoped to the pure-logic bridge package, which
-# has no heavy third-party or Home Assistant imports. The HA custom
+# mypy — static type analysis. Scoped to the bridge, the receiver and the app's
+# installer, which have no heavy third-party or Home Assistant imports. The HA custom
 # integration is validated structurally by hassfest instead.
 # ---------------------------------------------------------------------------
 [tool.mypy]
 python_version = "3.12"
-files = ["bridge/biscuit_bridge", "receiver/wardrive_receiver"]
+files = ["bridge/biscuit_bridge", "receiver/wardrive_receiver", "addon/install_integration.py", "addon/start_receiver.py"]
 warn_unused_ignores = true
 warn_redundant_casts = true
 warn_return_any = true

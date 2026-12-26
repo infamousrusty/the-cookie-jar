@@ -1,10 +1,11 @@
 # The Cookie Jar — Home Assistant app (add-on)
 
-Packages the `bridge/` package (BLE↔MQTT) as a Home Assistant OS app with an
-ingress web UI for seeing, selecting and managing Biscuit devices, and the
-`receiver/` package as an optional second service that accepts wardrive
-uploads from nodes over HTTPS. It is the runtime the unified platform grows
-into ([roadmap](../docs/ROADMAP.md)).
+The app is the one thing to install. It has the interface for seeing, scanning
+with and managing Biscuits, connects to those in range of the host's own
+Bluetooth, publishes to MQTT if you want that, and can accept wardrive uploads
+from nodes over HTTPS. It also installs The Cookie Jar's integration into Home
+Assistant and keeps it up to date: that part reaches Biscuits through Bluetooth
+proxies and gives them devices, entities and actions.
 
 Home Assistant renamed add-ons to *apps* in 2026; the two words mean the same
 thing here.
@@ -21,6 +22,9 @@ to verify one.
    By hand: **Settings**, **App store**, **Repositories** in the three-dot menu,
    `https://github.com/infamousrusty/the-cookie-jar`.
 2. Install **The Cookie Jar** from the new repository's section and start it.
+3. Open it. Under **Devices** it says what is left to do: restart Home Assistant,
+   which loads the integration, and add your Biscuit. See
+   [The Home Assistant integration](#the-home-assistant-integration).
 
 The first time it runs it adds itself to Home Assistant's sidebar, for
 administrators, and it starts with the host from then on. Both are switches on
@@ -74,14 +78,17 @@ line from its `config.yaml`.
 > it, install this one and re-enter the options. No release shipped the old
 > slug, so only development installs are affected.
 
-## Requirements on the host
+## What the host can have
 
-- A working **Bluetooth adapter** (BLE), for `transport: ble`. The app reaches
+Neither is needed for a Biscuit that Home Assistant reaches through a Bluetooth
+proxy.
+
+- A **Bluetooth adapter** (BLE), for `transport: ble`. The app reaches
   BlueZ over the host D-Bus (`host_dbus: true`). A host without one (often a
   virtual machine) shows the `BLE-01` set-up finding and keeps running;
   Biscuits reached through ESPHome Bluetooth proxies still show under
-  **Control, Devices** and can be driven from there as fully as through the
-  Biscuit Recon integration: the app asks Home Assistant through its Core API
+  **Control, Devices** and can be driven from there as fully as from their
+  device in Home Assistant: the app asks Home Assistant through its Core API
   (`homeassistant_api: true`), which routes each command through the
   integration's own gated path, so the attack interlocks and audit log apply
   unchanged (see
@@ -89,6 +96,101 @@ line from its `config.yaml`.
 - An **MQTT broker**: the Mosquitto broker app on the same host, with no
   certificates to make, or any broker reached over verified TLS. Which one is
   the first thing the app asks; see the next section.
+
+## The Home Assistant integration
+
+Home Assistant lets only an integration connect through its Bluetooth proxies, so
+The Cookie Jar has a part that runs inside it. The app carries that part, of its
+own release, and puts it into the `custom_components` folder of Home Assistant's
+configuration. The option **Home Assistant integration** (`integration`) says what
+it does at each start:
+
+| Option | What happens |
+| --- | --- |
+| `install` (default) | The integration is installed, or updated when the app was. One that is already right is not touched |
+| `leave` | Nothing. You install and update it yourself |
+| `remove` | The copy the app installed is taken away |
+
+- **Restarts.** Home Assistant loads integrations when it starts, so it needs a
+  restart after the first installation and after each update of the app, whose
+  version the integration shares. Until then the one that is loaded keeps working,
+  and the app speaks to it. The app never restarts it by itself. It shows the button under
+  **Devices**, and one notification in Home Assistant.
+- **A copy from elsewhere** (the Marketplace, HACS, by hand) is never changed or
+  removed. The app says so if its version differs. To hand it over to the app,
+  delete the folder `custom_components/the_cookie_jar`, restart the app and then
+  Home Assistant. Your Biscuits stay set up. (The Marketplace refuses to uninstall
+  an integration while something is set up in it, so delete the folder by hand.
+  From then on, leave its updates in the Marketplace alone: one would replace the
+  app's copy with one of its own.)
+- **The app's copy, changed by you**, is replaced with the app's own at the next
+  start of the app. The changed copy is kept in `.the_cookie_jar` in the
+  configuration folder, the last three of them, and the app says so under
+  **Devices** and in a notification. Delete what you no longer need. To work on the
+  integration, set the option to `leave` first.
+- **Coming from Biscuit Recon**, the integration's name before 1.0.0-alpha.10: see
+  the [quick start](../docs/quickstart.md#coming-from-biscuit-recon).
+- **Uninstalling the app** does not remove the integration, because Home Assistant
+  tells an app nothing about being uninstalled. Remove your Biscuits under
+  **Settings → Devices & services → The Cookie Jar**, set the option to `remove`,
+  restart the app, restart Home Assistant, and then uninstall the app.
+
+### What the app can reach in Home Assistant's configuration
+
+The Supervisor gives an app the whole configuration folder or none of it, and it
+also holds `secrets.yaml` and Home Assistant's sign-in tokens. The app therefore
+has an AppArmor profile ([`apparmor.txt`](apparmor.txt)), enforced by the host's
+kernel:
+
+- No process in the app can open, read or write a file in that folder, root
+  included, except one small program,
+  [`install_integration.py`](install_integration.py).
+- That program runs once, at each start. It can reach the integration's own
+  folder, a folder of the app's (`.the_cookie_jar`), and `custom_components` itself
+  to put it in. It cannot read `secrets.yaml` or `.storage` either.
+- No process in the app can change that program, what it installs or what it says
+  came of it.
+- Of the host's system bus, which the app has for the host's Bluetooth adapter,
+  the profile allows Bluetooth and no other service.
+- The upload receiver, once you switch it on, has rules of its own. Of the app's
+  files it reaches its own settings and archive: not the options, not the key for
+  hashed addresses and not the token for Home Assistant.
+
+What is left:
+
+- On a system that does not enforce AppArmor, only the app's own code keeps its
+  processes out of the folder, and they run as root. The app then says so, on its
+  Overview page and in Home Assistant's notifications (`HOST-01`). Running it
+  there is not recommended. Home Assistant OS enforces it.
+- The rule for the system bus is enforced by that bus and not by the kernel, and it
+  is not confirmed that the bus of Home Assistant OS does so. Where it does not,
+  whoever takes over the app, or its receiver, can ask other services of the host
+  for what the host allows its root user.
+- The upload receiver can read all of `/ssl`, where its certificate is, and so the
+  keys of the bridge and of other apps in there. It can also connect to other
+  hosts.
+- That a file in the folder exists, its size and its date can be seen. Its
+  contents cannot.
+- The integration runs inside Home Assistant with Home Assistant's rights, as
+  every custom integration does. The image it comes in is signed, and
+  [image publishing](../docs/security/image-publishing.md) says how to check that.
+
+[ADR-0034](../docs/architecture/decisions/0034-one-product-the-app-installs-its-integration.md)
+has the reasons.
+
+### If the integration could not be installed
+
+The app runs all the same. The reason is under **Devices** and in the Log tab, on
+a line that begins `integration:`. The app tries again each time it is started.
+
+| Reason | What to do |
+| --- | --- |
+| `no_access` | The folder is missing or read-only for the app. Check that Home Assistant's configuration can be written to, and that the log of the host names no refusal for `the_cookie_jar` |
+| `no_space` | Make room on Home Assistant's disk |
+| `unusual_folder` | `custom_components`, or the app's `.the_cookie_jar` beside it, is a link, which the app does not follow. Install the integration by hand and set the option to `leave` |
+| `not_an_integration` | There is a file or folder `custom_components/the_cookie_jar` that Home Assistant could not load either, for example a copy that was cut short. The app leaves it alone. Delete it and restart the app |
+| `incomplete` | The app's image is damaged. Install the app again |
+| `write_failed` | The log line above it has the cause |
 
 ## Connecting to the MQTT broker
 
@@ -197,6 +299,7 @@ update moves an install to plain MQTT.
 | `mqtt_username` / `mqtt_password` | The node's broker account. Required for `tls`. With `homeassistant`, leave the password empty to use the Supervisor's service account. The password is masked in the UI |
 | `mqtt_ca_cert` | For `tls`: the CA certificate that signed the broker's certificate. Default `/ssl/mqtt-ca.crt`. Until the file is there the app runs without a broker connection and says so (see below) |
 | `mqtt_client_cert` / `mqtt_client_key` | Optional. This node's certificate and key under `/ssl`, for a broker that requires mutual TLS. Set both or neither; the key must not be passphrase-protected |
+| `integration` | What the app does with its Home Assistant integration: `install` (default), `leave` or `remove`. See [The Home Assistant integration](#the-home-assistant-integration) |
 | `mac_mode` | `raw` / `hashed` (default) / `truncated` data-minimisation mode |
 | `mac_hash_key` | Optional. See below. Masked in the UI |
 | `min_rssi` | RSSI floor (dBm) |
@@ -239,7 +342,8 @@ connects when the cause is gone.
 | `MQTT-10` | The broker's registration could not be read from the Supervisor: it refused, did not answer, or returned something unusable | Checked again by itself. If it stays, restart the app, or use `tls`. On the standalone bridge, which has no Supervisor, `homeassistant` cannot work: use `tls` |
 | `MQTT-11` | The broker on this host was registered by an app other than the one accepted, and the finding names it | If that app is this host's broker, set `mqtt_service_provider` to the name shown. Otherwise use `tls` |
 | `MQTT-12` | `mqtt_connection` is `homeassistant` and `mqtt_plain_text` is on: the announced broker and your own cannot both be used | For your own broker without TLS, set `mqtt_connection` to `tls`. For the announced one, switch `mqtt_plain_text` off |
-| `BLE-01` | `transport` is `ble`, and the host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine), or use `uart`. A Biscuit reached through Bluetooth proxies is used through the Biscuit Recon integration. Checked again by itself |
+| `BLE-01` | `transport` is `ble`, and the host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine), or use `uart`. A Biscuit reached through Bluetooth proxies needs no adapter: add it under **Devices**. Checked again by itself |
+| `HOST-01` | This system does not hold the app to its AppArmor profile. Everything works, and nothing but the app's own code keeps it away from Home Assistant's passwords and sign-in tokens (see "What the app can reach in Home Assistant's configuration") | Run the app on Home Assistant OS, or on a system that has AppArmor switched on |
 
 `MQTT-03` to `MQTT-07` concern the certificate settings, so they arise once
 `tls` is chosen. The standalone bridge reports the same findings with its own
@@ -320,6 +424,11 @@ internet-facing port, put a reverse proxy in front and list it in
   attempt, using the token every app is started with. It keeps the password in
   memory only. The one other thing it asks of the Supervisor itself, once, is to
   show this app in the sidebar. The app holds no Supervisor API role.
+- With the same token it talks to Home Assistant's own API
+  (`homeassistant_api: true`), where the token has an administrator's rights. It
+  uses it for the Biscuits in Home Assistant, to ask which version of its
+  integration is loaded, to put up the notification about a restart, and to
+  restart Home Assistant when an administrator presses the button.
 - **MAC hash key.** In `hashed` mode the bridge replaces each MAC address with a
   keyed hash. Leave `mac_hash_key` empty and the app generates a random 256-bit
   key on first start and keeps it in `/data/mac_hash.key` (mode 600). Pseudonyms
@@ -346,5 +455,6 @@ and receiver test suites on the image's own interpreter, starts the app against
 a real mutual-TLS broker, switches the receiver on and uploads to it with a
 token issued through the UI, starts it as a first install and as a stock
 install (the `homeassistant` profile against a plain broker announced by a
-stand-in Supervisor), and scans the image for vulnerabilities. See
+stand-in Supervisor), has it install and remove the integration in a
+stand-in configuration folder under its AppArmor profile, and scans the image for vulnerabilities. See
 [testing](../docs/testing.md).

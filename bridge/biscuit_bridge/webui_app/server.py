@@ -61,7 +61,15 @@ from ..capture.biscuit import SCANS, BiscuitCapture
 from ..capture.service import MAX_LINES, MAX_SECONDS
 from ..catalogue import CATALOGUE
 from ..commands import CONN_COMMANDS, CommandError, plan
-from ..ha_devices import HEARD_LIMIT, MAX_ARGS, HaDevices, HaDevicesError
+from ..ha_devices import (
+    APP_OUTDATED,
+    HEARD_LIMIT,
+    INTEGRATION_MISSING,
+    INTEGRATION_OUTDATED,
+    MAX_ARGS,
+    HaDevices,
+    HaDevicesError,
+)
 from ..map_tiles import MapSettings
 from ..receiver_admin import (
     MAX_EXPORT_BYTES,
@@ -76,6 +84,7 @@ from .changes import Changelog
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
 
+    from ..ha_setup import HaSetup
     from ..runner import Runner
 
 log = logging.getLogger("biscuit_bridge.webui_app")
@@ -460,15 +469,19 @@ _HA_STATUS = {
     "ha_device_not_found": 404,
     "capture_busy": 409,
     "command_refused": 422,
+    "restart_refused": 409,
     "integration_missing": 503,
     "integration_outdated": 503,
+    "app_outdated": 503,
     "ha_unauthorized": 503,
     "ha_unavailable": 503,
     "biscuit_unreachable": 504,
 }
 
 
-def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
+def _control_routes(
+    runner: Runner, ha: HaDevices | None, ha_setup: HaSetup | None
+) -> list[web.RouteDef]:
     """The Devices view: Biscuits on this app's Bluetooth and behind Home Assistant.
 
     Full control on both paths, the same a Biscuit gets through the integration
@@ -482,6 +495,10 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
     ``heard`` is what a Biscuit has heard lately, one entry for each device,
     for the live list (ADR-0028). It is personal data: administrators only,
     never cached, and held in memory at its source.
+
+    ``setup`` in the list says what is left to do before Home Assistant can
+    reach a Biscuit (ADR-0034). One such step is offered here, a restart of
+    Home Assistant, to an administrator who confirms it.
     """
 
     def answer(data: dict[str, Any], status: int = 200) -> web.Response:
@@ -497,17 +514,46 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
                 remote["reachable"] = True
             except HaDevicesError as err:
                 remote.update(reachable=False, error=err.code, devices=[])
+            if ha_setup is not None and remote.get("error", "") in (
+                "",
+                INTEGRATION_MISSING,
+                INTEGRATION_OUTDATED,
+                APP_OUTDATED,
+            ):
+                try:
+                    remote["setup"] = await ha_setup.next_step(
+                        found=remote["reachable"], biscuits=len(remote["devices"])
+                    )
+                except HaDevicesError as err:
+                    # The list stands by itself; the next request asks again.
+                    log.debug("what is left to set up is not known: %s", err.code)
         return answer(
             {
-                # This app's version, which the integration is released with:
-                # the view names it when Home Assistant's copy is missing or
-                # older, so the operator knows which one to install.
+                # This app's version, which its integration has too.
                 "version": __version__,
                 "local": _local_devices(runner),
                 "homeassistant": remote,
                 "catalogue": _catalogue(),
             }
         )
+
+    async def restart(request: web.Request) -> web.StreamResponse:
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        if ha is None:
+            return answer({"error": "ha_not_enabled"}, 404)
+        try:
+            body = await _json_object(request, frozenset({"confirm"}))
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        if body.get("confirm") != "restart":
+            return answer({"error": "bad_request"}, 400)
+        log.info("restarting Home Assistant, as asked for in the interface")
+        try:
+            await ha.restart()
+        except HaDevicesError as err:
+            return answer({"error": err.code}, _HA_STATUS.get(err.code, 502))
+        return answer({"restarting": True})
 
     async def remote_command(request: web.Request) -> web.StreamResponse:
         if (refused := _not_admin(request)) is not None:
@@ -598,6 +644,7 @@ def _control_routes(runner: Runner, ha: HaDevices | None) -> list[web.RouteDef]:
 
     return [
         web.get("/api/control/devices", devices),
+        web.post("/api/control/homeassistant/restart", restart),
         web.post("/api/control/devices/ha/{device_id}/command", remote_command),
         web.get("/api/control/devices/ha/{device_id}/heard", remote_heard),
         web.post("/api/control/devices/ha/{device_id}/heard/clear", remote_heard_clear),
@@ -1086,6 +1133,7 @@ def build_shell_app(
     map_settings: MapSettings | None = None,
     changelog: Changelog | None = None,
     capture: CaptureService | None = None,
+    ha_setup: HaSetup | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -1101,6 +1149,7 @@ def build_shell_app(
     policy's ``img-src``. ``changelog`` is the release notes source; by
     default the copy staged into the image (ADR-0017). ``capture`` records a
     Biscuit's lines, or is ``None`` where the operator has not turned that on.
+    ``ha_setup`` knows what is left to do in Home Assistant (ADR-0034).
     """
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
@@ -1136,7 +1185,7 @@ def build_shell_app(
                 receiver_admin,
                 lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
             ),
-            *_control_routes(runner, ha_devices),
+            *_control_routes(runner, ha_devices, ha_setup),
             *_data_routes(receiver_admin),
             *_capture_routes(capture, ha_devices),
             # Static assets under a dedicated, non-root prefix so they never

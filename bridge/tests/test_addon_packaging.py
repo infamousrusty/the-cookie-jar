@@ -10,7 +10,9 @@ is caught by the ordinary test job and on a developer's machine:
 - ``addon/run.sh`` turns ``options.json`` into a configuration the real loader
   accepts, keeps secrets out of it, and cannot be steered by an option value;
 - the upload receiver is a second s6 service that is off by default, serves
-  HTTPS only, and is restarted after a crash but not after a refusal.
+  HTTPS only, and is restarted after a crash but not after a refusal;
+- the integration's installer is started before the bridge with the operator's
+  choice and none of the app's secrets (its work: ``test_addon_integration``).
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ REPO = Path(__file__).resolve().parents[2]
 ADDON = REPO / "addon"
 RUN_SH = ADDON / "run.sh"
 RECEIVER_SH = ADDON / "receiver.sh"
+START_RECEIVER = ADDON / "start_receiver.py"
 S6 = ADDON / "s6-overlay"
 SERVICE = S6 / "s6-rc.d" / "receiver"
 
@@ -249,6 +252,7 @@ def test_the_bridge_stays_the_main_program_and_the_receiver_is_a_service():
     assert "ENTRYPOINT" not in DOCKERFILE  # the base image's s6 init
     assert "COPY rootfs/wardrive_receiver/ ./wardrive_receiver/" in DOCKERFILE
     assert "COPY run.sh receiver.sh /" in DOCKERFILE
+    assert "COPY start_receiver.py /usr/local/bin/wardrive-receiver\n" in DOCKERFILE
     assert "COPY s6-overlay/ /etc/s6-overlay/" in DOCKERFILE
 
 
@@ -379,7 +383,63 @@ def test_manifest_requests_no_broad_privilege():
     for key in ("privileged", "full_access", "host_network", "host_pid", "docker_api"):
         assert key not in MANIFEST, key
     assert MANIFEST.get("apparmor", True) is True
-    assert MANIFEST["map"] == ["ssl:ro"]
+    # The configuration folder is for the integration's installer alone, which
+    # apparmor.txt sees to (test_addon_apparmor.py).
+    # One form for all entries: the app linter refuses a list of mixed forms.
+    assert MANIFEST["map"] == [
+        {"type": "ssl", "read_only": True},
+        {"type": "homeassistant_config", "read_only": False},
+    ]
+
+
+def _breaking_releases(changelog: str) -> set[str]:
+    """The versions whose section of the changelog has breaking changes."""
+    releases = re.split(r"^## \[?([0-9][^\]\s]*)", changelog, flags=re.MULTILINE)[1:]
+    return {
+        version
+        for version, notes in zip(releases[::2], releases[1::2], strict=True)
+        if re.search(r"^### .*BREAKING CHANGES", notes, flags=re.MULTILINE)
+    }
+
+
+def test_a_release_with_breaking_changes_is_not_installed_by_itself():
+    # The Supervisor's automatic updates stop before a version that the installed
+    # release lists, so the one before has to list it too, which is not seen here.
+    # The release PR stamps the version, so this fails there if it is another one
+    # than was expected (docs/security/governance.md, section 4c).
+    listed = MANIFEST["breaking_versions"]
+    assert _breaking_releases((REPO / "CHANGELOG.md").read_text(encoding="utf-8")) <= set(listed)
+    # The first of them: the integration's new name, put in place by the app.
+    assert listed[0].startswith("1.0.0-alpha.")
+    assert len(set(listed)) == len(listed)
+
+
+def test_breaking_releases_are_found_as_release_please_writes_them():
+    notes = (
+        "# Changelog\n\n## [1.0.0-alpha.10](https://github.com/x/y) (2027-01-01)\n\n\n"
+        "### \u26a0 BREAKING CHANGES\n\n* **app:** one name\n\n### Features\n\n* x\n\n"
+        "## [1.0.0-alpha.9](https://github.com/x/y) (2026-12-27)\n\n### Features\n\n"
+        "* no BREAKING CHANGES here\n\n## 0.9.0 (2026-01-01)\n\n### BREAKING CHANGES\n"
+    )
+    assert _breaking_releases(notes) == {"1.0.0-alpha.10", "0.9.0"}
+
+
+def test_the_store_says_what_stage_the_app_is_at():
+    assert (MANIFEST["stage"] == "experimental") == ("-" in MANIFEST["version"])
+
+
+def test_the_app_and_the_integration_ask_for_the_same_home_assistant():
+    # The app installs the integration, so it must not go where that cannot run.
+    hacs = json.loads((REPO / "hacs.json").read_text(encoding="utf-8"))
+    assert MANIFEST["homeassistant"] == hacs["homeassistant"]
+
+
+def test_the_image_carries_the_integration_and_its_installer():
+    script = (REPO / "scripts" / "stage_addon.sh").read_text(encoding="utf-8")
+    assert 'cp -R "${src}/custom_components/the_cookie_jar"' in script
+    assert "COPY rootfs/integration/ /usr/share/the-cookie-jar/integration/" in DOCKERFILE
+    assert "COPY install_integration.py /usr/local/bin/install-integration" in DOCKERFILE
+    assert "/usr/local/bin/install-integration" in RUN_SH.read_text(encoding="utf-8")
 
 
 def test_the_only_port_is_the_upload_receiver_and_it_is_not_published():
@@ -453,10 +513,17 @@ def launch(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     stub.chmod(0o755)
+    # A stand-in for the integration's installer: notes how it was called.
+    installer = tmp_path / "install-integration"
+    called = tmp_path / "installer-called"
+    installer.write_text(f'#!/bin/sh\n{{ echo "$*"; env; }} >"{called}"\n', encoding="utf-8")
+    installer.chmod(0o755)
 
     env = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "COOKIE_JAR_DATA_DIR": str(data),
+        "COOKIE_JAR_INSTALLER": str(installer),
+        "SUPERVISOR_TOKEN": "the-supervisors-token",
         "RECORD": str(record),
     }
     # The loader reads these from the environment too; keep the host's out.
@@ -474,6 +541,8 @@ def launch(tmp_path, monkeypatch):
         return proc, started
 
     run.data = data
+    run.installer = installer
+    run.called = called
     return run
 
 
@@ -527,6 +596,54 @@ def test_the_app_starts_with_the_host_and_offers_its_sidebar_entry_once(launch, 
     # On the persistent volume: an update must not switch the entry on again.
     assert marker == str(launch.data / "sidebar-entry-added")
     assert not Path(marker).exists()  # the bridge makes it, not the launcher
+
+
+def test_the_integration_is_looked_after_as_chosen_before_the_bridge_starts(launch, monkeypatch):
+    assert MANIFEST["options"]["integration"] == "install"
+    assert MANIFEST["schema"]["integration"] == "list(install|leave|remove)"
+    saved_before_the_option = _options()
+    del saved_before_the_option["integration"]
+    for options, choice in (
+        (_options(), "install"),
+        (saved_before_the_option, "install"),
+        (_options(integration="leave"), "leave"),
+        (_options(integration="remove"), "remove"),
+    ):
+        proc, started = launch(options)
+        assert proc.returncode == 0, proc.stderr
+        assert launch.called.read_text().splitlines()[0] == choice
+        homeassistant = _load(launch, started, monkeypatch).homeassistant
+        assert homeassistant.integration_status == "/run/the-cookie-jar/integration.json"
+        # On the persistent volume: what was reported once is not reported again.
+        assert homeassistant.changed_marker == str(launch.data / "changed-copies-reported")
+
+
+def test_the_installer_is_given_nothing_of_the_apps(launch):
+    launch(_options(mqtt_password="hunter2-very-secret"))
+    names = {
+        line.split("=", 1)[0] for line in launch.called.read_text().splitlines()[1:] if "=" in line
+    }
+    # What a shell sets by itself, and HOME.
+    assert names <= {"HOME", "PWD", "OLDPWD", "SHLVL", "_", "PATH"}
+    assert "secret" not in launch.called.read_text()
+
+
+def test_the_installer_is_not_waited_for_for_ever():
+    # A disk that does not answer must not keep the app from starting.
+    assert re.search(
+        r'^ +timeout -k \d+ \d+ env -i HOME=/ "\$\{installer\}"', RUN_SH.read_text(), re.M
+    )
+
+
+@pytest.mark.parametrize("trouble", ["fails", "is missing"])
+def test_the_app_starts_when_the_installer(launch, trouble):
+    if trouble == "fails":
+        launch.installer.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    else:
+        launch.installer.unlink()
+    proc, started = launch(_options())
+    assert proc.returncode == 0 and started
+    assert "the integration was not looked after" in proc.stderr
 
 
 def test_capturing_is_off_unless_switched_on(launch, monkeypatch):
@@ -845,25 +962,25 @@ RECEIVER_SOCKET = "/run/wardrive-receiver/admin.sock"
 
 @pytest.fixture
 def receiver(tmp_path):
-    """Run addon/receiver.sh against a temporary /data with a stand-in python3.
+    """Run addon/receiver.sh against a temporary /data with a stand-in receiver.
 
     Returns ``run(options) -> (completed_process, started | None)``, where
-    ``started`` holds the argv and working directory the receiver would get.
+    ``started`` holds the arguments, the working directory and the environment
+    the receiver would get.
     ``run.cert`` and ``run.key`` are files that exist, for the TLS options.
     """
     for tool in ("bash", "jq"):
         assert shutil.which(tool), f"{tool} is required to test addon/receiver.sh"
 
     data = tmp_path / "data"
-    app = tmp_path / "app"
-    bin_dir = tmp_path / "bin"
-    for directory in (data, app, bin_dir):
-        directory.mkdir()
+    data.mkdir()
     record = tmp_path / "started.json"
-    stub = bin_dir / "python3"
+    stub = tmp_path / "wardrive-receiver"
     stub.write_text(
-        "#!/bin/sh\n"
-        'jq -n --arg argv "$*" --arg cwd "$(pwd)" \'{argv: $argv, cwd: $cwd}\' > "$RECORD"\n',
+        f"#!{sys.executable} -I\n"
+        "import json, os, sys\n"
+        "started = {'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': dict(os.environ)}\n"
+        f"open({str(record)!r}, 'w', encoding='utf-8').write(json.dumps(started))\n",
         encoding="utf-8",
     )
     stub.chmod(0o755)
@@ -871,10 +988,14 @@ def receiver(tmp_path):
     cert.write_text("certificate\n", encoding="utf-8")
     key.write_text("key\n", encoding="utf-8")
     env = {
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "PATH": os.environ["PATH"],
         "COOKIE_JAR_DATA_DIR": str(data),
-        "COOKIE_JAR_APP_DIR": str(app),
-        "RECORD": str(record),
+        "COOKIE_JAR_RECEIVER": str(stub),
+        "TZ": "Europe/London",
+        # What the container has and the receiver must not get.
+        "SUPERVISOR_TOKEN": "supervisor-token",
+        "HASSIO_TOKEN": "supervisor-token",
+        "PYTHONPATH": str(tmp_path),
     }
 
     def run(options: dict | None):
@@ -892,7 +1013,7 @@ def receiver(tmp_path):
         started = json.loads(record.read_text(encoding="utf-8")) if record.exists() else None
         return proc, started
 
-    run.data, run.app, run.cert, run.key = data, app, cert, key
+    run.data, run.cert, run.key = data, cert, key
     return run
 
 
@@ -931,9 +1052,9 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
     )
     assert proc.returncode == 0, proc.stderr
     rendered = receiver.data / "receiver.toml"
-    assert started["argv"] == f"-m wardrive_receiver serve --config {rendered}"
-    # s6 starts a service in its service directory; the package is in /app.
-    assert started["cwd"] == str(receiver.app)
+    assert started["argv"] == ["serve", "--config", str(rendered)]
+    # s6 starts a service in its own service directory.
+    assert started["cwd"] == "/"
     assert stat.S_IMODE(rendered.stat().st_mode) == 0o600
 
     cfg = receiver_settings.load(rendered)
@@ -950,6 +1071,38 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
     assert cfg.storage.retention_days == 30
     # Where run.sh tells the admin UI to look.
     assert str(cfg.admin.socket) == RECEIVER_SOCKET
+
+
+def test_the_receiver_is_given_no_environment_but_a_home_and_the_time_zone(receiver):
+    # Above all not the Supervisor's token: it opens the app's and Home
+    # Assistant's programming interfaces, and this is the part that reads files
+    # from the network.
+    proc, started = receiver(_receiver_options(receiver))
+    assert proc.returncode == 0, proc.stderr
+    given = {name: value for name, value in started["env"].items() if name != "LC_CTYPE"}
+    assert given == {"HOME": "/", "TZ": "Europe/London"}
+
+
+def test_the_receivers_program_is_the_package_and_nothing_the_caller_names(tmp_path):
+    source = START_RECEIVER.read_text(encoding="utf-8")
+    # By its path, for apparmor.txt, and isolated: no PYTHON* variable and no
+    # module from the current directory.
+    assert source.startswith("#!/usr/local/bin/python3 -I\n")
+    assert 'sys.path.append("/app")' in source
+
+    # Run against the repository's copy of the package.
+    here = tmp_path / "wardrive-receiver"
+    here.write_text(source.replace('"/app"', repr(str(REPO / "receiver"))), encoding="utf-8")
+    missing = tmp_path / "missing.toml"
+    asked = subprocess.run(
+        [sys.executable, "-I", str(here), "serve", "--config", str(missing)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert (asked.returncode, asked.stdout) == (2, "")
+    assert asked.stderr == f"error: configuration file not found: {missing}\n"
 
 
 @pytest.mark.parametrize(
@@ -1155,6 +1308,9 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "receiver.sh",
         "rootfs/wardrive_receiver/__main__.py",
         "rootfs/wardrive_receiver/service/server.py",
+        "apparmor.txt",
+        "install_integration.py",
+        "rootfs/integration/the_cookie_jar/manifest.json",
         "s6-overlay/s6-rc.d/receiver/type",
         "s6-overlay/s6-rc.d/receiver/dependencies.d/base",
         "s6-overlay/user-bundles.d/user/contents.d/receiver",

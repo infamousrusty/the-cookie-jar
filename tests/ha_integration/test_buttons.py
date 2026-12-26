@@ -15,29 +15,29 @@ from pathlib import Path
 
 import pytest
 from fakes import ADDRESS
+from harness import MockConfigEntry
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-import custom_components.biscuit_recon as integration
-from custom_components.biscuit_recon import button
-from custom_components.biscuit_recon.const import (
+import custom_components.the_cookie_jar as integration
+from custom_components.the_cookie_jar import button
+from custom_components.the_cookie_jar.const import (
     AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
     DOMAIN,
     OPT_ATTACKS_ENABLED,
     OPT_REGION,
 )
-from custom_components.biscuit_recon.core.catalogue import (
+from custom_components.the_cookie_jar.core.catalogue import (
     INDEX,
     CommandSpec,
     ParamKind,
     ParamSpec,
 )
-from custom_components.biscuit_recon.legal_store import AcceptanceLedger
+from custom_components.the_cookie_jar.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 

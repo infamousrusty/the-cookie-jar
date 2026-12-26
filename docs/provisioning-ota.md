@@ -17,7 +17,7 @@ route). A CSV/markdown table in your ops repo is sufficient at this scale.
 2. Copy `esphome/secrets.example.yaml` → `esphome/secrets.yaml` and fill in
    Wi-Fi, a per-node `api_encryption_key` (`openssl rand -base64 32`) and an
    `ota_password` (`openssl rand -hex 24`).
-3. Copy `esphome/biscuit-recon-node.yaml` per node, adjust `substitutions`
+3. Copy `esphome/cookie-jar-node.yaml` per node, adjust `substitutions`
    (`node_id`, `friendly_name`, `led_pin`, `gps_*_pin`) and the `esp32.board`.
 4. **Confirm chip support** — ESP32-C5 support in ESPHome is still maturing;
    classic ESP32 (WROOM) is fully supported. Verify against your ESPHome release

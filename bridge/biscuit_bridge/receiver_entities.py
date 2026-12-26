@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
+from . import __version__
 from .receiver_errors import ReceiverError, ReceiverUnavailable
 
 log = logging.getLogger("biscuit_bridge.receiver_entities")
@@ -352,6 +353,7 @@ def _device(node_slug: str, node_name: str) -> dict[str, Any]:
         "name": f"{node_name} upload receiver",
         "manufacturer": "The Cookie Jar",
         "model": "Wardrive upload receiver",
+        "sw_version": __version__,
         "via_device": f"biscuit_{node_slug}",
     }
 

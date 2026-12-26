@@ -55,11 +55,18 @@ RUN pip3 install --isolated --no-cache-dir --disable-pip-version-check --break-s
 COPY rootfs/biscuit_bridge/ ./biscuit_bridge/
 COPY rootfs/wardrive_receiver/ ./wardrive_receiver/
 COPY run.sh receiver.sh /
+# The integration of this release, and the program that puts it into Home
+# Assistant when the app starts (ADR-0034). Its path is named in apparmor.txt.
+COPY rootfs/integration/ /usr/share/the-cookie-jar/integration/
+COPY install_integration.py /usr/local/bin/install-integration
+# What starts the upload receiver. Its path is named in apparmor.txt as well.
+COPY start_receiver.py /usr/local/bin/wardrive-receiver
 # The bridge is the container's main program (CMD below). The upload receiver
 # is a second, supervised s6 service that does nothing unless it is enabled in
 # the options: s6-overlay/s6-rc.d/receiver, added to the `user` bundle.
 COPY s6-overlay/ /etc/s6-overlay/
-RUN chmod +x /run.sh /receiver.sh \
+RUN chmod +x /run.sh /receiver.sh /usr/local/bin/install-integration \
+    /usr/local/bin/wardrive-receiver \
     /etc/s6-overlay/s6-rc.d/receiver/run /etc/s6-overlay/s6-rc.d/receiver/finish
 
 # Labels the Supervisor reads when an image is not produced by the Home
@@ -80,7 +87,7 @@ LABEL \
 # Home Assistant add-ons run as root by design: the Supervisor owns /data and
 # the add-on's s6 init starts as root, and privilege is constrained by the
 # add-on's config.yaml (no privileged/full_access, minimal `map:`, host_dbus
-# only) and AppArmor — not by a Dockerfile USER, which would break /data writes
+# only) and apparmor.txt — not by a Dockerfile USER, which would break /data writes
 # and BlueZ/D-Bus access. The standalone bridge image (../bridge/Dockerfile)
 # runs as a non-root uid. See docs/security/quality-gates.md. The matching Trivy
 # waiver (AVD-DS-0002) is in .trivyignore.yaml.

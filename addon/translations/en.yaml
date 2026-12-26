@@ -90,6 +90,16 @@ configuration:
   ble_discover_interval:
     name: Device re-scan interval
     description: Seconds between scans for Biscuit devices in range.
+  integration:
+    name: Home Assistant integration
+    description: >-
+      The Cookie Jar's integration connects Home Assistant to a Biscuit, also
+      through Bluetooth proxies. "install": the app puts it into Home
+      Assistant and updates it with every release. "leave": you install and
+      update it yourself; choose it before you change any of its files. "remove": the app takes away the copy it installed;
+      choose it, and restart the app and then Home Assistant, before you
+      uninstall the app. Home Assistant needs a restart after each change; the
+      app says when.
   legal_region:
     name: Legal region
     description: >-

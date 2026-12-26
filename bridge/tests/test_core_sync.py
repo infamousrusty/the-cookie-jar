@@ -1,8 +1,8 @@
 """Guard: the integration's vendored core must stay byte-identical to the bridge.
 
-The pure-logic core (parser/catalogue/commands/heard/identity/stream) has a single source of
-truth in bridge/biscuit_bridge/. The HA custom integration vendors copies under
-custom_components/biscuit_recon/core/ (it must be self-contained). This test
+The pure-logic core (parser/catalogue/commands/handshake/heard/identity/stream) has a
+single source of truth in bridge/biscuit_bridge/. The HA custom integration vendors copies under
+custom_components/the_cookie_jar/core/ (it must be self-contained). This test
 fails if they drift, so changes can't silently diverge. Re-sync with
 scripts/sync_core.sh.
 """
@@ -11,12 +11,13 @@ import pathlib
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 SRC = REPO / "bridge" / "biscuit_bridge"
-VENDORED = REPO / "custom_components" / "biscuit_recon" / "core"
+VENDORED = REPO / "custom_components" / "the_cookie_jar" / "core"
 
 CORE_MODULES = [
     "parser.py",
     "catalogue.py",
     "commands.py",
+    "handshake.py",
     "heard.py",
     "identity.py",
     "legal.py",
@@ -37,7 +38,7 @@ def test_vendored_core_matches_bridge():
 def test_vendored_terms_match_source():
     """The integration's vendored terms text must match legal/terms/ exactly."""
     src_terms = REPO / "legal" / "terms"
-    vendored_terms = REPO / "custom_components" / "biscuit_recon" / "legal" / "terms"
+    vendored_terms = REPO / "custom_components" / "the_cookie_jar" / "legal" / "terms"
     src_files = sorted(p.relative_to(src_terms) for p in src_terms.rglob("*.md"))
     assert src_files, "no source terms files found"
     for rel in src_files:

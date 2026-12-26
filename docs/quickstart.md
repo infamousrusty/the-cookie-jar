@@ -1,182 +1,250 @@
-# Quick start — install & deploy on Home Assistant
+# Quick start: The Cookie Jar on Home Assistant
 
-An end-to-end walkthrough for getting a Biscuit onto Home Assistant (HA). It
-covers the two deployment paths, how to choose between them, installing, pairing
-a Biscuit, and the first-run legal interlock.
+From nothing to a Biscuit that scans from Home Assistant. There is one thing to
+install, the app. It brings the integration that Home Assistant needs, and says
+on its own pages what to do next. It needs Home Assistant 2026.3 or later.
 
 > Scope and lawful use: scanning/observation is the default. Offensive
 > countermeasures are gated by three interlocks (see
 > [legal-interlock.md](legal-interlock.md)). Deploy only within an authorised,
 > lawful scope — see [legal-compliance.md](legal-compliance.md).
 
-## 1. Choose your path: adapter vs proxy-only
+## 1. How a Biscuit is reached
 
-There are two ways to reach a Biscuit from HA. **You do not need a Bluetooth
-adapter on the HA host** — a proxy-only deployment is first-class.
+**The Home Assistant host does not need a Bluetooth adapter.** Bluetooth proxies
+are enough.
 
-```mermaid
-flowchart TD
-    Q0{"Does the HA host have a<br/>working Bluetooth adapter?"}
-    Q0 -- "No" --> PROXY["Proxy-only path"]
-    Q0 -- "Yes" --> Q1{"Want native HA entities,<br/>or the fleet bridge + web UI + MQTT?"}
-    Q1 -- "Native HA entities" --> INTEG["Custom integration<br/>(local adapter)"]
-    Q1 -- "Fleet bridge / web UI / MQTT" --> ADDON["Add-on<br/>(The Cookie Jar)"]
-    PROXY --> INTEG2["Custom integration<br/>+ ESPHome Bluetooth Proxy"]
-
-    classDef pick fill:#1f6feb22,stroke:#1f6feb,color:#c9d1d9;
-    class INTEG,INTEG2,ADDON pick;
-```
-
-| Path | Needs host BT adapter? | Install | Best for |
-|------|------------------------|---------|----------|
-| **Proxy-only** (recommended where you have ESPHome proxies) | No | Custom integration `biscuit_recon` + an ESPHome Bluetooth Proxy node | Distributed coverage, no host radio, native HA device + entities |
-| **Local adapter — integration** | Yes | Custom integration `biscuit_recon` | A single host with its own adapter, native HA entities |
-| **Local adapter — add-on** | Yes | Add-on `The Cookie Jar` | Fleet model with the bridge web UI and MQTT topic tree |
-
-## 2. Topology
-
-### Proxy-only / local-adapter via the custom integration
+| Where the Biscuit is | How it is reached | What you need |
+| --- | --- | --- |
+| In range of an ESPHome Bluetooth proxy | Through Home Assistant, by The Cookie Jar's integration | A proxy with **active connections** |
+| In range of the host itself | By the app directly, or through Home Assistant | A Bluetooth adapter in the host |
 
 ```mermaid
 flowchart LR
-    B1(["Biscuit #1"]) -. BLE GATT .-> P1["ESPHome<br/>Bluetooth Proxy"]
-    B2(["Biscuit #2"]) -. BLE GATT .-> P1
-    B3(["Biscuit #3"]) -. BLE GATT .-> HCI["Local adapter<br/>(optional)"]
-    P1 -- "active connection<br/>(Wi-Fi/LAN)" --> HA
-    HCI --> HA
-    subgraph HA["Home Assistant"]
-        INT["biscuit_recon<br/>custom integration"]
-        DEV["Device + sensors,<br/>connectivity, diagnostics"]
-        INT --> DEV
+    B1(["Biscuit"]) -. Bluetooth .-> P["ESPHome<br/>Bluetooth proxy"]
+    B2(["Biscuit"]) -. Bluetooth .-> A["Bluetooth adapter<br/>in the host (optional)"]
+    subgraph HOST["Home Assistant OS"]
+        subgraph HA["Home Assistant"]
+            INT["The Cookie Jar<br/>integration"]
+            ENT["Device, entities,<br/>actions"]
+            INT --> ENT
+        end
+        APP["The Cookie Jar app<br/>interface, uploads, map, MQTT"]
+        APP -- "installs and updates" --> INT
+        APP -- "scans and commands" --> INT
     end
+    P -- network --> INT
+    A --> INT
+    A --> APP
+    APP -. "MQTT (optional)" .-> BROKER["Broker"]
 ```
 
-### Add-on (local adapter) via BLE→MQTT bridge
+One program at a time holds a proxy, and that is Home Assistant. This is why the
+app has a part that runs inside it
+([ADR-0034](architecture/decisions/0034-one-product-the-app-installs-its-integration.md)).
 
-```mermaid
-flowchart LR
-    B(["Biscuit"]) -. BLE GATT .-> ADDON
-    subgraph HOST["HA host (with Bluetooth adapter)"]
-        ADDON["The Cookie Jar add-on<br/>(BLE ⇄ MQTT, web UI via ingress)"]
-    end
-    ADDON -- "MQTT (TLS, or inside the host)" --> BROKER["Mosquitto broker"]
-    BROKER --> HA["Home Assistant<br/>(MQTT discovery entities)"]
-```
+## 2. Have a Bluetooth proxy in range
+
+Skip this if you have one, or use an adapter in the host.
+
+Flash `esphome/bluetooth-proxy-node.yaml` to an ESP32, or use any ESPHome proxy
+with `bluetooth_proxy: active: true`, and add it to Home Assistant.
+**Settings → Devices & services → Bluetooth** then lists it as a scanner.
 
 ## 3. Install
 
-### Path A — Proxy-only (custom integration + ESPHome proxy)
+### Home Assistant OS
 
-1. **Flash an ESPHome Bluetooth Proxy.** Use `esphome/bluetooth-proxy-node.yaml`
-   (or any ESP32 Bluetooth Proxy) and adopt it in HA. Place it within BLE range
-   of your Biscuits. Confirm HA's **Settings → Devices & services → Bluetooth**
-   shows the proxy as a scanner.
-2. **Install the integration.**
-   [Add this repository to HACS](https://my.home-assistant.io/redirect/marketplace_repository/?owner=infamousrusty&repository=the-cookie-jar&category=integration)
-   and download **Biscuit Recon**, or copy `custom_components/biscuit_recon/`
-   into your HA `config/custom_components/` directory. Then restart HA.
-3. Continue at [§4 Pair a Biscuit](#4-pair-claim-a-biscuit).
+1. [Add this repository to the app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar),
+   install **The Cookie Jar** and start it. `addon/README.md` has the other ways.
+   The first time it runs it adds itself to the sidebar and puts its integration
+   into Home Assistant.
+2. Open **The Cookie Jar** in the sidebar and choose **Devices**. It says that
+   Home Assistant has to restart, which is when it loads an integration. Press
+   **Restart Home Assistant**, and press again to confirm. That takes a minute or
+   two, in which automations do not run. The page carries on by itself.
+3. The page then offers **Add your Biscuit**: go on with
+   [section 4](#4-add-a-biscuit).
 
-### Path B — Local adapter, custom integration
+Later updates of the app bring the integration with them, in the same version.
+Home Assistant loads it at its next start, so after each update the app asks for
+a restart in the same place, and once in Home Assistant's notifications. Until
+then the one that is loaded keeps working.
 
-1. Ensure the HA host's Bluetooth adapter is enabled (**Settings → Devices &
-   services → Bluetooth**).
-2. Install the integration as in Path A step 2, and restart HA.
-3. Continue at [§4 Pair a Biscuit](#4-pair-claim-a-biscuit).
+To look after the integration yourself, set the app's option **Home Assistant
+integration** to `leave`. A copy that came from the Marketplace, from HACS or by
+hand is left alone in any case, and the app says when its version differs.
 
-### Path C — Add-on (local adapter, bridge + MQTT)
+### Home Assistant without apps (Container)
 
-1. For the `ble` transport the HA host needs a working Bluetooth adapter.
-   Without one the app runs and shows the `BLE-01` set-up finding.
-2. [Add this repository to the app store](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Finfamousrusty%2Fthe-cookie-jar)
-   and install **The Cookie Jar**. `addon/README.md` has the other ways.
-3. Choose how the app reaches its MQTT broker with the `mqtt_connection`
-   option. Until you do, the app runs, connects to nothing and shows the
-   choice on a **Set-up needed** card.
-   - `homeassistant`: the Mosquitto broker app on the same host, as
-     installed. Nothing else to set up. The connection is plain MQTT that
-     stays inside the host, on an account every app on the host shares; it is
-     not encrypted.
-   - `tls`: a broker with a certificate, on this host or another. Needs the
-     CA certificate in `/ssl`, and `mqtt_host`, `mqtt_port`, `mqtt_username`
-     and `mqtt_password` for the node's own account
-     (broker set-up: `homeassistant/mosquitto/README.md`). This is the
-     profile to use when the broker is on another machine or the host runs
-     apps you do not fully trust.
-   - No certificate, and a broker that is not the Mosquitto app (EMQX, or
-     one elsewhere on your network): `tls` plus the hidden option
-     `mqtt_plain_text`. Not encrypted, local network only; see
-     "Plain MQTT to your own broker" in `addon/README.md`.
+The integration works without the app. You then have the Biscuit's device,
+entities and actions, and not the interface, the uploads or the map.
 
-   What each protects, and what `homeassistant` leaves open, is in
-   `addon/README.md` and [security.md](security.md).
-4. Set `node_id`, the privacy mode and `legal_region`, and start the app.
-   Its sidebar entry, which it adds the first time it runs, or **Open Web UI**
-   on the app's page opens the interface on the Overview, which lists your
-   Biscuits. Once you have connected one (section 4 below), **Live results**
-   shows what it hears while it scans.
-5. Entities appear via MQTT discovery. See [mqtt-topics.md](mqtt-topics.md).
+1. Install it one of two ways:
+   - [add this repository to the Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=infamousrusty&repository=the-cookie-jar&category=integration)
+     (HACS before Home Assistant 2026.11) and download **The Cookie Jar**;
+   - or unpack `the-cookie-jar-integration-<version>.zip` from a
+     [release](https://github.com/infamousrusty/the-cookie-jar/releases) and copy
+     its folder `the_cookie_jar` into the `custom_components` folder of your
+     configuration.
+2. Restart Home Assistant.
+3. Add your Biscuit under **Settings → Devices & services → Add integration →
+   The Cookie Jar**, as in [section 4](#4-add-a-biscuit).
 
-## 4. Pair (claim) a Biscuit
+The bridge can also run on a machine of its own and publish over MQTT:
+[`bridge/README.md`](https://github.com/infamousrusty/the-cookie-jar/blob/main/bridge/README.md).
 
-Adding a Biscuit is a **claim**: you must know the device's serial number, which
-Home Assistant verifies against the device before setup completes. In-range
-Biscuits can appear as discovered, but one can't be added without its serial.
-See [onboarding.md](onboarding.md) for the full model.
+### Coming from Biscuit Recon
 
-**Prerequisites (do these first):**
+Biscuit Recon was the integration's name before 1.0.0-alpha.10. It is now The
+Cookie Jar, like the app. Do not remove the old one first: its settings are what
+is carried over.
 
-1. **Flash** your node with its respective flashing tool (factory Biscuits ship
-   flashed; DIY/XIAO ESP32-C5 nodes use the Biscuit firmware flasher). For a
-   recon node you can use `esphome/biscuit-recon-node.yaml`.
-2. **Read the device details.** Add the device in the **Biscuit app first** and
-   note its **firmware version** (e.g. `v1.7.52`) and **serial number** (and BLE
-   MAC). DIY units often show **Serial: `Not provisioned`**.
-3. **Disconnect** the Biscuit app — only one BLE central may talk to a Biscuit
-   at a time, so the app must be disconnected before Home Assistant can connect.
+**Before you update:**
 
-**Claim in Home Assistant (Paths A/B):**
+- Switch off **Auto update** on the app's page (**Settings → Apps → The Cookie
+  Jar**), so that the update does not come before the backup.
+- Make a backup that has both halves in it. It is the only way back. In **Settings
+  → System → Backups**, make a manual backup and include Home Assistant's settings,
+  its history, and the app The Cookie Jar. The one that the update dialog offers
+  has the app alone.
 
-1. Power the Biscuit on near a proxy or the local adapter; its BLE service is
-   auto-discovered under **Settings → Devices & services** (or use **Add
-   integration → Biscuit Recon → by address**).
-2. **Configure** the discovered **Biscuit** → enter the **firmware version**
-   (always required), and the **serial** — or, if the device shows
-   `Not provisioned`, tick **Claim by MAC** and leave the serial blank. HA
-   connects, reads the values over GATT, and completes setup only if they match.
-3. A device (showing its firmware and serial for identification) with sensors
-   (Link, Scan state, Last BT/AP, **Last seen**, **Connection path**) and a
-   **Connectivity** binary sensor is created.
+Then:
+
+1. Update the app and open **Devices**.
+2. Press **Restart Home Assistant** there, and again to confirm.
+3. Press **Take over your Biscuit** and confirm in Home Assistant's dialog. With
+   several Biscuits, do it once for each.
+4. When every Biscuit has been taken over, remove the old integration's files:
+   1. In the Marketplace or HACS, uninstall this repository, listed as **Biscuit
+      Recon** or already as **The Cookie Jar**. Do not press **Update** there.
+      If it says that something is still set up in it, cancel, and have it delete
+      nothing. Look under **Settings → Devices & services**. If Biscuit Recon has
+      an entry left, take that Biscuit over, or stop ignoring it if it is one you
+      had ignored, and uninstall again. If it has none, the Biscuits you have just
+      taken over are meant: go on with the next point.
+   2. Delete the folder `custom_components/biscuit_recon` if it is still there, or
+      if you had copied it by hand.
+   3. Restart the app, which puts its integration back if the uninstall took it,
+      and then restart Home Assistant.
+
+| Stays | Changes |
+| --- | --- |
+| Entity ids, names, areas, labels and history | Actions are called `the_cookie_jar.…` instead of `biscuit_recon.…`: change them in automations, scripts and dashboard buttons |
+| Options, the accepted terms, the audit log and the key for hashed addresses | The Biscuit's device is a new one in Home Assistant: choose it again where an automation names the device rather than an entity |
+
+Until step 4 is done, Home Assistant may show the Biscuit under **Discovered** as
+Biscuit Recon again. Leave that card alone. **Ignore** would keep the old
+integration in use, and the Marketplace would then refuse to uninstall it.
+
+**Going back** means restoring that backup, both halves of it together:
+
+1. In **Settings → System → Backups**, open the backup from before the update and
+   restore Home Assistant's settings, its history and the app. Home Assistant
+   restarts.
+2. The app is the earlier version again, Biscuit Recon is set up as it was, and
+   what the new app had put into Home Assistant is gone. So is everything else that
+   was changed or recorded in Home Assistant since the backup, and Home Assistant
+   itself is back at the version it had then.
+3. Check that **Auto update** is off on the app's page, and leave its update alone
+   until you want to try again.
+
+There is no other way that keeps your set-up: the app store offers only the current
+version, and a Biscuit that has been taken over is no longer set up in Biscuit
+Recon.
+
+**Without the app** the order matters, because the Marketplace refuses to update
+an integration whose name has changed and tells you to uninstall it first. Do not
+delete your Biscuits for that: their settings, history and names would not be
+carried over completely.
+
+1. Copy the new integration in by hand, from the release's zip as
+   [above](#home-assistant-without-apps-container), beside the old one.
+2. Restart Home Assistant, and add **The Cookie Jar** under **Settings → Devices &
+   services**. It offers to take each Biscuit over.
+3. Remove the old one's files as in steps 4.1 and 4.2. Your copy in
+   `custom_components/the_cookie_jar` has to be there afterwards: put it back if it
+   went with them. To have the Marketplace update it from then on, download **The
+   Cookie Jar** there: it replaces your copy, and your Biscuits stay set up.
+4. Restart Home Assistant.
+
+### MQTT, for a fleet or other software
+
+Nothing above needs a broker. To publish what the app's own Biscuit hears, set
+the option `mqtt_connection`:
+
+- `homeassistant`: the Mosquitto broker app on the same host, as installed.
+  Nothing else to set up. The connection is plain MQTT that stays inside the
+  host, on an account every app on the host shares; it is not encrypted.
+- `tls`: a broker with a certificate, on this host or another. Needs the CA
+  certificate in `/ssl`, and `mqtt_host`, `mqtt_port`, `mqtt_username` and
+  `mqtt_password` for the node's own account (broker set-up:
+  `homeassistant/mosquitto/README.md`). Use it when the broker is on another
+  machine or the host runs apps you do not fully trust.
+- No certificate, and a broker that is not the Mosquitto app (EMQX, or one
+  elsewhere on your network): `tls` plus the hidden option `mqtt_plain_text`. Not
+  encrypted, local network only; see "Plain MQTT to your own broker" in
+  `addon/README.md`.
+
+What each protects, and what `homeassistant` leaves open, is in
+`addon/README.md` and [security.md](security.md). Entities then appear by MQTT
+discovery: see [mqtt-topics.md](mqtt-topics.md).
+
+## 4. Add a Biscuit
+
+Adding a Biscuit is a **claim**: you give details of the device, and Home
+Assistant checks them against it before the set-up completes. A Biscuit that is
+merely in range cannot be added. [onboarding.md](onboarding.md) has the full
+model.
+
+**First:**
+
+1. **Flash** the node, if it did not come flashed: a DIY board (such as a XIAO
+   ESP32-C5) takes the Biscuit firmware with its own flashing tool.
+2. **Read its details** in the **Biscuit app**: the **firmware version** (such as
+   `v1.7.52`) and the **serial number**. DIY units often show
+   **Serial: `Not provisioned`**.
+3. **Disconnect the Biscuit app.** A Biscuit accepts one connection at a time.
+
+**Then:**
+
+1. Press **Add your Biscuit** in the app, or go to **Settings → Devices &
+   services**, where a Biscuit in range also shows as discovered.
+2. Choose the Biscuit from the list, or type its address.
+3. Enter the **firmware version**, which is always needed, and the **serial**. If
+   the device shows `Not provisioned`, tick **Claim by MAC** instead. Home
+   Assistant connects, reads both from the device, and adds it only if they match.
+4. The Biscuit is now a device in Home Assistant, with scan buttons, sensors
+   (Link, Scan state, Last BT/AP, **Last seen**, **Connection path**) and
+   **Connectivity**. In the app it is under **Devices** and **Live results**.
+
+A Biscuit in range of the host's own adapter needs no claim to be used in the
+app: under **Devices**, press **Connect** beside it in "This app's Bluetooth".
 
 If the claim does not connect, the message says which of three things is wrong:
 
 | Message | Meaning | What to do |
 | --- | --- | --- |
 | No adapter or proxy can hear this Biscuit | Home Assistant has no advertisement from that address | Check the address, power and range, and disconnect the phone app |
-| Heard only through a scanner that cannot open connections | A proxy forwards the advertisement but offers no connection. Under **Settings → Devices & services → Bluetooth → Advertisement monitor** the device shows `connectable: false` | Put a proxy with **active connections** in range: `esphome/bluetooth-proxy-node.yaml`, or `bluetooth_proxy: active: true` in your own configuration. `esphome/biscuit-recon-node.yaml` is passive by design and cannot carry the connection |
+| Heard only through a scanner that cannot open connections | A proxy forwards the advertisement but offers no connection. Under **Settings → Devices & services → Bluetooth → Advertisement monitor** the device shows `connectable: false` | Put a proxy with **active connections** in range: `esphome/bluetooth-proxy-node.yaml`, or `bluetooth_proxy: active: true` in your own configuration. `esphome/cookie-jar-node.yaml` is passive by design and cannot carry the connection |
 | A connectable adapter/proxy hears it, but the connection failed | The connection was attempted | Disconnect the phone app (one central at a time) and check the proxy has a free connection slot. The Home Assistant log has the reason |
 
 A Biscuit that only a passive scanner hears is also **not auto-discovered**:
 discovery needs a connectable advertisement. For *firmware/serial mismatch* or
 *not readable*, see [onboarding.md](onboarding.md).
 
-**Add-on (Path C):** open the web UI, go to **Devices**, pick the Biscuit from
-the list under "This app's Bluetooth", and connect. A Biscuit that Home
-Assistant already reaches (Path A or B) is listed there too, under "Through
-Home Assistant", with nothing to pair: it can be scanned at once.
-
 ## 5. First run — accept the terms (only needed for offensive features)
 
 Scanning works immediately. **Offensive countermeasures** require the
 [three interlocks](legal-interlock.md). On first use for a device:
 
-- **Integration:** **Settings → Devices & services → Biscuit Recon →
-  Configure** → turn on *Enable attack commands* → you are shown the terms of
+- **A Biscuit in Home Assistant:** **Settings → Devices & services → The Cookie
+  Jar → Configure** → turn on *Enable attack commands* → you are shown the terms of
   use for your region. Enter who is accepting and tick accept. This records a
   permanent, auditable acceptance for that device.
-- **Add-on:** run
+- **A Biscuit on the app's own Bluetooth:** run
   `python -m biscuit_bridge.accept_terms --accept --by "<name/role>"` inside the
-  add-on, then set `[attacks].enabled = true`.
+  app's container, then set the app's option `attacks_enabled`.
 
 After that, every offensive command still needs its per-command confirmation.
 
@@ -184,7 +252,7 @@ After that, every offensive command still needs its per-command confirmation.
 
 - The device's **Connectivity** binary sensor is `connected` when the Biscuit is
   reachable and recently seen; it goes `disconnected` if the Biscuit drops —
-  this is how a proxy-only deployment notices a node going away.
+  this is how an installation with proxies notices a node going away.
 - **Last seen** shows when data last arrived; **Connection path** shows whether
   it is reached via a proxy or a local adapter, and which scanner.
 - Download **diagnostics** from the device page (personal data redacted) for
@@ -199,4 +267,6 @@ After that, every offensive command still needs its per-command confirmation.
 | Attack command refused `terms_not_accepted` | First-run terms not accepted for this device | Accept the terms (see §5) |
 | Attack refused `attacks_disabled` | Master switch off | Enable it (requires terms first) |
 | Attack refused `attack_requires_confirm` | Missing/incorrect per-command confirm | Pass `confirm` equal to the command key |
-| MQTT entities missing (add-on) | A broker setting the app cannot use, or a broker it cannot reach | Open the app's web UI. A **Set-up needed** card names the option and the one fix (for a new install: `mqtt_connection` has not been chosen, code `MQTT-02`); correct it and restart the app, unless the card says it is checked again by itself. With no card, the Overview page shows whether the broker is connected and the log gives the cause; the bridge keeps retrying, so no restart is needed once that is fixed. See [connection behaviour](mqtt-topics.md#connection-behaviour) and [security.md](security.md) |
+| The app keeps asking for a restart | Home Assistant did not come back with the new integration, or refused to restart because its configuration has an error | Check **Developer tools → YAML → Check configuration**, then restart from **Settings → System**. If it still asks, restart the app: it puts its integration back if something else removed it |
+| The app says it could not install its integration | The reason is on the page and in the app's Log tab | See "The Home Assistant integration" in `addon/README.md` |
+| MQTT entities missing | A broker setting the app cannot use, or a broker it cannot reach | Open the app's web UI. A **Set-up needed** card names the option and the one fix (for a new install: `mqtt_connection` has not been chosen, code `MQTT-02`); correct it and restart the app, unless the card says it is checked again by itself. With no card, the Overview page shows whether the broker is connected and the log gives the cause; the bridge keeps retrying, so no restart is needed once that is fixed. See [connection behaviour](mqtt-topics.md#connection-behaviour) and [security.md](security.md) |

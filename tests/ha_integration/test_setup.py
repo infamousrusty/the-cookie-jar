@@ -13,19 +13,19 @@ from pathlib import Path
 import pytest
 import voluptuous as vol
 from fakes import ADDRESS, Scanner
+from harness import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import EVENT_STATE_CHANGED
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_fire_time_changed,
-)
 
-import custom_components.biscuit_recon as integration
-from custom_components.biscuit_recon.const import (
+import custom_components.the_cookie_jar as integration
+from custom_components.the_cookie_jar.const import (
     AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
     CONF_MAC_HASH_KEY,
@@ -33,7 +33,7 @@ from custom_components.biscuit_recon.const import (
     OPT_MAC_MODE,
     UPDATE_COOLDOWN_SECONDS,
 )
-from custom_components.biscuit_recon.diagnostics import async_get_config_entry_diagnostics
+from custom_components.the_cookie_jar.diagnostics import async_get_config_entry_diagnostics
 
 BT_LINE = b"DATA:BT:Tag,11:22:33:44:55:66,-60,BLE\n"
 

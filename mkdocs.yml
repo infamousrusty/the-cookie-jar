@@ -1,5 +1,5 @@
-site_name: the-cookie-jar
-site_description: Home Assistant-controlled Biscuit reconnaissance fleet
+site_name: The Cookie Jar
+site_description: "The Cookie Jar: see, scan with and look after Biscuits from Home Assistant"
 docs_dir: docs
 # Build with: mkdocs build --strict  (fails on broken internal links / nav)
 use_directory_urls: false
@@ -107,3 +107,4 @@ nav:
       - 0031 Signed files and duplicates: architecture/decisions/0031-sign-exported-data-and-recognise-duplicates-by-a-keyed-record-identifier.md
       - 0032 Software radio in a separate app: architecture/decisions/0032-keep-software-radio-in-a-separate-app-and-read-its-output.md
       - 0033 One layout for every screen: architecture/decisions/0033-one-layout-for-every-screen.md
+      - 0034 One product, installed by the app: architecture/decisions/0034-one-product-the-app-installs-its-integration.md

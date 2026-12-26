@@ -6,7 +6,9 @@
 // not fully recognised is marked and starts unticked, so that sharing one is
 // always the operator's own choice.
 
-import { api, button, downloadFile, ERRORS, field, formatNumber, h, integrationHelp, once, render, select, stat, viewHeader } from "./ui.js";
+import { api, button, downloadFile, ERRORS, field, formatNumber, h, once, render, select, stat, viewHeader } from "./ui.js";
+import { DEVICES_ROUTE } from "./biscuits.js";
+import { setupHint } from "./setup.js";
 
 const REFRESH_MS = 1000;
 const DURATIONS = [["30", "30 seconds"], ["60", "1 minute"], ["120", "2 minutes"]];
@@ -72,11 +74,13 @@ export async function captureView(main) {
         : !remote.enabled ? ERRORS.ha_not_enabled
           : !remote.reachable ? ERRORS[remote.error] || ERRORS.ha_unavailable
             : "Home Assistant has no Biscuit set up.";
-      const help = r.ok && (remote.error === "integration_missing" || (remote.reachable && !remote.devices.length));
+      const hint = remote ? setupHint(remote.setup, r.data.version) : "";
       render(body, card([
-        h("p", { class: "notice", text: problem }),
-        help ? h("p", { class: "muted", text: integrationHelp(r.data.version) }) : null,
-        h("div", { class: "row" }, [button("Try again", show, "secondary")]),
+        h("p", { class: "notice", text: hint || problem }),
+        h("div", { class: "row" }, [
+          h("a", { class: "btn", href: DEVICES_ROUTE, text: "Open Devices" }),
+          button("Try again", show, "secondary"),
+        ]),
       ]));
       return;
     }
@@ -87,7 +91,7 @@ export async function captureView(main) {
       say("");
       const begun = await api("POST", "api/capture/start", { device_id: device.value, seconds: Number(seconds.value), scan: scan.value });
       if (begun.ok) await show();
-      else say(begun.code === "integration_missing" ? begun.error + " " + integrationHelp(r.data.version) : begun.error);
+      else say(begun.error);
     }));
     render(body, card([
       h("div", { class: "filters" }, [

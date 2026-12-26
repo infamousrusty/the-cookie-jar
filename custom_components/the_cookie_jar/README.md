@@ -1,0 +1,187 @@
+# The Cookie Jar — its part in Home Assistant
+
+This integration is the half of [The Cookie Jar](../../README.md) that runs inside
+Home Assistant. It connects to Biscuits over Home Assistant's **own Bluetooth
+stack**, so a Biscuit is reachable through **any ESPHome Bluetooth proxy** (with
+active connections) **or** a local adapter, and gives each one a device, entities
+and actions. The Home Assistant host does **not** need a Bluetooth adapter.
+
+The other half is the app (add-on), with the interface, the uploads, the map and
+MQTT. It installs this integration and keeps it up to date.
+
+Both use the same tested core (parser, command catalogue, attack gating, data
+minimisation); the copy under `core/` is kept byte-identical to
+`bridge/biscuit_bridge/` by `scripts/sync_core.sh` and a drift test.
+
+## Why Home Assistant needs a part of its own
+
+Active connections through ESPHome Bluetooth proxies are brokered inside Home
+Assistant. An app runs in a container of its own and cannot use them. This
+integration uses
+`bluetooth.async_ble_device_from_address(..., connectable=True)` +
+`bleak_retry_connector.establish_connection`, which take the best path (adapter
+or proxy) by themselves.
+
+## Install
+
+- **Home Assistant OS:** install the app. It puts this integration into Home
+  Assistant, says when a restart is due and leads to adding your Biscuit. See the
+  [quick start](../../docs/quickstart.md).
+- **Home Assistant without apps (Container):** add this repository to the
+  Marketplace (HACS before Home Assistant 2026.11) and download **The Cookie
+  Jar**, or copy the folder `the_cookie_jar` from a release's
+  `the-cookie-jar-integration-<version>.zip` into the `custom_components` folder
+  of your configuration. Then restart Home Assistant and add The Cookie Jar
+  under **Settings → Devices & services**. You have everything below, without the
+  app's interface.
+
+It needs Home Assistant's Bluetooth integration and at least one Bluetooth source:
+an ESPHome proxy with active connections, or a local adapter.
+
+The folder holds a file `.installed-by-the-app.json` when the app looks after it.
+Do not edit such a copy: the app puts its own back at its next start.
+
+### Coming from Biscuit Recon
+
+That was this integration's name before 1.0.0-alpha.10. Add The Cookie Jar while the
+old one is still set up: it offers to take each Biscuit over, with its entity ids,
+history and options. Do not delete your Biscuits first, not even where the
+Marketplace asks for it because the name has changed. The
+[quick start](../../docs/quickstart.md#coming-from-biscuit-recon) has the steps,
+with and without the app, and what to change in automations.
+
+## Use
+
+- **Discovery:** a Biscuit in range of an adapter or an **active** proxy appears
+  under Settings → Devices & Services → Discovered. Add it; it becomes a device with
+  Link / Scan state / Last BT / Last Wi-Fi AP sensors, a **Last seen** and
+  **Connection path** diagnostic, a **Connectivity** binary sensor, and
+  buttons to start a Bluetooth or Wi-Fi scan and to stop one.
+- **Commands:** call the `the_cookie_jar.run_command` action with the target
+  device and a catalogue `key` (e.g. `scan_all`, `sniffbt`), with optional
+  `args` such as `type=airtag` or `channels=1,6,11`. For Bluetooth scans the
+  `the_cookie_jar.start_bt_scan` action offers the scan type
+  (`all`/`airtag`/`flipper`/`flock`/`axon`/`meshtastic`) as a dropdown.
+  `stop_scan` stops a scan. See [After adding a Biscuit](#after-adding-a-biscuit).
+- **Options:** per device — `attacks_enabled` (default off), **region** (terms
+  of use), MAC handling (data minimisation), RSSI floor.
+- **In The Cookie Jar app:** every Biscuit set up here also shows under
+  **Control, Devices** in the app's interface, with its link, scan state and
+  counts, and can be driven as fully as through this integration — the whole
+  command catalogue, offensive commands included. The app uses WebSocket
+  commands this integration registers. All of them need a Home Assistant
+  administrator, and `the_cookie_jar/command` routes each command through this
+  integration's own `async_run_command`, so the three attack interlocks (terms accepted, master
+  switch, per-command confirm) and the audit log apply exactly as they do to
+  the `run_command` action. The app is a second admin surface, not a weaker
+  path
+  ([ADR-0016](../../docs/architecture/decisions/0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md)).
+  When the app and this integration are of versions that do not go together, Home
+  Assistant's Repairs say which one to update.
+
+In the default **hashed** MAC mode an observed Bluetooth address is shown as a
+keyed hash. The key is a random 32-byte secret created for each Biscuit when it
+is first set up and kept in the config entry; it is never shown, logged or put
+in diagnostics. Removing a Biscuit and adding it again creates a new key, so
+pseudonyms from before no longer match (that is how to rotate it).
+
+## After adding a Biscuit
+
+A claimed Biscuit is connected and **idle**, and it reports nothing until it
+is told to scan. So right after set-up *Scan state* is `idle`, *Last BT
+observation* and *Last Wi-Fi AP* are `unknown`, and the diagnostics download
+has empty `counts`. That is the expected state, not a fault.
+
+The device page has three buttons:
+
+| Button | Sends | Effect |
+| --- | --- | --- |
+| **Start Bluetooth scan** | `sniffbt_all` | *Scan state* becomes `sniffbt_all`; *Last BT observation* follows the stream |
+| **Start Wi-Fi scan** | `scan_all` | *Scan state* becomes `scan_all`; *Last Wi-Fi AP* follows the stream |
+| **Stop scan** | stop | *Scan state* returns to `idle` |
+
+The counts are attributes of *Scan state*. A press on a Biscuit whose link has
+dropped reconnects first; one that cannot be reached fails and says why.
+
+The buttons offer passive scans only and cannot run an attack
+([ADR-0015](../../docs/architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md)).
+Every other catalogue command is an action call, from **Developer tools →
+Actions**, an automation or your own dashboard button:
+
+```yaml
+action: the_cookie_jar.run_command
+data:
+  device_id: <pick the Biscuit in the UI>
+  key: scan_ap   # any key from docs/command-catalogue.md
+```
+
+`the_cookie_jar.stop_scan` with the same `device_id` stops it. Enabling attacks
+in the options changes none of this: it only arms the interlocks for the
+attack keys, which still need a `confirm` on every call.
+
+## Device health & diagnostics
+
+Per-node health is surfaced through Home Assistant's own mechanisms, which
+matters for proxy-only deployments that need to see when a Biscuit drops:
+
+- a **Connectivity** binary sensor (`device_class: connectivity`) — on when
+  connected and recently seen, off when the node drops;
+- **Last seen** (timestamp) and **Connection path** (proxy vs local adapter, and
+  which scanner) diagnostic sensors; observation sensors go `unavailable` on a
+  drop;
+- a redacted **diagnostics** download from the device page. Device identifiers
+  and the names observed devices and networks give themselves are personal
+  data and are redacted, in every MAC mode, and any hardware address left
+  inside another value (the proxy's own, in the scanner name) is removed.
+
+A dropped link is noticed when it happens and shown at once; the next command
+reconnects. The integration does not yet reconnect by itself.
+
+Everything a Biscuit sends is treated as untrusted. A line longer than 2,048
+bytes is dropped whole, entity state is written at most once a second while a
+scan streams results (the first result immediately), and a repeated
+`TIME:REQUEST:` is answered at most once every 10 seconds. The health
+attributes count `dropped_lines` and `line_errors`.
+
+## When a Biscuit will not connect
+
+Home Assistant marks each advertisement with whether the scanner that received
+it can open connections. A proxy without active connections forwards the
+advertisement and nothing more, so the Biscuit is visible in Home Assistant
+(`connectable: false` in the Bluetooth advertisement monitor), is not
+auto-discovered, and cannot be claimed. The claim step and the log tell the
+three cases apart:
+
+- **not seen**: no adapter or proxy hears that address. Check the address, power
+  and range, and that the phone app is disconnected.
+- **not connectable**: only a passive scanner hears it; the log names the
+  scanner. Enable `bluetooth_proxy: active: true` on an ESPHome proxy in range
+  (`esphome/bluetooth-proxy-node.yaml` does), or add a Bluetooth adapter.
+  `esphome/cookie-jar-node.yaml` is passive by design.
+- **cannot connect**: a connectable scanner hears it and the connection failed.
+  Disconnect the phone app (a Biscuit accepts one central at a time) and check
+  the proxy has a free connection slot; the log has the reason.
+
+After set-up the same classification is the `reachability` attribute of the
+**Connectivity** binary sensor (`connectable`, `passive_only`, `not_seen`), as
+of the last connection attempt.
+
+## Attacks (three-interlock gated)
+
+Offensive commands are gated by **three interlocks**, all required:
+
+1. **First-run terms acceptance** — a one-time, per-device legal acknowledgement
+   recorded in a permanent, tamper-evident ledger. Enabling *attacks* in the
+   device options routes you through the terms step for your region.
+2. **Master switch** (`attacks_enabled`, default off) — cannot be armed without
+   (1).
+3. **Per-command confirmation** — the service call must carry `confirm` equal to
+   the command key (e.g. `atk_rickroll`), every time.
+
+Every attack/sensitive command — allowed or refused — and every acceptance is
+written to `biscuit-audit.log` in the HA config directory and to the HA log; the
+acceptance ledger is `biscuit-acceptance.jsonl`. See
+[`../../docs/legal-interlock.md`](../../docs/legal-interlock.md),
+`../../docs/command-catalogue.md`, and `../../docs/legal-compliance.md`.
+Offensive commands are for equipment you own or are explicitly authorised to
+test.

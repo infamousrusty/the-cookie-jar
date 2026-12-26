@@ -109,7 +109,7 @@ The `sniffbt` key takes a required `type` from the allow-list
 {"command":"run","key":"sniffbt","args":"type=airtag"}
 ```
 
-or, in Home Assistant, with the dedicated `biscuit_recon.start_bt_scan` action,
+or, in Home Assistant, with the dedicated `the_cookie_jar.start_bt_scan` action,
 which offers the same list as a dropdown. An undocumented type is refused.
 
 `flocksig` is the Flock IE-fingerprint scan (C5 firmware 1.5.8+, dual-radio

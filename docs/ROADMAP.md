@@ -21,7 +21,7 @@ committed).
 Shipped and on `main`:
 
 - The Biscuit control half: BLE↔MQTT bridge, Home Assistant add-on skeleton,
-  the `biscuit_recon` custom integration for the ESPHome Bluetooth-proxy path,
+  the `the_cookie_jar` custom integration for the ESPHome Bluetooth-proxy path,
   the first-run legal interlock and the three attack interlocks.
 - The engineering standard in CI: SHA-pinned actions, lint/type/test gates,
   Gitleaks, Bandit, Semgrep, OSV-Scanner, Trivy and parser fuzzing
@@ -70,7 +70,9 @@ Listed in dependency order.
 | `tls` profile with a publicly signed broker certificate: an empty `mqtt_ca_cert` means the system trust store (verification stays on); a guide for the Mosquitto app with a Let's Encrypt certificate and the host's public name | The `tls` profile needs a private CA even when the broker already has a certificate clients can verify | *next* |
 | Choose the profile from the Set-up card: the bridge sets its own option through the Supervisor's `/addons/self/options` and restarts | The choice needs a visit to the Configuration tab | *next* (after the first three) |
 | Upload receiver without a certificate in `/ssl`: a per-install CA and server certificate kept in `/data`, with the CA's fingerprint and download in the admin UI for nodes to pin. Needs its own decision record first | The receiver has the same barrier: it stays off until the operator supplies a certificate | *next* (design) |
-| AppArmor profile for the app | A Supervisor best practice the app does not meet; it limits what a compromised bridge can reach | *next* |
+| AppArmor profile for the app | A Supervisor best practice; it limits what a compromised bridge can reach | *done* ([ADR-0034](architecture/decisions/0034-one-product-the-app-installs-its-integration.md)) |
+| The app's programs without root: the bridge, the interface and the receiver on a user of their own, with only s6 and the integration's installer left as root | The app's programs run as root, held back by its AppArmor profile and the container alone | *next* |
+| One product: the app installs and updates its Home Assistant integration, which is no longer called Biscuit Recon | One installation, one name, both halves always of the same release | *done* ([ADR-0034](architecture/decisions/0034-one-product-the-app-installs-its-integration.md)) |
 | Release notes where an operator updates: the app's Changelog tab and update dialog read `addon/CHANGELOG.md`, a link to the one changelog release-please writes; the app shows the running version's notes under System → What's new from a copy in the image ([ADR-0017](architecture/decisions/0017-show-one-changelog-on-the-update-screens-and-in-the-app.md)) | An operator updating from Home Assistant saw "No changelog found" and nothing in the app | *done* (alpha.7) |
 
 ## Next — wardrive fold-in
@@ -100,11 +102,11 @@ Independent of each other; slotted between the items above.
 
 | Item | Status |
 | --- | --- |
-| Audit the `biscuit_recon` BLE/notify path for event-loop blocking and unbounded per-event work | **done**: bounded line framing shared with the bridge transports, coalesced entity updates, rate-limited time replies, per-entry MAC hash key (the default hashed mode failed without one), connection life cycle fixes, audit writes off the event loop |
+| Audit the `the_cookie_jar` BLE/notify path for event-loop blocking and unbounded per-event work | **done**: bounded line framing shared with the bridge transports, coalesced entity updates, rate-limited time replies, per-entry MAC hash key (the default hashed mode failed without one), connection life cycle fixes, audit writes off the event loop |
 | Web UI reachable through ingress only: the add-on's UI accepted any peer on the container network, where Home Assistant requires an ingress server to accept the Supervisor's gateway alone | **done**: allow-list enforced before any route, loopback by default outside the add-on, and the image job tests it on a network laid out like the Supervisor's |
 | Cross-site request defence for the web UI: the command route accepted any POST a browser could be made to send, relying on ingress's session cookie alone | **done**: every state-changing request needs a custom header and must not be marked cross-site, on the legacy page and the unified UI alike |
-| Tests for the adapter layers: a Home Assistant harness for `biscuit_recon` (coordinator, config flow, diagnostics), handler tests for `webui_app`, receiver coverage floor 72% → 85% | *in progress*: the harness, the connection, set-up, entities, services and diagnostics are done (`tests/ha_integration/`); the claim steps of the config flow and the onboarding probe followed with the connection-failure fix, then the options flow with its terms step, the acceptance record and a 95% coverage floor for the integration; `webui_app` handlers and the receiver floor remain |
-| `biscuit_recon`: reconnect by itself after the link drops (today the drop is shown and the next command reconnects), and re-evaluate the stale window on a timer and decide whether an idle Biscuit should count as stale | *next* (first hardware answer, 2026-12-15: an idle Biscuit on firmware `v1.7.52` stayed shown as connected through a proxy for more than five minutes, so it is heard from inside the stale window; how often it speaks when idle is not measured yet) |
+| Tests for the adapter layers: a Home Assistant harness for `the_cookie_jar` (coordinator, config flow, diagnostics), handler tests for `webui_app`, receiver coverage floor 72% → 85% | *in progress*: the harness, the connection, set-up, entities, services and diagnostics are done (`tests/ha_integration/`); the claim steps of the config flow and the onboarding probe followed with the connection-failure fix, then the options flow with its terms step, the acceptance record and a 95% coverage floor for the integration; `webui_app` handlers and the receiver floor remain |
+| `the_cookie_jar`: reconnect by itself after the link drops (today the drop is shown and the next command reconnects), and re-evaluate the stale window on a timer and decide whether an idle Biscuit should count as stale | *next* (first hardware answer, 2026-12-15: an idle Biscuit on firmware `v1.7.52` stayed shown as connected through a proxy for more than five minutes, so it is heard from inside the stale window; how often it speaks when idle is not measured yet) |
 | Shared DPIA, privacy notice and Wireless Telegraphy Act 2006 s48 statement covering both halves of the platform | *next* (owner sign-off required) |
 | OpenSSF Scorecard: `scorecard.yml` on every promotion to `main`, weekly and on branch-protection changes; SHA-pinned, job-scoped permissions, results to code scanning and published for the README badge | *in progress* |
 | Image and release verification for users: exact `gh attestation verify` and `cosign verify` commands pinned to the release workflow's certificate identity (`release-please.yml` on `refs/heads/main`) and the GitHub Actions OIDC issuer, in `SECURITY.md` and [image publishing](security/image-publishing.md#verifying-an-image). Keep them in every future install or release document, and update them in the same pull request if the release workflow's path, its branch or the signing method changes | *in progress* |
@@ -203,7 +205,7 @@ Decided on 2026-12-14 and recorded:
 - **Name and slug**
   ([ADR-0006](architecture/decisions/0006-unified-add-on-platform.md)). "The
   Cookie Jar" / `the_cookie_jar`.
-- **Role of the `biscuit_recon` integration**
+- **Role of the `the_cookie_jar` integration**
   ([ADR-0011](architecture/decisions/0011-integration-as-proxy-transport.md)).
   Bluetooth-proxy transport only, with no operator interface of its own
   beyond three buttons for passive scans and stop

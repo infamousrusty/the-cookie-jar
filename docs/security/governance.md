@@ -540,7 +540,7 @@ that report it at runtime, via `extra-files` in `release-please-config.json`:
 
 | File | What reads it | Updater |
 | --- | --- | --- |
-| `custom_components/biscuit_recon/manifest.json` | Home Assistant (integration version) | `json`, `$.version` |
+| `custom_components/the_cookie_jar/manifest.json` | Home Assistant (integration version) | `json`, `$.version` |
 | `addon/config.yaml` | Supervisor (add-on version and update detection) | `generic`, inline `x-release-please-version` annotation |
 | `bridge/biscuit_bridge/__init__.py` | `biscuit_bridge --version` | `generic`, inline annotation |
 
@@ -586,6 +586,37 @@ pre-release track that is cheap (bump to `-alpha.2`), so this is a judgement
 call; the recommendation above favours proving the mechanism once in a
 recoverable state. Do **not** leave immutability off indefinitely — turning it
 on is the point of the draft-based pipeline.
+
+### 4c. Releases that ask something of the person who updates
+
+Before a release PR is merged, one question: **does this release change something
+that somebody may have built on?** That is an option of the app, the name or the
+domain of an entity or action, an MQTT topic or its payload, a stored file that an
+older version cannot read, or the oldest Home Assistant it runs on.
+
+If it does:
+
+- the commit says so (`feat!:`), and says what to do in **one** `BREAKING CHANGE:`
+  paragraph, which becomes the **BREAKING CHANGES** section in the changelog. The
+  description of the pull request is the commit's text, wrapped at 72 characters:
+  keep the lines of that paragraph shorter, and indent all but the first, or the
+  changelog has the first line alone;
+- the release's version is in `breaking_versions` in `addon/config.yaml`, **and it
+  already is in the release before it**. The Supervisor reads the list of the
+  release that is installed, not of the one that is offered. It then leaves the
+  update to a person, also where automatic updates of the app are switched on. An
+  automatic update can take almost two days to arrive (it waits for one, and both
+  the store and the updates are looked at every few hours only), so leave at least
+  two days between the two releases. Somebody whose system was switched off for
+  that time still goes straight from an older one, without the list, to the new
+  one: the release notes say so, and to switch automatic updates off first;
+- the way back is written down, with what has to be backed up before the update.
+
+The version is known for certain only when the release PR is open. A test
+(`bridge/tests/test_addon_packaging.py`) fails there for a release with such a
+section that is not listed; correct the list on `dev`, and the release PR follows.
+The test does not see the release before it: check that by hand, with
+`git show v<version before>:addon/config.yaml`.
 
 ## 5. Owner-action checklist
 

@@ -1,8 +1,8 @@
-# Lovelace dashboard for the Biscuit recon fleet.
+# Lovelace dashboard for The Cookie Jar.
 # Add as a dashboard via Settings > Dashboards > Add (YAML mode), or paste the
 # cards into an existing view. Entity names assume the discovery ids from the
 # bridge/ESPHome nodes.
-title: Biscuit Recon
+title: The Cookie Jar
 views:
   - title: Fleet
     path: fleet

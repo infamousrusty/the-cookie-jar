@@ -1,4 +1,4 @@
-# Architecture — HAOS-controlled Biscuit recon fleet
+# Architecture of The Cookie Jar
 
 ## 1. Overview
 
@@ -68,17 +68,57 @@ Recommended starting posture: run **Route 1** on a dedicated node for reliable
 HA Bluetooth coverage, and **Route 2** on any unit you want to keep as a Biscuit
 tool while still surfacing its observations in HA.
 
-### Route 2 — two deployment models (no host adapter required)
+### Route 2: one product in two halves (no host adapter required)
 
-Route 2 (control a stock Biscuit over its BLE GATT surface) can run two ways:
+The Cookie Jar controls a stock Biscuit over its Bluetooth GATT surface from two
+places, which are released together under one version
+([ADR-0034](architecture/decisions/0034-one-product-the-app-installs-its-integration.md)):
 
-| | **Add-on** (`bridge/` + `addon/`) | **Custom integration** (`custom_components/biscuit_recon/`) |
+| | **The app** (`addon/`, with `bridge/` and `receiver/`) | **Its integration** (`custom_components/the_cookie_jar/`) |
 |---|---|---|
-| Runs in | its own container | Home Assistant core |
-| BLE source | a **local adapter** on the add-on host | **any adapter or ESPHome Bluetooth Proxy node** |
-| Host Bluetooth adapter | required | **not required** |
-| Discovery surfaced in | the add-on's own device UI | HA's native **Discovered devices** |
-| Best for | a host with its own BLE radio | **proxy-node-only** deployments |
+| Runs in | its own container | Home Assistant |
+| Bluetooth source | a **local adapter** in the host | **any adapter or ESPHome Bluetooth proxy** |
+| Host Bluetooth adapter | only for its own Bluetooth | **not required** |
+| Gives you | the interface for every Biscuit, those of the integration included; uploads, map and export; MQTT | the Biscuit's device, entities and actions; the connection through proxies |
+| Installed by | you, from the app store | the app, at its start |
+
+The app installs the integration, sees which version Home Assistant has loaded,
+and offers the restart that loads a new one:
+
+```text
+ image (signed)                 Home Assistant's configuration
+ /usr/share/.../integration ──▶ custom_components/the_cookie_jar
+        install-integration      (the only paths its AppArmor profile allows)
+        at each start
+
+ app ◀── WebSocket API: devices, commands, version loaded ──▶ integration ◀─▶ proxies
+```
+
+The two are made to be the same release, and meet in different ones all the same:
+between an update of the app and the restart of Home Assistant, and where somebody
+looks after the integration by hand. Each says which version of the commands
+between them it speaks and the oldest it still works with
+(`bridge/biscuit_bridge/handshake.py`, the same file in both), when the app starts,
+every ten minutes from then on, and each time a page asks for the Biscuits. So the
+two come to the same answer:
+
+| Versions | The app | The integration, in Home Assistant's Repairs |
+|---|---|---|
+| Both the same, or one apart that both understand | Uses it. **Devices** names an update that is due | Nothing, or that the app is newer |
+| Integration too old for the app | Does not use it and says what to update, and that a Biscuit can be stopped with its button in Home Assistant | That the integration is older than the app |
+| App too old for the integration | The same | That the app is too old |
+| Biscuit Recon, the earlier name | Uses it while Biscuits are taken over | |
+
+A command that only ends something (a scan, an attack, a capture, a list of what
+was heard) goes through whatever the versions are.
+
+| Version of the commands | Releases | Works with |
+|---|---|---|
+| 1 | the first under the name `the_cookie_jar` | 1, and Biscuit Recon |
+
+The version goes up with every change that the other half would misread or refuse,
+a new field in what the app sends included: Home Assistant refuses a message with a
+field it does not know. A new command, or a new field in an answer, needs none.
 
 ESPHome Bluetooth Proxy **active connections** are brokered inside HA core, so
 only code running in HA (the integration) can use them. The integration routes

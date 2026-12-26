@@ -8,7 +8,7 @@ masters in assets/brand/ and the PNG files Home Assistant reads:
         The app (add-on) icon and logo shown by the Supervisor in the app
         store and the Apps list. Square 128x128 icon and a 2.5:1 logo, per
         https://developers.home-assistant.io/docs/apps/presentation
-    custom_components/biscuit_recon/brand/*.png
+    custom_components/the_cookie_jar/brand/*.png
         The integration's brand images, read by Home Assistant 2026.3 and
         later straight from the integration (and by the Marketplace from the
         repository). 256x256 icon, logo 256 high, and @2x versions of both,
@@ -39,7 +39,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 MASTERS = REPO / "assets" / "brand"
 ADDON = REPO / "addon"
-INTEGRATION_BRAND = REPO / "custom_components" / "biscuit_recon" / "brand"
+INTEGRATION_BRAND = REPO / "custom_components" / "the_cookie_jar" / "brand"
 
 FONT_FAMILY = "Inter"
 
@@ -118,7 +118,7 @@ def text(x: float, y: float, size: float, weight: int, colour: str, value: str) 
     )
 
 
-def addon_icon() -> str:
+def icon() -> str:
     return svg(256, 256, jar())
 
 
@@ -131,15 +131,11 @@ def addon_logo() -> str:
     return svg(500, 200, mark + words)
 
 
-def integration_icon() -> str:
-    return svg(256, 256, biscuit(128, 128, 115))
-
-
 def integration_logo(ink: str) -> str:
     # 256 high; the width is the mark plus the two-line wordmark, with no margin
     # (the brands specification asks for trimmed images).
-    words = text(284, 118, 104, 800, ink, "Biscuit") + text(286, 222, 104, 800, ink, "Recon")
-    return svg(680, 256, biscuit(128, 128, 115) + words)
+    words = text(254, 98, 62, 600, ink, "The") + text(250, 208, 104, 800, ink, "Cookie Jar")
+    return svg(860, 256, jar() + words)
 
 
 @dataclass(frozen=True)
@@ -152,21 +148,25 @@ class Output:
 
 def outputs() -> tuple[Output, ...]:
     return (
-        Output("the-cookie-jar-icon.svg", addon_icon(), ((ADDON / "icon.png", 128),)),
+        # One mark for both halves of the product: the app and the integration.
+        Output(
+            "the-cookie-jar-icon.svg",
+            icon(),
+            (
+                (ADDON / "icon.png", 128),
+                (INTEGRATION_BRAND / "icon.png", 256),
+                (INTEGRATION_BRAND / "icon@2x.png", 512),
+            ),
+        ),
         Output("the-cookie-jar-logo.svg", addon_logo(), ((ADDON / "logo.png", 200),)),
         Output(
-            "biscuit-recon-icon.svg",
-            integration_icon(),
-            ((INTEGRATION_BRAND / "icon.png", 256), (INTEGRATION_BRAND / "icon@2x.png", 512)),
-        ),
-        Output(
-            "biscuit-recon-logo.svg",
+            "the-cookie-jar-wide.svg",
             integration_logo(INK_ON_LIGHT),
             ((INTEGRATION_BRAND / "logo.png", 256), (INTEGRATION_BRAND / "logo@2x.png", 512)),
             trim=True,
         ),
         Output(
-            "biscuit-recon-logo-dark.svg",
+            "the-cookie-jar-wide-dark.svg",
             integration_logo(INK_ON_DARK),
             (
                 (INTEGRATION_BRAND / "dark_logo.png", 256),

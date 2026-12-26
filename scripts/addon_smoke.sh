@@ -23,7 +23,8 @@
 #      log, survives a restart with the same hash key, and goes offline cleanly
 #      on stop. The upload receiver must stay off by default; switched on, it
 #      must issue a node token through the UI, accept an upload over TLS with
-#      it, come back after being killed, and shut down cleanly. Then the
+#      it, come back after being killed, and shut down cleanly. It must have
+#      nothing of the app's secrets, nor be able to read them. Then the
 #      first install: the manifest's defaults with nothing in /ssl must leave
 #      the app running and asking how to reach the broker, not stopped. Last,
 #      the stock install (ADR-0014): the `homeassistant` profile against a
@@ -36,7 +37,18 @@
 #      measure what that list restricts, and check that the app, on its own
 #      login there, still refuses an attack command sent over MQTT.
 #
-# Needs: docker, openssl, jq, python3 with PyYAML.
+#      The app also puts its integration into Home Assistant (ADR-0034). On the
+#      first install that is checked against a stand-in for Home Assistant's
+#      configuration folder: the integration arrives whole, a copy the app did
+#      not make is left alone, and it can be taken away again.
+#
+# Where the host enforces AppArmor and runs the image's architecture itself, the
+# app runs under addon/apparmor.txt throughout, as the Supervisor starts it, and
+# section 5 checks that Home Assistant's secrets are out of its reach. Elsewhere
+# the script says so and goes on. On GitHub's amd64 runners it must be enforced.
+#
+# Needs: docker, openssl, jq, python3 with PyYAML; for the AppArmor part
+# apparmor_parser and root (sudo).
 set -euo pipefail
 
 image="${1:?usage: $0 IMAGE PLATFORM}"
@@ -79,6 +91,14 @@ hassio_gateway="172.30.32.1"
 hassio_app_range="172.30.33.0/24"
 ingress_ip="172.30.32.2"
 work="$(mktemp -d)"
+# The Supervisor names a loaded profile after the app, so its own name ends the
+# way this does. Loaded further down; empty options until then.
+profile="smoke$$_the_cookie_jar"
+confined=()
+# Home Assistant installs made with Supervisor 2026.12 or later start apps
+# without these four of Docker's default capabilities; earlier ones keep them.
+# The app has to do without.
+fewer=(--cap-drop AUDIT_WRITE --cap-drop MKNOD --cap-drop NET_RAW --cap-drop SETFCAP)
 
 pass() { echo "ok    $*"; }
 fail() {
@@ -104,10 +124,55 @@ cleanup() {
   fi
   docker rm -f "${app}" "${broker}" "${ingress}" "${stock}" "${registry}" "${mosq}" "${appsup}" >/dev/null 2>&1 || true
   docker network rm "${net}" >/dev/null 2>&1 || true
+  if [ "${#confined[@]}" -gt 0 ]; then
+    if [ "${status}" -ne 0 ]; then
+      echo "---- refused by the app's AppArmor profile ----" >&2
+      refusals >&2 || true
+    fi
+    as_root apparmor_parser --remove "${work}/apparmor.txt" || true
+  fi
   rm -rf "${work}" 2>/dev/null || true
   exit "${status}"
 }
 trap cleanup EXIT
+
+as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
+refusals() { as_root dmesg | grep -F 'apparmor="DENIED"' | grep -F "${profile}"; }
+# What the app needs, its profile allows: nothing was refused but what this
+# script asked for on purpose. What a `deny` rule refuses, the kernel does not
+# log, so that is not seen here.
+refused_so_far=0
+nothing_refused() {
+  refusals | tail -n "+$((refused_so_far + 1))" >"${work}/refused.log" || true
+  [ ! -s "${work}/refused.log" ] || fail "the app was refused something it asks for in ordinary use (listed below)"
+}
+
+# The profile the Supervisor would start the app under, by a name of its own.
+confine() {
+  local here
+  case "$(uname -m)" in
+    x86_64) here=linux/amd64 ;;
+    aarch64 | arm64) here=linux/arm64 ;;
+    *) here="" ;;
+  esac
+  if [ "${here}" != "${platform}" ]; then
+    # Emulated, every program is the emulator to the kernel, whose rules go by
+    # the program's name.
+    [ "${GITHUB_ACTIONS:-}" != "true" ] || fail "${platform} has to be tested on a machine of its own"
+    echo "note  the app runs without its AppArmor profile: ${platform} is emulated here"
+  elif [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" != "Y" ] ||
+    ! command -v apparmor_parser >/dev/null; then
+    [ "${GITHUB_ACTIONS:-}" != "true" ] || fail "this runner cannot enforce the app's AppArmor profile"
+    echo "note  the app runs without its AppArmor profile: this host does not enforce one"
+  else
+    sed "s/^profile the_cookie_jar /profile ${profile} /" "${repo}/addon/apparmor.txt" >"${work}/apparmor.txt"
+    grep -q "^profile ${profile} " "${work}/apparmor.txt" || fail "no profile found in addon/apparmor.txt"
+    as_root apparmor_parser --replace --skip-cache "${work}/apparmor.txt" ||
+      fail "the kernel does not take the app's AppArmor profile"
+    confined=(--security-opt "apparmor=${profile}")
+    pass "the app runs under its AppArmor profile from here on"
+  fi
+}
 
 [ -n "${version}" ] || fail "no version in addon/config.yaml"
 python3 -c 'import yaml' 2>/dev/null || fail "python3 with PyYAML is required"
@@ -231,6 +296,19 @@ if [ -z "${shipped}" ] || [ "${shipped}" != "${source_tree}" ]; then
 fi
 pass "shipped package is byte-identical to receiver/wardrive_receiver ($(wc -l <<<"${shipped}") files)"
 
+# The integration the app installs, and the program that installs it.
+manifest="find the_cookie_jar -type f ! -name '*.py[cod]' | LC_ALL=C sort | xargs sha256sum"
+shipped="$(in_image sh -c "cd /usr/share/the-cookie-jar/integration && ${manifest}")"
+source_tree="$(cd "${repo}/custom_components" && sh -c "${manifest}")"
+if [ -z "${shipped}" ] || [ "${shipped}" != "${source_tree}" ]; then
+  fail "the shipped integration differs from custom_components/the_cookie_jar"
+fi
+[ "$(in_image sha256sum /usr/local/bin/install-integration | cut -d' ' -f1)" = "$(sha256sum "${repo}/addon/install_integration.py" | cut -d' ' -f1)" ] ||
+  fail "the shipped installer is not addon/install_integration.py"
+[ "$(in_image sha256sum /usr/local/bin/wardrive-receiver | cut -d' ' -f1)" = "$(sha256sum "${repo}/addon/start_receiver.py" | cut -d' ' -f1)" ] ||
+  fail "the program that starts the receiver is not addon/start_receiver.py"
+pass "shipped integration is byte-identical to custom_components/the_cookie_jar ($(wc -l <<<"${shipped}") files)"
+
 # ---------------------------------------------------------------------------
 echo "== 2. bridge and receiver unit tests on the image's interpreter"
 # ---------------------------------------------------------------------------
@@ -253,6 +331,7 @@ pass "unit tests (bridge and receiver)"
 # ---------------------------------------------------------------------------
 echo "== 3. integration: real start against a mutual-TLS broker"
 # ---------------------------------------------------------------------------
+confine
 certs="${work}/broker/certs"
 mkdir -p "${certs}" "${work}/data" "${work}/ssl"
 
@@ -353,9 +432,9 @@ cp "${certs}/receiver.crt" "${certs}/receiver.key" "${work}/ssl/"
 chmod -R a+rX "${work}/ssl"
 
 # No --init: the manifest sets `init: false`, so the image's own s6 is PID 1.
-start_app() {
+start_app() { # [docker run arguments]
   docker run -d --name "${app}" --platform "${platform}" --network "${net}" \
-    -v "${work}/data:/data" -v "${work}/ssl:/ssl:ro" "${image}" >/dev/null
+    "${fewer[@]}" "${confined[@]}" "$@" -v "${work}/data:/data" -v "${work}/ssl:/ssl:ro" "${image}" >/dev/null
 }
 start_app
 
@@ -518,7 +597,10 @@ jq '.receiver_enabled = true | .receiver_tls_cert = "/ssl/receiver.crt" | .recei
     | .mqtt_connection = "tls"' \
   "${work}/data/options.json" >"${work}/options.next"
 cat "${work}/options.next" >"${work}/data/options.json"
-start_app
+# With a token, as the Supervisor gives every app one: the receiver must not
+# have it (below).
+not_for_the_receiver="$(openssl rand -hex 32)"
+start_app -e "SUPERVISOR_TOKEN=${not_for_the_receiver}"
 wait_for "the node to report online beside the receiver" status_is online
 link_is '{"profile":"tls","tier":"tls-mutual","shared_account":false}' ||
   fail "the tls profile does not report a mutual-TLS connection"
@@ -549,6 +631,41 @@ wait_for "the receiver to answer the admin UI" receiver_ready
 [ "$(receiver_view | jq -c '[.status.sources, (.sources | length)]')" = "[0,0]" ] ||
   fail "a new receiver does not start empty"
 pass "the receiver runs as a second service and the admin UI reaches it"
+
+# The part that reads files from the network has none of the app's secrets: not
+# in its environment, and by its profile not by asking for them either.
+# shellcheck disable=SC2016 # expanded by the shell inside the container
+receiver_pid="$(docker exec "${app}" sh -c 'for p in /proc/[0-9]*; do
+    if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "wardrive-receive[r] serve"; then echo "${p#/proc/}"; fi
+  done')"
+[[ "${receiver_pid}" =~ ^[0-9]+$ ]] || fail "not one process, but: '${receiver_pid}' runs as the receiver"
+[ "$(docker exec "${app}" cat /run/s6/container_environment/SUPERVISOR_TOKEN)" = "${not_for_the_receiver}" ] ||
+  fail "the container has no token: the checks below would show nothing"
+docker exec "${app}" cat "/proc/${receiver_pid}/environ" | tr '\0' '\n' >"${work}/receiver.env"
+grep -q -x "HOME=/" "${work}/receiver.env" || fail "the receiver's environment cannot be read"
+if grep -v -x -E "HOME=/|(TZ|LC_CTYPE)=.*" "${work}/receiver.env" >&2; then
+  fail "the receiver's environment holds more than it needs (above)"
+fi
+if [ "${#confined[@]}" -gt 0 ]; then
+  [ "$(docker exec "${app}" cat "/proc/${receiver_pid}/attr/current")" = "${profile}//receiver (enforce)" ] ||
+    fail "the receiver does not run in its own profile"
+  nothing_refused
+  # It says why it cannot take a file for its configuration: that it may not
+  # read it, or that it is not one. The second is what the same program says in
+  # the app's own profile, so the file is there to be read.
+  for secret in /data/options.json /data/mac_hash.key /run/s6/container_environment/SUPERVISOR_TOKEN /proc/1/environ; do
+    docker exec "${app}" python3 /usr/local/bin/wardrive-receiver serve --config "${secret}" >"${work}/asked" 2>&1 || true
+    if ! grep -q "cannot read configuration ${secret}: " "${work}/asked" || grep -q "Permission denied" "${work}/asked"; then
+      fail "${secret} cannot be read at all: the check that follows would show nothing"
+    fi
+    docker exec "${app}" env -i HOME=/ /usr/local/bin/wardrive-receiver serve --config "${secret}" >"${work}/asked" 2>&1 || true
+    grep -q "cannot read configuration ${secret}: .*Permission denied" "${work}/asked" ||
+      fail "the receiver's profile lets it read ${secret}: $(cut -c1-60 "${work}/asked")"
+  done
+  refused_so_far="$(refusals | wc -l)"
+  pass "the receiver runs in a profile of its own and cannot read the options, a key or the token"
+fi
+pass "the receiver has neither the Supervisor's token nor anything else in its environment"
 
 # The bridge reads the receiver's counters and publishes them for Home
 # Assistant: through the same per-node broker rules as everything else, so
@@ -598,7 +715,7 @@ pass "receiver state is private (receiver.toml 600, /data/receiver 700)"
 # from matching the shell that runs it.)
 # shellcheck disable=SC2016 # expanded by the shell inside the container
 docker exec "${app}" sh -c 'for p in /proc/[0-9]*; do
-    if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "wardrive_receive[r] serve"; then kill -9 "${p#/proc/}"; fi
+    if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "wardrive-receive[r] serve"; then kill -9 "${p#/proc/}"; fi
   done'
 receiver_down_seen() { # to a file first, as above: `grep -q` and pipefail
   docker logs "${app}" >"${work}/supervision.log" 2>&1
@@ -656,21 +773,27 @@ chmod a+rx "${work}/first-ssl"
 supervisor_token="$(openssl rand -hex 32)"
 start_first() {
   docker run -d --name "${app}" --platform "${platform}" --network "${net}" \
-    -e "SUPERVISOR_TOKEN=${supervisor_token}" \
-    -v "${work}/first-data:/data" -v "${work}/first-ssl:/ssl:ro" "${image}" >/dev/null
+    -e "SUPERVISOR_TOKEN=${supervisor_token}" "${fewer[@]}" "${confined[@]}" \
+    -v "${work}/first-data:/data" -v "${work}/first-ssl:/ssl:ro" \
+    -v "${work}/homeassistant:/homeassistant" "${image}" >/dev/null
 }
+# Home Assistant's configuration folder as the manifest maps it: with secrets,
+# sign-in tokens and an integration of somebody else's.
+mkdir -p "${work}/homeassistant/.storage" "${work}/homeassistant/custom_components/other"
+echo "wifi_password: not-for-the-app" >"${work}/homeassistant/secrets.yaml"
+echo '{"tokens": "not-for-the-app"}' >"${work}/homeassistant/.storage/auth"
+echo '{"domain": "other"}' >"${work}/homeassistant/custom_components/other/manifest.json"
 start_first
 
 setup_view() { as_ingress curl -fsS "http://${app}:8099/app/api/overview" 2>/dev/null; }
 # The broker's findings. BLE-01 (no Bluetooth: this container has no D-Bus) is
-# checked on its own below.
-setup_is() {
-  [ "$(setup_view | jq -c '[.mqtt_connected, [.setup[] | select(.code | startswith("MQTT-")) | [.code, .rechecked]]]')" = "$1" ]
-}
+# checked on its own below, and HOST-01 is there where AppArmor is not.
+broker_findings() { setup_view | jq -c '.setup |= map(select(.code | startswith("MQTT-")))'; }
+setup_is() { [ "$(broker_findings | jq -c '[.mqtt_connected, [.setup[] | [.code, .rechecked]]]')" = "$1" ]; }
 wait_for "the app to ask for a connection profile" setup_is '[false,[["MQTT-02",false]]]'
-[ "$(setup_view | jq -r '.setup[0].problem')" = "mqtt_connection is ask: how to reach the MQTT broker has not been chosen yet" ] ||
+[ "$(broker_findings | jq -r '.setup[0].problem')" = "mqtt_connection is ask: how to reach the MQTT broker has not been chosen yet" ] ||
   fail "the finding does not name the option: $(setup_view | jq -c '.setup')"
-setup_view | jq -e '.setup[0].fix | contains("mqtt_connection to homeassistant") and contains("to tls")' >/dev/null ||
+broker_findings | jq -e '.setup[0].fix | contains("mqtt_connection to homeassistant") and contains("to tls")' >/dev/null ||
   fail "the finding's fix does not name both profiles"
 link_is '{"profile":"ask","tier":"","shared_account":false}' ||
   fail "an install that has not chosen a profile reports a connection tier"
@@ -713,6 +836,90 @@ wait_for "the app to give up on its sidebar entry for now" sidebar_given_up
 [ ! -e "${work}/first-data/sidebar-entry-added" ] ||
   fail "the app will not ask for its sidebar entry again, although nothing took the request"
 pass "without a Supervisor to ask, the sidebar entry is left for the next start"
+
+# -- the integration, in Home Assistant's folder -----------------------------
+ha_folder="${work}/homeassistant"
+# As the static check in section 1, less the installer's own note.
+arrived="$(cd "${ha_folder}/custom_components" && as_root sh -c "find the_cookie_jar -type f ! -name .installed-by-the-app.json | LC_ALL=C sort | xargs sha256sum")"
+[ "${arrived}" = "${source_tree}" ] ||
+  fail "what the app installed in Home Assistant is not custom_components/the_cookie_jar"
+grep -q -F "integration: installed version ${version} in Home Assistant" "${work}/first.log" ||
+  fail "the app does not say that it installed the integration"
+[ ! -e "${ha_folder}/.the_cookie_jar" ] || fail "the installer left its work folder behind"
+installer_said() { docker exec "${app}" cat /run/the-cookie-jar/integration.json | jq -r "$1"; }
+[ "$(installer_said '.outcome + " " + .version')" = "installed ${version}" ] ||
+  fail "the installer's outcome is not recorded for the interface"
+# Through env, as run.sh starts it: what `docker exec` starts itself is always
+# in the app's own profile.
+install_again() { docker exec "${app}" env -i HOME=/ /usr/local/bin/install-integration "$1" 2>/dev/null; }
+install_again install
+[ "$(installer_said .outcome)" = "current" ] || fail "an integration that is in place is not left as it is"
+pass "the first start puts the integration into Home Assistant, whole; the next one leaves it as it is"
+
+as_root sh -c "echo '# mine' >>'${ha_folder}/custom_components/the_cookie_jar/const.py'"
+install_again install
+[ "$(installer_said .outcome)" = "updated" ] || fail "a copy somebody has changed is left in place"
+kept="$(installer_said '.changed | join(" ")')"
+[[ "${kept}" =~ ^\.the_cookie_jar/changed-1-[0-9a-f]{6}$ ]] || fail "a copy somebody has changed is not reported"
+[ "$(tail -n 1 "${ha_folder}/${kept}/const.py")" = "# mine" ] || fail "the changed copy is not kept"
+cmp -s "${repo}/custom_components/the_cookie_jar/const.py" "${ha_folder}/custom_components/the_cookie_jar/const.py" ||
+  fail "the app's own copy is not back in its place"
+pass "a copy somebody has changed is replaced, kept and reported"
+
+if [ "${#confined[@]}" -gt 0 ]; then
+  [ "$(installer_said .confined)" = "true" ] || fail "the installer does not run in its own profile"
+  nothing_refused
+  # The app's own processes are root and the folder is mapped for writing, so
+  # nothing but the profile is in the way: a container without it can read this.
+  [ "$(docker run --rm --platform "${platform}" -v "${ha_folder}:/homeassistant:ro" --entrypoint cat \
+    "${image}" /homeassistant/secrets.yaml)" = "$(cat "${ha_folder}/secrets.yaml")" ] ||
+    fail "the stand-in for secrets.yaml cannot be read at all: the checks below would show nothing"
+  docker exec "${app}" cat /data/options.json >/dev/null || fail "the app cannot read its own data"
+  # `touch` on a file that is there proves nothing: it sets the file's times,
+  # which AppArmor does not decide on. On a name that is not, it creates a file.
+  for refused in \
+    "cat /homeassistant/secrets.yaml" \
+    "cat /homeassistant/.storage/auth" \
+    "ls /homeassistant" \
+    "cat /homeassistant/custom_components/the_cookie_jar/manifest.json" \
+    "tee -a /homeassistant/custom_components/the_cookie_jar/manifest.json" \
+    "cp /data/options.json /homeassistant/custom_components/the_cookie_jar/manifest.json" \
+    "cp /data/options.json /homeassistant/custom_components/other/__init__.py" \
+    "touch /homeassistant/custom_components/the_cookie_jar/new.py" \
+    "rm /homeassistant/custom_components/the_cookie_jar/manifest.json" \
+    "mv /homeassistant/secrets.yaml /homeassistant/moved.yaml" \
+    "chmod 666 /homeassistant/secrets.yaml" \
+    "ln -s /homeassistant/secrets.yaml /homeassistant/custom_components/the_cookie_jar/x" \
+    "cp /data/options.json /usr/local/bin/install-integration" \
+    "cp /data/options.json /usr/share/the-cookie-jar/integration/the_cookie_jar/manifest.json" \
+    "cp /data/options.json /app/biscuit_bridge/__init__.py"; do
+    # shellcheck disable=SC2086 # a command and its arguments
+    if docker exec "${app}" ${refused} >/dev/null 2>&1; then
+      fail "the app's profile allows: ${refused}"
+    fi
+  done
+  pass "the app's processes cannot read or change Home Assistant's files, nor the installer or what it installs"
+  # Asked for on purpose, all of these; and a log without them would show nothing.
+  refused_so_far="$(refusals | wc -l)"
+  [ "${refused_so_far}" -gt 0 ] || fail "the kernel's log does not show what the profile refuses"
+fi
+
+install_again remove
+[ "$(installer_said .outcome)" = "removed" ] || fail "the integration cannot be taken away again"
+[ "$(as_root ls "${ha_folder}/custom_components")" = "other" ] ||
+  fail "after removal the custom_components folder is not what it was"
+# From the Marketplace, HACS or by hand: a copy without the installer's note.
+as_root cp -r "${repo}/custom_components/the_cookie_jar" "${ha_folder}/custom_components/"
+as_root sh -c "echo '{\"version\": \"0.0.1\"}' >'${ha_folder}/custom_components/the_cookie_jar/manifest.json'"
+for action in install remove; do
+  install_again "${action}"
+  [ "$(installer_said '.outcome + " " + .version')" = "elsewhere 0.0.1" ] ||
+    fail "a copy the app did not put there is not recognised (${action})"
+done
+grep -q '"0.0.1"' "${ha_folder}/custom_components/the_cookie_jar/manifest.json" ||
+  fail "a copy the app did not put there was changed"
+as_root rm -r "${ha_folder}/custom_components/the_cookie_jar"
+pass "the integration can be taken away again, and a copy from elsewhere is left alone"
 
 docker stop -t 30 "${app}" >/dev/null
 docker logs "${app}" >"${work}/first.log" 2>&1
@@ -807,7 +1014,7 @@ cat "${work}/options.next" >"${work}/first-data/options.json"
 start_first
 
 wait_for "the app to report that no broker is announced" setup_is '[false,[["MQTT-01",true]]]'
-setup_view | jq -e '.setup[0].fix | contains("Mosquitto broker app") and contains("checked again")' >/dev/null ||
+broker_findings | jq -e '.setup[0].fix | contains("Mosquitto broker app") and contains("checked again")' >/dev/null ||
   fail "the finding does not say to start the broker app, or that it is checked again"
 [ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "${app}")" = "true 0" ] ||
   fail "the app did not stay up while no broker is announced"
@@ -875,13 +1082,13 @@ held_in "${supervisor_token}" /run ||
 docker logs "${registry}" >"${work}/registry.log" 2>&1
 grep -q -F '"GET /services/mqtt HTTP/1.1" 200' "${work}/registry.log" ||
   fail "the stand-in Supervisor never served the MQTT service entry"
-if grep -q -v -F -e '"GET /services/mqtt HTTP/1.1"' \
+if grep -q -v -F -e '"GET /services/mqtt HTTP/1.1"' -e '"GET /core/websocket HTTP/1.1"' \
   -e '"POST /addons/self/options HTTP/1.1" 200' "${work}/registry.log"; then
-  fail "the app asked the Supervisor for something other than the MQTT service entry and its sidebar entry"
+  fail "the app asked the Supervisor for something other than the MQTT service entry, its sidebar entry and Home Assistant"
 fi
 [ "$(grep -c -F '"POST /addons/self/options HTTP/1.1" 200' "${work}/registry.log")" = 1 ] ||
   fail "the app did not switch its sidebar entry on, or did it more than once"
-pass "the service password is neither logged nor written to disk; the Supervisor is asked for nothing but the MQTT service entry and, once, the sidebar entry"
+pass "the service password is neither logged nor written to disk; the Supervisor is asked for nothing but the MQTT service entry, Home Assistant's API and, once, the sidebar entry"
 
 docker stop -t 30 "${app}" >/dev/null
 docker logs "${app}" >"${work}/stock.log" 2>&1
@@ -1147,5 +1354,10 @@ docker stop -t 30 "${mosq}" >/dev/null
 [ ! -e "${work}/appsup/state/mqtt.json" ] ||
   fail "the Mosquitto app did not withdraw its service entry on stop"
 pass "clean shutdown: the node goes offline, and the Mosquitto app withdraws its service entry"
+
+if [ "${#confined[@]}" -gt 0 ]; then
+  nothing_refused
+  pass "nothing the app does in ordinary use is refused by its profile"
+fi
 
 echo "== all add-on smoke checks passed for ${platform}"

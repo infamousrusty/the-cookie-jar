@@ -22,7 +22,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 ADDON = REPO / "addon"
-BRAND = REPO / "custom_components" / "biscuit_recon" / "brand"
+BRAND = REPO / "custom_components" / "the_cookie_jar" / "brand"
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 COLOUR_TYPE_RGBA = 6

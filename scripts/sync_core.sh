@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # Single source of truth for the pure-logic core (parser, catalogue, commands,
-# heard, identity, legal, onboarding, stream) is bridge/biscuit_bridge/. The HA
+# handshake, heard, identity, legal, onboarding, stream) is bridge/biscuit_bridge/. The HA
 # custom integration must be self-contained, so it vendors byte-identical copies
 # under
-# custom_components/biscuit_recon/core/. Run this after changing any core module;
+# custom_components/the_cookie_jar/core/. Run this after changing any core module;
 # a test (tests/test_core_sync.py) fails if the copies drift.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for f in parser.py catalogue.py commands.py heard.py identity.py legal.py onboarding.py stream.py; do
-  cp "bridge/biscuit_bridge/$f" "custom_components/biscuit_recon/core/$f"
+for f in parser.py catalogue.py commands.py handshake.py heard.py identity.py legal.py onboarding.py stream.py; do
+  cp "bridge/biscuit_bridge/$f" "custom_components/the_cookie_jar/core/$f"
 done
-echo "core synced to custom_components/biscuit_recon/core/"
+echo "core synced to custom_components/the_cookie_jar/core/"
 
 # The first-run terms text is the single source of truth under legal/terms/.
 # The HA integration must be self-contained, so it vendors byte-identical copies
 # (it displays them in its config flow). test_core_sync.py guards against drift.
-VENDOR_TERMS="custom_components/biscuit_recon/legal/terms"
+VENDOR_TERMS="custom_components/the_cookie_jar/legal/terms"
 rm -rf "$VENDOR_TERMS"
 mkdir -p "$VENDOR_TERMS"
 cp -R legal/terms/. "$VENDOR_TERMS/"

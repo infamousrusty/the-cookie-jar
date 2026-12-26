@@ -16,14 +16,14 @@ from pathlib import Path
 import pytest
 import voluptuous as vol
 from fakes import ADDRESS
+from harness import MockConfigEntry
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.biscuit_recon import legal_store
-from custom_components.biscuit_recon.const import (
+from custom_components.the_cookie_jar import legal_store
+from custom_components.the_cookie_jar.const import (
     ACCEPTANCE_LOG_FILENAME,
     AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
@@ -34,8 +34,8 @@ from custom_components.biscuit_recon.const import (
     OPT_MIN_RSSI,
     OPT_REGION,
 )
-from custom_components.biscuit_recon.core import legal
-from custom_components.biscuit_recon.legal_store import AcceptanceLedger
+from custom_components.the_cookie_jar.core import legal
+from custom_components.the_cookie_jar.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
@@ -391,7 +391,7 @@ async def test_a_record_that_cannot_be_written_arms_nothing(hass, entry):
 )
 def test_every_terms_error_has_a_message_in_both_string_files(key):
     """An error key with no string is shown to the user as the bare key."""
-    root = Path(__file__).resolve().parents[2] / "custom_components" / "biscuit_recon"
+    root = Path(__file__).resolve().parents[2] / "custom_components" / "the_cookie_jar"
     for name in ("strings.json", "translations/en.json"):
         errors = json.loads((root / name).read_text(encoding="utf-8"))["options"]["error"]
         assert errors.get(key), f"{name}: {key}"

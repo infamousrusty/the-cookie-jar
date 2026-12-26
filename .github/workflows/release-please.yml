@@ -265,11 +265,11 @@ jobs:
         run: |
           version="${TAG#v}"
           mkdir -p dist
-          # Home Assistant custom integration (manual / HACS install). The asset
-          # filename uses the project root; the archive's top-level directory
-          # stays "biscuit_recon" because that is the HA integration domain.
+          # The integration, for a Home Assistant without apps (the app brings its
+          # own copy). The archive's top-level directory is the integration's
+          # domain, which is the folder name Home Assistant needs.
           ( cd custom_components && zip -r -X \
-              "../dist/the-cookie-jar-integration-${version}.zip" biscuit_recon \
+              "../dist/the-cookie-jar-integration-${version}.zip" the_cookie_jar \
               -x '*/__pycache__/*' )
           # Bridge source tarball (reproducible, from the released tree).
           git archive --format=tar.gz --prefix="the-cookie-jar-bridge-${version}/" \
@@ -469,9 +469,10 @@ jobs:
     name: Add-on image - build, test, scan & push (${{ matrix.arch }})
     needs: [release, artefacts]
     if: ${{ needs.release.outputs.release_created == 'true' && vars.PUBLISH_ADDON_IMAGE == 'true' }}
-    runs-on: ubuntu-latest
-    # The arm64 build and its tests run under emulation.
-    timeout-minutes: 60
+    # Built and tested on a machine of the architecture it is for, as in
+    # home-assistant.yml.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     # Not `production`: the release was approved and published by `artefacts`,
     # and asking again for each image job added three approval rounds without
     # gating anything irreversible. `release-image` has no reviewers and no
@@ -486,8 +487,10 @@ jobs:
         include:
           - arch: amd64
             platform: linux/amd64
+            runner: ubuntu-latest
           - arch: aarch64
             platform: linux/arm64
+            runner: ubuntu-24.04-arm
     outputs:
       # Identical for every matrix leg.
       image: ${{ steps.meta.outputs.image }}

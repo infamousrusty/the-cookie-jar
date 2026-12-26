@@ -17,7 +17,7 @@ import biscuit_bridge
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ANNOTATION = "x-release-please-version"
 
-MANIFEST = "custom_components/biscuit_recon/manifest.json"
+MANIFEST = "custom_components/the_cookie_jar/manifest.json"
 ADDON_CONFIG = "addon/config.yaml"
 BRIDGE_INIT = "bridge/biscuit_bridge/__init__.py"
 

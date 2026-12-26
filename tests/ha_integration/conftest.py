@@ -20,8 +20,8 @@ if str(REPO) not in sys.path:
 # whichever package is imported first is the one Home Assistant's loader uses.
 from fakes import FakeClock, FakeLink  # noqa: E402
 
-import custom_components.biscuit_recon  # noqa: E402, F401
-from custom_components.biscuit_recon import coordinator  # noqa: E402
+import custom_components.the_cookie_jar  # noqa: E402, F401
+from custom_components.the_cookie_jar import coordinator  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

@@ -323,9 +323,9 @@ never reports, or you simply never added it). These are the real job names on
 - `Add-on image (amd64)`
 - `Add-on image (aarch64)`
 
-They build the add-on image, run its tests and scan it. The `aarch64` job is
-emulated and takes several minutes longer than the rest of CI. They are not in
-the importable JSON above; add them in the UI. When you add them to the `v*`
+They build the add-on image, run its tests and scan it, each on a runner of its
+own architecture (`ubuntu-latest`, `ubuntu-24.04-arm`). They are not in the
+importable JSON above; add them in the UI. When you add them to the `v*`
 ruleset, add the same two names to the fallback list in
 `.github/workflows/release-please.yml` ("Wait for the required checks").
 
