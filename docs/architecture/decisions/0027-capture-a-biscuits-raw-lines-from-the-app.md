@@ -67,8 +67,9 @@ one-minute Bluetooth capture short), and forgets them after 15 minutes. A
 capture that was cut short says so on the page and in the file. Each line is redacted as it arrives, so the app
 never holds a raw capture, and Home Assistant's copy is cleared when the
 window ends. A capture may run one of two passive scans. The app's server starts
-it and sends `stopscan` when the window ends, so a closed browser does not leave
-a scan running. If Home Assistant does not confirm that, the page says so.
+it and sends `stopscan` at the end, so a closed browser does not leave a scan
+running. Since 2026-12-26 it does so 5 seconds before it closes the window, so
+that a capture shows whether the Biscuit stops. If Home Assistant does not confirm that, the page says so.
 
 **Redaction is an allow-list** (`capture/redact.py`). A word survives only when
 it belongs to the protocol's own vocabulary, which comes from the parser and

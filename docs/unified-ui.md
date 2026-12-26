@@ -399,9 +399,9 @@ Biscuit that Home Assistant is connected to.
    2 minutes. The app starts the scan and stops it at the end, also when the
    browser is closed first. A capture holds up to 5,000 lines and 512 KiB, which
    is two minutes of a busy Bluetooth scan. One that reaches the limit ends
-   there, and both the page and the file say so.
-   The recording ends before the app stops its scan, so to record a stop and what
-   follows it, choose to run nothing, then start and stop a scan under Devices.
+   there, and both the page and the file say so. A scan that the app started is
+   stopped first and the recording goes on for 5 seconds, so the file shows the
+   stop, what the Biscuit answered and whether it went quiet.
 2. Look the lines over. Each is shown exactly as it would be saved: addresses
    and names are replaced by stand-ins that stay the same within the capture,
    and every word the protocol does not define is masked. A line that was not
@@ -419,7 +419,9 @@ Biscuit that Home Assistant is connected to.
 
 All of them are for administrators only. Start, stop, discard and download are
 logged with the user's id and never with content. The app's server starts the
-scan and stops it when the capture ends, also when the page has been closed.
+scan and stops it when the capture ends, also when the page has been closed. The
+answer to `stop` comes when the capture can be reviewed: some seconds later when
+a scan was running. `ending` in the state is true meanwhile.
 
 ### Upload nodes
 

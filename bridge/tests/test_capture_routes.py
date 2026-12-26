@@ -20,6 +20,7 @@ from test_ha_devices import DEVICE_ID, WRITE, biscuit, heard_answer, run  # noqa
 
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEADER  # noqa: E402
 from biscuit_bridge.capture import CaptureService  # noqa: E402
+from biscuit_bridge.capture import biscuit as biscuit_source  # noqa: E402
 from biscuit_bridge.capture.biscuit import SCANS, BiscuitCapture  # noqa: E402
 from biscuit_bridge.capture.service import MAX_LINES  # noqa: E402
 from biscuit_bridge.catalogue import INDEX  # noqa: E402
@@ -45,6 +46,11 @@ class StubRunner:
 
     def state_snapshot(self):
         return {"transport": "ble", "counts": {}}
+
+
+@pytest.fixture(autouse=True)
+def short_tail(monkeypatch):
+    monkeypatch.setattr(biscuit_source, "TAIL_SECONDS", 0.05)
 
 
 class Window:
@@ -133,7 +139,7 @@ def test_a_capture_from_start_to_download(caplog):
             "id": 1,
             "type": "biscuit_recon/capture/start",
             "device_id": DEVICE_ID,
-            "seconds": 30,
+            "seconds": 40,  # the app closes it before: this is for when it cannot
             "lines": 5000,
         }
         _, status = await call("POST", "/stop")
@@ -473,6 +479,129 @@ def test_a_scan_that_does_not_start_leaves_nothing_open(cleared):
         assert window.cleared == int(cleared)
 
     run(scenario)
+
+
+class Biscuit(Window):
+    """A window on a Biscuit that answers a stop, and goes quiet or does not."""
+
+    def __init__(self, fake, *, obeys: bool = True) -> None:
+        super().__init__(fake)
+        self.obeys = obeys
+        self.calls: list[str] = []
+        fake.answers["biscuit_recon/command"] = self.command
+
+    def add(self, *lines: str) -> None:
+        for line in lines:
+            self.items.append({"seq": len(self.items) + 1, "ms": 1, "dir": "rx", "line": line})
+
+    def command(self, message):
+        self.calls.append(message["key"])
+        self.add("RSP:stopscan:OK" if message["key"] == "stopscan" else "RSP:scanall:OK")
+        return self.ok({"sent": message["key"]})
+
+    def fetch(self, message):
+        scanning = self.calls[-1:] == ["scan_all"] or not self.obeys
+        if self.running and scanning:
+            self.add(f"line after {self.calls[-1]}")
+        return super().fetch(message)
+
+    def stop(self, message):
+        self.calls.append("window closed")
+        return super().stop(message)
+
+
+@pytest.mark.parametrize("obeys", [True, False])
+@pytest.mark.parametrize(("asked", "why"), [(True, "stopped"), (False, "time_limit")])
+def test_a_capture_shows_whether_the_biscuit_stops(asked, why, obeys):
+    async def scenario(fake, ha, _server):
+        window = Biscuit(fake, obeys=obeys)
+        source = BiscuitCapture(ha, DEVICE_ID, scan="scan_all", poll=0.01)
+        await source.start(30 if asked else 0, 100)
+        task = asyncio.create_task(collect(source))
+        if asked:
+            await asyncio.sleep(0.03)
+            await source.stop()
+        lines = await task
+        await source.close()
+        assert window.calls == ["scan_all", "stopscan", "window closed"]
+        assert source.ended == why
+        after = lines[lines.index("RSP:stopscan:OK") + 1 :]
+        assert set(after) == (set() if obeys else {"line after stopscan"})
+
+    run(scenario)
+
+
+def test_the_end_is_waited_for_without_asking_all_the_time():
+    async def scenario(fake, ha, _server):
+        Biscuit(fake)
+        source = BiscuitCapture(ha, DEVICE_ID, scan="scan_all", poll=1)
+        await source.start(30, 100)
+        await source.stop()
+        await collect(source)
+        asked = [m for m in fake.received if m["type"] == "biscuit_recon/capture/fetch"]
+        assert len(asked) == 2  # after the stop, and when the window was closed
+
+    run(scenario)
+
+
+def test_a_stop_at_once_leaves_the_end_out_but_stops_the_scan():
+    async def scenario(fake, ha, _server):
+        window = Biscuit(fake)
+        source = BiscuitCapture(ha, DEVICE_ID, scan="scan_all", poll=0.01)
+        await source.start(30, 100)
+        task = asyncio.create_task(collect(source))
+        await asyncio.sleep(0.03)
+        await source.stop(now=True)
+        assert "RSP:stopscan:OK" not in await task
+        await source.close()
+        assert window.calls == ["scan_all", "window closed", "stopscan"]
+        assert source.ended == "stopped"
+
+    run(scenario)
+
+
+def test_the_size_limit_is_still_why_a_capture_ended():
+    async def scenario(fake, ha, _server):
+        window = Biscuit(fake)
+        source = BiscuitCapture(ha, DEVICE_ID, scan="scan_all", poll=0.01)
+        await source.start(30, 100)
+        await source.stop()
+        window.running, window.reason = False, "cap_reached"
+        await collect(source)
+        assert source.ended == "cap_reached"
+
+    run(scenario)
+
+
+def test_a_window_that_cannot_be_closed_is_waited_for():
+    async def scenario(fake, ha, _server):
+        window = Biscuit(fake)
+        source = BiscuitCapture(ha, DEVICE_ID, scan="scan_all", poll=0.01)
+        await source.start(0, 100)
+        fake.answers["biscuit_recon/capture/stop"] = refuse("unreachable")
+        task = asyncio.create_task(collect(source))
+        await asyncio.sleep(0.15)
+        assert not task.done()
+        window.running, window.reason = False, "time_limit"  # by itself, later
+        assert "RSP:stopscan:OK" in await task
+        assert source.ended == "time_limit"
+
+    run(scenario)
+
+
+def test_a_failed_stop_does_not_lose_the_lines_and_is_reported():
+    async def scenario(fake, call):
+        window = Window(fake, RAW)
+        resp, _ = await call("POST", "/start", {**START, "scan": "scan_all"})
+        assert resp.status == 201
+        fake.answers["biscuit_recon/command"] = refuse("unreachable")
+        _, status = await call("POST", "/stop")
+        assert (status["state"], status["ended"], status["lines"]) == ("ready", "stopped", 1)
+        assert status["released"] is False
+        assert scans(fake) == ["scan_all", "stopscan", "stopscan"]
+        assert window.cleared == 1
+
+    serve(scenario)
 
 
 def test_a_scan_that_cannot_be_stopped_is_reported_and_the_lines_still_dropped():

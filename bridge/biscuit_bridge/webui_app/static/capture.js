@@ -103,7 +103,7 @@ export async function captureView(main) {
   function showRunning(first) {
     const figures = h("div", { class: "stat-grid" });
     const draw = (s) => render(figures, [
-      stat("Recording", s.state === "starting" ? "starting" : formatNumber(s.seconds_left) + " s left", "ok"),
+      stat("Recording", s.state === "starting" ? "starting" : s.ending ? "the end" : formatNumber(s.seconds_left) + " s left", "ok"),
       stat("Lines", formatNumber(s.lines)),
       stat("Not fully recognised", formatNumber(s.flagged)),
     ]);

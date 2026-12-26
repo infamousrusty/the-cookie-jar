@@ -14,6 +14,7 @@ import pytest
 from test_websocket import add_entry, device_id
 
 from biscuit_bridge.capture import CaptureError, CaptureService
+from biscuit_bridge.capture import biscuit as app_source
 from biscuit_bridge.capture import service as app_limits
 from biscuit_bridge.capture.biscuit import BiscuitCapture
 from biscuit_bridge.ha_devices import HaDevicesError
@@ -66,21 +67,31 @@ async def test_what_a_biscuit_sends_reaches_the_operator_redacted(hass, link, ap
 
 
 def test_the_integration_gives_what_the_app_may_ask_for():
-    assert app_limits.MAX_SECONDS <= integration_limits.MAX_SECONDS
+    longest = app_limits.MAX_SECONDS + app_source.TAIL_SECONDS + app_source._SPARE_SECONDS
+    assert longest <= integration_limits.MAX_SECONDS
     assert app_limits.MAX_LINES <= integration_limits.MAX_LINES
     assert app_limits.MAX_BYTES <= integration_limits.MAX_BYTES
 
 
-async def test_a_scan_ends_with_the_capture_that_started_it(hass, link, app_client):
+async def test_a_scan_ends_with_the_capture_that_started_it(hass, link, app_client, monkeypatch):
+    monkeypatch.setattr(app_source, "TAIL_SECONDS", 0.5)
     entry = await add_entry(hass)
     capture = CaptureService()
     try:
         source = BiscuitCapture(app_client, device_id(hass, entry), scan="scan_all", poll=0.01)
         await capture.start(source, seconds=30)
         await until(lambda: capture.status()["lines"] == 1)
-        await capture.stop()
-        await until(lambda: capture.status()["state"] == "ready")
-        assert [item.line.text for item in capture.review()] == ["CMD:scanall:"]
+        stopping = asyncio.create_task(capture.stop())
+        await until(lambda: capture.status()["lines"] == 2)
+        link.client.send(b"RSP:stopscan:OK\nSTATUS:1:Ready\n")
+        await stopping
+        assert capture.status()["state"] == "ready"
+        assert [item.line.text for item in capture.review()] == [
+            "CMD:scanall:",
+            "CMD:stopscan:",
+            "RSP:stopscan:OK",
+            "STATUS:1:Ready",
+        ]
         assert capture.status()["released"] is True
         assert [bytes(data) for data in link.client.writes][-2:] == [
             b"CMD:scanall:",

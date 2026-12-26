@@ -42,7 +42,8 @@ class Source:
             await self.stopped.wait()
             self.ended = "stopped"
 
-    async def stop(self) -> None:
+    async def stop(self, *, now: bool = False) -> None:
+        self.at_once = now
         if self.stop_error is not None:
             raise self.stop_error
         self.stopped.set()
@@ -84,10 +85,14 @@ def test_a_capture_is_stopped_reviewed_and_the_chosen_lines_downloaded():
         status = service.status()
         assert (status["state"], status["lines"], status["flagged"]) == ("running", 3, 1)
         assert (status["seconds_left"], status["expires_in"]) == (20, None)
+        assert status["ending"] is False
+        clock.now += 20
+        assert service.status()["ending"] is True  # its last lines are awaited
         assert refused(service.review) == "not_ready"
 
         await service.stop()
         assert source.closed == 1  # the source dropped its raw lines
+        assert source.at_once is False
         status = service.status()
         assert (status["state"], status["ended"]) == ("ready", "stopped")
         assert (status["seconds_left"], status["expires_in"]) == (None, 900)
@@ -114,6 +119,17 @@ def test_a_capture_is_stopped_reviewed_and_the_chosen_lines_downloaded():
         service.clear()
         assert service.status()["state"] == "idle"
         assert refused(service.review) == "not_ready"
+
+    asyncio.run(scenario())
+
+
+def test_the_app_ending_does_not_wait_for_the_last_lines():
+    async def scenario():
+        service, source = CaptureService(), Source(NAMED)
+        await service.start(source, seconds=30)
+        await asyncio.sleep(0.01)
+        await service.aclose()
+        assert (source.at_once, source.closed) == (True, 1)
 
     asyncio.run(scenario())
 
