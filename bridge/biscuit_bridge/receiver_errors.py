@@ -6,6 +6,9 @@ recognise a refusal (the MQTT side) does not import the HTTP client with it.
 
 from __future__ import annotations
 
+# The receiver's answer where a newer release of the app wrote the data asked for.
+DATA_FROM_NEWER_RELEASE = "data_from_newer_release"
+
 
 class ReceiverError(Exception):
     """A request the receiver, or its client, refused. ``code`` is safe to show."""

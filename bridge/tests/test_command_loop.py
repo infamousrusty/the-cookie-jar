@@ -429,7 +429,7 @@ def test_each_other_loop_is_kept_running_too(runner, quick, monkeypatch, part):
             await asyncio.Event().wait()
 
     if part == "receiver":
-        runner._receiver = SimpleNamespace(run=loop, restate=lambda: None)
+        runner._receiver = SimpleNamespace(run=loop, restate=lambda: None, findings=())
     elif part == "another part":
         runner.look_after(part, loop)
     else:

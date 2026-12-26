@@ -40,6 +40,7 @@ from typing import Any
 
 from ..database import DB_SCHEMA_VERSION
 from .settings import ServiceConfig
+from .state import INDEX, LOOKUPS, NODES, SEARCHES, Newer
 
 # Bumped when a field is removed or changes meaning. Adding one does not.
 SCHEMA = 1
@@ -118,6 +119,12 @@ def nodes(sources: list[dict[str, Any]]) -> dict[str, int]:
         "registered": len(sources),
         "enabled": sum(1 for source in sources if source.get("enabled") is True),
     }
+
+
+def newer_data(newer: tuple[Newer, ...]) -> dict[str, int]:
+    """The version of each part that a newer release wrote; 0 for the others."""
+    found = {item.part: item.found for item in newer}
+    return {part: found.get(part, 0) for part in (INDEX, NODES, SEARCHES, LOOKUPS)}
 
 
 def index(stats: dict[str, Any]) -> dict[str, int]:

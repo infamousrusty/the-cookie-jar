@@ -19,7 +19,7 @@ Authoritative topic layout for the fleet. All topics are rooted at
 | `biscuit/<node_id>/connection` | node→HA | 1 | yes | how this node's broker connection is protected: `tls-mutual` (verified TLS with a client certificate), `tls` (verified TLS), `local` (plain MQTT that stays inside the Home Assistant host, or on the bridge's own machine) or `plain` (plain MQTT across the local network, by the operator's opt-in) |
 | `biscuit/<node_id>/cmd` | HA→node | 1 | no | JSON command (see below) |
 | `biscuit/<node_id>/cmd/result` | node→HA | 1 | no | JSON command acknowledgement |
-| `biscuit/<node_id>/receiver/status` | node→HA | 1 | yes | `online` / `offline`: whether the upload receiver answered the bridge's last poll (only with the receiver switched on) |
+| `biscuit/<node_id>/receiver/status` | node→HA | 1 | yes | `online` / `offline`: whether the upload receiver answered the bridge's last poll with its counters (only with the receiver switched on) |
 | `biscuit/<node_id>/receiver/state` | node→HA | 1 | yes | JSON: the upload receiver's counters (see below) |
 | `biscuit/<node_id>/receiver/first_seen` | node→HA | 1 | no | JSON: one first-seen device event (opt-in, off by default; see below) |
 
@@ -150,9 +150,10 @@ builds the object field by field, so a field the receiver gains later is not
 passed on. Home Assistant's recorder keeps the history of every entity; this
 keeps that history to figures that say nothing about a person.
 
-If the receiver stops answering, or answers with something the bridge does not
-recognise, `receiver/status` goes `offline` and the entities show as
-unavailable. The last numbers stay retained on the broker but are never shown
+If the receiver stops answering, answers with something the bridge does not
+recognise, or has no counters because a newer release wrote its index
+([`STO-05`](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/README.md#data-from-a-newer-release)), `receiver/status`
+goes `offline` and the entities show as unavailable. The last numbers stay retained on the broker but are never shown
 as current. Both topics sit inside the node's own subtree, so the per-node
 broker rules already cover them and no ACL change is needed.
 
@@ -398,7 +399,7 @@ With the upload receiver switched on, the bridge also announces a second
 device, "<node name> upload receiver", linked to the node's device:
 
 - `homeassistant/binary_sensor/biscuit_<node_id>/receiver_running/config` —
-  "Running" (the receiver answered the last poll).
+  "Running" (the receiver answered the last poll with its counters).
 - `homeassistant/binary_sensor/biscuit_<node_id>/receiver_retention_problem/config`
   — "Retention problem" (diagnostic). On when the receiver's last retention
   run did not finish, so that an automation can raise an alert: data kept past

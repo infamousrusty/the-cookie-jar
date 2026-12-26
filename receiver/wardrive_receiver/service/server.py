@@ -15,6 +15,7 @@ from aiohttp import web
 
 from .admin import build_admin_app
 from .confine import network_sockets_only
+from .errors import NewerDataError
 from .ingest import build_ingest_app
 from .receiver import Receiver
 from .settings import ConfigError, ServiceConfig
@@ -219,6 +220,8 @@ class Service:
             delay = MAINTENANCE_INTERVAL
             try:
                 await self.receiver.purge_expired()
+            except NewerDataError:
+                _LOGGER.error("retention did not run: a newer release wrote the index")
             except Exception:
                 # Deliberately broad: retention is a standing obligation, and
                 # one failed run must not be the last run.

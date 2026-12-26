@@ -333,9 +333,9 @@ class Runner:
             },
             # What stops the broker connection (MQTT-*, preflight.py) or the
             # Bluetooth transport (BLE-01), what is wrong with the system
-            # itself (HOST-01, ha_setup.py), and that a part of the bridge had
-            # to be started again (APP-01), each with its fix; empty when all
-            # is well.
+            # itself (HOST-01, ha_setup.py), that a part of the bridge had to
+            # be started again (APP-01), and that the receiver's data is from a
+            # newer release (STO-05), each with its fix; empty when all is well.
             "setup": [finding.as_dict() for finding in self._findings()],
             "last_error": self.last_error,
             "attacks_enabled": self.cfg.attacks.enabled,
@@ -349,7 +349,8 @@ class Runner:
 
     def _findings(self) -> tuple[Finding, ...]:
         own = tuple(f for f in (self._bluetooth_finding, self._loops.finding()) if f is not None)
-        return self._host_findings + tuple(self.pub.findings) + own
+        receiver = self._receiver.findings if self._receiver is not None else ()
+        return self._host_findings + tuple(self.pub.findings) + own + receiver
 
     def _bluetooth_failed(self, exc: BluetoothError) -> None:
         """Record a Bluetooth failure that is about this host, once."""

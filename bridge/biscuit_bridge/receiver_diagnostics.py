@@ -95,6 +95,7 @@ _SECTIONS: dict[str, dict[str, Check]] = {
         "archive_bytes": _count,
     },
     "nodes": {"registered": _count, "enabled": _count},
+    "newer_data": {"index": _count, "nodes": _count, "searches": _count, "lookups": _count},
     "retention": {
         "ran_at": _timestamp,
         "cutoff": _timestamp,

@@ -21,6 +21,8 @@ MAX_SOURCE_NAME_LENGTH = 64
 DEFAULT_SOURCE_QUOTA_PER_HOUR = 60
 MAX_SOURCE_QUOTA_PER_HOUR = 10000
 MAX_SOURCE_COUNT = 100
+# The format of the stored registry (``as_store_data``).
+STORE_VERSION = 1
 
 
 def valid_token(token: str) -> bool:
@@ -132,7 +134,7 @@ class SourceTokenRegistry:
             if source_id in self.sources
         }
         return {
-            "schema_version": 1,
+            "schema_version": STORE_VERSION,
             "sources": {key: dict(value) for key, value in self.sources.items()},
             "quota_windows": windows,
         }

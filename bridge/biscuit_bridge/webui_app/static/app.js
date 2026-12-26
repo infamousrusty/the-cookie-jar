@@ -127,14 +127,16 @@ const FINDING_STOPS = [
   ["MQTT-", "Stops: publishing to an MQTT broker"],
   ["BLE-", "Stops: this app's own Bluetooth"],
   ["APP-", "Affects: the part of the app named here"],
+  ["STO-", "Affects: the upload receiver"],
 ];
 
 /**
  * What stops the broker connection (MQTT-*) or the app's own Bluetooth
- * (BLE-*), what is wrong with the system itself (HOST-*), or that a part of the
- * app had to be started again (APP-*). Each comes with the one action that
- * resolves it and the part it affects, so that nobody configures a broker they
- * do not need to get a scan running.
+ * (BLE-*), what is wrong with the system itself (HOST-*), that a part of the
+ * app had to be started again (APP-*), or that a newer release of the app wrote
+ * the receiver's data (STO-*). Each comes with the one action that resolves it
+ * and the part it affects, so that nobody configures a broker they do not need
+ * to get a scan running.
  * The text comes from the bridge and is set as text, never as markup.
  *
  * `reassure(viaHomeAssistant)` says that a Biscuit Home Assistant reaches
@@ -463,19 +465,19 @@ async function nodesView(main) {
     await load();
   }
 
-  function nodeRow(node) {
+  function nodeRow(node, canChange) {
     const base = "api/receiver/nodes/" + encodeURIComponent(node.source_id);
     return [
       h("div", {}, [h("div", { text: node.name }), h("div", { class: "muted mono", text: node.source_id })]),
       h("span", { class: "pill " + (node.enabled ? "ok" : "warn"), text: node.enabled ? "enabled" : "disabled" }),
       node.quota_per_hour + " / hour",
-      h("div", { class: "actions" }, [
+      canChange ? h("div", { class: "actions" }, [
         confirmButton("Rotate token", "Confirm: old token stops working", () =>
           act(api("POST", base + "/rotate"), (issued) => showToken(issued, node.name)), "secondary"),
         button(node.enabled ? "Disable" : "Enable", () =>
           act(api("PATCH", base, { enabled: !node.enabled })), "secondary"),
         confirmButton("Revoke", "Confirm revoke", () => act(api("DELETE", base)), "danger"),
-      ]),
+      ]) : "",
     ];
   }
 
@@ -529,24 +531,29 @@ async function nodesView(main) {
       supportCard.hidden = true;
       return;
     }
-    formCard.hidden = false;
+    const st = s.status || {};
+    // Its data is from a newer release of the app: no upload, and no change.
+    const refusing = Boolean(st.index_version || st.nodes_version);
+    formCard.hidden = refusing;
     listCard.hidden = false;
     supportCard.hidden = false;
-    const st = s.status || {};
-    render(statusCard, h("div", { class: "stat-grid" }, [
-      stat("Receiver", "running", "ok"),
+    render(statusCard, [h("div", { class: "stat-grid" }, [
+      refusing ? stat("Receiver", "refusing uploads", "warn") : stat("Receiver", "running", "ok"),
       stat("Nodes", String(s.sources.length)),
       stat("Uploads held", String(st.uploads ?? "—")),
       stat("Observations", String(st.observations ?? "—")),
       stat("Archive", formatBytes(st.archive_bytes) + " of " + formatBytes(st.max_archive_bytes)),
-      stat("Kept for", (st.retention_days ?? "—") + " days"),
-      stat("Quarantined", String(st.quarantined ?? 0), st.quarantined ? "warn" : ""),
-    ]));
+      // Without the index nobody knows what is due.
+      st.index_version ? stat("Kept for", "nothing is deleted now", "warn") : stat("Kept for", (st.retention_days ?? "—") + " days"),
+      stat("Quarantined", String(st.quarantined ?? "—"), st.quarantined ? "warn" : ""),
+    ]), refusing ? h("p", { class: "placeholder", text: ERRORS.data_from_newer_release }) : null]);
     if (!s.sources.length) {
-      render(listCard, h("p", { class: "placeholder", text: "No nodes yet. Until one is registered, every upload is refused." }));
+      render(listCard, h("p", { class: "placeholder", text: refusing
+        ? "No nodes can be shown or registered until the app is updated."
+        : "No nodes yet. Until one is registered, every upload is refused." }));
       return;
     }
-    render(listCard, table(["Node", "State", "Quota", ""], s.sources.map(nodeRow), "Upload nodes"));
+    render(listCard, table(["Node", "State", "Quota", ""], s.sources.map((node) => nodeRow(node, !refusing)), "Upload nodes"));
   }
 
   renderForm();

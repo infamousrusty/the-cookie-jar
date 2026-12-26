@@ -32,24 +32,35 @@ from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import urlencode
 
-from ..database import WardriveDatabase
+from ..database import DB_SCHEMA_VERSION, NewerIndexError, WardriveDatabase
 from ..exports import serialise_export
 from ..lookup_lists import public_lookup_list
 from ..parser import DEFAULT_LIMITS, ParserLimits, PayloadError, parse_upload
 from ..security import (
     DEFAULT_SOURCE_QUOTA_PER_HOUR,
+    STORE_VERSION,
     SourceTokenRegistry,
     apply_export_privacy,
     generate_token,
     share_safe_export_privacy,
 )
-from . import diagnostics
+from . import diagnostics, lookups, searches
 from .archive import ArchiveStore
-from .errors import AdminError
+from .errors import AdminError, NewerDataError
 from .first_seen import FirstSeenEvents, load_or_create_key
 from .lookups import Fetch, LookupLists
 from .settings import ServiceConfig
-from .state import StateError, read_json, write_json_atomic
+from .state import (
+    INDEX,
+    LOOKUPS,
+    NODES,
+    SEARCHES,
+    Newer,
+    StateError,
+    newer_version,
+    read_json,
+    write_json_atomic,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -172,13 +183,17 @@ class Receiver:
         self._limits = limits
         self._data_dir = config.storage.data_dir
         self._sources_path = self._data_dir / "sources.json"
+        self._lookups_path = self._data_dir / "lookup_lists.json"
+        self._index_path = self._data_dir / "wardrive.sqlite3"
         self._archive = ArchiveStore(self._data_dir / "archive")
         self._registry = SourceTokenRegistry()
-        self._lookups = LookupLists(self._data_dir / "lookup_lists.json", fetch)
+        self._lookups = LookupLists(self._lookups_path, fetch)
         # Set at start when ``[events] first_seen`` is on and the key could be
         # read or made; ``None`` means no events are produced.
         self._first_seen: FirstSeenEvents | None = None
         self._db: WardriveDatabase | None = None
+        # What a newer release wrote (``state.Newer``), found at start.
+        self._newer: tuple[Newer, ...] = ()
         self._archive_bytes = 0
         self._executor: ThreadPoolExecutor | None = None
         self._state_lock = asyncio.Lock()
@@ -206,6 +221,19 @@ class Receiver:
         except BaseException:
             await self.stop()
             raise
+        for item in self._newer:
+            _LOGGER.error(
+                "a newer release wrote the data of this part, and it is left as it is: "
+                "part=%s version=%d newest_known=%d",
+                item.part,
+                item.found,
+                item.known,
+            )
+        if self.refuses_uploads:
+            _LOGGER.error(
+                "every upload is refused until the app is updated, which keeps everything, or a "
+                "backup from before is restored, which removes every upload received since"
+            )
         _LOGGER.info(
             "receiver ready: sources=%d archive_bytes=%d recovered=%d quarantined=%d "
             "left_for_retry=%d archive_missing=%d",
@@ -268,20 +296,62 @@ class Receiver:
             if saved is not None and not isinstance(saved, dict):
                 raise StateError("sources.json is not an object; move it aside to start afresh")
             self._registry = SourceTokenRegistry(saved)
-            self._archive.prepare_sync()
+            self._newer = self._newer_files_sync()
             self._first_seen = self._first_seen_sync()
             # Constructed here, on a worker thread: the constructor loads the
             # offline registries from disk and refuses to run on an event loop.
             database = WardriveDatabase(
-                self._data_dir / "wardrive.sqlite3", lookup_lists=self._lookups.effective_sync()
+                self._index_path, lookup_lists=self._lookups.effective_sync()
             )
-            database.initialize_sync()
+            try:
+                database.initialize_sync()
+            except NewerIndexError as err:
+                # The archive belongs to the index, so it is not touched either.
+                self._newer = (Newer(INDEX, err.found, DB_SCHEMA_VERSION), *self._newer)
+                self._archive_bytes = self._archive.size_bytes_sync()
+                return dict.fromkeys(("indexed", "missing", "quarantined", "deferred"), 0)
+            self._archive.prepare_sync()
             recovery = self._recover_sync(database)
             self._db = database
             self._archive_bytes = self._archive.size_bytes_sync()
             return recovery
         finally:
             os.umask(previous_umask)
+
+    def _newer_files_sync(self) -> tuple[Newer, ...]:
+        """The state files that a newer release wrote."""
+        newer = []
+        for part, path, known, key in (
+            (NODES, self._sources_path, STORE_VERSION, "schema_version"),
+            (SEARCHES, self.saved_searches_path, searches.FILE_VERSION, "version"),
+            (LOOKUPS, self._lookups_path, lookups.FILE_VERSION, "version"),
+        ):
+            try:
+                found = newer_version(read_json(path), known, key)
+            except StateError:
+                continue  # Said where the file is used.
+            if found is not None:
+                newer.append(Newer(part, found, known))
+        return tuple(newer)
+
+    def _is_newer(self, *parts: str) -> bool:
+        return any(item.part in parts for item in self._newer)
+
+    def _require_known(self, *parts: str) -> None:
+        """Refuse what needs a part that a newer release wrote."""
+        if self._is_newer(*parts):
+            raise NewerDataError
+
+    @property
+    def refuses_uploads(self) -> bool:
+        """Whether no upload can be stored: the index holds them, and the file with
+        the nodes counts them against their quota."""
+        return self._is_newer(INDEX, NODES)
+
+    @property
+    def nodes_are_newer(self) -> bool:
+        """Whether there can be nodes that this release does not find."""
+        return self._is_newer(NODES)
 
     def _first_seen_sync(self) -> FirstSeenEvents | None:
         """First-seen events, if switched on and the device key is usable.
@@ -319,6 +389,7 @@ class Receiver:
     @property
     def database(self) -> WardriveDatabase:
         if self._db is None:
+            self._require_known(INDEX)
             raise RuntimeError("receiver is not started")
         return self._db
 
@@ -343,6 +414,8 @@ class Receiver:
         on restart is not a budget.
         """
         async with self._state_lock:
+            if self.refuses_uploads:
+                raise StateError("a newer release wrote the data")
             retry_after = self._registry.consume_quota(source.source_id)
             if retry_after is not None:
                 return retry_after
@@ -488,6 +561,7 @@ class Receiver:
         Also deletes quarantined entries past their own period. Safe to call at
         any time and from more than one place: runs do not overlap.
         """
+        self._require_known(INDEX)
         moment = (now or datetime.now(UTC)).astimezone(UTC)
         cutoff = moment - timedelta(days=self.config.storage.retention_days)
         purged = 0
@@ -612,6 +686,8 @@ class Receiver:
         process honouring a credential the file does not record, or the
         reverse.
         """
+        # The index as well: it holds the audit trail of these changes.
+        self._require_known(NODES, INDEX)
         async with self._state_lock:
             candidate = SourceTokenRegistry(self._registry.as_store_data())
             try:
@@ -689,18 +765,25 @@ class Receiver:
         )
 
     async def status(self) -> dict[str, Any]:
-        stats = await self._run(self.database.stats_sync, self._archive_bytes)
-        quarantined, quarantine_bytes = await self._run(self._archive.quarantine_summary_sync)
+        # ``None`` for what only the index and its archive can say.
+        stats: dict[str, Any] = {}
+        quarantined = quarantine_bytes = None
+        if self._db is not None:
+            stats = await self._run(self._db.stats_sync, self._archive_bytes)
+            quarantined, quarantine_bytes = await self._run(self._archive.quarantine_summary_sync)
         return {
+            "newer": {
+                item.part: {"found": item.found, "known": item.known} for item in self._newer
+            },
             "uptime_seconds": int(time.time() - self._started_at),
             "sources": len(self._registry.sources),
             "accepted_since_start": self._accepted,
             "replayed_since_start": self._duplicates,
             "archive_bytes": self._archive_bytes,
             "max_archive_bytes": self.config.storage.max_archive_bytes,
-            "uploads": stats["uploads"],
-            "observations": stats["observations"],
-            "integrity_warnings": stats["integrity_warnings"],
+            "uploads": stats.get("uploads"),
+            "observations": stats.get("observations"),
+            "integrity_warnings": stats.get("integrity_warnings"),
             "retention_days": self.config.storage.retention_days,
             "quarantine_days": self.config.storage.quarantine_days,
             "quarantined": quarantined,
@@ -737,6 +820,7 @@ class Receiver:
                 "archive_bytes": self._archive_bytes,
             },
             "nodes": diagnostics.nodes(self._registry.list_sources()),
+            "newer_data": diagnostics.newer_data(self._newer),
             "retention": diagnostics.retention(self._last_purge),
             diagnostics.PART_INDEX: None,
             diagnostics.PART_QUARANTINE: None,
@@ -747,7 +831,7 @@ class Receiver:
         async def part(name: str, read: Callable[[], Any]) -> None:
             try:
                 document[name] = await self._run(read)
-            except (sqlite3.Error, OSError) as err:
+            except (sqlite3.Error, OSError, NewerDataError) as err:
                 # The class of the failure, never its text: an operating
                 # system error message carries a path.
                 _LOGGER.warning("diagnostics: %s could not be read (%s)", name, type(err).__name__)
@@ -762,7 +846,7 @@ class Receiver:
             lambda: diagnostics.index(self.database.stats_sync(self._archive_bytes)),
         )
         await part(diagnostics.PART_QUARANTINE, read_quarantine)
-        await part(diagnostics.PART_FILES, lambda: diagnostics.file_sizes(self.database.path))
+        await part(diagnostics.PART_FILES, lambda: diagnostics.file_sizes(self._index_path))
         document["unavailable"] = unavailable
 
         # Recorded even though nothing personal is in it: "who took what out,
@@ -776,7 +860,7 @@ class Receiver:
                 {"schema": diagnostics.SCHEMA, "unavailable": unavailable},
             )
             document["audited"] = True
-        except sqlite3.Error as err:
+        except (sqlite3.Error, NewerDataError) as err:
             # Diagnostics are wanted most when the index is unwell, so this
             # does not refuse them. The gap is logged, and the document says
             # that it was not recorded.
@@ -1007,6 +1091,7 @@ class Receiver:
         happen under the accept lock, so an upload being indexed is labelled
         with the lists before the change or after it, never a mixture.
         """
+        self._require_known(INDEX)
         new = LookupLists.check_new(name, kind, url, pin)
         await self._run(self._lookups.precheck_add_sync, new)
         digest, entries = await self._lookups.fetch(new)
@@ -1022,8 +1107,9 @@ class Receiver:
         self, list_id: str, pin: object, *, actor: str | None = None
     ) -> dict[str, Any]:
         """Move a list to the version with a new pin. The old one stays if it fails."""
+        self._require_known(INDEX)
         checked = LookupLists.check_pin(pin)
-        current = await self._run(self._lookups.get_sync, list_id)
+        current = await self._run(self._lookups.precheck_update_sync, list_id)
         digest, entries = await self._lookups.fetch(
             {"kind": current["kind"], "url": current["url"], "expected_sha256": checked}
         )
@@ -1040,6 +1126,7 @@ class Receiver:
         return public_lookup_list(updated)
 
     async def remove_lookup_list(self, list_id: str, *, actor: str | None = None) -> None:
+        self._require_known(INDEX)
         async with self._accept_lock:
             removed, items = await self._run(self._lookups.remove_sync, list_id)
             await self._use_lookups(items)

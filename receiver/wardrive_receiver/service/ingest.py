@@ -7,7 +7,9 @@ and as cheaply as it can be. The order of the checks is the design:
 1. TLS policy, before any credential is read.
 2. Per-peer lock-out after repeated failures, before the credential is read.
 3. Bearer token, against stored digests, in constant time.
-4. The node's hourly budget (peeked), the receiver-wide ceiling, a free slot.
+4. Whether anything can be stored at all (not when a newer release wrote the data;
+   when that is the file with the nodes, a token it seems not to hold proves nothing),
+   the node's hourly budget (peeked), the receiver-wide ceiling, a free slot.
 5. The node's budget is spent and written to disk; a failed write refuses.
 6. Request headers, then the body, streamed against a hard cap and a deadline.
 7. One parse, the archive, the index: all off the event loop.
@@ -28,6 +30,7 @@ from typing import Any
 
 from aiohttp import web
 
+from .errors import DATA_FROM_NEWER_RELEASE
 from .limits import FailureThrottle, WindowLimiter, peer_key
 from .receiver import IngestRejected, Receiver, Source
 from .settings import IngestConfig, IpNetwork
@@ -44,6 +47,8 @@ _BEARER = re.compile(r"[Bb][Ee][Aa][Rr][Ee][Rr] ([A-Za-z0-9._~+/-]{1,512}=*)")
 _IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,200}")
 _CHUNK_BYTES = 64 * 1024
 _BUSY_RETRY_AFTER = 5
+# Until somebody updates the app or restores its backup.
+_NEWER_DATA_RETRY_AFTER = 3600
 
 
 @dataclass(slots=True)
@@ -140,7 +145,7 @@ def _bearer_token(request: web.Request) -> str | None:
 
 
 async def _authenticate(request: web.Request) -> tuple[Source, str] | web.Response:
-    """Steps 1 to 3, shared by every method on the endpoint.
+    """Steps 1 to 3 and the start of 4, shared by every method on the endpoint.
 
     Returns the node and the token it presented. The token is needed once
     more, to re-check the credential after the body has arrived.
@@ -159,6 +164,9 @@ async def _authenticate(request: web.Request) -> tuple[Source, str] | web.Respon
 
     token = _bearer_token(request)
     source = receiver.authenticate(token) if token is not None else None
+    if source is None and token is not None and receiver.nodes_are_newer:
+        # The file may hold this node in a way that this release cannot read.
+        return _error(503, DATA_FROM_NEWER_RELEASE, retry_after=_NEWER_DATA_RETRY_AFTER)
     if source is None or token is None:
         if gate.failures.record_failure(peer, now):
             # One line per lock-out, not one per attempt: a guessing run must
@@ -167,6 +175,8 @@ async def _authenticate(request: web.Request) -> tuple[Source, str] | web.Respon
         return _error(
             401, "unauthorized", headers={"WWW-Authenticate": 'Bearer realm="wardrive-ingest"'}
         )
+    if receiver.refuses_uploads:
+        return _error(503, DATA_FROM_NEWER_RELEASE, retry_after=_NEWER_DATA_RETRY_AFTER)
     return source, token
 
 

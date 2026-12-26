@@ -356,6 +356,7 @@ connects when the cause is gone.
 | `MQTT-11` | The broker on this host was registered by an app other than the one accepted, and the finding names it | If that app is this host's broker, set `mqtt_service_provider` to the name shown. Otherwise use `tls` |
 | `MQTT-12` | `mqtt_connection` is `homeassistant` and `mqtt_plain_text` is on: the announced broker and your own cannot both be used | For your own broker without TLS, set `mqtt_connection` to `tls`. For the announced one, switch `mqtt_plain_text` off |
 | `BLE-01` | The host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine). A Biscuit reached through Bluetooth proxies needs no adapter: add it under **Devices**. Checked again by itself |
+| `STO-05` | The upload receiver found data that a newer release of the app wrote: its index, its upload nodes, its saved searches or its lookup lists. This happens when an older release is put back. The finding names the part and both versions. The receiver leaves that part as it is and refuses what would change it; with the index or the nodes that is every upload, and with the index no upload is deleted after its period either | Update the app to that release or a later one, or restore a backup of the app from before it, which also removes every upload received since that backup ([what still works meanwhile](../receiver/README.md#data-from-a-newer-release)) |
 | `HOST-01` | This system does not hold the app to its AppArmor profile. Everything works, and nothing but the app's own code keeps it away from Home Assistant's passwords and sign-in tokens (see "What the app can reach in Home Assistant's configuration") | Run the app on Home Assistant OS, or on a system that has AppArmor switched on |
 | `HOST-02` | Home Assistant's Supervisor does not say whether the person who opened the page is an administrator, or could not be asked for its version. Everything but the Overview and What's new is for administrators, so it stays closed. The app goes on working | Update the Supervisor to 2026.10.4 or later, then load the page again |
 | `HOST-03` | Home Assistant's Supervisor gave the app no way to reach it. Biscuits in Home Assistant, the broker on this host and every page for administrators need that | Update the app. If there is no update, report it with the version of your Supervisor (**Settings → About**) |
@@ -439,7 +440,9 @@ receiver", with the receiver's counters: uploads and observations held, nodes
 registered, archive size and share of its limit, and whether it is running.
 They are counts only: no node name, token, address or position is published.
 One of them, **Retention problem**, turns on if a retention run could not
-delete something that was due; build an alert on it. Switching the receiver
+delete something that was due; build an alert on it. Let the alert cover
+"unavailable" too: while `STO-05` names the index nothing is deleted, and the entity
+is unavailable. Switching the receiver
 off again removes the device's entities.
 [`../docs/mqtt-topics.md`](../docs/mqtt-topics.md) lists them.
 

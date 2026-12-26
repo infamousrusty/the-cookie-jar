@@ -88,6 +88,7 @@ export const ERRORS = {
   receiver_not_enabled: "The receiver is not enabled in this app's configuration.",
   receiver_unavailable: "The receiver is not answering. Check the app log.",
   receiver_bad_response: "The receiver gave an answer this page does not understand.",
+  data_from_newer_release: "A newer release of this app wrote this data, so this release leaves it as it is. The Overview page says what to do.",
   receiver_error: "The receiver reported an error. Check the app log.",
   admin_required: "Only Home Assistant administrators can use this.",
   role_unknown: "This is for administrators, and Home Assistant's Supervisor does not say whether you are one. Update it to version 2026.10.4 or later, then load this page again.",

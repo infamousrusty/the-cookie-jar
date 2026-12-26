@@ -33,7 +33,7 @@ import aiohttp
 
 from . import receiver_data as data
 from . import receiver_diagnostics
-from .receiver_errors import ReceiverError, ReceiverUnavailable
+from .receiver_errors import DATA_FROM_NEWER_RELEASE, ReceiverError, ReceiverUnavailable
 
 log = logging.getLogger("biscuit_bridge.receiver_admin")
 
@@ -79,6 +79,7 @@ _KNOWN_ERRORS = frozenset(
         "source_not_found",
         "maximum_sources",
         "state_not_written",
+        DATA_FROM_NEWER_RELEASE,
         # The indexed data (receiver_data / the receiver's data_api).
         "invalid_filter",
         "unknown_filter",
@@ -158,6 +159,10 @@ _STATUS_FIELDS = (
     "first_seen_events",
 )
 
+# What a newer release of the app can have written, by the receiver's name for it
+# (``wardrive_receiver.service.state``).
+STORED_PARTS = ("index", "nodes", "searches", "lookups")
+
 
 async def read_limited(stream: aiohttp.StreamReader, limit: int) -> bytes:
     """Read a whole body, giving up once it exceeds ``limit`` bytes.
@@ -211,10 +216,12 @@ def _int(value: object) -> int | None:
 def project_status(raw: dict[str, Any]) -> dict[str, int]:
     """The receiver's status, reduced to known whole-number fields.
 
-    One field is derived: ``retention_incomplete`` is 1 if the receiver's last
-    retention run left something undeleted that was due, 0 if it finished,
-    and absent until a run has reported. Nothing else of that run's summary
-    is passed on.
+    Two kinds of field are derived. ``retention_incomplete`` is 1 if the
+    receiver's last retention run left something undeleted that was due, 0 if
+    it finished, and absent until a run has reported. Nothing else of that run's
+    summary is passed on. ``<part>_version`` and ``<part>_version_known`` are
+    there for each part (``STORED_PARTS``) that a newer release wrote: the
+    version it has, and the highest the receiver knows.
     """
     projected: dict[str, int] = {}
     for field in _STATUS_FIELDS:
@@ -224,6 +231,14 @@ def project_status(raw: dict[str, Any]) -> dict[str, int]:
     last_run = raw.get("last_retention_run")
     if isinstance(last_run, dict) and isinstance(last_run.get("complete"), bool):
         projected["retention_incomplete"] = 0 if last_run["complete"] else 1
+    newer = raw.get("newer")
+    for part in STORED_PARTS:
+        versions = newer.get(part) if isinstance(newer, dict) else None
+        if isinstance(versions, dict):
+            found, known = _int(versions.get("found")), _int(versions.get("known"))
+            if found is not None and known is not None:
+                projected[f"{part}_version"] = found
+                projected[f"{part}_version_known"] = known
     return projected
 
 

@@ -119,6 +119,26 @@ _DB_LOCKS: dict[str, RLock] = {}
 _DB_LOCKS_GUARD = RLock()
 
 
+class NewerIndexError(RuntimeError):
+    """A newer release wrote the index. This one leaves the file as it is."""
+
+    def __init__(self, found: int) -> None:
+        super().__init__(f"the index has version {found}, newer than {DB_SCHEMA_VERSION}")
+        self.found = found
+
+
+def _version_of(path: Path, mode: str) -> int:
+    """The version an index has, read over a connection that never creates one."""
+    db = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True, timeout=15)
+    try:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
+            return 0
+        row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        return int(row[0]) if row and str(row[0]).isdigit() else 0
+    finally:
+        db.close()
+
+
 def _serialized_sync_operation(method):
     @wraps(method)
     def wrapper(self, *args, **kwargs):
@@ -1082,8 +1102,34 @@ class WardriveDatabase:
         finally:
             conn.close()
 
+    def _stored_version_sync(self) -> int:
+        """The version the index has now; 0 for a new one. Changes nothing in it.
+
+        Opened read-only, because closing an ordinary connection moves what the
+        write-ahead log still holds into the file.
+        """
+        if not self.path.exists():
+            return 0
+        try:
+            return _version_of(self.path, "ro")
+        except sqlite3.OperationalError as err:
+            # A crash can leave half a transaction with its rollback journal, from
+            # before the write-ahead log was on. SQLite undoes it before anything
+            # else, and for that it has to write.
+            if err.sqlite_errorcode != sqlite3.SQLITE_READONLY_ROLLBACK:
+                raise
+            return _version_of(self.path, "rw")
+
     @_serialized_sync_operation
     def initialize_sync(self) -> None:
+        """Create the index, or bring it up to date.
+
+        An index with a higher version than this release knows is not touched:
+        :class:`NewerIndexError`.
+        """
+        previous_version = self._stored_version_sync()
+        if previous_version > DB_SCHEMA_VERSION:
+            raise NewerIndexError(previous_version)
         with self._connect() as db:
             # Changing journal mode requires a stronger lock than ordinary reads. Only
             # request WAL when the database is not already in WAL mode.
@@ -1286,10 +1332,6 @@ class WardriveDatabase:
                 f"({_DEVICE_KEY_SQL}) WHERE {_IS_OPTED_OUT_SQL}"
             )
             db.execute("CREATE INDEX IF NOT EXISTS idx_obs_cell ON observations(mcc,mnc,cell_id)")
-            schema_row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-            previous_version = (
-                int(schema_row["value"]) if schema_row and str(schema_row["value"]).isdigit() else 0
-            )
             has_observations = (
                 db.execute("SELECT 1 FROM observations LIMIT 1").fetchone() is not None
             )
@@ -1317,10 +1359,11 @@ class WardriveDatabase:
                     VALUES('sprint3_enrichment_v1','pending',0,0,?,?,NULL)""",
                     (now, now),
                 )
-            db.execute(
-                "INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)",
-                (str(DB_SCHEMA_VERSION),),
-            )
+            if previous_version != DB_SCHEMA_VERSION:
+                db.execute(
+                    "INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)",
+                    (str(DB_SCHEMA_VERSION),),
+                )
         try:
             os.chmod(self.path, 0o600)
         except OSError:

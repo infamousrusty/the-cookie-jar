@@ -11,6 +11,7 @@ time (they ship as separate programs).
 from __future__ import annotations
 
 import re
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
@@ -35,9 +36,12 @@ from biscuit_bridge.receiver_entities import (
     SENSORS,
     ReceiverMonitor,
 )
+from biscuit_bridge.receiver_errors import DATA_FROM_NEWER_RELEASE
 from biscuit_bridge.webui import build_app
 from wardrive_receiver import security
+from wardrive_receiver.database import DB_SCHEMA_VERSION
 from wardrive_receiver.service import admin as receiver_api
+from wardrive_receiver.service import errors, state
 from wardrive_receiver.service.server import Service
 from wardrive_receiver.service.settings import AdminConfig, EventsConfig
 
@@ -355,6 +359,59 @@ def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
         assert receiver_admin._TOKEN.fullmatch(security.generate_token())
     # A request the UI lets through fits the receiver's own body limit.
     assert receiver_admin.MAX_NAME_LENGTH * 4 + 256 < receiver_api._MAX_BODY_BYTES
+
+
+def test_an_index_of_a_newer_release_is_explained_on_the_page(tmp_path):
+    """From the real receiver to what the interface shows, for a file it left alone."""
+    root = short_directory()
+    config = replace(make_config(tmp_path), admin=AdminConfig(socket=root / "run" / "admin.sock"))
+
+    async def once(body):
+        service = Service(config)
+        await service.start()
+        try:
+            return await body(ReceiverAdmin(str(config.admin.socket)))
+        finally:
+            await service.stop()
+
+    async def register(admin):
+        await admin.add("North gate")
+
+    async def ask(admin):
+        monitor = ReceiverMonitor(admin, Published())
+        await monitor.poll_once()
+        (finding,) = monitor.findings
+        assert f"version 99, and this release knows {DB_SCHEMA_VERSION}" in finding.problem
+        assert monitor.available is False
+        ui = TestClient(TestServer(build_app(StubRunner(), (), admin)))
+        await ui.start_server()
+        try:
+            async with ui.get("/app/api/receiver") as resp:
+                status, page = await _json(resp)
+            assert status == 200 and page["reachable"] is True
+            assert page["status"]["index_version"] == 99 and "uploads" not in page["status"]
+            assert [node["name"] for node in page["sources"]] == ["North gate"]
+            async with ui.get("/app/api/data/uploads") as resp:
+                assert await _json(resp) == (502, {"error": DATA_FROM_NEWER_RELEASE})
+            new = {"name": "two"}
+            async with ui.post("/app/api/receiver/nodes", json=new, headers=WRITE) as resp:
+                assert await _json(resp) == (502, {"error": DATA_FROM_NEWER_RELEASE})
+        finally:
+            await ui.close()
+
+    try:
+        run(once(register))
+        with sqlite3.connect(config.storage.data_dir / "wardrive.sqlite3") as db:
+            db.execute("UPDATE meta SET value='99' WHERE key='schema_version'")
+        db.close()
+        run(once(ask))
+    finally:
+        cleanup(root)
+
+
+def test_both_programs_have_the_same_words_for_data_of_a_newer_release():
+    assert errors.DATA_FROM_NEWER_RELEASE == DATA_FROM_NEWER_RELEASE
+    assert receiver_admin.STORED_PARTS == (state.INDEX, state.NODES, state.SEARCHES, state.LOOKUPS)
 
 
 def test_the_ui_knows_every_refusal_the_receiver_can_send_it():

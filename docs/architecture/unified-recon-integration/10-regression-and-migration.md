@@ -18,7 +18,7 @@
 | Change | Why necessary | Who is affected | Migration | Transitional behaviour | Backup | Rollback | Validation |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Runner split into sessions (PR-02) | Multi-device | Every install (internal) | None | Identical publishes (snapshot) | — | Revert PR; no data written | Compat snapshot, HIL |
-| DB v9→v10 (PR-04) | Live batches | Installs with receiver DB | Additive columns, idempotent; resumable | Old rows `kind='upload'` | Supervisor backup before upgrade (recommended in release notes) | Restore backup; newer-schema guard prevents silent misuse after PR-04 | Upgrade fixture, interrupted migration |
+| DB v9→v10 (PR-04) | Live batches | Installs with receiver DB | Additive columns, idempotent; resumable | Old rows `kind='upload'` | Supervisor backup before upgrade (recommended in release notes) | Restore backup; the newer-schema guard, which is already in place, prevents silent misuse | Upgrade fixture, interrupted migration |
 | DB v10→v11 (PR-07) | Surveys | Same | Additive tables | — | Same | Same (guard now active) | Same |
 | Receiver service starts when persistence on and listener off (PR-04) | Persistence without exposure | Installs enabling the new option | None | Listener still governed by `receiver_enabled` | — | Turn option off | Packaging tests both flags |
 | Manifest `uart`/`udev` (PR-05) | Serial | Every install on update | Supervisor shows the changed access | No device touched until bound | — | Revert release | Smoke + rating review |
@@ -35,10 +35,16 @@ stays as the interface's listener.
   key, receiver state, DB v9 with ~10k rows) → each programme release image;
   start must show no finding except those expected, and all rows remain.
 - **Downgrade:** not supported across a DB schema bump without restoring a
-  backup. Before PR-04 the receiver silently rewrites `schema_version`
-  (verified), so PR-04 adds a guard that refuses a newer schema (finding
-  `STO-05`) and makes every migration step idempotent. Release notes for the
-  first release containing PR-04 tell users to take a backup first.
+  backup. The guard for it is in place before the first bump: the receiver
+  leaves an index or a state file with a higher version than it knows as it is,
+  refuses what would change it and shows `STO-05`
+  ([what still works](../../../receiver/README.md#data-from-a-newer-release)).
+  It holds as long as every release writes the version as a whole number where it
+  is now, and raises the index's when the files of the archive change.
+  Releases before the one that brought the guard do not have it, so going back
+  to one of those still takes a backup. PR-04 makes every migration step
+  idempotent, and the release notes for the first release containing it tell
+  users to take a backup first.
 - **Registry downgrade:** an older app ignores `devices.json`; serial devices
   simply are not managed.
 

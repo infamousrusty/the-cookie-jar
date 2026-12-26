@@ -300,7 +300,11 @@ Paths marked *(proposed)* do not exist yet; unmarked paths were verified.
    the v10 step. So (1) every v10 step checks for the column before
    `ALTER TABLE` (idempotent), and (2) this PR adds a guard that refuses to
    open a DB whose `schema_version` is higher than the code's (finding
-   `STO-05`), protecting every later downgrade. Downgrade to alpha.6 itself
+   `STO-05`), protecting every later downgrade. *Part (2) is done, ahead of
+   this PR, for the index and the receiver's three state files: the receiver
+   starts and says what is wrong instead of ending, and changes nothing
+   ([details](../../../receiver/README.md#data-from-a-newer-release)). The new
+   version raises `DB_SCHEMA_VERSION`, nothing else.* Downgrade to alpha.6 itself
    stays "restore the pre-upgrade backup" (documented).
 10. **Security.** Admin socket only; the ingest port 404s `/v1/live/*`
     (test). Identifiers minimised in the bridge before sending. Storage

@@ -67,6 +67,7 @@ DOCUMENT = {
         "archive_bytes": 524288000,
     },
     "nodes": {"registered": 2, "enabled": 1},
+    "newer_data": {"index": 0, "nodes": 0, "searches": 2, "lookups": 0},
     "retention": {
         "ran_at": "2026-12-15T16:00:00+00:00",
         "cutoff": "2026-12-01T16:00:00+00:00",
@@ -206,6 +207,7 @@ def test_anything_the_receiver_adds_is_dropped():
         ("listener", "trusted_proxies", ["192.0.2.7"]),
         ("nodes", "registered", -1),
         ("nodes", "enabled", 1.5),
+        ("newer_data", "index", "99 in /data/receiver"),
         ("index", "uploads", {"North gate": 1}),
         ("process", "archive_bytes", None),
         ("listener", "body_timeout_seconds", float("inf")),

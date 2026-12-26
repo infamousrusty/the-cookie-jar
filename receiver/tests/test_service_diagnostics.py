@@ -57,6 +57,7 @@ TOP_LEVEL = {
     "events",
     "process",
     "nodes",
+    "newer_data",
     "retention",
     "index",
     "quarantine",
@@ -189,6 +190,7 @@ def test_the_shape_is_exactly_this(tmp_path):
     }
     assert document["process"]["accepted_since_start"] == 1
     assert document["process"]["archive_bytes"] > 0
+    assert document["newer_data"] == {"index": 0, "nodes": 0, "searches": 0, "lookups": 0}
     assert set(document["retention"]) == {
         "ran_at",
         "cutoff",

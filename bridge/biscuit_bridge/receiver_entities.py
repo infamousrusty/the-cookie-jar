@@ -48,7 +48,8 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from . import __version__
-from .receiver_errors import ReceiverError, ReceiverUnavailable
+from .preflight import Finding
+from .receiver_errors import DATA_FROM_NEWER_RELEASE, ReceiverError, ReceiverUnavailable
 
 log = logging.getLogger("biscuit_bridge.receiver_entities")
 
@@ -63,6 +64,24 @@ RETRY_SECONDS = 10.0
 # A receiver that has not answered since the bridge started is reported as
 # "not yet" for this many polls (about a minute), and as a warning after that.
 STARTUP_GRACE_POLLS = 6
+
+# Set-up finding: a newer release of the app wrote what the receiver keeps.
+NEWER_DATA = "STO-05"
+# Each part (``receiver_admin.STORED_PARTS``) in words, and what does not work
+# while the receiver leaves it as it is.
+_NEWER_PARTS = {
+    "index": (
+        "The index of the uploads",
+        "every upload is refused, none can be looked at, and none past its period is deleted",
+    ),
+    "nodes": (
+        "The file with the upload nodes",
+        "the nodes are shown and cannot be changed, and every upload is refused, because "
+        "the uploads of each node are counted there",
+    ),
+    "searches": ("The file with the saved searches", "they are shown and cannot be changed"),
+    "lookups": ("The file with the lookup lists", "they are used and cannot be changed"),
+}
 
 ONLINE = "online"
 OFFLINE = "offline"
@@ -258,6 +277,23 @@ def state_from_status(status: Mapping[str, int]) -> dict[str, int | float | None
     }
 
 
+def newer_data_findings(status: Mapping[str, int]) -> tuple[Finding, ...]:
+    """What a newer release of the app wrote, one finding for each part."""
+    return tuple(
+        Finding(
+            NEWER_DATA,
+            f"{name} was written by a newer release of this app (version "
+            f"{status[f'{part}_version']}, and this release knows "
+            f"{status[f'{part}_version_known']}). It is left as it is: {effect}",
+            "Update the app to that release or a later one, or restore a backup of the app "
+            "from before it, which also removes every upload received since that backup",
+            rechecked=True,
+        )
+        for part, (name, effect) in _NEWER_PARTS.items()
+        if f"{part}_version" in status
+    )
+
+
 def config_topics(discovery_prefix: str, node_slug: str) -> list[str]:
     """Every discovery topic this module owns, for publishing or clearing."""
     object_prefix = f"biscuit_{node_slug}"
@@ -421,6 +457,8 @@ class ReceiverMonitor:
         self._from_start = False  # the current outage began with the process
         # Whether the receiver produces first-seen events; None until it says.
         self._events: bool | None = None
+        # What the receiver says is wrong with its data, as of the last answer.
+        self.findings: tuple[Finding, ...] = ()
 
     @property
     def available(self) -> bool | None:
@@ -435,12 +473,15 @@ class ReceiverMonitor:
     async def poll_once(self) -> None:
         try:
             status = await self._source.status()
+            findings = newer_data_findings(status)
             state = state_from_status(status)
             status_events = status.get("first_seen_events")
         except ReceiverUnavailable as exc:
+            self.findings = ()
             self._went_offline(f"{exc.code}: {exc.cause}" if exc.cause else exc.code)
             return
         except ReceiverError as exc:
+            self.findings = ()
             self._went_offline(exc.code)
             return
         except Exception:
@@ -450,10 +491,16 @@ class ReceiverMonitor:
             # traceback is logged when the defect first shows, not per poll.
             if self._available is not False or self._reason != "internal_error":
                 log.exception("could not read the upload receiver's status")
+            self.findings = ()
             self._went_offline("internal_error")
             return
+        for finding in findings:
+            if finding not in self.findings:
+                log.warning("set-up needed %s", finding.line())
+        self.findings = findings
         if state is None:
-            self._went_offline("receiver_bad_response")
+            # Without its index the receiver has no numbers to give.
+            self._went_offline(DATA_FROM_NEWER_RELEASE if findings else "receiver_bad_response")
             return
         if self._available is not True:
             log.info("the upload receiver is answering; publishing its status to MQTT")
@@ -525,7 +572,8 @@ class ReceiverMonitor:
         """
         new_outage = self._available is not False
         if new_outage:
-            self._from_start = self._available is None
+            # One that says what is wrong has answered: there is nothing to wait for.
+            self._from_start = self._available is None and reason != DATA_FROM_NEWER_RELEASE
             self._misses = 0
             self._available = False
             self._publisher.publish_receiver_available(False)

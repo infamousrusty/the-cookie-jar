@@ -23,8 +23,10 @@ import pytest
 from biscuit_bridge import __version__, receiver_entities
 from biscuit_bridge.config import BridgeConfig
 from biscuit_bridge.mqtt_publisher import MqttPublisher
+from biscuit_bridge.receiver_admin import STORED_PARTS
 from biscuit_bridge.receiver_entities import (
     MAX_TAKES_PER_POLL,
+    NEWER_DATA,
     OFFLINE,
     ONLINE,
     POLL_SECONDS,
@@ -39,6 +41,7 @@ from biscuit_bridge.receiver_entities import (
     event_config_topic,
     event_discovery,
     event_topic,
+    newer_data_findings,
     project_first_seen,
     state_from_status,
     state_topic,
@@ -459,6 +462,103 @@ def test_an_incomplete_answer_is_offline_not_a_partial_state(caplog):
     _poll(monitor, 2)
     assert recorder.published[2:] == [("available", False)]
     assert "receiver_bad_response" in caplog.text
+
+
+def _newer(part: str) -> dict[str, int]:
+    return {f"{part}_version": 99, f"{part}_version_known": 9}
+
+
+# A receiver without its index has no totals to give.
+WITHOUT_AN_INDEX = {
+    **{k: v for k, v in STATUS.items() if k not in ("uploads", "observations", "quarantined")},
+    **_newer("index"),
+}
+
+
+@pytest.mark.parametrize("part", STORED_PARTS)
+def test_data_of_a_newer_release_is_a_finding_for_each_part(part):
+    (finding,) = newer_data_findings({**STATUS, **_newer(part)})
+    assert finding.code == NEWER_DATA == "STO-05"
+    assert "version 99" in finding.problem and "knows 9" in finding.problem
+    assert "is left as it is" in finding.problem
+    # Whether an upload can be stored is the first thing to know about it.
+    assert ("every upload is refused" in finding.problem) is (part in ("index", "nodes"))
+    assert finding.fix.startswith("Update the app") and "backup" in finding.fix
+    assert "also removes every upload received since" in finding.fix
+    # The page then adds no "restart the app", which would change nothing.
+    assert finding.rechecked is True
+
+
+def test_every_part_has_its_own_finding_and_the_uploads_come_first():
+    status = {**STATUS, **_newer("lookups"), **_newer("index")}
+    first, second = newer_data_findings(status)
+    assert "index" in first.problem and "lookup" in second.problem
+    assert newer_data_findings(STATUS) == ()
+
+
+def test_a_receiver_without_its_index_is_offline_and_the_page_says_why(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    recorder = Recorder()
+    source = Source(STATUS, WITHOUT_AN_INDEX, WITHOUT_AN_INDEX, STATUS)
+    publisher = StubPublisher()
+    publisher.findings = ()
+    runner = Runner(BridgeConfig(), publisher, receiver_status=source)
+    assert runner._receiver is not None
+    runner._receiver._publisher = recorder
+    _poll(runner._receiver)
+    assert runner.state_snapshot()["setup"] == []
+    _poll(runner._receiver, 2)
+    assert recorder.published[2:] == [("available", False)]
+    assert caplog.text.count("is not available (data_from_newer_release)") == 1
+    (finding,) = runner.state_snapshot()["setup"]
+    assert finding["code"] == NEWER_DATA
+    _poll(runner._receiver)
+    assert recorder.published[3:] == [("available", True), ("state", STATE)]
+    assert runner.state_snapshot()["setup"] == []
+
+
+@pytest.mark.parametrize("part", [part for part in STORED_PARTS if part != "index"])
+def test_a_receiver_with_its_index_is_there_and_the_page_says_what_is_wrong(part, caplog):
+    source = Source({**STATUS, **_newer(part)})
+    publisher = StubPublisher()
+    publisher.findings = ()
+    runner = Runner(BridgeConfig(), publisher, receiver_status=source)
+    assert runner._receiver is not None
+    runner._receiver._publisher = Recorder()
+    _poll(runner._receiver, 3)
+    assert runner._receiver.available is True
+    assert [finding["code"] for finding in runner.state_snapshot()["setup"]] == [NEWER_DATA]
+    # The README sends people to the log for these too: once for each, not at every poll.
+    assert caplog.text.count(f"set-up needed [{NEWER_DATA}]") == 1
+
+
+def test_one_that_answers_from_the_start_is_not_awaited(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    _poll(ReceiverMonitor(Source(WITHOUT_AN_INDEX), Recorder()), STARTUP_GRACE_POLLS * 2)
+    assert "not answering yet" not in caplog.text
+    assert caplog.text.count("is not available (data_from_newer_release)") == 1
+
+
+def test_a_finding_stands_while_the_receiver_is_asked_again():
+    """An upload that is being indexed can keep the answer waiting for seconds."""
+    seen = []
+
+    class Slow(Source):
+        async def status(self):
+            seen.append([finding.code for finding in monitor.findings])
+            return await super().status()
+
+    monitor = ReceiverMonitor(Slow({**STATUS, **_newer("lookups")}), Recorder())
+    _poll(monitor, 2)
+    assert seen == [[], [NEWER_DATA]]
+
+
+def test_what_the_receiver_said_does_not_outlive_its_answers():
+    monitor = ReceiverMonitor(Source(WITHOUT_AN_INDEX, ReceiverUnavailable()), Recorder())
+    _poll(monitor)
+    assert monitor.findings
+    _poll(monitor)
+    assert monitor.findings == ()
 
 
 def test_a_defect_while_reading_is_logged_and_the_polling_goes_on(caplog):

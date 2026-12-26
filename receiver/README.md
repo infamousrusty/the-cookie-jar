@@ -119,7 +119,7 @@ A request is refused as early and as cheaply as possible, in this order:
 | 1 | Arrived over TLS (directly, or vouched for by a configured proxy) | `403 https_required`, before any credential is read |
 | 2 | Peer not locked out: 20 failed attempts a minute, counted per IPv4 address or IPv6 /64 | `429 too_many_failed_attempts` + `Retry-After`. A correct token is refused too (S6) |
 | 3 | Bearer token matches a stored digest, compared in constant time | `401 unauthorized` |
-| 4 | Node's hourly budget has room; receiver-wide ceiling; a free upload slot | `429 source_quota_exceeded`, `429 receiver_rate_limited`, `503 busy`, each with `Retry-After` |
+| 4 | The data was not written by a newer release ([below](#data-from-a-newer-release)); node's hourly budget has room; receiver-wide ceiling; a free upload slot | `503 data_from_newer_release`, `429 source_quota_exceeded`, `429 receiver_rate_limited`, `503 busy`, each with `Retry-After` |
 | 5 | Budget spent and written to disk | `503 quota_state_unavailable` if the write fails (fail closed) |
 | 6 | `Idempotency-Key` syntax; no `Content-Encoding`; declared length; body streamed against the cap and a deadline | `400`, `415`, `413 payload_too_large`, `408 body_timeout` |
 | 7 | One parse, in a worker thread; archive quota; archive; index | `400 <parser code>`, `415`, `409 idempotency_key_reused`, `507 archive_quota_exceeded`, `500 storage_error` |
@@ -219,6 +219,38 @@ many entries are quarantined and their size. Quarantined bytes do not count
 against `max_archive_mib`. A symbolic link is moved as a link and never
 followed.
 
+### Data from a newer release
+
+These name the version of their format: the index (`wardrive.sqlite3`), the
+upload nodes (`sources.json`), the saved searches (`saved_searches.json`) and the
+lookup lists (`lookup_lists.json`). The archive has no version of its own and is
+covered by the index's. An older format is brought up to date at the start. A higher version than this release
+knows means that a newer release wrote the file, and the app was then replaced
+by an older one. **This release leaves such a file exactly as it is.** Writing
+it would drop, without a word, what only the newer release knows.
+
+The receiver still starts, so that it can say what is wrong:
+
+| Written by a newer release | What still works | What is refused |
+| --- | --- | --- |
+| The index | The upload nodes and saved searches are shown. The archive beside the index is not touched: nothing is indexed, quarantined or deleted from it, **so uploads past their period stay until the index can be used again** | Every upload, everything that shows or changes uploads, and changes to nodes and lookup lists, whose audit trail is in the index |
+| The upload nodes | The nodes are shown as far as this release can read them. Uploads are shown, exported and deleted after their period | Every upload, because each one is counted in that file, and changes to nodes |
+| The saved searches | They are shown and used | Changes to them |
+| The lookup lists | They are shown and used | Changes to them |
+
+An upload gets `503 data_from_newer_release` with `Retry-After: 3600`, so a node
+keeps the file and sends it again. With a newer index only a node that gives a valid
+token is told; with newer upload nodes every token is answered so, because this
+release may not find all of them. The admin
+socket answers what needs the data with the same code. `status` lists the parts
+under `newer`, with the version found and the newest one known; the app shows
+them as the set-up finding `STO-05` and in the support diagnostics.
+
+There are two ways out. Installing that newer release, or a later one, keeps
+everything. Restoring a backup of the app that was made before the newer release was
+installed also removes every upload received since that backup. The version is read
+again at the next start.
+
 ### Support diagnostics
 
 `diagnostics` on the command line, `GET /v1/diagnostics` on the admin socket
@@ -234,6 +266,7 @@ on the assumption that it will be published.
 | `events` | Whether first-seen events are on, and the per-upload cap |
 | `process` | Uptime, uploads accepted and replayed since start, archive size |
 | `nodes` | How many are registered and how many may upload |
+| `newer_data` | For the index, the nodes, the saved searches and the lookup lists: the version found if a newer release wrote it, otherwise 0 |
 | `retention` | The last run: when, its cut-off, whether it finished, what it removed |
 | `index`, `quarantine`, `files` | Totals, and the size of the index file and its write-ahead log |
 
@@ -374,7 +407,10 @@ read.
 - A purge that keeps failing on the same upload holds up the uploads behind
   it. It is visible in `status` and the log, and in Home Assistant as the
   "Retention problem" entity (`../docs/mqtt-topics.md`), which is what an
-  alert should be built on. The service raises no alert of its own.
+  alert should be built on. Let it cover "unavailable" too: while
+  [a newer release's index](#data-from-a-newer-release) is there nothing is
+  deleted, and the entity has nothing to say. The service raises no alert of its
+  own.
 
 ## Still to come
 

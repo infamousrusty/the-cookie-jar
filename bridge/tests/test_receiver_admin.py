@@ -721,6 +721,20 @@ def test_projections_drop_what_they_do_not_recognise():
         assert project_status({"last_retention_run": unsaid}) == {}
     # A top-level field of that name from the receiver is not taken as given.
     assert project_status({"retention_incomplete": 0}) == {}
+    # What a newer release wrote: two whole numbers for each part it knows.
+    both = {"found": 99, "known": 9}
+    assert project_status({"newer": {"index": {**both, "path": "/data"}, "diary": both}}) == {
+        "index_version": 99,
+        "index_version_known": 9,
+    }
+    for unsaid in (
+        None,
+        [],
+        {"nodes": 2},
+        {"nodes": {"found": 2}},
+        {"nodes": {**both, "known": "1"}},
+    ):
+        assert project_status({"newer": unsaid}) == {}
     assert project_sources(
         [
             {"source_id": NODE, "name": "a", "quota_per_hour": 1, "enabled": True},

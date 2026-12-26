@@ -14,3 +14,14 @@ class AdminError(Exception):
         super().__init__(code)
         self.status = status
         self.code = code
+
+
+# For a node's upload and for an administrator's request alike.
+DATA_FROM_NEWER_RELEASE = "data_from_newer_release"
+
+
+class NewerDataError(AdminError):
+    """A newer release wrote what the request needs, so it is left as it is."""
+
+    def __init__(self) -> None:
+        super().__init__(503, DATA_FROM_NEWER_RELEASE)
