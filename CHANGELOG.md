@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.0.0-alpha.9](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.8...v1.0.0-alpha.9) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **bridge:** a command published with the retain flag is not carried out when the bridge connects. An automation that publishes commands has to do so without the flag.
+* `biscuit/<node_id>/observation/sta` no longer carries `mac` and `fields`. Use `id`, `bssid`, `channel`, `band` and `rssi` instead.
+
+### Features
+
+* **app:** fit every screen, sharp and at the reader's own text size ([#116](https://github.com/infamousrusty/the-cookie-jar/issues/116)) ([5723a8e](https://github.com/infamousrusty/the-cookie-jar/commit/5723a8eb832352cb5592d49f77211b1cf89070a4))
+
+
+### Bug Fixes
+
+* **bridge:** take commands from MQTT only as small JSON objects, and keep the command loop running ([#120](https://github.com/infamousrusty/the-cookie-jar/issues/120)) ([4501e82](https://github.com/infamousrusty/the-cookie-jar/commit/4501e82501a9d7eabed9076fd78027cf433c6f80))
+* read Wi-Fi clients in full and publish them under their pseudonym ([#118](https://github.com/infamousrusty/the-cookie-jar/issues/118)) ([50d7a37](https://github.com/infamousrusty/the-cookie-jar/commit/50d7a37ad2d4c198813ba645efb3121148fe1208))
+
 ## [1.0.0-alpha.8](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.7...v1.0.0-alpha.8) (2026-12-25)
 
 
