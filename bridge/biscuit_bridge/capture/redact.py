@@ -96,14 +96,15 @@ _A_CHANNEL = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"  # 0 to 255
 _BELOW_ZERO = "-(?:120|1[01][0-9]|[1-9]?[0-9])"  # to -120
 _A_SIGNAL = f"(?:{_BELOW_ZERO}|20|1?[0-9])"  # to 20
 
-# The numbers a record's format gives a meaning, at the start of what follows
-# its address, or of the whole line. No other number is ever kept.
+# What a record's format gives a meaning, at the start of what follows its
+# address, or of the whole line: numbers, and the reply that a scan has started,
+# whose words are known only there. No other number is ever kept.
 _KNOWN_NUMBERS = {
     "AP": re.compile(f"{_A_CHANNEL},{_A_SIGNAL}(?=,)"),
     "BEACON": re.compile(f"{_A_CHANNEL},{_A_SIGNAL}(?=,)"),
     "BT": re.compile(f"{_A_SIGNAL}(?=,)"),
 }
-_KNOWN_LINE = re.compile(r'STATUS:[0-9]{1,3}(?=:)|\{"v":[0-9]{1,3}(?=[,}])')
+_KNOWN_LINE = re.compile(r'STATUS:[0-9]{1,3}(?::Scan started)?(?=:)|\{"v":[0-9]{1,3}(?=[,}])')
 # Station, access point, channel, signal. Shorter records are accepted too.
 _STATION = re.compile(rf"(DATA:STA:{_MAC}(?:,{_MAC})?)((?:,(?:{_A_CHANNEL}|{_BELOW_ZERO})){{1,2}})")
 

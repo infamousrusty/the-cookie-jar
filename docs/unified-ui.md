@@ -401,9 +401,12 @@ It needs the app option `capture_enabled`, which is off by default, and a
 Biscuit that Home Assistant is connected to.
 
 1. Choose the Biscuit, a scan to run meanwhile (or none) and a length of up to
-   2 minutes. The page starts the scan and stops it at the end; if the browser
-   is closed first, the recording still ends by itself but the scan runs on
-   until it is stopped under Devices.
+   2 minutes. The app starts the scan and stops it at the end, also when the
+   browser is closed first. A capture holds up to 5,000 lines and 512 KiB, which
+   is two minutes of a busy Bluetooth scan. One that reaches the limit ends
+   there, and both the page and the file say so.
+   The recording ends before the app stops its scan, so to record a stop and what
+   follows it, choose to run nothing, then start and stop a scan under Devices.
 2. Look the lines over. Each is shown exactly as it would be saved: addresses
    and names are replaced by stand-ins that stay the same within the capture,
    and every word the protocol does not define is masked. A line that was not

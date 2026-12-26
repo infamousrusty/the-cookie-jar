@@ -61,8 +61,10 @@ window opens, and a refused one is on record too.
 
 **The app** (`bridge/biscuit_bridge/capture/`). Off unless the app option
 `capture_enabled` is on; without it every route but the one that says so
-answers 404. The app's own limits are lower: 2 minutes, 2,000 lines, 256 KiB,
-forgotten after 15 minutes. Each line is redacted as it arrives, so the app
+answers 404. The app's own time is shorter: 2 minutes. It takes as many lines
+as the integration gives (2,000 lines and 256 KiB until 2026-12-26, which cut a
+one-minute Bluetooth capture short), and forgets them after 15 minutes. A
+capture that was cut short says so on the page and in the file. Each line is redacted as it arrives, so the app
 never holds a raw capture, and Home Assistant's copy is cleared when the
 window ends. A capture may run one of two passive scans. The app's server starts
 it and sends `stopscan` when the window ends, so a closed browser does not leave
