@@ -787,14 +787,13 @@ start_first
 
 setup_view() { as_ingress curl -fsS "http://${app}:8099/app/api/overview" 2>/dev/null; }
 # The broker's findings. BLE-01 (no Bluetooth: this container has no D-Bus) is
-# checked on its own below.
-setup_is() {
-  [ "$(setup_view | jq -c '[.mqtt_connected, [.setup[] | select(.code | startswith("MQTT-")) | [.code, .rechecked]]]')" = "$1" ]
-}
+# checked on its own below, and HOST-01 is there where AppArmor is not.
+broker_findings() { setup_view | jq -c '.setup |= map(select(.code | startswith("MQTT-")))'; }
+setup_is() { [ "$(broker_findings | jq -c '[.mqtt_connected, [.setup[] | [.code, .rechecked]]]')" = "$1" ]; }
 wait_for "the app to ask for a connection profile" setup_is '[false,[["MQTT-02",false]]]'
-[ "$(setup_view | jq -r '.setup[0].problem')" = "mqtt_connection is ask: how to reach the MQTT broker has not been chosen yet" ] ||
+[ "$(broker_findings | jq -r '.setup[0].problem')" = "mqtt_connection is ask: how to reach the MQTT broker has not been chosen yet" ] ||
   fail "the finding does not name the option: $(setup_view | jq -c '.setup')"
-setup_view | jq -e '.setup[0].fix | contains("mqtt_connection to homeassistant") and contains("to tls")' >/dev/null ||
+broker_findings | jq -e '.setup[0].fix | contains("mqtt_connection to homeassistant") and contains("to tls")' >/dev/null ||
   fail "the finding's fix does not name both profiles"
 link_is '{"profile":"ask","tier":"","shared_account":false}' ||
   fail "an install that has not chosen a profile reports a connection tier"
@@ -859,7 +858,7 @@ pass "the first start puts the integration into Home Assistant, whole; the next 
 
 as_root sh -c "echo '# mine' >>'${ha_folder}/custom_components/the_cookie_jar/const.py'"
 install_again install
-[ "$(installer_said '.outcome + " " + .changed')" = "updated .the_cookie_jar/changed-1" ] ||
+[ "$(installer_said '.outcome + " " + (.changed | join(" "))')" = "updated .the_cookie_jar/changed-1" ] ||
   fail "a copy somebody has changed is not reported"
 [ "$(tail -n 1 "${ha_folder}/.the_cookie_jar/changed-1/const.py")" = "# mine" ] || fail "the changed copy is not kept"
 cmp -s "${repo}/custom_components/the_cookie_jar/const.py" "${ha_folder}/custom_components/the_cookie_jar/const.py" ||
@@ -1014,7 +1013,7 @@ cat "${work}/options.next" >"${work}/first-data/options.json"
 start_first
 
 wait_for "the app to report that no broker is announced" setup_is '[false,[["MQTT-01",true]]]'
-setup_view | jq -e '.setup[0].fix | contains("Mosquitto broker app") and contains("checked again")' >/dev/null ||
+broker_findings | jq -e '.setup[0].fix | contains("Mosquitto broker app") and contains("checked again")' >/dev/null ||
   fail "the finding does not say to start the broker app, or that it is checked again"
 [ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "${app}")" = "true 0" ] ||
   fail "the app did not stay up while no broker is announced"

@@ -97,19 +97,27 @@ and offers the restart that loads a new one:
 The two are made to be the same release, and meet in different ones all the same:
 between an update of the app and the restart of Home Assistant, and where somebody
 looks after the integration by hand. Each says which version of the commands
-between them it speaks (`bridge/biscuit_bridge/handshake.py`, the same file in both)
-and judges the other:
+between them it speaks and the oldest it still works with
+(`bridge/biscuit_bridge/handshake.py`, the same file in both), when the app starts
+and each time it asks for the Biscuits. So the two come to the same answer:
 
 | Versions | The app | The integration, in Home Assistant's Repairs |
 |---|---|---|
 | Both the same, or one apart that both understand | Uses it. **Devices** names an update that is due | Nothing, or that the app is newer |
-| Integration too old for the app | Does not use it, except to stop a Biscuit, and says what to update | That the integration is older than the app |
-| App too old for the integration | Uses what it knows | That the app is too old |
+| Integration too old for the app | Does not use it and says what to update, and that a Biscuit can be stopped with its button in Home Assistant | That the integration is older than the app |
+| App too old for the integration | The same | That the app is too old |
 | Biscuit Recon, the earlier name | Uses it while Biscuits are taken over | |
+
+A command that only ends something (a scan, an attack, a capture, a list of what
+was heard) goes through whatever the versions are.
 
 | Version of the commands | Releases | Works with |
 |---|---|---|
 | 1 | the first under the name `the_cookie_jar` | 1, and Biscuit Recon |
+
+The version goes up with every change that the other half would misread or refuse,
+a new field in what the app sends included: Home Assistant refuses a message with a
+field it does not know. A new command, or a new field in an answer, needs none.
 
 ESPHome Bluetooth Proxy **active connections** are brokered inside HA core, so
 only code running in HA (the integration) can use them. The integration routes

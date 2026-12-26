@@ -101,6 +101,8 @@ export const ERRORS = {
   command_refused: "The Cookie Jar's integration in Home Assistant refused that command.",
   integration_missing:
     "Home Assistant has not loaded The Cookie Jar's integration, or an older one than this app needs. Devices says what to do.",
+  app_outdated:
+    "This app is too old for The Cookie Jar's integration in Home Assistant. Devices says what to do.",
   integration_outdated:
     "The Cookie Jar's integration in Home Assistant is too old for this app. Devices says what to do.",
   ha_unauthorized: "Home Assistant refused this app's access.",

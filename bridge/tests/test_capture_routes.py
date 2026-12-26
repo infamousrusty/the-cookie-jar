@@ -128,8 +128,8 @@ def test_a_capture_from_start_to_download(caplog):
         start = {**START, "scan": "scan_all"}
         resp, status = await call("POST", "/start", start, **{REMOTE_USER_ID_HEADER: "ab" * 16})
         assert (resp.status, status["state"]) == (201, "running")
-        assert fake.received[0] == {
-            "id": 1,
+        assert fake.asked[0] == {
+            "id": 2,
             "type": "the_cookie_jar/capture/start",
             "device_id": DEVICE_ID,
             "seconds": 30,

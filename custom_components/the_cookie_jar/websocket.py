@@ -82,6 +82,8 @@ TYPE_CAPTURE_CLEAR = f"{DOMAIN}/capture/clear"
 ISSUE_APP = "app_version"
 _ABOUT = "https://github.com/infamousrusty/the-cookie-jar/blob/main/addon/README.md"
 
+_API = vol.All(int, vol.Range(min=1, max=9999))
+
 # Error codes (``code``) this module answers with.
 ERR_REFUSED = "command_refused"
 ERR_UNREACHABLE = "unreachable"
@@ -161,9 +163,9 @@ def device_summary(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any] | 
 
 
 @callback
-def _judge_app(hass: HomeAssistant, api: int, app: str, integration: str) -> None:
+def _judge_app(hass: HomeAssistant, api: int, oldest: int, app: str, integration: str) -> None:
     """Have Home Assistant say when the app is not of an age with this integration."""
-    fit = handshake.fits(api)
+    fit = handshake.fits(api, oldest)
     if fit == handshake.FITS:
         ir.async_delete_issue(hass, DOMAIN, ISSUE_APP)
         return
@@ -173,7 +175,7 @@ def _judge_app(hass: HomeAssistant, api: int, app: str, integration: str) -> Non
         ISSUE_APP,
         is_fixable=False,
         severity=ir.IssueSeverity.WARNING,
-        translation_key=f"app_{fit}",
+        translation_key="app_older" if fit == handshake.OLDER else "app_newer",
         translation_placeholders={"app": app or "?", "integration": integration},
         learn_more_url=_ABOUT,
     )
@@ -182,8 +184,10 @@ def _judge_app(hass: HomeAssistant, api: int, app: str, integration: str) -> Non
 @websocket_api.websocket_command(
     {
         vol.Required("type"): TYPE_DEVICES,
-        # Which version of these commands the app speaks, and the app's own.
-        vol.Optional("api"): vol.All(int, vol.Range(min=1, max=9999)),
+        # Which version of these commands the app speaks, the oldest it works
+        # with, and its own.
+        vol.Inclusive("api", "app"): _API,
+        vol.Inclusive("oldest", "app"): _API,
         vol.Optional("version", default=""): vol.All(str, vol.Length(max=_MAX_TEXT)),
     }
 )
@@ -194,12 +198,13 @@ def ws_devices(
 ) -> None:
     version = str(async_get_loaded_integration(hass, DOMAIN).version)
     if "api" in msg:
-        _judge_app(hass, msg["api"], _text(msg["version"]), version)
+        _judge_app(hass, msg["api"], msg["oldest"], _text(msg["version"]), version)
     devices = [device_summary(hass, entry) for entry in _loaded_entries(hass)]
     connection.send_result(
         msg["id"],
         {
             "api": handshake.API,
+            "oldest": handshake.API_OLDEST,
             "version": version,
             "devices": [d for d in devices if d is not None],
         },

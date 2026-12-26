@@ -27,6 +27,7 @@ from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
 from biscuit_bridge import __version__, handshake  # noqa: E402
+from biscuit_bridge.catalogue import INDEX, STOP_COMMANDS  # noqa: E402
 from biscuit_bridge.ha_devices import (  # noqa: E402
     MAX_ARGS,
     HaDevices,
@@ -84,6 +85,7 @@ class FakeHomeAssistant:
     def __init__(self) -> None:
         self.devices: list[Any] = [biscuit()]
         self.api: Any = handshake.API  # which version of the commands it speaks; None: says none
+        self.oldest: Any = handshake.API_OLDEST  # and the oldest it works with
         self.received: list[dict[str, Any]] = []
         self.tokens: list[str] = []
         self.connections = 0
@@ -158,7 +160,7 @@ class FakeHomeAssistant:
                 if command == "devices":
                     listed: dict[str, Any] = {"devices": self.devices}
                     if domain == "the_cookie_jar" and self.api is not None:
-                        listed["api"] = self.api
+                        listed.update(api=self.api, oldest=self.oldest)
                     answer = {"type": "result", "success": True, "result": listed}
                 else:
                     answer = {
@@ -171,6 +173,11 @@ class FakeHomeAssistant:
             else:
                 await ws.send_json({"id": message["id"], **answer})
         return ws
+
+    @property
+    def asked(self) -> list[dict[str, Any]]:
+        """What was asked of it but for the list, which comes first on every connection."""
+        return [m for m in self.received if not m["type"].endswith("/devices")]
 
 
 def run(scenario):
@@ -299,7 +306,7 @@ def test_a_command_is_sent_with_its_validated_fields(kwargs):
     async def scenario(fake, client, _server):
         key = kwargs.get("confirm") or "sniffbt_all"
         assert await client.command(DEVICE_ID, key, **kwargs) == key
-        [message] = fake.received
+        [message] = fake.asked
         assert message == {
             "id": message["id"],
             "type": "the_cookie_jar/command",
@@ -557,13 +564,14 @@ def test_a_biscuit_in_both_is_shown_once_as_the_new_integrations():
 
 def test_each_says_which_version_of_the_commands_it_speaks():
     async def scenario(fake, client, _server):
-        assert client.fit == ""
+        assert client.fit is None  # not asked yet
         await client.devices()
         assert client.fit == "yes"
         said = {m["type"]: {k: v for k, v in m.items() if k != "id"} for m in fake.received}
         assert said["the_cookie_jar/devices"] == {
             "type": "the_cookie_jar/devices",
             "api": handshake.API,
+            "oldest": handshake.API_OLDEST,
             "version": __version__,
         }
         # The one under the old name takes no such fields, and refuses a message with them.
@@ -584,12 +592,90 @@ def test_an_integration_too_old_for_this_app_is_not_used(api):
                 await ask
             assert err.value.code == "integration_outdated"
         assert len(fake.received) == 1
-        # Stopping a Biscuit is never held back.
-        assert await client.command(DEVICE_ID, "stopscan") == "stopscan"
         # Judged again each time: it may have been updated since.
         fake.api = handshake.API
         assert len(await client.devices()) == 1
         assert client.fit == "yes"
+
+    run(scenario)
+
+
+def test_one_that_refuses_what_the_app_says_of_itself_is_too_old():
+    """Home Assistant does not pass on a message with a field that the integration lacks."""
+
+    async def scenario(fake, client, _server):
+        fake.answers["the_cookie_jar/devices"] = {
+            "type": "result",
+            "success": False,
+            "error": {"code": "invalid_format", "message": "extra keys not allowed"},
+        }
+        with pytest.raises(HaDevicesError) as err:
+            await client.devices()
+        assert (err.value.code, client.fit) == ("integration_outdated", "older")
+
+    run(scenario)
+
+
+def test_an_integration_that_gave_up_this_app_is_not_used():
+    async def scenario(fake, client, _server):
+        fake.api, fake.oldest = handshake.API + 2, handshake.API + 1
+        for ask in (client.devices, lambda: client.command(DEVICE_ID, "scan_ap")):
+            with pytest.raises(HaDevicesError) as err:
+                await ask()
+            assert (err.value.code, client.fit) == ("app_outdated", "behind")
+        assert not fake.asked
+
+    run(scenario)
+
+
+STOPS = sorted(key for key, spec in INDEX.items() if spec.command in STOP_COMMANDS)
+
+
+@pytest.mark.parametrize("api", [None, 9])
+@pytest.mark.parametrize("known", [False, True])
+def test_stopping_is_never_held_back(api, known):
+    """Whatever the versions, and whether or not they have been compared."""
+
+    async def scenario(fake, client, _server):
+        fake.api = fake.oldest = api
+        if known:
+            with pytest.raises(HaDevicesError):
+                await client.devices()
+        fake.received.clear()
+        for key in STOPS:
+            assert await client.command(DEVICE_ID, key) == key
+        assert [m["key"] for m in fake.received] == STOPS
+        for ended in ("capture/stop", "capture/clear", "observations/clear"):
+            fake.answers[f"the_cookie_jar/{ended}"] = {
+                "type": "result",
+                "success": True,
+                "result": {},
+            }
+        await client.capture_stop(DEVICE_ID)
+        await client.capture_clear(DEVICE_ID)
+        await client.heard_clear(DEVICE_ID)
+        assert len(fake.received) == len(STOPS) + 3
+
+    assert {"stopscan", "stopscan_f", "portal_stop", "karma_stop"} <= set(STOPS)
+    run(scenario)
+
+
+def test_the_versions_are_compared_before_anything_else_is_asked():
+    """Also by a page that was open before the app was updated, and once per connection."""
+
+    async def scenario(fake, client, server):
+        await client.command(DEVICE_ID, "scan_ap")
+        await client.command(DEVICE_ID, "scan_ap")
+        kinds = [m["type"].partition("/")[2] for m in fake.received]
+        assert kinds == ["devices", "command", "command"]
+        # Home Assistant was restarted, and has an earlier integration since.
+        fake.api, fake.close_on = None, "the_cookie_jar/command"
+        with pytest.raises(HaDevicesError, match="ha_unavailable"):
+            await client.command(DEVICE_ID, "scan_ap")
+        fake.close_on = ""
+        with pytest.raises(HaDevicesError, match="integration_outdated"):
+            await client.command(DEVICE_ID, "scan_ap")
+        assert len(fake.asked) == 3
 
     run(scenario)
 
@@ -665,7 +751,7 @@ def test_a_refusal_is_not_asked_again_under_the_other_name():
         }
         with pytest.raises(HaDevicesError):
             await client.command(DEVICE_ID, "atk_rickroll", confirm="atk_rickroll")
-        assert len(fake.received) == 1
+        assert len(fake.asked) == 1
 
     run(scenario)
 
@@ -720,7 +806,7 @@ def test_what_a_biscuit_heard_is_asked_for_by_device():
     async def scenario(fake, client, _server):
         fake.answers["the_cookie_jar/observations"] = heard_answer(heard_item(), total=400)
         heard = await client.heard(DEVICE_ID)
-        [message] = fake.received
+        [message] = fake.asked
         assert message == {
             "id": message["id"],
             "type": "the_cookie_jar/observations",
@@ -861,7 +947,7 @@ def test_the_heard_routes_ask_home_assistant_and_pass_on_the_answer():
         assert (await resp.json())["items"] == [heard_item()]
         resp = await http.post(path + "/clear", json={}, headers=WRITE)
         assert (resp.status, await resp.json()) == (200, {"cleared": True})
-        assert [m["type"] for m in fake.received] == [
+        assert [m["type"] for m in fake.asked] == [
             "the_cookie_jar/observations",
             "the_cookie_jar/observations/clear",
         ]

@@ -314,8 +314,8 @@ export async function liveView(main, params) {
 
   /** Say what keeps the page from being current; once, not on every round. */
   function complain(r) {
-    const outdated = r.code === "integration_outdated" || r.code === "integration_missing";
-    notice(problem, r.error + (known.length && !outdated ? " What is shown may be out of date." : ""));
+    const unusable = ["integration_outdated", "integration_missing", "app_outdated"].includes(r.code);
+    notice(problem, r.error + (known.length && !unusable ? " What is shown may be out of date." : ""));
   }
 
   const current = () => known.find((b) => b.target === target);

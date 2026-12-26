@@ -77,13 +77,22 @@ def test_two_versions_are_told_apart_by_whether_they_work_together(tmp_path):
         """
         const said = (step, fits) => setupHint(
           { step, fits, loaded: "1.0.0", installer: "elsewhere", reason: "" }, "1.1.0");
-        const theirs = (fits) => said("differs", fits).endsWith("updated where you installed it.");
-        assert.match(said("differs", "older"), /does not use this one. Update the integration/);
-        assert.match(said("differs", "newer"), /what the app knows of it works. Update the app/);
+        const theirs = (fits) => said("differs", fits).includes("updated where you installed it.");
+        assert.match(said("differs", "older"), /needs a newer one and does not use this one/);
+        assert.match(said("differs", "newer"), /still works with this app. Update the app/);
+        assert.match(said("differs", "behind"), /not work with an app this old. Update the app/);
         assert.match(said("differs", "yes"), /They work together/);
-        assert.deepEqual(["older", "yes", "newer"].map(theirs), [true, true, false]);
-        assert.match(said("restart", "older"), /Until then the app does not use it/);
-        assert.doesNotMatch(said("restart", "yes"), /Until then/);
+        const fits = ["older", "yes", "newer", "behind"];
+        assert.deepEqual(fits.map(theirs), [true, true, false, false]);
+        // Without a list of Biscuits there is no Stop on this page, so it says where one is.
+        const stop = /can be stopped in Home Assistant, with the Stop scan button/;
+        const stoppable = fits.map((f) => stop.test(said("differs", f)));
+        assert.deepEqual(stoppable, [true, false, false, true]);
+        for (const step of ["restart", "failed"]) {
+          assert.match(said(step, "older"), /Until then the app does not use the integration/);
+          assert.match(said(step, "older"), stop);
+          assert.doesNotMatch(said(step, "yes"), /Until then|stopped/);
+        }
         """,
     )
 
@@ -122,12 +131,27 @@ def test_a_changed_copy_that_was_kept_is_named_whatever_comes_next(tmp_path, ste
         const said = text(el);
         assert.match(said, /under \\.the_cookie_jar\\/changed-2\\./);
         assert.match(said, /set the option "Home Assistant integration" to "leave"/);
+        assert.match(said, /If Home Assistant was restarted since the change, it uses the/);
         assert.doesNotMatch(said, /undefined|null/);
         // The step and its button are there as without it.
         const without = setupStep({json.dumps({**setup, "changed": ""})}, "1.1.0", refresh);
         const button = (e) => (e && pressable(e) ? pressable(e).textContent : null);
         assert.equal(button(el), button(without));
         assert.equal(without === null, {json.dumps(step == "ready")});
+        """,
+    )
+
+
+def test_a_changed_copy_that_was_taken_away_is_not_called_replaced(tmp_path):
+    setup = {"loaded": "1.0.0", "installer": "removed", "changed": ".the_cookie_jar/changed-1"}
+    _run(
+        tmp_path,
+        f"""
+        for (const step of ["unload", "absent"]) {{
+          const said = text(setupStep({{ ...{json.dumps(setup)}, step }}, "1.1.0", refresh));
+          assert.match(said, /The changed copy is kept in/);
+          assert.doesNotMatch(said, /back in its place|restarted again/);
+        }}
         """,
     )
 

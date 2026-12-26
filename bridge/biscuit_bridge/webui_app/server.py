@@ -62,6 +62,7 @@ from ..capture.service import MAX_LINES, MAX_SECONDS
 from ..catalogue import CATALOGUE
 from ..commands import CONN_COMMANDS, CommandError, plan
 from ..ha_devices import (
+    APP_OUTDATED,
     HEARD_LIMIT,
     INTEGRATION_MISSING,
     INTEGRATION_OUTDATED,
@@ -471,6 +472,7 @@ _HA_STATUS = {
     "restart_refused": 409,
     "integration_missing": 503,
     "integration_outdated": 503,
+    "app_outdated": 503,
     "ha_unauthorized": 503,
     "ha_unavailable": 503,
     "biscuit_unreachable": 504,
@@ -516,6 +518,7 @@ def _control_routes(
                 "",
                 INTEGRATION_MISSING,
                 INTEGRATION_OUTDATED,
+                APP_OUTDATED,
             ):
                 try:
                     remote["setup"] = await ha_setup.next_step(

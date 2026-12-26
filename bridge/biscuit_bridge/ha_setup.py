@@ -40,7 +40,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import __version__, handshake
-from .ha_devices import HaDevicesError
+from .ha_devices import (
+    APP_OUTDATED,
+    INTEGRATION_OUTDATED,
+    HaDevicesError,
+)
 from .preflight import Finding
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -71,7 +75,7 @@ _REASONS = frozenset(
     }
 )
 # Where the installer keeps a copy that had been changed.
-_KEPT = re.compile(r"\.the_cookie_jar/changed-[0-9]{1,6}")
+_KEPT = re.compile(r"\.the_cookie_jar/changed-[1-9][0-9]{0,5}")
 _MAX_STATUS = 4096
 # How long to wait before asking Home Assistant again whether it has loaded the
 # integration, when it does not answer. After a reboot it takes its time.
@@ -126,9 +130,13 @@ class HaSetup:
         return outcome, reason if outcome == "failed" and reason in _REASONS else ""
 
     def changed(self) -> str:
-        """Where this start of the app put a copy that somebody had changed; "" if none was."""
-        where = str(_said(self._status).get("changed"))
-        return where if _KEPT.fullmatch(where) else ""
+        """Where the installer put what somebody had changed; "" if there was nothing.
+
+        One place, or more where an earlier start was cut short before it said so.
+        """
+        said = _said(self._status).get("changed")
+        places = [str(place) for place in said] if isinstance(said, list) else []
+        return " and ".join(place for place in places if _KEPT.fullmatch(place))
 
     async def next_step(self, *, found: bool, biscuits: int) -> dict[str, Any]:
         """The step that comes next, given what asking for the Biscuits brought.
@@ -136,14 +144,14 @@ class HaSetup:
         ``found``: the integration answered. ``biscuits``: how many it has.
         """
         outcome, reason = self.installed()
-        fits = self._ha.fit
+        fits = self._ha.fit or ""
         loaded = await self._ha.loaded_version()
         step = self._to_load(outcome, loaded)
         if not step:
-            if await self._ha.left_behind():
-                step = "renew"
-            elif fits == handshake.OLDER:
+            if fits in handshake.APART:
                 step = "differs"
+            elif await self._ha.left_behind():
+                step = "renew"
             elif not found or not biscuits:
                 step = "idle" if await self._ha.added() else "add"
             else:
@@ -174,10 +182,28 @@ class HaSetup:
     async def remind(self) -> None:
         """Say in Home Assistant's notifications what its administrator has to know."""
         await asyncio.gather(
+            self._introduce(),
             self._tell(self._warn, "that this system does not enforce the app's AppArmor profile"),
             self._tell(self._say_what_was_kept, "where a changed copy of the integration is"),
             self._tell(self._ask_for_restart, "that it needs a restart"),
         )
+
+    async def _introduce(self) -> None:
+        """Ask for the list once, which tells the integration the app's version.
+
+        It says in Home Assistant's Repairs when the two do not go together, and
+        takes that back when they do: without this only once somebody opens the app.
+        """
+        for seconds in _PATIENCE:
+            await asyncio.sleep(seconds)
+            try:
+                await self._ha.devices()
+            except HaDevicesError as err:
+                if err.code not in (INTEGRATION_OUTDATED, APP_OUTDATED):
+                    # Not there either: Home Assistant may still be starting.
+                    log.debug("the integration was not asked for its version yet: %s", err.code)
+                    continue
+            return
 
     async def _tell(self, tell: Callable[[], Awaitable[None]], what: str) -> None:
         for seconds in _PATIENCE:
@@ -194,15 +220,20 @@ class HaSetup:
             await self._ha.notify(UNCONFINED_ID, "The Cookie Jar", text[0].upper() + text[1:])
 
     async def _say_what_was_kept(self) -> None:
-        if where := self.changed():
-            await self._ha.notify(
-                CHANGED_ID,
-                "The Cookie Jar",
-                "The app has put its own integration back in place of a copy that had been "
-                "changed. The changed one is kept in Home Assistant's configuration folder, "
-                f"under {where}. To look after the integration yourself, set the app's option "
-                "Home Assistant integration to leave.",
+        if not (where := self.changed()):
+            return
+        text = (
+            "The integration in Home Assistant had been changed since the app put it there. "
+            f"The changed copy is kept in Home Assistant's configuration folder, under {where}."
+        )
+        if self.installed()[0] in _IN_PLACE:
+            text += (
+                " The app's own is back in its place. If Home Assistant was restarted since the "
+                "change, it uses the changed copy until it is restarted again. To look after "
+                "the integration yourself, set the app's option Home Assistant integration to "
+                "leave."
             )
+        await self._ha.notify(CHANGED_ID, "The Cookie Jar", text)
 
     async def _ask_for_restart(self) -> None:
         outcome = self.installed()[0]

@@ -20,9 +20,9 @@ import pytest
 
 aiohttp = pytest.importorskip("aiohttp")
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
-from test_ha_devices import WRITE, StubRunner, run  # noqa: E402
+from test_ha_devices import DEVICE_ID, WRITE, StubRunner, run  # noqa: E402
 
-from biscuit_bridge import ha_setup  # noqa: E402
+from biscuit_bridge import ha_setup, handshake  # noqa: E402
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER  # noqa: E402
 from biscuit_bridge.ha_setup import (  # noqa: E402
     CHANGED_ID,
@@ -135,6 +135,8 @@ def test_an_integration_too_old_for_the_app_is_what_comes_next(
         fake.api = None
         fake.loaded["the_cookie_jar"] = loaded
         fake.added = [{"source": "user"}] * (entries == "added")
+        # Taking over what is left of the earlier form needs one that fits first.
+        fake.left_behind = [{"source": "user"}]
         setup = HaSetup(client, status(outcome), VERSION)
         app = build_app(StubRunner(), ha_devices=client, ha_setup=setup)
         async with TestClient(TestServer(app)) as page:
@@ -142,6 +144,22 @@ def test_an_integration_too_old_for_the_app_is_what_comes_next(
             answer = (await resp.json())["homeassistant"]
         assert (answer["reachable"], answer["error"]) == (False, "integration_outdated")
         assert (answer["setup"]["step"], answer["setup"]["fits"]) == (step, "older")
+
+    run(scenario)
+
+
+def test_an_app_the_integration_has_given_up_is_told_so(status):
+    async def scenario(fake, client, _server):
+        fake.api = fake.oldest = 9
+        fake.loaded["the_cookie_jar"] = "9.0.0"
+        setup = HaSetup(client, status("elsewhere"), VERSION)
+        app = build_app(StubRunner(), ha_devices=client, ha_setup=setup)
+        async with TestClient(TestServer(app)) as page:
+            answer = (await (await page.get("/app/api/control/devices")).json())["homeassistant"]
+            heard = await page.get(f"/app/api/control/devices/ha/{DEVICE_ID}/heard")
+            assert (heard.status, await heard.json()) == (503, {"error": "app_outdated"})
+        assert (answer["reachable"], answer["error"]) == (False, "app_outdated")
+        assert (answer["setup"]["step"], answer["setup"]["fits"]) == ("differs", "behind")
 
     run(scenario)
 
@@ -296,7 +314,7 @@ def test_a_home_assistant_that_is_still_starting_is_asked_again(status, impatien
             await asyncio.sleep(0)
         fake.close_after_auth = False
         await waiting
-        assert [m["type"] for m in fake.received] == ["manifest/get", "call_service"]
+        assert [m["type"] for m in fake.asked] == ["manifest/get", "call_service"]
 
     run(scenario)
 
@@ -328,25 +346,46 @@ def test_a_restart_and_the_missing_profile_are_two_notifications(unconfined, imp
 KEPT = ".the_cookie_jar/changed-2"
 
 
-def test_a_changed_copy_is_named_with_the_step_and_in_a_notification(tmp_path, impatient):
+@pytest.mark.parametrize(
+    ("outcome", "replaced"), [("updated", True), ("current", True), ("removed", False)]
+)
+def test_a_changed_copy_is_named_with_the_step_and_in_a_notification(
+    tmp_path, impatient, outcome, replaced
+):
     path = tmp_path / "integration.json"
-    path.write_text(json.dumps({"outcome": "updated", "version": VERSION, "changed": KEPT}))
+    path.write_text(json.dumps({"outcome": outcome, "version": VERSION, "changed": [KEPT]}))
 
     async def scenario(fake, client, _server):
-        fake.loaded["the_cookie_jar"] = VERSION
+        if replaced:
+            fake.loaded["the_cookie_jar"] = VERSION
         setup = HaSetup(client, str(path), VERSION)
         assert (await setup.next_step(found=True, biscuits=1))["changed"] == KEPT
         await setup.remind()
         (call,) = [m for m in fake.received if m["type"] == "call_service"]
         assert call["service_data"]["notification_id"] == CHANGED_ID
-        assert f"under {KEPT}." in call["service_data"]["message"]
+        said = call["service_data"]["message"]
+        assert f"under {KEPT}." in said
+        # Home Assistant may have loaded it before the app put its own back.
+        assert ("The app's own is back in its place" in said) is replaced
+        assert ("until it is restarted again" in said) is replaced
 
     run(scenario)
 
 
 @pytest.mark.parametrize(
     "said",
-    ["/etc", ".the_cookie_jar/changed-", f"{KEPT}/../x", f"{KEPT}\n", "<b>", 3, None, [KEPT]],
+    [
+        ["/etc"],
+        [".the_cookie_jar/changed-"],
+        [".the_cookie_jar/changed-02"],
+        [f"{KEPT}/../x"],
+        [f"{KEPT}\n"],
+        ["<b>", 3, None, [KEPT]],
+        KEPT,
+        3,
+        None,
+        {KEPT: KEPT},
+    ],
 )
 def test_only_the_installers_own_folder_is_passed_on(tmp_path, said):
     path = tmp_path / "integration.json"
@@ -354,15 +393,51 @@ def test_only_the_installers_own_folder_is_passed_on(tmp_path, said):
     assert HaSetup(None, str(path)).changed() == ""
 
 
+def test_two_copies_are_both_named(tmp_path):
+    path = tmp_path / "integration.json"
+    places = [".the_cookie_jar/changed-1", "/etc", KEPT]
+    path.write_text(json.dumps({"outcome": "current", "changed": places}))
+    assert HaSetup(None, str(path)).changed() == f".the_cookie_jar/changed-1 and {KEPT}"
+
+
 def test_it_gives_up_on_one_that_never_answers(status, impatient, caplog):
     async def scenario(fake, client, _server):
         fake.close_after_auth = True
         with caplog.at_level(logging.WARNING, logger="biscuit_bridge.ha_setup"):
             await HaSetup(client, status("installed"), VERSION).remind()
-        assert fake.connections == 3
+        assert not fake.asked
+        assert fake.connections <= 2 * 3  # two things to say, and no more tries than it has
 
     run(scenario)
     assert "could not be told" in caplog.text
+
+
+def test_the_integration_hears_of_the_app_without_anyone_opening_it(status, impatient):
+    """So its note in Home Assistant's Repairs comes and goes with the versions."""
+
+    async def scenario(fake, client, _server):
+        fake.loaded["the_cookie_jar"] = VERSION
+        fake.close_on = "the_cookie_jar/devices"  # still starting
+        waiting = asyncio.create_task(HaSetup(client, status("current"), VERSION).remind())
+        while not fake.received:
+            await asyncio.sleep(0)
+        fake.close_on = ""
+        await waiting
+        said = [m for m in fake.received if m["type"] == "the_cookie_jar/devices"]
+        assert (len(said), said[-1]["api"]) == (2, handshake.API)
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("api", [None, 9])
+def test_versions_that_do_not_go_together_are_not_asked_about_again(status, impatient, api):
+    async def scenario(fake, client, _server):
+        fake.loaded["the_cookie_jar"] = VERSION
+        fake.api = fake.oldest = api
+        await HaSetup(client, status("elsewhere"), VERSION).remind()
+        assert [m["type"] for m in fake.received].count("the_cookie_jar/devices") == 1
+
+    run(scenario)
 
 
 # -- through the interface ----------------------------------------------------------------

@@ -24,6 +24,7 @@ if str(BRIDGE) not in sys.path:
 from biscuit_bridge import __version__ as APP_VERSION  # noqa: E402
 from biscuit_bridge import handshake as app  # noqa: E402
 from biscuit_bridge.ha_devices import HaDevicesError  # noqa: E402
+from biscuit_bridge.ha_setup import HaSetup  # noqa: E402
 from custom_components.the_cookie_jar.const import DOMAIN  # noqa: E402
 from custom_components.the_cookie_jar.core import handshake as integration  # noqa: E402
 
@@ -87,10 +88,14 @@ async def test_an_app_that_no_longer_works_with_it(hass, entry, app_client, monk
     with pytest.raises(HaDevicesError, match="integration_outdated"):
         await app_client.devices()
     assert said(hass).translation_key == "app_newer"
+    await only_stop_goes_through(hass, entry, app_client, "integration_outdated")
+
+
+async def only_stop_goes_through(hass, entry, client, refusal: str) -> None:
     device = device_id(hass, entry)
-    with pytest.raises(HaDevicesError, match="integration_outdated"):
-        await app_client.command(device, "scan_ap")
-    assert await app_client.command(device, "stopscan") == "stopscan"
+    with pytest.raises(HaDevicesError, match=refusal):
+        await client.command(device, "scan_ap")
+    assert await client.command(device, "stopscan") == "stopscan"
 
 
 async def test_an_integration_that_no_longer_works_with_the_app(
@@ -101,13 +106,45 @@ async def test_an_integration_that_no_longer_works_with_the_app(
 ):
     monkeypatch.setattr(integration, "API", 2)
     monkeypatch.setattr(integration, "API_OLDEST", 2)
-    assert len(await app_client.devices()) == 1
-    assert app_client.fit == "newer"
+    with pytest.raises(HaDevicesError, match="app_outdated"):
+        await app_client.devices()
     assert said(hass).translation_key == "app_older"
+    await only_stop_goes_through(hass, entry, app_client, "app_outdated")
+
+
+async def test_an_integration_that_is_ahead_and_still_works_with_the_app(
+    hass,
+    entry,
+    app_client,  # noqa: F811
+    monkeypatch,
+):
+    monkeypatch.setattr(integration, "API", 2)
+    assert len(await app_client.devices()) == 1
+    assert (app_client.fit, said(hass)) == ("newer", None)
+
+
+async def test_the_app_starting_is_enough_for_the_note(hass, entry, app_client, monkeypatch):  # noqa: F811
+    """Nobody has to open the app's page for Home Assistant to say it, or to take it back."""
+    monkeypatch.setattr(app, "API", 2)
+    await HaSetup(app_client).remind()
+    assert said(hass).translation_key == "app_newer"
+    monkeypatch.setattr(app, "API", 1)
+    await HaSetup(app_client).remind()
+    assert said(hass) is None
 
 
 @pytest.mark.parametrize(
-    "fields", [{"api": 0}, {"api": "1"}, {"api": 10_000}, {"version": 1}, {"version": "x" * 65}]
+    "fields",
+    [
+        {"api": 0, "oldest": 1},
+        {"api": "1", "oldest": 1},
+        {"api": 10_000, "oldest": 1},
+        {"api": 1, "oldest": 0},
+        {"api": 1},
+        {"oldest": 1},
+        {"version": 1},
+        {"version": "x" * 65},
+    ],
 )
 async def test_a_version_that_is_none_is_refused(hass, hass_ws_client, entry, fields):
     client = await hass_ws_client(hass)
@@ -119,7 +156,12 @@ async def test_a_version_that_is_none_is_refused(hass, hass_ws_client, entry, fi
 async def test_nothing_is_said_of_a_caller_that_names_no_version(hass, hass_ws_client, entry):
     client = await hass_ws_client(hass)
     reply = await call(client, type="the_cookie_jar/devices")
-    assert (reply["result"]["api"], reply["result"]["version"]) == (integration.API, APP_VERSION)
+    answer = {key: reply["result"][key] for key in ("api", "oldest", "version")}
+    assert answer == {
+        "api": integration.API,
+        "oldest": integration.API_OLDEST,
+        "version": APP_VERSION,
+    }
     assert said(hass) is None
 
 

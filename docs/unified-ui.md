@@ -264,7 +264,7 @@ a serial cable, and has the two everyday scans and Stop at the top.
 
 | Route | Answer |
 | --- | --- |
-| `GET api/control/devices/local/heard`, `GET api/control/devices/ha/{id}/heard` | `{"items", "total", "crowded_out", "keep_seconds", "connected", "scan_state", "problem"}`, the 300 heard most recently, newest first. An item is `{"ref", "kind", "id", "name", "detail", "channel", "band", "rssi", "best", "seen", "first_age", "last_age"}`, its ages in seconds. `problem` is the last error reported, or empty. 503 `integration_outdated` when Home Assistant's integration is too old for this app |
+| `GET api/control/devices/local/heard`, `GET api/control/devices/ha/{id}/heard` | `{"items", "total", "crowded_out", "keep_seconds", "connected", "scan_state", "problem"}`, the 300 heard most recently, newest first. An item is `{"ref", "kind", "id", "name", "detail", "channel", "band", "rssi", "best", "seen", "first_age", "last_age"}`, its ages in seconds. `problem` is the last error reported, or empty. 503 `integration_outdated` when Home Assistant's integration is too old for this app, `app_outdated` when it is the app that is too old |
 | `POST …/heard/clear` | `{"cleared": true}` |
 
 ### What's new
@@ -387,11 +387,12 @@ it, on the Overview and under **Live results** in words.
   Assistant itself (`manifest/get`), which reads an integration once, at its
   start. Both are reduced to known values before they reach the page.
 - **Whether two versions work together** is `fits`: `yes`, `older` (the integration
-  is too old for this app, which does not use it; `error` is
-  `integration_outdated`), `newer`, or empty when it was not asked. See
+  is too old for this app; `error` is `integration_outdated`), `behind` (this app is
+  too old for it; `error` is `app_outdated`), `newer`, or empty when it was not
+  asked. With `older` and `behind` the app does not use it. See
   [the architecture](architecture.md#route-2-one-product-in-two-halves-no-host-adapter-required).
-- **A copy that somebody had changed** and the app has replaced is named in
-  `changed`, as a path in Home Assistant's configuration folder.
+- **A copy that somebody had changed** and the app has replaced or taken away is
+  named in `changed`, as a path in Home Assistant's configuration folder.
 - **The restart** is `POST api/control/homeassistant/restart` with
   `{"confirm": "restart"}`, for administrators only, and logged. Home Assistant
   checks its configuration first and refuses if that has an error
