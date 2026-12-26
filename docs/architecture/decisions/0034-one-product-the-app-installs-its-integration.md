@@ -74,8 +74,9 @@ power goes between those two moves, the next start puts the old one back first.
 It leaves a note in the folder, with the digest of every file, and changes only a
 copy that has it. If the files are no longer the ones in the note, somebody has
 changed them: the app's own are put back, because a half-changed copy is of no
-known version, and the changed copy is kept in `.the_cookie_jar` and reported. The option `integration` is `install`, `leave` or
-`remove`. An app that could not install it starts all the same and says why.
+known version, and the changed copy is kept in `.the_cookie_jar` and reported.
+The option `integration` is `install`, `leave` or `remove`. An app that could not
+install it starts all the same and says why.
 
 **The confinement.** The folder is mapped for writing, and the app has an
 AppArmor profile (`addon/apparmor.txt`), which was on the
@@ -129,7 +130,10 @@ Home Assistant checks its configuration first and refuses if that has an error.
   use a raw socket.
 - Trade-off: the integration works in Home Assistant after a restart, and each
   release of the app needs one more, because the version is part of the
-  integration. Until then the loaded one keeps working.
+  integration. Until then the loaded one keeps working. Each half says which
+  version of the commands between them it speaks (`handshake.py`), and a release
+  that changes their meaning raises the number: the halves then say which of them
+  to update, instead of misreading each other.
 - Trade-off: there is no way back but a backup from before the update, with Home
   Assistant's settings and the app in it. The
   [quick start](../../quickstart.md#coming-from-biscuit-recon) asks for one first
@@ -143,7 +147,8 @@ Home Assistant checks its configuration first and refuses if that has an error.
 - Residual risk: on a system that does not enforce AppArmor, only the app's own
   code keeps its processes out of the folder. They run as root, so someone who
   took one over could read `secrets.yaml` and `.storage`. The app says so there,
-  in its log, on its Overview page and in Home Assistant's notifications. Home Assistant OS enforces it.
+  in its log, on its Overview page and in Home Assistant's notifications. Home
+  Assistant OS enforces it.
 - Residual risk: the rules for the system bus are enforced by the bus, not by the
   kernel, and only where it was built with AppArmor. That is not confirmed for
   Home Assistant OS. Where they are not, someone who took over a process of the
@@ -169,7 +174,7 @@ app. It is part of it, under its name.
 ## More information
 
 - `addon/install_integration.py`, `addon/apparmor.txt`, `addon/run.sh`
-- `bridge/biscuit_bridge/ha_setup.py`, `webui_app/static/setup.js`
+- `bridge/biscuit_bridge/ha_setup.py`, `handshake.py`, `webui_app/static/setup.js`
 - `custom_components/the_cookie_jar/legacy.py`, `config_flow.py`
 - `bridge/tests/test_addon_integration.py`, `test_addon_apparmor.py`,
   `tests/ha_integration/test_renamed.py`, `scripts/addon_smoke.sh` (section 5)

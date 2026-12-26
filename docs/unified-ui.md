@@ -264,7 +264,7 @@ a serial cable, and has the two everyday scans and Stop at the top.
 
 | Route | Answer |
 | --- | --- |
-| `GET api/control/devices/local/heard`, `GET api/control/devices/ha/{id}/heard` | `{"items", "total", "crowded_out", "keep_seconds", "connected", "scan_state", "problem"}`, the 300 heard most recently, newest first. An item is `{"ref", "kind", "id", "name", "detail", "channel", "band", "rssi", "best", "seen", "first_age", "last_age"}`, its ages in seconds. `problem` is the last error reported, or empty. 503 `integration_outdated` when Home Assistant's integration is older than this app |
+| `GET api/control/devices/local/heard`, `GET api/control/devices/ha/{id}/heard` | `{"items", "total", "crowded_out", "keep_seconds", "connected", "scan_state", "problem"}`, the 300 heard most recently, newest first. An item is `{"ref", "kind", "id", "name", "detail", "channel", "band", "rssi", "best", "seen", "first_age", "last_age"}`, its ages in seconds. `problem` is the last error reported, or empty. 503 `integration_outdated` when Home Assistant's integration is too old for this app |
 | `POST …/heard/clear` | `{"cleared": true}` |
 
 ### What's new
@@ -368,7 +368,7 @@ The app installs its own integration into Home Assistant
 What remains is shown as one step at a time: under **Devices** with the button for
 it, on the Overview and under **Live results** in words.
 `GET api/control/devices` carries it as `homeassistant.setup`:
-`{"step", "loaded", "installer", "reason"}`.
+`{"step", "loaded", "installer", "reason", "fits", "changed"}`.
 
 | `step` | Meaning | What the page offers |
 | --- | --- | --- |
@@ -377,7 +377,7 @@ it, on the Overview and under **Live results** in words.
 | `add` | It is loaded and no Biscuit has been added | **Add your Biscuit**: Home Assistant's own dialog |
 | `idle` | A Biscuit has been added, and Home Assistant is not running it: still starting, disabled, or its set-up failed | **Show it in Home Assistant**: the integration's page there |
 | `renew` | A Biscuit is still set up in Biscuit Recon, the integration's earlier name | **Take over your Biscuit**: the same dialog |
-| `differs` | Home Assistant runs another version, and this app does not look after the copy | Words only |
+| `differs` | Home Assistant runs another version, and this app does not look after the copy | Words only: which of the two to update, and whether they work together |
 | `absent` | It is not there, and the option `integration` is not `install` | Words only |
 | `failed` | It could not be installed; `reason` is the installer's code | Words only |
 | `ready` | Nothing is left to do | Nothing |
@@ -386,6 +386,12 @@ it, on the Overview and under **Live results** in words.
   `/run/the-cookie-jar/integration.json`. Which version is loaded comes from Home
   Assistant itself (`manifest/get`), which reads an integration once, at its
   start. Both are reduced to known values before they reach the page.
+- **Whether two versions work together** is `fits`: `yes`, `older` (the integration
+  is too old for this app, which does not use it; `error` is
+  `integration_outdated`), `newer`, or empty when it was not asked. See
+  [the architecture](architecture.md#route-2-one-product-in-two-halves-no-host-adapter-required).
+- **A copy that somebody had changed** and the app has replaced is named in
+  `changed`, as a path in Home Assistant's configuration folder.
 - **The restart** is `POST api/control/homeassistant/restart` with
   `{"confirm": "restart"}`, for administrators only, and logged. Home Assistant
   checks its configuration first and refuses if that has an error

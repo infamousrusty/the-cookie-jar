@@ -102,7 +102,7 @@ export const ERRORS = {
   integration_missing:
     "Home Assistant has not loaded The Cookie Jar's integration, or an older one than this app needs. Devices says what to do.",
   integration_outdated:
-    "The Cookie Jar's integration in Home Assistant is older than this app and cannot list what a Biscuit hears. Devices says what to do.",
+    "The Cookie Jar's integration in Home Assistant is too old for this app. Devices says what to do.",
   ha_unauthorized: "Home Assistant refused this app's access.",
   ha_unavailable: "Home Assistant is not answering.",
   ha_restarting: "Home Assistant is restarting. This page carries on by itself when it is back.",

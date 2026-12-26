@@ -148,7 +148,7 @@ async def test_an_unloaded_biscuit_is_not_listed(hass, hass_ws_client, link, ent
     await hass.async_block_till_done()
     client = await hass_ws_client(hass)
     reply = await call(client, type="the_cookie_jar/devices")
-    assert reply["result"] == {"devices": []}
+    assert reply["result"]["devices"] == []
 
 
 # -- the command path: benign commands ------------------------------------------

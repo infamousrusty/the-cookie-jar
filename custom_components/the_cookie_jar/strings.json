@@ -98,5 +98,15 @@
       "name": "Stop scan",
       "description": "Stop the current scan on a Biscuit."
     }
+  },
+  "issues": {
+    "app_older": {
+      "title": "The Cookie Jar app is too old for its integration",
+      "description": "The app is version {app} and the integration version {integration}, which does not work with that app any more. Update the app under Settings > Apps > The Cookie Jar."
+    },
+    "app_newer": {
+      "title": "The Cookie Jar's integration is older than the app",
+      "description": "The integration is version {integration} and the app version {app}. The app brings the integration of its own version, and Home Assistant loads it at its next restart. If you look after the integration yourself, update it where you installed it."
+    }
   }
 }

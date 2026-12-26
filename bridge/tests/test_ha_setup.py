@@ -108,8 +108,53 @@ def test_the_next_step(status, outcome, loaded, found, entries, biscuits, step):
             "loaded": loaded or "",
             "installer": outcome,
             "reason": "no_space" if outcome == "failed" else "",
+            "fits": "",
             "changed": "",
         }
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "loaded", "entries", "step"),
+    [
+        # The app's own copy is there and only has to be loaded.
+        ("updated", "1.0.0", "added", "restart"),
+        # Somebody else looks after it: it is theirs to update, Biscuit or none.
+        ("elsewhere", "1.0.0", "added", "differs"),
+        ("left", "1.0.0", False, "differs"),
+        # Whatever it is called: what it says of itself counts.
+        ("elsewhere", VERSION, "added", "differs"),
+        ("failed", "1.0.0", "added", "failed"),
+    ],
+)
+def test_an_integration_too_old_for_the_app_is_what_comes_next(
+    status, outcome, loaded, entries, step
+):
+    async def scenario(fake, client, _server):
+        fake.api = None
+        fake.loaded["the_cookie_jar"] = loaded
+        fake.added = [{"source": "user"}] * (entries == "added")
+        setup = HaSetup(client, status(outcome), VERSION)
+        app = build_app(StubRunner(), ha_devices=client, ha_setup=setup)
+        async with TestClient(TestServer(app)) as page:
+            resp = await page.get("/app/api/control/devices")
+            answer = (await resp.json())["homeassistant"]
+        assert (answer["reachable"], answer["error"]) == (False, "integration_outdated")
+        assert (answer["setup"]["step"], answer["setup"]["fits"]) == (step, "older")
+
+    run(scenario)
+
+
+def test_an_integration_ahead_of_the_app_is_used_and_named(status):
+    async def scenario(fake, client, _server):
+        fake.api = 2
+        fake.loaded["the_cookie_jar"] = "2.0.0"
+        await client.devices()
+        answer = await HaSetup(client, status("elsewhere"), VERSION).next_step(
+            found=True, biscuits=1
+        )
+        assert (answer["step"], answer["fits"]) == ("differs", "newer")
 
     run(scenario)
 

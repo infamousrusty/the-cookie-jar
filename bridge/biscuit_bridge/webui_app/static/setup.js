@@ -41,9 +41,17 @@ function versions(setup, version) {
 
 const A_RESTART = " That takes a minute or two, in which automations do not run. This page carries on by itself afterwards.";
 
+/** Whether the two versions can work together, as the app sees it (handshake.py). */
+function together(setup) {
+  if (setup.fits === "older") return " The app needs a newer one and does not use this one. Update the integration.";
+  if (setup.fits === "newer") return " The integration is ahead of the app: what the app knows of it works. Update the app.";
+  return " They work together, and are made to be the same: update the older of the two.";
+}
+
 const WORDS = {
   restart: (setup, version) => (setup.loaded
     ? versions(setup, version) + " The new one is in place and is loaded when Home Assistant restarts."
+      + (setup.fits === "older" ? " Until then the app does not use it." : "")
     : "The Cookie Jar's integration is in place. Home Assistant loads it when it restarts.") + A_RESTART,
   unload: () => "The Cookie Jar's integration has been taken out of Home Assistant, which goes on using it until it restarts."
     + " A Biscuit that is still set up in it stops working then. If you have put the integration back yourself since,"
@@ -56,10 +64,10 @@ const WORDS = {
   renew: () => "A Biscuit of yours is still set up in Biscuit Recon, the earlier name of The Cookie Jar's integration."
     + " Take it over: its entities keep their ids and history, and its options, name and area stay."
     + " With several Biscuits, do this for each of them.",
-  differs: (setup, version) => versions(setup, version) + " They are made to be the same: update the older of the two. "
-    + (setup.installer === "elsewhere"
-      ? "The integration was not installed by this app, so it is updated where you installed it."
-      : "The app was told to leave the integration alone, so it is updated by you, or by the app once its option"
+  differs: (setup, version) => versions(setup, version) + together(setup) + (setup.fits === "newer" ? ""
+    : setup.installer === "elsewhere"
+      ? " The integration was not installed by this app, so it is updated where you installed it."
+      : " The app was told to leave the integration alone, so it is updated by you, or by the app once its option"
         + " \"Home Assistant integration\" is set to \"install\"."),
   absent: (setup) => "The Cookie Jar's integration is not in Home Assistant."
     + (setup.installer === "left" ? " If you have put it there yourself, restart Home Assistant. If not, set" : " Set")

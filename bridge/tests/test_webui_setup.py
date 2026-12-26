@@ -71,6 +71,23 @@ def test_every_step_has_words_and_the_way_to_take_it(tmp_path, step, installer):
     )
 
 
+def test_two_versions_are_told_apart_by_whether_they_work_together(tmp_path):
+    _run(
+        tmp_path,
+        """
+        const said = (step, fits) => setupHint(
+          { step, fits, loaded: "1.0.0", installer: "elsewhere", reason: "" }, "1.1.0");
+        const theirs = (fits) => said("differs", fits).endsWith("updated where you installed it.");
+        assert.match(said("differs", "older"), /does not use this one. Update the integration/);
+        assert.match(said("differs", "newer"), /what the app knows of it works. Update the app/);
+        assert.match(said("differs", "yes"), /They work together/);
+        assert.deepEqual(["older", "yes", "newer"].map(theirs), [true, true, false]);
+        assert.match(said("restart", "older"), /Until then the app does not use it/);
+        assert.doesNotMatch(said("restart", "yes"), /Until then/);
+        """,
+    )
+
+
 def test_every_reason_for_a_failed_installation_has_its_own_words(tmp_path):
     _run(
         tmp_path,

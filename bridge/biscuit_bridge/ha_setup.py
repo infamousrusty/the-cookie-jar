@@ -18,7 +18,8 @@ step that comes next. The interface has the words for it, and offers the step:
 ``renew``      a Biscuit is still set up in the integration's earlier form,
                Biscuit Recon, and can be taken over
 ``differs``    Home Assistant runs another version than this app's, and the
-               operator looks after it
+               operator looks after it; ``fits`` says whether the two can work
+               together all the same (``handshake.py``)
 ``absent``     it is not there, and the app was told not to install it
 ``failed``     the app could not install it; ``reason`` says why
 
@@ -38,7 +39,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import __version__
+from . import __version__, handshake
 from .ha_devices import HaDevicesError
 from .preflight import Finding
 
@@ -135,11 +136,14 @@ class HaSetup:
         ``found``: the integration answered. ``biscuits``: how many it has.
         """
         outcome, reason = self.installed()
+        fits = self._ha.fit
         loaded = await self._ha.loaded_version()
         step = self._to_load(outcome, loaded)
         if not step:
             if await self._ha.left_behind():
                 step = "renew"
+            elif fits == handshake.OLDER:
+                step = "differs"
             elif not found or not biscuits:
                 step = "idle" if await self._ha.added() else "add"
             else:
@@ -149,6 +153,7 @@ class HaSetup:
             "loaded": loaded or "",
             "installer": outcome,
             "reason": reason,
+            "fits": fits,
             "changed": self.changed(),
         }
 

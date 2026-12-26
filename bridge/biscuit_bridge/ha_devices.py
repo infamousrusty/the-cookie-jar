@@ -30,9 +30,11 @@ This module is deliberately narrow, in the same way as ``receiver_admin``:
 One connection is held, opened on first use and dropped on any failure, so
 the next request opens a fresh one. Requests are sent one at a time.
 
-The app and the integration are updated separately, so the app may meet the
-integration under the name it had up to 1.0.0-alpha.8, ``biscuit_recon``
-(ADR-0034). Its commands are the same.
+The app may meet the integration in another version than its own: each says which
+version of these commands it speaks (``handshake.py``), and one that is too old for
+this app is not used. It may also meet it under the name it had up to
+1.0.0-alpha.8, ``biscuit_recon`` (ADR-0034), whose commands are the same and which
+says nothing about versions.
 """
 
 from __future__ import annotations
@@ -47,6 +49,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
+
+from . import __version__, handshake
+from .catalogue import STOP_COMMANDS
 
 log = logging.getLogger("biscuit_bridge.ha_devices")
 
@@ -94,7 +99,7 @@ LEGACY_INTEGRATION = "biscuit_recon"
 UNAVAILABLE = "ha_unavailable"  # no connection, no answer, or not under a Supervisor
 UNAUTHORIZED = "ha_unauthorized"  # the token or the user was refused
 INTEGRATION_MISSING = "integration_missing"  # the_cookie_jar is not installed/loaded
-INTEGRATION_OUTDATED = "integration_outdated"  # it is, but does not know this command yet
+INTEGRATION_OUTDATED = "integration_outdated"  # it is, and is too old for this app or command
 DEVICE_NOT_FOUND = "ha_device_not_found"
 BISCUIT_UNREACHABLE = "biscuit_unreachable"
 COMMAND_REFUSED = "command_refused"
@@ -194,7 +199,8 @@ def _device(raw: object) -> dict[str, Any] | None:
         "proxy": _text(raw.get("proxy")),
         "reachability": _text(raw.get("reachability")),
         "seconds_since_seen": since,
-        "scan_state": _text(raw.get("scan_state")) or "idle",
+        # "" when it says nothing of that: not known, which is not idle.
+        "scan_state": _text(raw.get("scan_state")),
         "counts": {kind: _count(counts.get(kind)) for kind in ("bt", "ap", "sta")},
         # Whether this Biscuit's attack master switch is on. The app offers the
         # attack controls only then; the terms acceptance and the per-command
@@ -248,7 +254,7 @@ def _heard(raw: object) -> dict[str, Any]:
         "crowded_out": _count(raw.get("crowded_out")),
         "keep_seconds": _count(raw.get("keep_seconds")),
         "connected": raw.get("connected") is True,
-        "scan_state": _text(raw.get("scan_state")) or "idle",
+        "scan_state": _text(raw.get("scan_state")),
         "problem": _text(raw.get("problem")),
     }
 
@@ -341,6 +347,9 @@ class HaDevices:
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._ids = itertools.count(1)
         self._lock = asyncio.Lock()
+        # What the last answer says of the integration's version: one of
+        # handshake's words, or "" when it did not answer or is not there.
+        self.fit = ""
 
     @classmethod
     def from_environment(cls) -> HaDevices | None:
@@ -367,13 +376,25 @@ class HaDevices:
 
     async def _listed(self, name: str) -> list[dict[str, Any]] | None:
         """The Biscuits that the integration of this name has; ``None`` without one."""
+        message: dict[str, object] = {"type": f"{name}/devices"}
+        if name == INTEGRATION:
+            self.fit = ""
+            # So that it can say in Home Assistant when it is the one that is ahead.
+            message.update(api=handshake.API, version=__version__)
         try:
-            result = await self._request({"type": f"{name}/devices"})
+            result = await self._request(message)
         except HaDevicesError as err:
             if err.code == INTEGRATION_MISSING:
                 return None
             raise
-        raw = result.get("devices") if isinstance(result, dict) else None
+        if not isinstance(result, dict):
+            raise HaDevicesError(BAD_RESPONSE)
+        if name == INTEGRATION:
+            # First: what else an older one answers may not be what it looks like.
+            self.fit = handshake.fits(result.get("api"))
+            if self.fit == handshake.OLDER:
+                raise HaDevicesError(INTEGRATION_OUTDATED)
+        raw = result.get("devices")
         if not isinstance(raw, list):
             raise HaDevicesError(BAD_RESPONSE)
         return [d for d in (_device(item) for item in raw[:_MAX_DEVICES]) if d is not None]
@@ -496,8 +517,11 @@ class HaDevices:
 
         Nothing is run for a name Home Assistant does not know, nor for a Biscuit
         that the integration of that name does not have. So asking again cannot
-        send a command twice.
+        send a command twice. An integration that the last list found too old is not
+        asked, except to stop a Biscuit: refusing that would be the worse mistake.
         """
+        if self.fit == handshake.OLDER and fields.get("key") not in STOP_COMMANDS:
+            raise HaDevicesError(INTEGRATION_OUTDATED)
         refusal = HaDevicesError(INTEGRATION_MISSING)
         for name in (INTEGRATION, LEGACY_INTEGRATION):
             try:

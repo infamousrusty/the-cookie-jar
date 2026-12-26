@@ -44,6 +44,7 @@ import {
 } from "./ui.js";
 import {
   DEVICES_ROUTE,
+  isScanning,
   linkState,
   liveRoute,
   localProblem,
@@ -193,7 +194,7 @@ function biscuitRow(name, where, link, scanState, counts) {
     ]),
     h("div", { class: "biscuit-state" }, [
       link ? h("span", { class: "pill " + link[1], text: link[0] }) : null,
-      scanState ? h("span", { class: "pill " + (scanState !== "idle" ? "ok" : ""), text: scanLabel(scanState) }) : null,
+      scanState === null ? null : h("span", { class: "pill " + (isScanning(scanState) ? "ok" : ""), text: scanState ? scanLabel(scanState) : "scan not known" }),
       h("span", { class: "muted", text: countsText(counts) }),
     ]),
   ]);
@@ -789,7 +790,7 @@ function remoteFigures(d) {
     h("div", { class: "stat-grid" }, [
       stat("Biscuit", d.name),
       stat("Link", link[0], link[1]),
-      stat("Scan", scanLabel(d.scan_state), d.scan_state !== "idle" ? "ok" : ""),
+      stat("Scan", scanLabel(d.scan_state), isScanning(d.scan_state) ? "ok" : ""),
       ...countStats(d.counts),
     ]),
     h("div", { class: "muted mono", text: d.address + (d.firmware ? " · firmware " + d.firmware : "") }),
@@ -970,7 +971,7 @@ function localCard(local, catalogue, refresh, notes, kept) {
       render(live, next.connected === local.connected
         ? h("div", { class: "stat-grid" }, [
           stat("Connected to", next.connected, "ok"),
-          stat("Scan", scanLabel(next.scan_state), next.scan_state !== "idle" ? "ok" : ""),
+          stat("Scan", scanLabel(next.scan_state), isScanning(next.scan_state) ? "ok" : ""),
           ...countStats(next.counts),
         ])
         // Only while a rebuild is held back: never leave old figures standing.

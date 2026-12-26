@@ -6,7 +6,10 @@ Supervisor's Core proxy with the token issued to its container:
 ``the_cookie_jar/devices``
     Each loaded Biscuit's identity, link health, scan state, observation counts
     and whether its attack master switch is on. Nothing the Biscuit observed is
-    included, and the proxy is named without its hardware address.
+    included, and the proxy is named without its hardware address. The answer
+    says which version of these commands the integration speaks, and the app says
+    its own (``core/handshake.py``). When the two are too far apart, Home
+    Assistant shows a repair issue that names the one to update.
 
 ``the_cookie_jar/command``
     Run one catalogue command on a Biscuit, by ``key``, with optional ``args``
@@ -53,10 +56,13 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.loader import async_get_loaded_integration
 
 from .capture import DEFAULT_LINES, DEFAULT_SECONDS, FETCH_LIMIT, CaptureBusy
 from .const import CONF_ADDRESS, CONF_FIRMWARE, DOMAIN, OPT_ATTACKS_ENABLED
 from .coordinator import BiscuitConnection
+from .core import handshake
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,6 +75,11 @@ TYPE_CAPTURE_STATUS = f"{DOMAIN}/capture/status"
 TYPE_CAPTURE_FETCH = f"{DOMAIN}/capture/fetch"
 TYPE_CAPTURE_STOP = f"{DOMAIN}/capture/stop"
 TYPE_CAPTURE_CLEAR = f"{DOMAIN}/capture/clear"
+
+# The repair issue for an app this integration was not made for, and where the
+# two are described.
+ISSUE_APP = "app_version"
+_ABOUT = "https://github.com/infamousrusty/the-cookie-jar/blob/main/addon/README.md"
 
 # Error codes (``code``) this module answers with.
 ERR_REFUSED = "command_refused"
@@ -148,14 +159,50 @@ def device_summary(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any] | 
     }
 
 
-@websocket_api.websocket_command({vol.Required("type"): TYPE_DEVICES})
+@callback
+def _judge_app(hass: HomeAssistant, api: int, app: str, integration: str) -> None:
+    """Have Home Assistant say when the app is not of an age with this integration."""
+    fit = handshake.fits(api)
+    if fit == handshake.FITS:
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_APP)
+        return
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        ISSUE_APP,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=f"app_{fit}",
+        translation_placeholders={"app": app or "?", "integration": integration},
+        learn_more_url=_ABOUT,
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): TYPE_DEVICES,
+        # Which version of these commands the app speaks, and the app's own.
+        vol.Optional("api"): vol.All(int, vol.Range(min=1, max=9999)),
+        vol.Optional("version", default=""): vol.All(str, vol.Length(max=_MAX_TEXT)),
+    }
+)
 @websocket_api.require_admin
 @callback
 def ws_devices(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
+    version = str(async_get_loaded_integration(hass, DOMAIN).version)
+    if "api" in msg:
+        _judge_app(hass, msg["api"], _text(msg["version"]), version)
     devices = [device_summary(hass, entry) for entry in _loaded_entries(hass)]
-    connection.send_result(msg["id"], {"devices": [d for d in devices if d is not None]})
+    connection.send_result(
+        msg["id"],
+        {
+            "api": handshake.API,
+            "version": version,
+            "devices": [d for d in devices if d is not None],
+        },
+    )
 
 
 def _entry_for_device(hass: HomeAssistant, device_id: str) -> ConfigEntry | None:

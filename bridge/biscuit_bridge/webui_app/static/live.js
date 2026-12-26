@@ -9,7 +9,7 @@
 
 import { api, button, ERRORS, field, formatNumber, h, once, render, select, setText, viewHeader } from "./ui.js";
 import { setupHint } from "./setup.js";
-import { DEVICES_ROUTE, linkState, liveRoute, localProblem, refusalText, scanLabel, signalText } from "./biscuits.js";
+import { DEVICES_ROUTE, isScanning, linkState, liveRoute, localProblem, refusalText, scanLabel, signalText } from "./biscuits.js";
 
 const REFRESH_MS = 2000;
 // The Biscuits themselves (names, links) change seldom: every fifth round.
@@ -346,7 +346,7 @@ export async function liveView(main, params) {
     scan.hidden = !biscuit.link || !heard;
     if (heard) {
       setText(scan, doing(heard.scan_state));
-      scan.className = "pill" + (heard.scan_state === "idle" ? "" : " ok");
+      scan.className = "pill" + (isScanning(heard.scan_state) ? " ok" : "");
     }
     scans.hidden = !biscuit.commands;
     cable.hidden = biscuit.commands;
@@ -381,7 +381,7 @@ export async function liveView(main, params) {
         ? "Nothing in the list matches."
         : paused
           ? "Nothing in the list. Resume to see what the Biscuit hears."
-          : heard.scan_state !== "idle"
+          : isScanning(heard.scan_state)
             ? "Listening. What the Biscuit hears appears here within seconds."
             : "Nothing heard yet." + (current().commands ? " Start a scan above." : ""));
       const parts = [];

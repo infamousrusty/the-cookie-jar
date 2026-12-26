@@ -52,8 +52,15 @@ export function localProblem(problem) {
   return words || "The Biscuit reported an error: " + code;
 }
 
+/** What a Biscuit is doing, in words. An integration that says nothing of it leaves that not known. */
 export function scanLabel(state) {
-  return state && state !== "idle" ? "running " + state : "idle";
+  if (!state) return "not known";
+  return state === "idle" ? "idle" : "running " + state;
+}
+
+/** Whether a scan is running, as far as that is known. */
+export function isScanning(state) {
+  return Boolean(state) && state !== "idle";
 }
 
 /** How a Biscuit behind Home Assistant is doing, as [words, pill class]. */

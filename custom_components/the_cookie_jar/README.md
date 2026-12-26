@@ -68,15 +68,16 @@ with and without the app, and what to change in automations.
 - **In The Cookie Jar app:** every Biscuit set up here also shows under
   **Control, Devices** in the app's interface, with its link, scan state and
   counts, and can be driven as fully as through this integration — the whole
-  command catalogue, offensive commands included. The app uses two WebSocket
-  commands this integration registers (`the_cookie_jar/devices`,
-  `the_cookie_jar/command`). Both need a Home Assistant administrator, and the
-  second routes each command through this integration's own
-  `async_run_command`, so the three attack interlocks (terms accepted, master
+  command catalogue, offensive commands included. The app uses WebSocket
+  commands this integration registers. All of them need a Home Assistant
+  administrator, and `the_cookie_jar/command` routes each command through this
+  integration's own `async_run_command`, so the three attack interlocks (terms accepted, master
   switch, per-command confirm) and the audit log apply exactly as they do to
   the `run_command` action. The app is a second admin surface, not a weaker
   path
   ([ADR-0016](../../docs/architecture/decisions/0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md)).
+  When the app and this integration are of versions that do not go together, Home
+  Assistant's Repairs say which one to update.
 
 In the default **hashed** MAC mode an observed Bluetooth address is shown as a
 keyed hash. The key is a random 32-byte secret created for each Biscuit when it

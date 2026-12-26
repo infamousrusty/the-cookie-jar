@@ -61,7 +61,14 @@ from ..capture.biscuit import SCANS, BiscuitCapture
 from ..capture.service import MAX_LINES, MAX_SECONDS
 from ..catalogue import CATALOGUE
 from ..commands import CONN_COMMANDS, CommandError, plan
-from ..ha_devices import HEARD_LIMIT, INTEGRATION_MISSING, MAX_ARGS, HaDevices, HaDevicesError
+from ..ha_devices import (
+    HEARD_LIMIT,
+    INTEGRATION_MISSING,
+    INTEGRATION_OUTDATED,
+    MAX_ARGS,
+    HaDevices,
+    HaDevicesError,
+)
 from ..map_tiles import MapSettings
 from ..receiver_admin import (
     MAX_EXPORT_BYTES,
@@ -505,7 +512,11 @@ def _control_routes(
                 remote["reachable"] = True
             except HaDevicesError as err:
                 remote.update(reachable=False, error=err.code, devices=[])
-            if ha_setup is not None and remote.get("error", "") in ("", INTEGRATION_MISSING):
+            if ha_setup is not None and remote.get("error", "") in (
+                "",
+                INTEGRATION_MISSING,
+                INTEGRATION_OUTDATED,
+            ):
                 try:
                     remote["setup"] = await ha_setup.next_step(
                         found=remote["reachable"], biscuits=len(remote["devices"])

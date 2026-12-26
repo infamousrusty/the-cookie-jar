@@ -26,6 +26,7 @@ aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
+from biscuit_bridge import __version__, handshake  # noqa: E402
 from biscuit_bridge.ha_devices import (  # noqa: E402
     MAX_ARGS,
     HaDevices,
@@ -82,6 +83,7 @@ class FakeHomeAssistant:
 
     def __init__(self) -> None:
         self.devices: list[Any] = [biscuit()]
+        self.api: Any = handshake.API  # which version of the commands it speaks; None: says none
         self.received: list[dict[str, Any]] = []
         self.tokens: list[str] = []
         self.connections = 0
@@ -154,11 +156,10 @@ class FakeHomeAssistant:
                 answer = answer(message)
             if answer is None:
                 if command == "devices":
-                    answer = {
-                        "type": "result",
-                        "success": True,
-                        "result": {"devices": self.devices},
-                    }
+                    listed: dict[str, Any] = {"devices": self.devices}
+                    if domain == "the_cookie_jar" and self.api is not None:
+                        listed["api"] = self.api
+                    answer = {"type": "result", "success": True, "result": listed}
                 else:
                     answer = {
                         "type": "result",
@@ -431,7 +432,8 @@ def test_devices_are_listed_by_name_and_capped():
 @pytest.mark.parametrize(
     "answer",
     [
-        {"type": "result", "success": True, "result": {"devices": "many"}},
+        {"type": "result", "success": True, "result": {"api": 1, "devices": "many"}},
+        {"type": "result", "success": True, "result": {"api": 1}},
         {"type": "result", "success": True, "result": None},
         {"type": "pong"},
         "not json",
@@ -549,6 +551,77 @@ def test_a_biscuit_in_both_is_shown_once_as_the_new_integrations():
             fake.not_taken_over = [biscuit(device_id=device_id, connected=False)]
             (only,) = await client.devices()
             assert (only["device_id"], only["connected"]) == (DEVICE_ID, True)
+
+    run(scenario)
+
+
+def test_each_says_which_version_of_the_commands_it_speaks():
+    async def scenario(fake, client, _server):
+        assert client.fit == ""
+        await client.devices()
+        assert client.fit == "yes"
+        said = {m["type"]: {k: v for k, v in m.items() if k != "id"} for m in fake.received}
+        assert said["the_cookie_jar/devices"] == {
+            "type": "the_cookie_jar/devices",
+            "api": handshake.API,
+            "version": __version__,
+        }
+        # The one under the old name takes no such fields, and refuses a message with them.
+        assert said["biscuit_recon/devices"] == {"type": "biscuit_recon/devices"}
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("api", [None, 0, -1, "1", True, 1.0])
+def test_an_integration_too_old_for_this_app_is_not_used(api):
+    async def scenario(fake, client, _server):
+        fake.api = api
+        with pytest.raises(HaDevicesError) as err:
+            await client.devices()
+        assert (err.value.code, client.fit) == ("integration_outdated", "older")
+        for ask in (client.heard(DEVICE_ID), client.command(DEVICE_ID, "scan_ap")):
+            with pytest.raises(HaDevicesError) as err:
+                await ask
+            assert err.value.code == "integration_outdated"
+        assert len(fake.received) == 1
+        # Stopping a Biscuit is never held back.
+        assert await client.command(DEVICE_ID, "stopscan") == "stopscan"
+        # Judged again each time: it may have been updated since.
+        fake.api = handshake.API
+        assert len(await client.devices()) == 1
+        assert client.fit == "yes"
+
+    run(scenario)
+
+
+def test_an_integration_ahead_of_this_app_is_used():
+    async def scenario(fake, client, _server):
+        fake.api = handshake.API + 1
+        assert len(await client.devices()) == 1
+        assert client.fit == "newer"
+
+    run(scenario)
+
+
+def test_nothing_is_said_of_an_integration_that_does_not_answer():
+    async def scenario(fake, client, _server):
+        fake.api = None
+        with pytest.raises(HaDevicesError):
+            await client.devices()
+        fake.integration = "biscuit_recon"
+        await client.devices()
+        assert client.fit == ""
+
+    run(scenario)
+
+
+def test_what_a_biscuit_does_is_not_known_when_nothing_says_it():
+    """Not "idle": that would be a statement, and possibly a wrong one."""
+
+    async def scenario(fake, client, _server):
+        for said in (None, 7):
+            fake.devices = [{**biscuit(), "scan_state": said}]
+            assert (await client.devices())[0]["scan_state"] == ""
 
     run(scenario)
 
@@ -725,7 +798,7 @@ def test_a_heard_device_is_reduced_to_known_fields_of_known_types():
         assert item["detail"] == "y" * 32
         assert (item["channel"], item["band"]) == (None, "")
         assert (item["rssi"], item["best"], item["seen"]) == (None, None, 0)
-        assert (heard["total"], heard["connected"], heard["scan_state"]) == (1, False, "idle")
+        assert (heard["total"], heard["connected"], heard["scan_state"]) == (1, False, "")
         assert heard["problem"] == ""
 
     run(scenario)
