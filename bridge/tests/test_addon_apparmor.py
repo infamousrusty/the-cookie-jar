@@ -62,6 +62,96 @@ def test_every_line_is_understood_here():
         assert _PATH_RULE.match(rule) or other.match(rule), rule
 
 
+def test_the_installers_profile_is_this_and_no_more():
+    """Rule by rule: one that is added, wider or twice has to be added here as well."""
+    assert INSTALLER == [
+        "flags=(attach_disconnected,mediate_deleted) {",
+        "#include <abstractions/base>",
+        "signal (receive) peer=unconfined",
+        "signal (receive) peer={runc,crun}",
+        "signal (receive) peer=*the_cookie_jar",
+        "ptrace (readby) peer=*the_cookie_jar",
+        "capability dac_override",
+        "/usr/local/bin/install-integration r",
+        "/usr/local/bin/python3* rmix",
+        "/{,usr/,usr/local/}lib/{,**} rm",
+        "/etc/ld-musl-*.path r",
+        "/usr/share/the-cookie-jar/integration/{,**} r",
+        "@{PROC}/@{pid}/attr/{,apparmor/}current r",
+        "@{PROC}/@{pid}/{mounts,stat,status} r",
+        "/dev/{null,tty} rw",
+        "deny /usr/**/__pycache__/{,**} w",
+        "/run/the-cookie-jar/{,**} rw",
+        "/homeassistant/custom_components/ rw",
+        "/homeassistant/custom_components/the_cookie_jar/{,**} rw",
+        "/homeassistant/.the_cookie_jar/{,**} rw",
+        "}",
+    ]
+
+
+def test_the_receivers_profile_is_this_and_no_more():
+    assert RECEIVER == [
+        "flags=(attach_disconnected,mediate_deleted) {",
+        "#include <abstractions/base>",
+        "network inet stream",
+        "network unix stream",
+        "unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, "
+        "setopt, shutdown)",
+        "signal (receive) peer=unconfined",
+        "signal (receive) peer={runc,crun}",
+        "signal (receive) peer=*the_cookie_jar",
+        "ptrace (readby) peer=*the_cookie_jar",
+        "capability dac_override",
+        "/usr/local/bin/wardrive-receiver r",
+        "/usr/local/bin/python3* rmix",
+        "/{,usr/,usr/local/}lib/{,**} rm",
+        "/etc/ld-musl-*.path r",
+        "/etc/ssl/{,**} r",
+        "/app/ r",
+        "/app/wardrive_receiver/{,**} r",
+        "deny /{app,usr}/**/__pycache__/{,**} w",
+        "/data/receiver.toml r",
+        "/data/receiver/{,**} rwk",
+        "/ssl/{,**} r",
+        "/run/wardrive-receiver/{,**} rw",
+        "}",
+        "}",
+    ]
+
+
+def test_the_apps_own_profile_is_enforced_and_brings_in_nothing_else():
+    assert APP[:3] == [
+        "#include <tunables/global>",
+        "profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {",
+        "#include <abstractions/base>",
+    ]
+    assert not [rule for rule in APP[3:] if rule.startswith("#include")]
+
+
+def test_the_app_runs_programs_of_the_image_only():
+    # Not from a folder that it can write to, but for /run, where s6 starts the
+    # services from; what is run there stays in this profile (ix).
+    run = [(path, perms) for deny, path, perms in _paths(APP) if not deny and "x" in perms]
+    assert run == [
+        ("/init", "mix"),
+        ("/{run,receiver}.sh", "ix"),
+        ("/{app,bin,command,lib,package,sbin,usr}/**", "mix"),
+        ("/etc/s6-overlay/**", "ix"),
+        ("/run/{s6*,service}/**", "ix"),
+        ("/usr/local/bin/install-integration", "Cx"),
+        ("/usr/local/bin/wardrive-receiver", "Cx"),
+    ]
+
+
+def test_the_app_signals_and_traces_only_itself():
+    assert [rule for rule in APP if rule.startswith(("signal", "ptrace"))] == [
+        "signal (receive) peer=unconfined",
+        "signal (receive) peer={runc,crun}",
+        "signal (send, receive) peer=*the_cookie_jar{,//integration,//receiver}",
+        "ptrace (read, readby) peer=*the_cookie_jar{,//integration,//receiver}",
+    ]
+
+
 def test_home_assistants_folder_is_closed_to_the_app():
     denied = [(path, permissions) for deny, path, permissions in _paths(APP) if deny]
     assert ("/{homeassistant,config}/{,**}", "rwklmx") in denied
@@ -71,17 +161,15 @@ def test_home_assistants_folder_is_closed_to_the_app():
 
 
 def test_the_installer_reaches_its_own_folder_and_nothing_else_there():
-    opened = {path: perms for deny, path, perms in _paths(INSTALLER) if "homeassistant" in path}
-    assert opened == {
-        "/homeassistant/custom_components/": "rw",
-        "/homeassistant/custom_components/the_cookie_jar/{,**}": "rw",
-        "/homeassistant/.the_cookie_jar/{,**}": "rw",
-    }
+    opened = [path for _, path, _ in _paths(INSTALLER) if "homeassistant" in path]
+    assert opened == [
+        "/homeassistant/custom_components/",
+        "/homeassistant/custom_components/the_cookie_jar/{,**}",
+        "/homeassistant/.the_cookie_jar/{,**}",
+    ]
 
 
 def test_the_installer_reaches_nothing_of_the_apps():
-    allowed = {path for deny, path, _ in _paths(INSTALLER) if not deny}
-    assert not [path for path in allowed if path.startswith(("/data", "/ssl", "/tmp", "/{,**}"))]
     # The only program it may run is the interpreter it is written for.
     assert [path for deny, path, perms in _paths(INSTALLER) if "x" in perms and not deny] == [
         "/usr/local/bin/python3*"

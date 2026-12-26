@@ -43,7 +43,7 @@ Do not edit such a copy: the app puts its own back at its next start.
 
 ### Coming from Biscuit Recon
 
-That was this integration's name up to 1.0.0-alpha.8. Add The Cookie Jar while the
+That was this integration's name before 1.0.0-alpha.10. Add The Cookie Jar while the
 old one is still set up: it offers to take each Biscuit over, with its entity ids,
 history and options. Do not delete your Biscuits first, not even where the
 Marketplace asks for it because the name has changed. The

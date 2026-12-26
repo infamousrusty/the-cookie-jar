@@ -598,14 +598,22 @@ If it does:
 
 - the commit says so (`feat!:` or a `BREAKING CHANGE:` footer), which gives the
   release a **BREAKING CHANGES** section in the changelog, with what to do;
-- the release's version is in `breaking_versions` in `addon/config.yaml`. The
-  Supervisor then leaves the update to a person, also where automatic updates of
-  the app are switched on;
+- the release's version is in `breaking_versions` in `addon/config.yaml`, **and it
+  already is in the release before it**. The Supervisor reads the list of the
+  release that is installed, not of the one that is offered. It then leaves the
+  update to a person, also where automatic updates of the app are switched on. An
+  automatic update can take almost two days to arrive (it waits for one, and both
+  the store and the updates are looked at every few hours only), so leave at least
+  two days between the two releases. Somebody whose system was switched off for
+  that time still goes straight from an older one, without the list, to the new
+  one: the release notes say so, and to switch automatic updates off first;
 - the way back is written down, with what has to be backed up before the update.
 
 The version is known for certain only when the release PR is open. A test
 (`bridge/tests/test_addon_packaging.py`) fails there for a release with such a
 section that is not listed; correct the list on `dev`, and the release PR follows.
+The test does not see the release before it: check that by hand, with
+`git show v<version before>:addon/config.yaml`.
 
 ## 5. Owner-action checklist
 

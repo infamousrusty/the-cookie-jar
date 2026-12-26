@@ -11,8 +11,8 @@
 # program has a profile of its own with those three paths (ADR-0034).
 #
 # The upload receiver has one too. It is the part that reads files from the
-# network, and it has no business with the app's settings and passwords, with
-# the token for Home Assistant or with the host's Bluetooth.
+# network, and it has no business with the app's settings and passwords or with
+# the token for Home Assistant.
 #
 # The rest keeps what a taken-over process could do small: it may write to the
 # app's data and to temporary folders only, never to a program, a library or the
@@ -122,7 +122,9 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
   profile receiver flags=(attach_disconnected,mediate_deleted) {
     #include <abstractions/base>
 
-    # Its port, and the socket that the app's interface reaches it through.
+    # Its port, and the socket that the app's interface reaches it through. A
+    # rule here cannot tell listening from connecting, nor, on most kernels, one
+    # Unix socket from another: what is left open is in docs/security.md.
     network inet stream,
     network unix stream,
     unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, setopt, shutdown),
@@ -146,8 +148,8 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
     /app/wardrive_receiver/{,**} r,
     deny /{app,usr}/**/__pycache__/{,**} w,
 
-    # Its settings, its archive and index, and the certificates. Not the app's
-    # options, which hold the broker's password.
+    # Its settings, its archive and index, and its certificate, which may have
+    # any name. Not the app's options, which hold the broker's password.
     /data/receiver.toml r,
     /data/receiver/{,**} rwk,
     /ssl/{,**} r,

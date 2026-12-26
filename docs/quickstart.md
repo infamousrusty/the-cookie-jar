@@ -96,14 +96,20 @@ The bridge can also run on a machine of its own and publish over MQTT:
 
 ### Coming from Biscuit Recon
 
-Biscuit Recon was the integration's name up to 1.0.0-alpha.8. It is now The
+Biscuit Recon was the integration's name before 1.0.0-alpha.10. It is now The
 Cookie Jar, like the app. Do not remove the old one first: its settings are what
 is carried over.
 
-**Before you update**, make a backup that has both halves in it. It is the only way
-back. In **Settings → System → Backups**, make a manual backup and include Home
-Assistant's settings, its history, and the app The Cookie Jar. The one that the
-update dialog offers has the app alone.
+**Before you update:**
+
+- Switch off **Auto update** on the app's page (**Settings → Apps → The Cookie
+  Jar**), so that the update does not come before the backup.
+- Make a backup that has both halves in it. It is the only way back. In **Settings
+  → System → Backups**, make a manual backup and include Home Assistant's settings,
+  its history, and the app The Cookie Jar. The one that the update dialog offers
+  has the app alone.
+
+Then:
 
 1. Update the app and open **Devices**.
 2. Press **Restart Home Assistant** there, and again to confirm.
@@ -137,10 +143,11 @@ integration in use, and the Marketplace would then refuse to uninstall it.
    restore Home Assistant's settings, its history and the app. Home Assistant
    restarts.
 2. The app is the earlier version again, Biscuit Recon is set up as it was, and
-   what the new app had put into Home Assistant is gone. So is everything Home
-   Assistant recorded since the backup.
-3. Leave the app's update alone until you want to try again. Automatic updates do
-   not install this one.
+   what the new app had put into Home Assistant is gone. So is everything else that
+   was changed or recorded in Home Assistant since the backup, and Home Assistant
+   itself is back at the version it had then.
+3. Check that **Auto update** is off on the app's page, and leave its update alone
+   until you want to try again.
 
 There is no other way that keeps your set-up: the app store offers only the current
 version, and a Biscuit that has been taken over is no longer set up in Biscuit

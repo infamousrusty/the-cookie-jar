@@ -55,7 +55,7 @@ the app.
 
 ## Taking over a Biscuit from Biscuit Recon
 
-Biscuit Recon was the integration's name up to 1.0.0-alpha.8. A Biscuit that is
+Biscuit Recon was the integration's name before 1.0.0-alpha.10. A Biscuit that is
 set up there has been claimed already, on this Home Assistant and by its
 administrator, so it is taken over instead of claimed again: nothing is typed, and
 nothing is read from the device. The dialog names the Biscuit and asks for a

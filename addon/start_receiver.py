@@ -4,7 +4,7 @@
 AppArmor goes by the path of the program that is started. The receiver is a
 Python package, and the interpreter's path says nothing about what it runs; this
 file's path does. ``apparmor.txt`` gives what starts here the receiver's own
-files, its port and its socket, and nothing else of the app's.
+files, the certificates and a network socket, and nothing else of the app's.
 
 ``receiver.sh`` runs it, with an environment that holds no secret.
 """

@@ -62,8 +62,9 @@ removed, which frees the Biscuit's one connection, and the new one is made from
 its data and options. The entities are kept by Home Assistant's own record of
 deleted ones, which `legacy.py` makes available under the new name; the
 device's name, area and labels are carried over. A take-over that a power cut
-stopped halfway is finished at the next start. The app speaks to an
-integration under either name, so the order of the updates does not matter.
+stopped halfway is finished at the next start. This app speaks to an
+integration under either name. An earlier one does not know the new name, so the
+app is updated first.
 What stays as it was, because it is stored or subscribed to: the audit log and
 the acceptance record (`biscuit-*` files) and the MQTT topics.
 
@@ -90,8 +91,9 @@ of these files a taken-over bridge, interface or receiver can at most have the
 image's own integration installed again, or taken away. Of the host's system bus,
 which the app has for the host's Bluetooth adapter, the profile allows Bluetooth
 only. The upload receiver, which reads files from the network, has a child
-profile as well, with its own files, its port and no more, and is started without
-the Supervisor's token in its environment.
+profile as well, with its own files, the certificates and TCP, and is started
+without the Supervisor's token in its environment. What the profiles cannot close
+is in [the security model](../../security.md).
 
 **The restart** is offered, not taken: Home Assistant loads integrations when it
 starts, and only the person knows when it may be away for a minute. The app
@@ -132,14 +134,17 @@ Home Assistant checks its configuration first and refuses if that has an error.
 - Trade-off: the integration works in Home Assistant after a restart, and each
   release of the app needs one more, because the version is part of the
   integration. Until then the loaded one keeps working. Each half says which
-  version of the commands between them it speaks (`handshake.py`), and a release
-  that changes their meaning raises the number: the halves then say which of them
-  to update, instead of misreading each other.
+  version of the commands between them it speaks, and the oldest it works with
+  (`handshake.py`). A release that changes what the other half would misread
+  raises the number: both then say which of them to update, instead of misreading
+  each other.
 - Trade-off: there is no way back but a backup from before the update, with Home
   Assistant's settings and the app in it. The
   [quick start](../../quickstart.md#coming-from-biscuit-recon) asks for one first
-  and says how to go back. The release is in the manifest's `breaking_versions`,
-  so that the Supervisor does not install it by itself.
+  and says how to go back. The Supervisor does not install such a release by
+  itself if the one before it, which is the one installed, already names it in
+  `breaking_versions`. So it is listed one release ahead
+  ([governance](../../security/governance.md#4c-releases-that-ask-something-of-the-person-who-updates)).
 - Trade-off: Home Assistant's Marketplace refuses to update an integration whose
   domain has changed. With the app that does not matter; without it, the new one
   is copied in by hand once, so that it can take the Biscuits over.

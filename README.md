@@ -47,10 +47,10 @@ adapter, step 1 is enough: press **Connect** beside it under **Devices**, then
 step 4. [`docs/quickstart.md`](docs/quickstart.md) has the longer version, and
 Home Assistant without apps (Container).
 
-**Coming from Biscuit Recon?** That was the integration's name up to
-1.0.0-alpha.8. Update the app, restart Home Assistant when it asks, and press
-**Take over your Biscuit**. Entity ids, history and options stay.
-[What changes](docs/quickstart.md#coming-from-biscuit-recon).
+**Coming from Biscuit Recon?** That was the integration's name before
+1.0.0-alpha.10. [Make a backup first](docs/quickstart.md#coming-from-biscuit-recon):
+it is the only way back. Then update the app, restart Home Assistant when it asks,
+and press **Take over your Biscuit**. Entity ids, history and options stay.
 
 ## One product, two halves
 

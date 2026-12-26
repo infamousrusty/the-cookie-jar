@@ -128,7 +128,7 @@ it does at each start:
   configuration folder, the last three of them, and the app says so under
   **Devices** and in a notification. To work on the integration, set the option to
   `leave` first.
-- **Coming from Biscuit Recon**, the integration's name up to 1.0.0-alpha.8: see
+- **Coming from Biscuit Recon**, the integration's name before 1.0.0-alpha.10: see
   the [quick start](../docs/quickstart.md#coming-from-biscuit-recon).
 - **Uninstalling the app** does not remove the integration, because Home Assistant
   tells an app nothing about being uninstalled. Remove your Biscuits under
@@ -152,9 +152,9 @@ kernel:
   came of it.
 - Of the host's system bus, which the app has for the host's Bluetooth adapter,
   the profile allows Bluetooth and no other service.
-- The upload receiver, once you switch it on, has rules of its own: it reaches its
-  own settings and archive and `/ssl`, and none of the app's options, keys and
-  tokens.
+- The upload receiver, once you switch it on, has rules of its own. Of the app's
+  files it reaches its own settings and archive: not the options, not the key for
+  hashed addresses and not the token for Home Assistant.
 
 What is left:
 
@@ -162,10 +162,13 @@ What is left:
   processes out of the folder, and they run as root. The app then says so, on its
   Overview page and in Home Assistant's notifications (`HOST-01`). Running it
   there is not recommended. Home Assistant OS enforces it.
-- The last of those rules is enforced by the system bus and not by the kernel, and
-  it is not confirmed that the bus of Home Assistant OS does so. Where it does not,
-  whoever takes over the app can ask other services of the host for what the host
-  allows its root user.
+- The rule for the system bus is enforced by that bus and not by the kernel, and it
+  is not confirmed that the bus of Home Assistant OS does so. Where it does not,
+  whoever takes over the app, or its receiver, can ask other services of the host
+  for what the host allows its root user.
+- The upload receiver can read all of `/ssl`, where its certificate is, and so the
+  keys of the bridge and of other apps in there. It can also connect to other
+  hosts.
 - That a file in the folder exists, its size and its date can be seen. Its
   contents cannot.
 - The integration runs inside Home Assistant with Home Assistant's rights, as

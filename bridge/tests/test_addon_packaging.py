@@ -403,8 +403,9 @@ def _breaking_releases(changelog: str) -> set[str]:
 
 
 def test_a_release_with_breaking_changes_is_not_installed_by_itself():
-    # The Supervisor's automatic updates stop before a version listed here. The
-    # release PR stamps the version, so this fails there if it is another one
+    # The Supervisor's automatic updates stop before a version that the installed
+    # release lists, so the one before has to list it too, which is not seen here.
+    # The release PR stamps the version, so this fails there if it is another one
     # than was expected (docs/security/governance.md, section 4c).
     listed = MANIFEST["breaking_versions"]
     assert _breaking_releases((REPO / "CHANGELOG.md").read_text(encoding="utf-8")) <= set(listed)

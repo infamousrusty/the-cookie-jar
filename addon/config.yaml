@@ -8,8 +8,9 @@ slug: the_cookie_jar
 # Shown as a badge in the app store. It goes with the first stable release.
 stage: experimental
 # Releases that ask something of the person who updates: one that changes an
-# option, a name or a topic they may have built on. The Supervisor installs none
-# of these by itself, also where automatic updates are on. Every release with a
+# option, a name or a topic they may have built on. Coming from this version, the
+# Supervisor installs none of these by itself, also where automatic updates are
+# on: so a release has to be listed in the one before it. Every release with a
 # BREAKING CHANGES section in the changelog is listed, which a test sees to
 # (docs/security/governance.md, section 4c).
 breaking_versions:
@@ -86,8 +87,9 @@ services:
 # its integration there and update it, which makes the app the only thing to
 # install. The Supervisor maps that folder as a whole or not at all, and it also
 # holds passwords and sign-in tokens. apparmor.txt therefore closes it to every
-# process in the container except the installer, which reaches the integration's
-# own folder in it and nothing else (ADR-0034).
+# process in the container except the installer, which reaches three paths in it:
+# the integration's own folder, the app's .the_cookie_jar, and custom_components
+# itself to put the integration in (ADR-0034).
 map:
   - type: ssl
     read_only: true
