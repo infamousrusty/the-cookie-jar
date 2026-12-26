@@ -166,7 +166,7 @@ def test_an_app_the_integration_has_given_up_is_told_so(status):
         async with TestClient(TestServer(app)) as page:
             answer = (await (await page.get("/app/api/control/devices")).json())["homeassistant"]
             heard = await page.get(f"/app/api/control/devices/ha/{DEVICE_ID}/heard")
-            assert (heard.status, await heard.json()) == (503, {"error": "app_outdated"})
+            assert (heard.status, (await heard.json())["error"]) == (503, "app_outdated")
         assert (answer["reachable"], answer["error"]) == (False, "app_outdated")
         assert (answer["setup"]["step"], answer["setup"]["fits"]) == ("differs", "behind")
 

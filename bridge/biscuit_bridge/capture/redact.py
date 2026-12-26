@@ -17,11 +17,14 @@ Network / device name   ``name-`` and a keyed hash, where the line's format says
                         Its commas are kept: they are what breaks parsers.
 Advertisement payload   Zeros of the same length. A payload usually spells out
                         the device's name in hex.
+Serial number, UUID,    Zeros of the same length, where the line's format says
+a device's own details  which field it is (``DATA:FLOCK:``, ``DATA:IBEACON:``).
 IPv4 / IPv6 address     A documentation address (RFC 5737) / zeroed digits.
 Number, NMEA sentence   Zeroed digits, except where the line's format says what
-                        the number is: channel, signal strength, status code,
-                        telemetry version. A run of short numbers is as good
-                        as a name (hex bytes, a telephone number, a position).
+                        the number is: channel, signal strength, frame count,
+                        status code, telemetry version. A run of short numbers
+                        is as good as a name (hex bytes, a telephone number, a
+                        position).
 Version                 Kept when written as such: ``v1.7.52``.
 Protocol word           Kept.
 Any other word          ``X`` / ``x`` / ``0`` for each character.
@@ -80,21 +83,79 @@ _PART = re.compile(
 
 # The records whose format says which field is a name. Greedy, so that a name
 # holding a comma, or something that looks like an address, stays in the name.
-_NAMED_RECORD = re.compile(rf"(DATA:(AP|BT):)(.*),({_MAC}),(.*)", re.DOTALL)
+_NAMED_RECORD = re.compile(rf"(DATA:(AP|BEACON|BT):)(.*),({_MAC}),(.*)", re.DOTALL)
 _PAYLOAD = re.compile(r"(.*,)((?:[0-9A-Fa-f]{2})+)", re.DOTALL)
 # After the payload: a bit mask of the kinds of advertisement the device takes
 # it for (Apple, Fast Pair, a spam preset). It says nothing about whose it is.
 _FAMILY_HINT = re.compile(r"(.*)(,SF=[0-9A-Fa-f]{2})", re.DOTALL)
 
+# A channel and a signal strength, with the limits that ``parser.py`` has. Part of
+# a name or of a serial number can stand in their place when that holds a comma,
+# so a number that is neither is not kept.
+_A_CHANNEL = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"  # 0 to 255
+_BELOW_ZERO = "-(?:120|1[01][0-9]|[1-9]?[0-9])"  # to -120
+_A_SIGNAL = f"(?:{_BELOW_ZERO}|20|1?[0-9])"  # to 20
+
 # The numbers a record's format gives a meaning, at the start of what follows
 # its address, or of the whole line. No other number is ever kept.
 _KNOWN_NUMBERS = {
-    "AP": re.compile(r"[0-9]{1,3},-?[0-9]{1,3}(?=,)"),  # channel, signal
-    "BT": re.compile(r"-?[0-9]{1,3}(?=,)"),  # signal
+    "AP": re.compile(f"{_A_CHANNEL},{_A_SIGNAL}(?=,)"),
+    "BEACON": re.compile(f"{_A_CHANNEL},{_A_SIGNAL}(?=,)"),
+    "BT": re.compile(f"{_A_SIGNAL}(?=,)"),
 }
 _KNOWN_LINE = re.compile(r'STATUS:[0-9]{1,3}(?=:)|\{"v":[0-9]{1,3}(?=[,}])')
 # Station, access point, channel, signal. Shorter records are accepted too.
-_STATION = re.compile(rf"(DATA:STA:{_MAC}(?:,{_MAC})?)((?:,-?[0-9]{{1,3}}){{1,2}})")
+_STATION = re.compile(rf"(DATA:STA:{_MAC}(?:,{_MAC})?)((?:,(?:{_A_CHANNEL}|{_BELOW_ZERO})){{1,2}})")
+
+# The records of the other scans (``parser.py`` has their formats): the kind of
+# each field, and the words that may stand in it. A line that is not exactly so
+# is treated like any other: masked, and flagged.
+_NAME, _ADDRESS, _KEPT, _HIDDEN = "name", "address", "kept", "hidden"
+_SIGNAL = (_KEPT, f"{_A_SIGNAL}|")
+_CHANNEL = (_KEPT, f"{_A_CHANNEL}|")
+# Not long enough to tell one device from all others.
+_COUNT = (_KEPT, "[0-9]{1,5}")
+# In records that hold no text at all: a long count, and a level that can be what
+# the firmware starts from.
+_FRAMES = (_KEPT, "[0-9]{1,10}")
+_LEVEL = (_KEPT, "-?[0-9]{1,3}")
+_SECRET = (_HIDDEN, "[^,]*")
+_NAMED = (_NAME, ".*")
+_WHO = (_ADDRESS, _MAC)
+_FLOCK_FIELDS = (
+    *(_WHO, _NAMED, _SIGNAL, _SECRET),
+    (_KEPT, "MFR|NAME|WPROBE|SNAME|OUI|SOUI|COUI|WADDR1|WADDR2"),
+)
+_FORMATS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    ("PROBE", (_WHO, _NAMED, _CHANNEL, _SIGNAL)),
+    ("DEAUTH", (_WHO, _WHO, _WHO, _CHANNEL, _SIGNAL, (_KEPT, "deauth|disassoc"))),
+    # The fifth field is the same word on every one of them. Anything else there
+    # could be the key it is known by.
+    ("PWN", (_NAMED, _WHO, _CHANNEL, _SIGNAL, (_KEPT, "pwnagotchi"), _COUNT)),
+    ("PWN", (_NAMED, _WHO, _CHANNEL, _SIGNAL, _SECRET, _COUNT)),
+    ("PINE", (_NAMED, _WHO, _CHANNEL, _SIGNAL, (_KEPT, r"SUSP_OUI|TAG\+SUSP_CAP|OTHER"))),
+    ("FLOCK", (*_FLOCK_FIELDS, (_KEPT, "WIFI|BLE|UNKNOWN"))),
+    ("FLOCK", _FLOCK_FIELDS),
+    ("FLOCKSIG", (_WHO, _SIGNAL, _CHANNEL, (_KEPT, "WIE4|WIEC"), (_KEPT, "FY1"))),
+    ("META", (_WHO, _NAMED, _SIGNAL, _SECRET, _SECRET)),
+    ("NYANBOX", (_WHO, _NAMED, _SIGNAL, *[_SECRET] * 5)),
+    ("BISCUIT", (_WHO, _NAMED, _SIGNAL, _SECRET, _SECRET)),
+    ("FINDMY", (_WHO, _SIGNAL, (_KEPT, "AIRTAG|FMNA|DULT"), _COUNT)),
+    ("IBEACON", (_WHO, _SIGNAL, _SECRET, _SECRET, _SECRET, _LEVEL, _COUNT)),
+    ("STATS", (*[_FRAMES] * 5, _LEVEL, _LEVEL)),
+)
+_RECORDS = [
+    (
+        re.compile(f"DATA:{kind}:" + ",".join(f"({p})" for _, p in fields), re.DOTALL),
+        f"DATA:{kind}:",
+        [what for what, _ in fields],
+    )
+    for kind, fields in _FORMATS
+]
+# Which record it was still shows when its format is not the one above.
+_RECORD_PREFIX = re.compile(f"DATA:(?:{'|'.join(sorted({kind for kind, _ in _FORMATS}))}):")
+_EVERYONE = re.compile("[Ff]{2}(?:[:-][Ff]{2}){5}")
+
 _COMMAND = re.compile(r"CMD:([A-Za-z0-9_]+):(.*)", re.DOTALL)
 
 # Words of the Biscuit's protocol (parser.py) and of the security labels its
@@ -186,6 +247,11 @@ class Redactor:
             text += self._after(_KNOWN_NUMBERS[kind], tail, reasons) + payload + hint
         elif (station := _STATION.fullmatch(line)) is not None:
             text = self._parts(station[1], reasons) + station[2]
+        elif (known := self._record(line)) is not None:
+            text = known
+        elif (other := _RECORD_PREFIX.match(line)) is not None:
+            text = other[0] + self._parts(line[other.end() :], reasons)
+            reasons.add(REASON_TEXT)
         else:
             text = self._after(_KNOWN_LINE, line, reasons)
         return RedactedLine(text, bool(reasons), tuple(sorted(reasons)))
@@ -218,6 +284,22 @@ class Redactor:
         if separator and name.upper() in _VOCABULARY:
             return f"{name}={_mask(value)}"
         return _mask(part)
+
+    def _record(self, line: str) -> str | None:
+        """``line`` redacted field by field, or ``None`` when its format is not known."""
+        for pattern, prefix, kinds in _RECORDS:
+            if (found := pattern.fullmatch(line)) is not None:
+                fields = zip(kinds, found.groups(), strict=True)
+                return prefix + ",".join(self._field(kind, value) for kind, value in fields)
+        return None
+
+    def _field(self, kind: str, value: str) -> str:
+        if kind == _NAME:
+            return self._name(value)
+        if kind == _ADDRESS:
+            return self._mac(value)
+        # Its separators stay, so that a UUID still looks like one to a decoder.
+        return value if kind == _KEPT else re.sub("[^.-]", "0", value)
 
     def _after(self, known: re.Pattern[str], text: str, reasons: set[str]) -> str:
         """``text`` redacted, but for the numbers ``known`` accounts for at its start."""
@@ -265,8 +347,11 @@ class Redactor:
         """A synthetic address: unicast and locally administered, so no vendor's.
 
         Always in lower case. Following the case of the original would tell
-        whether that has letters in it.
+        whether that has letters in it. The address that means everybody is
+        nobody's, and stays.
         """
+        if _EVERYONE.fullmatch(address):
+            return address.lower()
         octets = bytearray(self._digest("mac", address.upper().replace("-", ":")))
         octets[0] = (octets[0] & 0xFE) | 0x02
         separators = re.findall("[:-]", address)

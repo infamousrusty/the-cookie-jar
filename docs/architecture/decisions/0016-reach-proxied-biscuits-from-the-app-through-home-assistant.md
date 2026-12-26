@@ -174,3 +174,6 @@ Chosen option: 1, the WebSocket API through the Supervisor.
   [ADR-0028](0028-list-what-a-biscuit-hears-in-the-app.md): what a Biscuit
   observed is now sent too, by a command of its own. The device list still
   carries counts only.
+- Amended by [ADR-0035](0035-listen-for-several-things-in-turns.md): requests now
+  run side by side on the one connection, and the device list carries what the
+  Biscuit said went wrong last, with addresses replaced.

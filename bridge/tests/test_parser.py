@@ -4,6 +4,8 @@ Run: cd bridge && python -m pytest -q
 These tests require no hardware or network.
 """
 
+from dataclasses import replace
+
 import pytest
 
 from biscuit_bridge.identity import (
@@ -15,7 +17,11 @@ from biscuit_bridge.identity import (
 from biscuit_bridge.parser import (
     APObservation,
     BTObservation,
+    Detection,
+    DisconnectObservation,
     ErrorFrame,
+    FrameCounts,
+    ProbeObservation,
     RspFrame,
     STAObservation,
     StatusFrame,
@@ -189,6 +195,237 @@ def test_a_transmitter_beside_the_device_reads_above_zero():
     assert parse_line(f"DATA:AP:x,{NETWORK},6,2,[OPEN]").rssi == 2
     assert parse_line(f"DATA:BT:x,{STATION},20,BLE").rssi == 20
     assert parse_line(f"DATA:AP:x,{NETWORK},6,21,[OPEN]").reason == "rssi_out_of_range"
+
+
+# -- What the listening scans report ----------------------------------------
+
+EVERYONE = "ff:ff:ff:ff:ff:ff"
+UUID = "0a0b0c0d-0000-4000-8000-00000000000f"
+
+# One of each, without the fields that may be missing.
+RECORDS = {
+    "BEACON": f"Net,{STATION},6,-60,[OPEN]",
+    "PROBE": f"{STATION},Net,6,-60",
+    "DEAUTH": f"{STATION},{EVERYONE},{NETWORK},6,-60,deauth",
+    "PWN": f"Rex,{STATION},6,-60,pwnagotchi,12",
+    "PINE": f"Net,{STATION},6,-60,oui",
+    "FLOCK": f"{STATION},Camera,-60,SN1,name",
+    "FLOCKSIG": f"{STATION},-60,6,WIE4,FY1",
+    "META": f"{STATION},Glasses,-60,01AB,company",
+    "NYANBOX": f"{STATION},Badge,-60,7,1.2,Novice,1,0",
+    "BISCUIT": f"{STATION},Kitchen,-60,name,Mini",
+    "FINDMY": f"{STATION},-60,AIRTAG",
+    "IBEACON": f"{STATION},-60,{UUID},1,2",
+    "STATS": "1,2,3,4,5,-90,-30",
+}
+
+
+def is_unknown(line: str) -> bool:
+    """Not understood, and kept as it came for the log."""
+    r = parse_line(line)
+    return isinstance(r, Unknown) and r.line == line and bool(r.reason)
+
+
+@pytest.mark.parametrize("kind", RECORDS)
+def test_a_record_cut_short_is_unknown(kind):
+    assert not is_unknown(f"DATA:{kind}:{RECORDS[kind]}")
+    fields = RECORDS[kind].split(",")
+    for n in range(len(fields)):
+        assert is_unknown(f"DATA:{kind}:" + ",".join(fields[:n])), n
+
+
+@pytest.mark.parametrize("kind", sorted(RECORDS.keys() - {"STATS"}))
+@pytest.mark.parametrize("address", ["", "Net", STATION[:-3], STATION + ":00", "0g" + STATION[2:]])
+def test_a_record_without_an_address_is_unknown(kind, address):
+    assert is_unknown(f"DATA:{kind}:" + RECORDS[kind].replace(STATION, address))
+
+
+@pytest.mark.parametrize("kind", sorted(RECORDS.keys() - {"PROBE", "DEAUTH", "STATS"}))
+@pytest.mark.parametrize("rssi", ["", "x", "-60 dBm", "-121", "21"])
+def test_a_device_without_a_possible_signal_is_unknown(kind, rssi):
+    assert is_unknown(f"DATA:{kind}:" + RECORDS[kind].replace("-60", rssi))
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "DEAUTH:" + RECORDS["DEAUTH"] + ",more",
+        "DEAUTH:" + RECORDS["DEAUTH"].replace(EVERYONE, "all"),
+        "DEAUTH:" + RECORDS["DEAUTH"].replace(NETWORK, ""),
+        "DEAUTH:" + RECORDS["DEAUTH"].replace("deauth", "auth"),
+        "FLOCK:" + RECORDS["FLOCK"] + ",BLE,more",
+        "FLOCKSIG:" + RECORDS["FLOCKSIG"] + ",more",
+        "FINDMY:" + RECORDS["FINDMY"].replace("AIRTAG", "OTHER"),
+        "IBEACON:" + RECORDS["IBEACON"].replace(UUID, UUID[:-1]),
+        "IBEACON:" + RECORDS["IBEACON"].replace(",1,2", ",65536,2"),
+        "IBEACON:" + RECORDS["IBEACON"].replace(",1,2", ",1,-2"),
+        "STATS:" + RECORDS["STATS"] + ",0",
+        "STATS:-1,2,3,4,5,-90,-30",
+        "STATS:4294967296,2,3,4,5,-90,-30",
+        "STATS:1,2,,4,5,-90,-30",
+        "LATER:" + RECORDS["PROBE"],
+        "probe:" + RECORDS["PROBE"],
+    ],
+)
+def test_a_record_that_makes_no_sense_is_unknown(record):
+    assert is_unknown("DATA:" + record)
+
+
+def test_a_beacon_is_an_access_point_marked_as_a_beacon():
+    beacon = parse_line(f"DATA:BEACON:Cafe, The,{NETWORK},36,-55,[WPA2_PSK]")
+    scanned = parse_line(f"DATA:AP:Cafe, The,{NETWORK},36,-55,[WPA2_PSK]")
+    assert isinstance(beacon, APObservation)
+    assert (beacon.beacon, scanned.beacon) == (True, False)
+    assert replace(beacon, beacon=False, observed_at=scanned.observed_at) == scanned
+
+
+@pytest.mark.parametrize(
+    ("asked", "expected"),
+    [
+        ("Net,6,-60", ("Net", 6, -60)),
+        ("Cafe, The,6,-60", ("Cafe, The", 6, -60)),
+        (",6,-60", ("", 6, -60)),  # any network
+        ("Net,,", ("Net", None, None)),
+        ("Net,256,21", ("Net", None, None)),
+        ("Net,x,2", ("Net", None, 2)),
+    ],
+)
+def test_a_probe_says_who_asks_for_which_network(asked, expected):
+    r = parse_line(f"DATA:PROBE:{STATION},{asked}")
+    assert isinstance(r, ProbeObservation)
+    assert (r.mac, r.ssid, r.channel, r.rssi) == (STATION.upper(), *expected)
+
+
+@pytest.mark.parametrize(
+    ("to", "rest", "expected"),
+    [
+        (EVERYONE, "6,-60,deauth", ("deauth", True, 6, -60)),
+        (STATION, "6,-60,disassoc", ("disassoc", False, 6, -60)),
+        (STATION, ",,DEAUTH", ("deauth", False, None, None)),
+        (EVERYONE, "256,21,deauth", ("deauth", True, None, None)),
+    ],
+)
+def test_a_disconnect_says_who_sent_it_and_whether_it_is_for_everyone(to, rest, expected):
+    r = parse_line(f"DATA:DEAUTH:{NETWORK},{to},{NETWORK},{rest}")
+    assert isinstance(r, DisconnectObservation)
+    assert (r.source, r.bssid) == (NETWORK.upper(), NETWORK.upper())
+    assert (r.frame, r.to_all, r.channel, r.rssi) == expected
+    assert to.upper() not in repr(r)  # one device's address is not passed on
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        (f"PWN:Rex,{STATION},6,-60,pwnagotchi,12", ("pwnagotchi", "Rex", "12", 6)),
+        (f"PWN:Rex, the 2nd,{STATION},6,-60,pwnagotchi,0", ("pwnagotchi", "Rex, the 2nd", "0", 6)),
+        (f"PWN:,{STATION},,-60,,-1", ("pwnagotchi", "", "", None)),
+        (f"PINE:Free, here,{STATION},11,-60,oui", ("pineapple", "Free, here", "oui", 11)),
+        (f"PINE:,{STATION},,-60,", ("pineapple", "", "", None)),
+        (f"FLOCK:{STATION},Camera,-60,SN1,name", ("flock", "Camera", "name", None)),
+        (f"FLOCK:{STATION},Camera,-60,SN1,name,BLE", ("flock", "Camera", "name", None)),
+        (f"FLOCK:{STATION}, ,-60,SN1,oui", ("flock", "SN1", "oui", None)),
+        (f"FLOCK:{STATION},,-60,,", ("flock", "", "", None)),
+        (f"FLOCKSIG:{STATION},-60,6,WIE4,FY1", ("flock", "", "WIE4", 6)),
+        (f"FLOCKSIG:{STATION},-60,,WIEC,", ("flock", "", "WIEC", None)),
+        (f"META:{STATION},Glasses,-60,01AB,company", ("meta", "Glasses", "company", None)),
+        (f"META:{STATION},,-60,,", ("meta", "", "", None)),
+        (
+            f"NYANBOX:{STATION},Badge,-60,7,1.2,Novice,1,1",
+            ("nyanbox", "Badge", "level 7, Novice, 1.2, jammer unlocked", None),
+        ),
+        (f"NYANBOX:{STATION},Badge,-60,0,1.2,,1,0", ("nyanbox", "Badge", "level 0, 1.2", None)),
+        (f"NYANBOX:{STATION},,-60,-1,,,-1,-1", ("nyanbox", "", "", None)),
+        (f"BISCUIT:{STATION},Kitchen,-60,MODEL,Mini", ("biscuit", "Kitchen", "Mini", None)),
+        (f"NYANBOX:{STATION},,-60,-1,-1,-1,1,-1", ("nyanbox", "", "", None)),
+        (f"BISCUIT:{STATION},,-60,name,", ("biscuit", "", "NAME", None)),
+        # Without the model it is a guess, whatever board it is said to have.
+        (f"BISCUIT:{STATION},Kitchen,-60,NAME,Mini", ("biscuit", "Kitchen", "NAME", None)),
+        (f"BISCUIT:{STATION},Kitchen,-60,MODEL,", ("biscuit", "Kitchen", "MODEL", None)),
+        # A comma in the name must not be a way to stay out of the results.
+        (f"FLOCK:{STATION},A, b,-60,SN1,name", ("flock", "A, b", "name", None)),
+        (f"FLOCK:{STATION},A, b,-60,SN1,name,BLE", ("flock", "A, b", "name", None)),
+        (f"FLOCK:{STATION},A,5,-60,SN1,name", ("flock", "A,5", "name", None)),
+        (f"FLOCK:{STATION},A,-60,SN1,name,LORA", ("flock", "A", "name", None)),
+        (
+            f"META:{STATION},Sam, glasses,-60,01AB,company",
+            ("meta", "Sam, glasses", "company", None),
+        ),
+        (
+            f"NYANBOX:{STATION},A, b,-60,7,1.2,Novice,1,0",
+            ("nyanbox", "A, b", "level 7, Novice, 1.2", None),
+        ),
+        (f"BISCUIT:{STATION},Hall, north,-60,MODEL,Mini", ("biscuit", "Hall, north", "Mini", None)),
+    ],
+)
+def test_a_detection_says_what_it_is_and_what_gave_it_away(record, expected):
+    r = parse_line("DATA:" + record)
+    assert isinstance(r, Detection)
+    assert (r.mac, r.rssi) == (STATION.upper(), -60)
+    assert (r.what, r.name, r.detail, r.channel) == expected
+
+
+@pytest.mark.parametrize(("channel", "band"), [("", ""), ("6", "2.4GHz"), ("36", "5GHz")])
+def test_the_band_of_what_was_overheard_follows_its_channel(channel, band):
+    for record in (
+        f"PROBE:{STATION},Net,{channel},-60",
+        f"DEAUTH:{STATION},{EVERYONE},{NETWORK},{channel},-60,deauth",
+        f"PINE:Net,{STATION},{channel},-60,oui",
+    ):
+        assert parse_line("DATA:" + record).band == band
+
+
+def hide(address: str) -> str:
+    return "hidden " + address[-2:]
+
+
+def test_a_disconnect_shows_a_network_and_hides_a_device():
+    """A frame from a network has the network's own address as its sender."""
+    from_network = parse_line(f"DATA:DEAUTH:{NETWORK},{STATION},{NETWORK},6,-60,deauth")
+    from_device = parse_line(f"DATA:DEAUTH:{STATION},{NETWORK},{NETWORK},6,-60,disassoc")
+    assert from_network.shown_id(hide) == NETWORK.upper()
+    assert from_device.shown_id(hide) == "hidden 0A"
+
+
+@pytest.mark.parametrize("kind", ["PWN", "PINE", "FLOCK", "FLOCKSIG", "META", "NYANBOX", "BISCUIT"])
+def test_a_detection_is_hidden_unless_it_is_an_access_point(kind):
+    shown = parse_line(f"DATA:{kind}:{RECORDS[kind]}").shown_id(hide)
+    assert shown == (STATION.upper() if kind == "PINE" else "hidden 0A")
+
+
+@pytest.mark.parametrize("family", ["AIRTAG", "FMNA", "DULT", "airtag"])
+@pytest.mark.parametrize("rest", ["", ",1"])
+def test_a_find_my_tracker_is_a_bluetooth_device_of_its_family(family, rest):
+    r = parse_line(f"DATA:FINDMY:{STATION},-60,{family}{rest}")
+    assert isinstance(r, BTObservation) and r.is_known_type
+    assert (r.mac, r.rssi, r.dev_type, r.name) == (STATION.upper(), -60, family.upper(), "")
+
+
+@pytest.mark.parametrize("rest", ["", ",-59", ",-59,3"])
+def test_an_ibeacon_is_a_bluetooth_device_with_three_numbers(rest):
+    r = parse_line(f"DATA:IBEACON:{STATION},-60,{UUID},1,65535{rest}")
+    assert isinstance(r, BTObservation) and r.is_known_type
+    assert (r.mac, r.rssi, r.dev_type) == (STATION.upper(), -60, "IBEACON")
+    # They are not a name: they go where a Bluetooth name must not (MQTT, history).
+    assert (r.name, r.identifier) == ("", f"{UUID.upper()} 1/65535")
+
+
+@pytest.mark.parametrize(
+    ("line", "counts", "signals"),
+    [
+        ("1,2,3,4,5,-90,-30", (1, 2, 3, 4, 5), (-90, -30)),
+        ("4294967295,0,0,0,0,-60,-60", (4294967295, 0, 0, 0, 0), (-60, -60)),
+        # What they are before the first frame is no signal.
+        ("0,0,0,0,0,0,-128", (0, 0, 0, 0, 0), (None, None)),
+        ("0,0,0,0,0,0,-100", (0, 0, 0, 0, 0), (None, None)),
+        ("0,0,0,0,0,0,0", (0, 0, 0, 0, 0), (None, None)),
+        ("1,2,3,4,5,,-30", (1, 2, 3, 4, 5), (None, None)),
+    ],
+)
+def test_frame_counts_are_the_five_kinds_and_the_signals_they_came_with(line, counts, signals):
+    r = parse_line("DATA:STATS:" + line)
+    assert isinstance(r, FrameCounts)
+    assert (r.beacons, r.probes, r.deauths, r.data, r.eapol) == counts
+    assert (r.weakest, r.strongest) == signals
 
 
 # -- Control frames --------------------------------------------------------

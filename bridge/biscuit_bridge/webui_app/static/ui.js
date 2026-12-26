@@ -215,7 +215,7 @@ export async function api(method, path, body) {
   // A refusal may name a specific reason token (e.g. the interlock that
   // stopped an attack); the Devices view words it from that.
   const reason = typeof data.reason === "string" ? data.reason : "";
-  return { ok: false, code, reason, error: errorText(code, resp.status) };
+  return { ok: false, code, reason, error: errorText(code, resp.status), data };
 }
 
 // A file name the server offered: plain characters only, or none at all.
@@ -283,13 +283,22 @@ export function button(label, onClick, cls) {
  * have to find their place again after every command.
  */
 export async function once(el, work) {
-  if (el.getAttribute("aria-disabled") === "true") return;
+  if (busy.has(el)) return;
+  const run = {};
+  busy.set(el, run);
   el.setAttribute("aria-disabled", "true");
   try {
     await work();
   } finally {
-    el.removeAttribute("aria-disabled");
+    if (busy.get(el) === run) release(el);
   }
+}
+const busy = new WeakMap();
+
+/** The button is about something else from now on, and does not wait for what it started. */
+export function release(el) {
+  busy.delete(el);
+  el.removeAttribute("aria-disabled");
 }
 
 // How long a confirm button stays armed.

@@ -34,12 +34,18 @@ from biscuit_bridge.ha_devices import (  # noqa: E402
     HaDevicesError,
     validate_command,
 )
-from biscuit_bridge.heard import HeardTable  # noqa: E402
+from biscuit_bridge.heard import FINDS, PLACES, HeardTable  # noqa: E402
 from biscuit_bridge.parser import (  # noqa: E402
+    DETECTIONS,
     APObservation,
     BTObservation,
+    Detection,
+    DisconnectObservation,
+    FrameCounts,
+    ProbeObservation,
     STAObservation,
 )
+from biscuit_bridge.scan_state import NOTHING_TOLD  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
 
 TOKEN = "supervisor-token-" + "x" * 40
@@ -60,8 +66,12 @@ def biscuit(**overrides: Any) -> dict[str, Any]:
         "reachability": "connectable",
         "seconds_since_seen": 4.2,
         "scan_state": "idle",
+        "scan_known": True,
+        "scan_told": "idle",
+        "problem": "",
         "counts": {"bt": 3, "ap": 1, "sta": 0},
         "attacks_enabled": False,
+        "topics": ["bluetooth", "networks", "probes"],
     }
     device.update(overrides)
     return device
@@ -89,6 +99,7 @@ class FakeHomeAssistant:
         self.received: list[dict[str, Any]] = []
         self.tokens: list[str] = []
         self.connections = 0
+        self._numbers: dict[web.WebSocketResponse, list[int]] = {}
         self.accept_token = True
         self.integration = "the_cookie_jar"  # the name its commands have
         # What `manifest/get` says is loaded, by domain: a version, or not there.
@@ -105,6 +116,7 @@ class FakeHomeAssistant:
         self.stray_before_answer = False
         self.close_on = ""  # a message type it answers by going away
         self.silent = False
+        self.held: dict[str, asyncio.Event] = {}  # answered only once this is set
 
     async def handle(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse()
@@ -121,58 +133,77 @@ class FakeHomeAssistant:
         if self.close_after_auth:
             await ws.close()
             return ws
-        async for msg in ws:
-            message = json.loads(msg.data)
-            self.received.append(message)
-            if self.silent:
-                continue
-            if message["type"] == self.close_on:
-                await ws.close()
-                break
-            if self.stray_before_answer:
-                await ws.send_json({"id": message["id"] + 100, "type": "event", "event": {}})
-            domain, _, command = message["type"].partition("/")
-            answer = self.answers.get(message["type"])
-            if message["type"] == "manifest/get":
-                version = self.loaded.get(message["integration"])
-                answer = (
-                    {"type": "result", "success": True, "result": {"version": version}}
-                    if version is not None
-                    else {"type": "result", "success": False, "error": {"code": "not_found"}}
-                )
-            elif message["type"] == "config_entries/get":
-                entries = {"biscuit_recon": self.left_behind, "the_cookie_jar": self.added}
-                result = entries[message["domain"]]
-                answer = {"type": "result", "success": True, "result": result}
-            elif message["type"] == "call_service":
-                answer = answer or {"type": "result", "success": True, "result": {}}
-            elif domain == "biscuit_recon" and self.not_taken_over:
-                if command == "devices":
-                    devices = {"devices": self.not_taken_over}
-                    answer = {"type": "result", "success": True, "result": devices}
-                elif all(d["device_id"] != message["device_id"] for d in self.not_taken_over):
-                    answer = NOT_FOUND
-            elif domain != self.integration:
-                answer = UNKNOWN_COMMAND
-            if callable(answer):
-                answer = answer(message)
-            if answer is None:
-                if command == "devices":
-                    listed: dict[str, Any] = {"devices": self.devices}
-                    if domain == "the_cookie_jar" and self.api is not None:
-                        listed.update(api=self.api, oldest=self.oldest)
-                    answer = {"type": "result", "success": True, "result": listed}
-                else:
-                    answer = {
-                        "type": "result",
-                        "success": True,
-                        "result": {"sent": message["key"]},
-                    }
-            if isinstance(answer, str):
-                await ws.send_str(answer)
-            else:
-                await ws.send_json({"id": message["id"], **answer})
+        async with asyncio.TaskGroup() as answering:  # like Home Assistant, side by side
+            async for msg in ws:
+                message = json.loads(msg.data)
+                # Home Assistant refuses a number it has seen the like of.
+                assert message["id"] > max([0, *self.numbers(ws)])
+                self.received.append(message)
+                self._numbers.setdefault(ws, []).append(message["id"])
+                if not self.silent:
+                    answering.create_task(self.answer(ws, message))
+            for waiting in self.held.values():
+                waiting.set()
         return ws
+
+    async def hang_up(self) -> None:
+        for ws in self._numbers:
+            await ws.close()
+
+    def numbers(self, ws: web.WebSocketResponse) -> list[int]:
+        return self._numbers.get(ws, [])
+
+    async def answer(self, ws: web.WebSocketResponse, message: dict[str, Any]) -> None:
+        if message["type"] in self.held:
+            await self.held[message["type"]].wait()
+            if ws.closed:
+                return
+        if message["type"] == self.close_on:
+            await ws.close()
+            return
+        if self.stray_before_answer:
+            await ws.send_json({"id": message["id"] + 100, "type": "event", "event": {}})
+        domain, _, command = message["type"].partition("/")
+        answer = self.answers.get(message["type"])
+        if message["type"] == "manifest/get":
+            version = self.loaded.get(message["integration"])
+            answer = (
+                {"type": "result", "success": True, "result": {"version": version}}
+                if version is not None
+                else {"type": "result", "success": False, "error": {"code": "not_found"}}
+            )
+        elif message["type"] == "config_entries/get":
+            entries = {"biscuit_recon": self.left_behind, "the_cookie_jar": self.added}
+            result = entries[message["domain"]]
+            answer = {"type": "result", "success": True, "result": result}
+        elif message["type"] == "call_service":
+            answer = answer or {"type": "result", "success": True, "result": {}}
+        elif domain == "biscuit_recon" and self.not_taken_over:
+            if command == "devices":
+                devices = {"devices": self.not_taken_over}
+                answer = {"type": "result", "success": True, "result": devices}
+            elif all(d["device_id"] != message["device_id"] for d in self.not_taken_over):
+                answer = NOT_FOUND
+        elif domain != self.integration:
+            answer = UNKNOWN_COMMAND
+        if callable(answer):
+            answer = answer(message)
+        if answer is None:
+            if command == "devices":
+                listed: dict[str, Any] = {"devices": self.devices}
+                if domain == "the_cookie_jar" and self.api is not None:
+                    listed.update(api=self.api, oldest=self.oldest)
+                answer = {"type": "result", "success": True, "result": listed}
+            else:
+                answer = {
+                    "type": "result",
+                    "success": True,
+                    "result": {"sent": message["key"]},
+                }
+        if isinstance(answer, str):
+            await ws.send_str(answer)
+        else:
+            await ws.send_json({"id": message["id"], **answer})
 
     @property
     def asked(self) -> list[dict[str, Any]]:
@@ -264,6 +295,110 @@ def test_a_silent_home_assistant_times_out_as_unavailable():
         with pytest.raises(HaDevicesError) as err:
             await client.devices()
         assert err.value.code == "ha_unavailable"
+
+    run(scenario)
+
+
+async def _asked(fake, count: int, *, lists: bool = False) -> None:
+    async with asyncio.timeout(5):
+        while len(fake.received if lists else fake.asked) < count:
+            await asyncio.sleep(0.001)
+
+
+def test_a_command_that_takes_long_does_not_hold_up_the_others():
+    """Home Assistant may look for a Biscuit for seconds. A Stop for another cannot wait."""
+
+    async def scenario(fake, client, _server):
+        fake.held["the_cookie_jar/command"] = asyncio.Event()
+        slow = asyncio.create_task(client.command(DEVICE_ID, "scan_ap"))
+        await _asked(fake, 1)
+        assert await asyncio.gather(*(client.devices() for _ in range(5))) == [[biscuit()]] * 5
+        assert not slow.done()
+        fake.held["the_cookie_jar/command"].set()
+        assert await slow == "scan_ap"
+        assert fake.connections == 1
+        assert [m["id"] for m in fake.received] == sorted({m["id"] for m in fake.received})
+
+    run(scenario)
+
+
+def test_no_answer_to_one_question_leaves_a_connection_that_answers_others():
+    async def scenario(fake, client, _server):
+        client._timeout = 0.2
+        fake.held["the_cookie_jar/command"] = asyncio.Event()
+        slow = asyncio.create_task(client.command(DEVICE_ID, "scan_ap"))
+        await _asked(fake, 1)
+        await client.devices()
+        with pytest.raises(HaDevicesError) as err:
+            await slow
+        assert err.value.code == "ha_unavailable"
+        # The answer comes after all, and is nobody's.
+        fake.held["the_cookie_jar/command"].set()
+        assert len(await client.devices()) == 1
+        assert fake.connections == 1
+
+    run(scenario)
+
+
+def test_a_connection_that_answers_nothing_is_replaced():
+    async def scenario(fake, client, _server):
+        client._timeout = 0.2
+        await client.devices()
+        fake.silent = True
+        with pytest.raises(HaDevicesError):
+            await client.devices()
+        fake.silent = False
+        assert len(await client.devices()) == 1
+        assert fake.connections == 2
+
+    run(scenario)
+
+
+def test_everybody_who_waits_is_told_when_the_connection_ends():
+    async def scenario(fake, client, _server):
+        fake.silent = True
+        waiting = [asyncio.create_task(client.devices()) for _ in range(3)]
+        await _asked(fake, 3, lists=True)
+        async with asyncio.timeout(1):  # and not only when their own time is over
+            await fake.hang_up()
+            errors = await asyncio.gather(*waiting, return_exceptions=True)
+        assert [error.code for error in errors] == ["ha_unavailable"] * 3
+
+    run(scenario)
+
+
+def test_one_that_gives_up_does_not_take_the_connection_from_the_others():
+    """What they asked is being carried out, and would be asked for twice."""
+
+    async def scenario(fake, client, _server):
+        fake.held["the_cookie_jar/command"] = asyncio.Event()
+        client._timeout = 0.2
+        first = asyncio.create_task(client.command(DEVICE_ID, "scan_ap"))
+        await _asked(fake, 1)
+        client._timeout = 2.0
+        second = asyncio.create_task(client.command("f" * 32, "scan_ap"))
+        await _asked(fake, 2)
+        with pytest.raises(HaDevicesError) as err:
+            await first
+        assert err.value.code == "ha_unavailable"
+        # Nothing at all has come over that connection, so another is used now.
+        assert len(await client.devices()) == 1
+        assert fake.connections == 2
+        fake.held["the_cookie_jar/command"].set()
+        assert await second == "scan_ap"
+        # And the first is closed with the last one that waited on it.
+        async with asyncio.timeout(1):
+            while len(client._readers) > 1:
+                await asyncio.sleep(0.001)
+
+    run(scenario)
+
+
+def test_nothing_is_left_running_once_the_client_is_closed():
+    async def scenario(fake, client, _server):
+        await client.devices()
+        await client.close()
+        assert client._readers == set()
 
     run(scenario)
 
@@ -399,6 +534,8 @@ def test_devices_are_reduced_to_known_fields_of_known_types():
                 counts={"bt": -1, "ap": True, "sta": 2, "other": 9},
                 connected="yes",
                 attacks_enabled="on",  # only a real ``True`` enables it
+                scan_known="no",
+                problem=["x"],
             ),
             {"device_id": "short"},
             "not a device",
@@ -412,6 +549,7 @@ def test_devices_are_reduced_to_known_fields_of_known_types():
         assert device["counts"] == {"bt": 0, "ap": 0, "sta": 2}
         assert device["connected"] is False
         assert device["attacks_enabled"] is False
+        assert (device["scan_known"], device["problem"]) == (True, "")
         assert "11:22:33:44:55:66" not in json.dumps(device)
 
     run(scenario)
@@ -422,6 +560,47 @@ def test_the_attack_switch_is_passed_through_when_truly_on():
         fake.devices = [biscuit(attacks_enabled=True)]
         [device] = await client.devices()
         assert device["attacks_enabled"] is True
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(
+    ("said", "offered"),
+    [
+        (["probes", "networks", "probes"], ["networks", "probes"]),
+        # An integration newer than this app may know more than it can ask for.
+        (["networks", "teleport"], ["networks"]),
+        (["networks", 5, None, ["probes"], {"probes": 1}], ["networks"]),
+        ([], []),
+        ("networks", []),
+        ({"networks": True}, []),
+        (7, []),
+    ],
+)
+def test_what_a_biscuit_can_listen_for_is_what_both_sides_know(said, offered):
+    async def scenario(fake, client, _server):
+        fake.devices = [biscuit(topics=said)]
+        [device] = await client.devices()
+        assert device["topics"] == offered
+
+    run(scenario)
+
+
+def test_an_older_integration_is_offered_only_what_it_always_understood():
+    async def scenario(fake, client, _server):
+        fake.devices = [biscuit()]
+        del fake.devices[0]["topics"]
+        [device] = await client.devices()
+        assert device["topics"] == [
+            "airtag",
+            "axon",
+            "bluetooth",
+            "clients",
+            "flipper",
+            "meshtastic",
+            "networks",
+            "skimmer",
+        ]
 
     run(scenario)
 
@@ -706,30 +885,52 @@ def test_an_integration_that_appears_later_is_compared_first():
 
 
 def test_what_was_compared_on_one_connection_is_not_done_on_the_next():
-    """One request finds Home Assistant gone while another waits for its turn."""
+    """Home Assistant goes away while a command waits for its turn to be sent."""
 
     async def scenario(fake, client, _server):
         await client.devices()
-        fake.close_on = "the_cookie_jar/devices"
-        drop = client._drop
-
-        async def dropped():
-            await drop()
+        async with client._lock:
+            waiting = asyncio.create_task(client.command(DEVICE_ID, "scan_ap"))
+            await fake.hang_up()
+            async with asyncio.timeout(5):
+                while client.fit is not None:
+                    await asyncio.sleep(0.001)
             # It is back at once, and has another integration.
-            fake.close_on = ""
             fake.api = fake.oldest = 9
-
-        client._drop = dropped
-        first, second = await asyncio.gather(
-            client.devices(), client.command(DEVICE_ID, "scan_ap"), return_exceptions=True
-        )
-        assert (str(first), str(second)) == ("ha_unavailable", "ha_unavailable")
+        with pytest.raises(HaDevicesError, match="ha_unavailable"):
+            await waiting
         assert fake.asked == []
         with pytest.raises(HaDevicesError, match="app_outdated"):
             await client.command(DEVICE_ID, "scan_ap")
         # A Stop does not depend on it.
         await client.close()
         assert await client.command(DEVICE_ID, "stopscan") == "stopscan"
+
+    run(scenario)
+
+
+def test_what_an_integration_says_counts_for_its_own_connection_only():
+    """An answer comes late, over a connection that is no longer the one in use."""
+
+    async def scenario(fake, client, _server):
+        fake.held["the_cookie_jar/devices"] = asyncio.Event()
+        client._timeout = 0.2
+        first = asyncio.create_task(client.devices())
+        await _asked(fake, 1, lists=True)
+        client._timeout = 5.0
+        late = asyncio.create_task(client.command(DEVICE_ID, "scan_ap"))
+        await _asked(fake, 2, lists=True)
+        with pytest.raises(HaDevicesError, match="ha_unavailable"):
+            await first
+        held = fake.held.pop("the_cookie_jar/devices")
+        # Another connection is in use now, or none at all.
+        await client.added()
+        assert (fake.connections, client.fit) == (2, None)
+        held.set()
+        with pytest.raises(HaDevicesError, match="ha_unavailable"):
+            await late
+        assert client.fit is None
+        assert [m["type"] for m in fake.asked] == ["config_entries/get"]
 
     run(scenario)
 
@@ -837,16 +1038,39 @@ def test_neither_name_known_means_the_integration_is_missing():
 # -- what a Biscuit has heard (ADR-0028) ------------------------------------------
 
 
+@pytest.mark.parametrize("key", ["sniff_pmkid_d", "sniff_pmkid_dl"])
+def test_an_integration_from_before_they_were_attacks_does_not_gate_them(key):
+    async def scenario(fake, client, _server):
+        assert await client.gates(DEVICE_ID, key) is True
+        del fake.devices[0]["topics"]
+        assert await client.gates(DEVICE_ID, key) is False
+        asked = len(fake.received)
+        # Every other attack was one in that integration too.
+        assert await client.gates(DEVICE_ID, "atk_rickroll") is True
+        assert len(fake.received) == asked
+        fake.devices = []
+        with pytest.raises(HaDevicesError) as raised:
+            await client.gates(DEVICE_ID, key)
+        assert raised.value.code == "ha_device_not_found"
+
+    run(scenario)
+
+
 def heard_item(**overrides: Any) -> dict[str, Any]:
     item = {
         "ref": "0123456789abcdef",
         "kind": "ap",
+        "what": "",
         "id": "AA:BB:CC:00:00:01",
         "name": "Net",
         "detail": "[WPA2_PSK]",
         "channel": 36,
         "band": "5GHz",
         "network": "",
+        "asks": [],
+        "found_by": "",
+        "burst": 0,
+        "burst_age": None,
         "rssi": -50,
         "best": -45,
         "seen": 3,
@@ -861,10 +1085,13 @@ def heard_answer(*items: Any, **overrides: Any) -> dict[str, Any]:
     result = {
         "items": list(items),
         "total": len(items),
-        "crowded_out": 0,
+        "full": [],
         "keep_seconds": 1800,
+        "frames": None,
         "connected": True,
         "scan_state": "scan_all",
+        "scan_known": True,
+        "scan_told": "scan_all",
         "problem": "",
         **overrides,
     }
@@ -885,10 +1112,13 @@ def test_what_a_biscuit_heard_is_asked_for_by_device():
         assert heard == {
             "items": [heard_item()],
             "total": 400,
-            "crowded_out": 0,
+            "full": [],
             "keep_seconds": 1800,
+            "frames": None,
             "connected": True,
             "scan_state": "scan_all",
+            "scan_known": True,
+            "scan_told": "scan_all",
             "problem": "",
         }
 
@@ -899,17 +1129,37 @@ def test_the_list_as_the_shared_table_writes_it_arrives_whole():
     """What the table says and what this client lets through are kept in step here."""
     table = HeardTable()
     table.access_point(APObservation("Home", "66:55:44:33:22:11", 36, -50, "[WPA2_PSK]"))
-    table.bluetooth(BTObservation("02:00:00:00:00:01", -60, "BLE", "Speaker"), "shown")
+    tag = BTObservation("02:00:00:00:00:01", -60, "BLE", "Speaker")
+    table.bluetooth(tag, "shown", looked_for="airtag")
     table.station(
         STAObservation(mac="02:00:00:00:00:02", bssid="66:55:44:33:22:11", channel=36, rssi=2),
         "other",
     )
+    for name in ("Home", "Work", "Hotel"):
+        table.probe(ProbeObservation("02:00:00:00:00:02", name, 6, -70), "other")
+    for what in DETECTIONS:
+        table.detection(Detection(what, "02:00:00:00:00:03", -40, "Name", "why", 11), "found")
+    for _ in range(11):  # enough of them to be called many
+        table.disconnect(
+            DisconnectObservation(
+                "66:55:44:33:22:11", "66:55:44:33:22:11", "deauth", True, channel=36, rssi=-55
+            ),
+            "66:55:44:33:22:11",
+        )
+    table.count_frames(FrameCounts(1200, 30, 4, 5000, 2, weakest=-95, strongest=-20))
     answer = {
         **table.snapshot(300),
+        "full": list(PLACES),
         "connected": True,
-        "scan_state": "scan_all",
+        "scan_state": "idle",
+        "scan_known": False,
+        "scan_told": "rejected",
         "problem": "wifi_busy",
     }
+    assert {item["what"] for item in answer["items"]} == {"", *FINDS}
+    assert {item["found_by"] for item in answer["items"]} == {"", "airtag"}
+    assert {item["burst"] for item in answer["items"]} == {0, 11}
+    assert {item["burst_age"] is None for item in answer["items"]} == {True, False}
 
     async def scenario(fake, client, _server):
         fake.answers["the_cookie_jar/observations"] = {
@@ -932,6 +1182,9 @@ def test_a_heard_device_is_reduced_to_known_fields_of_known_types():
                 channel="six",
                 band=5,
                 network="z" * 100,
+                found_by="car",
+                burst="many",
+                burst_age="long",
                 rssi=-9999,
                 best=True,
                 seen=-4,
@@ -946,6 +1199,8 @@ def test_a_heard_device_is_reduced_to_known_fields_of_known_types():
             total="many",
             connected="yes",
             scan_state=None,
+            scan_told=["airtag"],
+            full=["cars", ["found"], "found", 5],
             problem=["x"],
             extra="secret",
         )
@@ -954,12 +1209,126 @@ def test_a_heard_device_is_reduced_to_known_fields_of_known_types():
         [item] = heard["items"]
         assert set(item) == set(heard_item())
         assert item["name"] == ("Net[31m" + "x" * 100)[:64]
-        assert item["detail"] == "y" * 32
+        assert item["detail"] == "y" * 64
         assert item["network"] == "z" * 32
         assert (item["channel"], item["band"]) == (None, "")
         assert (item["rssi"], item["best"], item["seen"]) == (None, None, 0)
-        assert (heard["total"], heard["connected"], heard["scan_state"]) == (1, False, "")
-        assert heard["problem"] == ""
+        assert (item["found_by"], item["burst"], item["burst_age"]) == ("", 0, None)
+        assert (heard["total"], heard["connected"]) == (1, False)
+        assert (heard["scan_state"], heard["scan_told"]) == ("", "")
+        assert (heard["full"], heard["problem"]) == (["found"], "")
+
+    run(scenario)
+
+
+async def _item(fake, client, **said: Any) -> dict[str, Any] | None:
+    """The one entry of a list as this client passes it on, ``None`` when it does not."""
+    fake.answers["the_cookie_jar/observations"] = heard_answer(heard_item(**said))
+    items = (await client.heard(DEVICE_ID))["items"]
+    return items[0] if items else None
+
+
+def test_what_a_scan_was_looking_for_is_one_of_a_known_list():
+    async def scenario(fake, client, _server):
+        for what in FINDS:
+            assert (await _item(fake, client, kind="find", what=what))["what"] == what
+        for what in ("car", "", None, 5, ["flock"], {"flock": 1}):
+            assert await _item(fake, client, kind="find", what=what) is None
+        # Only such an entry has one; on any other it says nothing.
+        for what in ("flock", "car", ["flock"], {}):
+            assert (await _item(fake, client, kind="ap", what=what))["what"] == ""
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(
+    ("said", "shown"),
+    [
+        (["Home", "Work"], ["Home", "Work"]),
+        (["a", "b", "c", "d"], ["a", "b", "c"]),
+        (["x" * 100], ["x" * 32]),
+        (["Net\x1b[31m", "\x00\x07"], ["Net[31m"]),
+        ([5, None, ["Home"]], []),
+        ("Home", []),
+        ({"0": "Home"}, []),
+        (None, []),
+    ],
+)
+def test_the_networks_a_device_asks_for_are_a_few_short_names(said, shown):
+    async def scenario(fake, client, _server):
+        assert (await _item(fake, client, kind="sta", asks=said))["asks"] == shown
+
+    run(scenario)
+
+
+def test_an_older_integration_does_not_say_what_is_new():
+    async def scenario(fake, client, _server):
+        old = heard_item()
+        for field in ("what", "asks", "found_by", "burst", "burst_age"):
+            del old[field]
+        answer = heard_answer(old, crowded_out=2)
+        for field in ("full", "frames", "scan_known", "scan_told", "problem"):
+            del answer["result"][field]
+        fake.answers["the_cookie_jar/observations"] = answer
+        heard = await client.heard(DEVICE_ID)
+        assert (heard["items"], heard["frames"]) == ([heard_item()], None)
+        assert heard["full"] == ["devices"]
+        # It is taken at its word about a scan that runs.
+        assert (heard["scan_known"], heard["scan_told"]) == (True, "scan_all")
+
+        old = biscuit()
+        del old["scan_known"], old["scan_told"], old["problem"]
+        fake.devices = [old, {**old, "device_id": "f" * 32, "name": "Gone", "connected": False}]
+        here, gone = await client.devices()
+        # "idle" is a Stop, or a connection that it made anew, and it does not
+        # say which. It forgets the scan with the connection: as after a restart.
+        assert here == biscuit(scan_told=NOTHING_TOLD)
+        assert gone["scan_told"] == NOTHING_TOLD
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(
+    ("said", "shown"),
+    [
+        (
+            {
+                "beacons": -1,
+                "probes": True,
+                "deauths": "9",
+                "data": 2.5,
+                "eapol": 7,
+                "weakest": -9999,
+                "strongest": "-20",
+                "age": 1.5,
+                "extra": "secret",
+            },
+            {
+                "beacons": 0,
+                "probes": 0,
+                "deauths": 0,
+                "data": 0,
+                "eapol": 7,
+                "weakest": None,
+                "strongest": None,
+                "age": 1.5,
+            },
+        ),
+        *(
+            ({"beacons": 5, "age": age}, None)
+            for age in (None, True, "1", -1, float("nan"), float("inf"), [1])
+        ),
+        ({"beacons": 5}, None),
+        ({}, None),
+        ([1, 2, 3], None),
+        ("many", None),
+        (True, None),
+    ],
+)
+def test_the_frame_counts_are_known_numbers_or_nothing(said, shown):
+    async def scenario(fake, client, _server):
+        fake.answers["the_cookie_jar/observations"] = heard_answer(frames=said)
+        assert (await client.heard(DEVICE_ID))["frames"] == shown
 
     run(scenario)
 
@@ -1013,9 +1382,27 @@ def test_an_integration_that_does_not_know_the_command_is_called_outdated():
             await http.post(path + "/clear", json={}, headers=WRITE),
         ):
             assert resp.status == 503
-            assert await resp.json() == {"error": "integration_outdated"}
+            assert (await resp.json())["error"] == "integration_outdated"
 
     routes(scenario)
+
+
+def test_an_integration_that_is_not_there_yet_is_not_called_outdated():
+    """Home Assistant answers before it has loaded its integrations."""
+
+    async def scenario(fake, client, _server):
+        for command in ("devices", "observations", "observations/clear"):
+            fake.answers[f"the_cookie_jar/{command}"] = {
+                "type": "result",
+                "success": False,
+                "error": {"code": "unknown_command", "message": "Unknown command."},
+            }
+        for ask in (client.heard, client.heard_clear):
+            with pytest.raises(HaDevicesError) as err:
+                await ask(DEVICE_ID)
+            assert err.value.code == "integration_missing"
+
+    run(scenario)
 
 
 def test_the_heard_routes_ask_home_assistant_and_pass_on_the_answer():
@@ -1044,10 +1431,11 @@ def test_the_heard_routes_ask_home_assistant_and_pass_on_the_answer():
             "error": {"code": "not_found", "message": "unknown_device"},
         }
         resp = await http.get(path)
-        assert (resp.status, await resp.json()) == (404, {"error": "ha_device_not_found"})
+        gone = {"error": "ha_device_not_found", "rota": None}
+        assert (resp.status, await resp.json()) == (404, gone)
         for bad in ("nope", DEVICE_ID.upper()):
             resp = await http.get(f"/app/api/control/devices/ha/{bad}/heard")
-            assert (resp.status, await resp.json()) == (400, {"error": "bad_request"})
+            assert (resp.status, (await resp.json())["error"]) == (400, "bad_request")
 
     routes(scenario)
 
@@ -1072,6 +1460,12 @@ class StubRunner:
         self._terms_accepted = terms_accepted
         self.heard = HeardTable()
         self.heard_from = ""
+        self.connected = ""
+        self.problem = "discover: No Bluetooth adapters found.\n"
+        self.audited: list[tuple[str, str]] = []
+
+    def audit_refused(self, key: str, detail: str, **_: str) -> None:
+        self.audited.append((key, detail))
 
     def state_snapshot(self) -> dict[str, Any]:
         return {
@@ -1080,7 +1474,6 @@ class StubRunner:
             "connected": "",
             "scan_state": "idle",
             "counts": {"bt": 0, "ap": 0, "sta": 0},
-            "last_error": "discover: No Bluetooth adapters found.\n",
             "attacks_enabled": self._attacks_enabled,
             "terms_accepted": self._terms_accepted,
         }
@@ -1109,6 +1502,7 @@ def test_the_view_lists_both_paths_and_the_catalogue():
             "enabled": True,
             "reachable": True,
             "devices": [biscuit()],
+            "taking_turns": [],
         }
         assert body["local"]["devices"] == [
             {"address": "11:22:33:44:55:66", "name": "Local", "rssi": -60}
@@ -1135,6 +1529,7 @@ def test_the_view_says_when_home_assistant_is_not_answering():
             "reachable": False,
             "error": "ha_unauthorized",
             "devices": [],
+            "taking_turns": [],
         }
 
     routes(scenario)
@@ -1217,7 +1612,8 @@ def test_a_remote_refusal_carries_only_a_known_reason():
             headers=WRITE,
         )
         assert resp.status == 422
-        assert await resp.json() == {"error": "command_refused", "reason": "terms_not_accepted"}
+        refused = {"error": "command_refused", "reason": "terms_not_accepted"}
+        assert await resp.json() == {**refused, "rota": None}
 
     routes(scenario)
 
@@ -1282,6 +1678,7 @@ def test_a_local_run_is_refused_by_the_planner(body, reason):
         assert resp.status == 422
         assert await resp.json() == {"error": "command_refused", "reason": reason}
         assert runner.submitted == []
+        assert runner.audited == [(body["key"], reason)]
 
     routes(scenario)
 

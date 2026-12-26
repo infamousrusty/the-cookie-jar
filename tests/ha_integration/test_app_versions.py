@@ -8,26 +8,19 @@ later releases would (ADR-0034).
 from __future__ import annotations
 
 import asyncio
-import sys
-from pathlib import Path
 
 import pytest
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.translation import async_get_translations
 from homeassistant.setup import async_setup_component
-from test_capture_in_app import app_client, expected_lingering_timers  # noqa: F401
 from test_websocket import ATTACK, add_entry, call, device_id
 
-BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
-if str(BRIDGE) not in sys.path:
-    sys.path.insert(0, str(BRIDGE))
-
-from biscuit_bridge import __version__ as APP_VERSION  # noqa: E402
-from biscuit_bridge import ha_setup  # noqa: E402
-from biscuit_bridge import handshake as app  # noqa: E402
-from biscuit_bridge.ha_devices import HaDevicesError  # noqa: E402
-from custom_components.the_cookie_jar.const import DOMAIN  # noqa: E402
-from custom_components.the_cookie_jar.core import handshake as integration  # noqa: E402
+from biscuit_bridge import __version__ as APP_VERSION
+from biscuit_bridge import ha_setup
+from biscuit_bridge import handshake as app
+from biscuit_bridge.ha_devices import HaDevicesError
+from custom_components.the_cookie_jar.const import DOMAIN
+from custom_components.the_cookie_jar.core import handshake as integration
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
@@ -50,7 +43,7 @@ def said(hass) -> ir.IssueEntry | None:
     return ir.async_get(hass).async_get_issue(DOMAIN, "app_version")
 
 
-async def test_one_release_works_with_itself(hass, entry, config_api, app_client):  # noqa: F811
+async def test_one_release_works_with_itself(hass, entry, config_api, app_client):
     """Every command the app has for a Biscuit, understood by the integration."""
     [biscuit] = await app_client.devices()
     assert (app_client.fit, said(hass)) == ("yes", None)
@@ -70,7 +63,7 @@ async def test_one_release_works_with_itself(hass, entry, config_api, app_client
     assert (await app_client.added(), await app_client.left_behind()) == (1, 0)
 
 
-async def test_an_app_that_is_ahead_and_still_works_with_it(hass, entry, app_client, monkeypatch):  # noqa: F811
+async def test_an_app_that_is_ahead_and_still_works_with_it(hass, entry, app_client, monkeypatch):
     monkeypatch.setattr(app, "API", 2)
     assert len(await app_client.devices()) == 1
     assert app_client.fit == "yes"
@@ -83,7 +76,7 @@ async def test_an_app_that_is_ahead_and_still_works_with_it(hass, entry, app_cli
     assert said(hass) is None
 
 
-async def test_an_app_that_no_longer_works_with_it(hass, entry, app_client, monkeypatch):  # noqa: F811
+async def test_an_app_that_no_longer_works_with_it(hass, entry, app_client, monkeypatch):
     monkeypatch.setattr(app, "API", 2)
     monkeypatch.setattr(app, "API_OLDEST", 2)
     with pytest.raises(HaDevicesError, match="integration_outdated"):
@@ -102,7 +95,7 @@ async def only_stop_goes_through(hass, entry, client, refusal: str) -> None:
 async def test_an_integration_that_no_longer_works_with_the_app(
     hass,
     entry,
-    app_client,  # noqa: F811
+    app_client,
     monkeypatch,
 ):
     monkeypatch.setattr(integration, "API", 2)
@@ -116,7 +109,7 @@ async def test_an_integration_that_no_longer_works_with_the_app(
 async def test_an_integration_that_is_ahead_and_still_works_with_the_app(
     hass,
     entry,
-    app_client,  # noqa: F811
+    app_client,
     monkeypatch,
 ):
     monkeypatch.setattr(integration, "API", 2)
@@ -124,7 +117,7 @@ async def test_an_integration_that_is_ahead_and_still_works_with_the_app(
     assert (app_client.fit, said(hass)) == ("newer", None)
 
 
-async def test_the_app_running_is_enough_for_the_note(hass, entry, app_client, monkeypatch):  # noqa: F811
+async def test_the_app_running_is_enough_for_the_note(hass, entry, app_client, monkeypatch):
     """Nobody has to open the app's page for Home Assistant to say it, or to take it back."""
 
     async def until(note):

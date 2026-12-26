@@ -119,6 +119,124 @@ def test_a_bluetooth_record_with_a_family_hint_is_recognised(tail, expected):
     assert not result.flagged
 
 
+EVERYONE = "FF:FF:FF:FF:FF:FF"
+UUID = "0123ABCD-0123-ABCD-0123-0123456789AB"
+# The records of the other scans, and what is left of each. The name is Ann's
+# van, the serial number AB-123, in every one that has them.
+RECORDS = [
+    (f"BEACON:Ann's van,{MAC},6,-50,[WPA2_PSK]", r"BEACON:NAME,MAC,6,-50,\[WPA2_PSK\]"),
+    (f"PROBE:{MAC},Ann's van,6,-60", "PROBE:MAC,NAME,6,-60"),
+    (f"PROBE:{MAC},Ann, van,44,-60", "PROBE:MAC,NAME,NAME,44,-60"),
+    (f"PROBE:{MAC},,6,", "PROBE:MAC,,6,"),
+    (
+        f"DEAUTH:{MAC},{EVERYONE},{MAC},6,-60,deauth",
+        f"DEAUTH:MAC,{EVERYONE.lower()},MAC,6,-60,deauth",
+    ),
+    (f"DEAUTH:{MAC},{MAC},{MAC},,,disassoc", "DEAUTH:MAC,MAC,MAC,,,disassoc"),
+    (f"PWN:Ann's van,{MAC},6,-60,pwnagotchi,12", "PWN:NAME,MAC,6,-60,pwnagotchi,12"),
+    (f"PWN:Ann's van,{MAC},6,-60,ab12cd34,12", "PWN:NAME,MAC,6,-60,00000000,12"),
+    (f"PINE:Ann, van,{MAC},11,-60,TAG+SUSP_CAP", r"PINE:NAME,NAME,MAC,11,-60,TAG\+SUSP_CAP"),
+    (f"FLOCK:{MAC},Ann's van,-60,AB-123,MFR", "FLOCK:MAC,NAME,-60,00-000,MFR"),
+    (f"FLOCK:{MAC},Ann, 5,-60,AB-123,WADDR1,WIFI", "FLOCK:MAC,NAME,NAME,-60,00-000,WADDR1,WIFI"),
+    # Not a signal of 5 and a serial number of -60.
+    (f"FLOCK:{MAC},Ann,5,-60,AB-123,MFR", "FLOCK:MAC,NAME,NAME,-60,00-000,MFR"),
+    (f"FLOCKSIG:{MAC},-60,6,WIE4,FY1", "FLOCKSIG:MAC,-60,6,WIE4,FY1"),
+    (f"META:{MAC},Ann's van,-60,01AB,MFR", "META:MAC,NAME,-60,0000,000"),
+    (f"NYANBOX:{MAC},Ann's van,-60,7,1.2,Novice,1,0", "NYANBOX:MAC,NAME,-60,0,0.0,000000,0,0"),
+    (f"BISCUIT:{MAC},Ann's van,-60,name,Mini", "BISCUIT:MAC,NAME,-60,0000,0000"),
+    (f"FINDMY:{MAC},-60,AIRTAG,1", "FINDMY:MAC,-60,AIRTAG,1"),
+    (
+        f"IBEACON:{MAC},-60,{UUID},517,42,-59,3",
+        f"IBEACON:MAC,-60,{re.sub('[^-]', '0', UUID)},000,00,-59,3",
+    ),
+    ("STATS:1200,30,4,5000,2,-95,-20", "STATS:1200,30,4,5000,2,-95,-20"),
+]
+
+
+@pytest.mark.parametrize(("record", "expected"), RECORDS)
+def test_a_record_of_another_scan_is_recognised_field_by_field(record, expected):
+    result = redact("DATA:" + record)
+    pattern = "DATA:" + expected.replace("NAME", NAME).replace("MAC", SYNTHETIC)
+    assert re.fullmatch(pattern, result.text), result.text
+    assert (result.flagged, result.reasons) == (False, ())
+    for secret in ("Ann", "van", "123", MAC, "ab12", "517", "Novice"):
+        assert secret.lower() not in re.sub(rf"{NAME}|{SYNTHETIC}", "", result.text).lower()
+
+
+@pytest.mark.parametrize("record", [record for record, _ in RECORDS])
+def test_a_redacted_record_of_another_scan_still_parses_as_the_same(record):
+    before = parse_line("DATA:" + record)
+    after = parse_line(redact("DATA:" + record).text)
+    assert type(after) is type(before)
+    for same in ("what", "rssi", "channel", "dev_type", "frame", "to_all", "eapol"):
+        assert getattr(after, same, None) == getattr(before, same, None)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        f"PROBE:{MAC},Ann's van,6",
+        f"DEAUTH:{MAC},{MAC},{MAC},6,-60,Ann",
+        f"PWN:Ann's van,{MAC},6,-60,pwnagotchi",
+        f"PINE:x,{MAC},6,-60,Ann",
+        f"FLOCK:{MAC},x,-60,AB-123,Ann",
+        f"FLOCK:{MAC},x,-60,AB-123,MFR,WIFI,7",
+        f"FINDMY:{MAC},-60,Ann,1",
+        f"META:{MAC},Ann",
+        "STATS:1,2,3",
+        "STATS:1,2,3,4,5,-90,-30,51507",
+        # Part of a name or a serial number where a signal or a channel belongs.
+        f"FLOCK:{MAC},Ann,123,456,MFR",
+        f"PROBE:{MAC},Ann,518,",
+        f"PINE:Ann,{MAC},6,-517,OTHER",
+        # Too long for a count: it could tell one device from all others.
+        f"PWN:Ann,{MAC},6,-60,pwnagotchi,1234567890",
+        f"FINDMY:{MAC},-60,AIRTAG,123456",
+        f"IBEACON:{MAC},-60,{UUID},517,42,-59,123456",
+    ],
+)
+def test_a_record_in_another_format_is_flagged_and_says_only_which_it_was(record):
+    result = redact("DATA:" + record)
+    kind = record.partition(":")[0]
+    assert result.flagged
+    assert result.text.startswith(f"DATA:{kind}:")
+    rest = re.sub(SYNTHETIC, "", result.text.removeprefix(f"DATA:{kind}:"))
+    assert not re.search("[1-9]", rest)
+    assert "ann" not in rest.lower()
+
+
+@pytest.mark.parametrize("kind", ["CRED", "NODEAP", "NODEBT", "PORTALLIST", "ATTACK"])
+def test_a_record_nobody_decodes_stays_unknown(kind):
+    result = redact(f"DATA:{kind}:Ann,hunter2,{MAC}")
+    assert result.flagged
+    assert re.fullmatch(rf"DATA:[A-Za-z]+:Xxx,xxxxxx0,{SYNTHETIC}", result.text), result.text
+
+
+@pytest.mark.parametrize(
+    ("line", "attribute", "limits"),
+    [
+        (f"DATA:AP:x,{MAC},%d,-50,OPEN", "channel", (0, 255)),
+        (f"DATA:AP:x,{MAC},6,%d,OPEN", "rssi", (-120, 20)),
+        (f"DATA:BEACON:x,{MAC},6,%d,OPEN", "rssi", (-120, 20)),
+        (f"DATA:BT:x,{MAC},%d,BLE", "rssi", (-120, 20)),
+        (f"DATA:PROBE:{MAC},x,%d,-50", "channel", (0, 255)),
+        (f"DATA:PROBE:{MAC},x,6,%d", "rssi", (-120, 20)),
+    ],
+)
+def test_a_channel_and_a_signal_are_kept_within_the_limits_of_the_parser(line, attribute, limits):
+    kept = [n for n in range(-1100, 1100) if not redact(line % n).flagged]
+    assert (kept[0], kept[-1], len(kept)) == (*limits, limits[1] - limits[0] + 1)
+    assert kept == [
+        n for n in range(-1100, 1100) if getattr(parse_line(line % n), attribute, None) is not None
+    ]
+
+
+def test_the_numbers_of_a_station_are_each_a_channel_or_a_signal():
+    line = f"DATA:STA:{MAC},{MAC},%d,-50"
+    kept = [n for n in range(-1100, 1100) if not redact(line % n).flagged]
+    assert kept == list(range(-120, 256))
+
+
 def test_only_a_family_hint_in_its_own_form_is_kept():
     for tail in ("BLE,SF=0123", "BLE,SF=01,SF=Ann", "BLE,XX=01"):
         assert redact(f"DATA:BT:x,{MAC},-62,{tail}").flagged
@@ -235,3 +353,29 @@ def test_no_part_of_a_name_survives_in_a_record(name, kind):
     named = re.fullmatch(rf"DATA:{kind}:(.*),{SYNTHETIC},{tail}", text, re.DOTALL)
     assert named, text
     assert all(re.fullmatch(rf"{NAME}|\s*", part) for part in named[1].split(","))
+
+
+@given(
+    st.text(max_size=40),
+    st.sampled_from(
+        [
+            ("BEACON:%s,MAC,6,-50,OPEN", ",6,-50,OPEN"),
+            ("PROBE:MAC,%s,6,-60", ",6,-60"),
+            ("PWN:%s,MAC,6,-60,pwnagotchi,3", ",6,-60,pwnagotchi,3"),
+            ("PINE:%s,MAC,6,-60,OTHER", ",6,-60,OTHER"),
+            ("FLOCK:MAC,%s,-60,,MFR", ",-60,,MFR"),
+            ("FLOCK:MAC,%s,-60,,MFR,BLE", ",-60,,MFR,BLE"),
+            ("META:MAC,%s,-60,,", ",-60,,"),
+            ("NYANBOX:MAC,%s,-60,,,,,", ",-60,,,,,"),
+            ("BISCUIT:MAC,%s,-60,,", ",-60,,"),
+        ]
+    ),
+)
+def test_no_part_of_a_name_survives_in_a_record_of_another_scan(name, record):
+    line, end = record
+    result = redact("DATA:" + line.replace("MAC", MAC).replace("%s", name))
+    assert not result.flagged
+    rest = result.text.removeprefix("DATA:" + line.partition(":")[0] + ":")
+    assert rest.endswith(end)
+    middle = re.sub(rf",?{SYNTHETIC},?", "", rest.removesuffix(end), count=1)
+    assert all(re.fullmatch(rf"{NAME}|\s*", part) for part in middle.split(","))
