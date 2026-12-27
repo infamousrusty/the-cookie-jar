@@ -116,7 +116,10 @@ To add or move a tool, change its line in the `.in` file, run
 and the app image's Python (3.13), each with the pinned pip-tools; set
 `PYTHON_CI` and `PYTHON_IMAGE` if they are not `python3.12` and `python3.13`.
 `bridge/tests/test_tool_locks.py` fails while a lock and its input disagree,
-or when a workflow installs anything without `--require-hashes`. The Home
+or when a workflow installs anything without `--require-hashes`. If that test
+fails on a Dependabot pull request, run `scripts/lock_tools.sh` on its branch
+and commit the locks: the bridge's lock, for one, is not a pair that Dependabot
+is known to recompile. The Home
 Assistant test environments (`scripts/ha_test_env.sh`) are not locked: Home
 Assistant resolves its components against its own constraints file when they
 are installed.
