@@ -41,8 +41,7 @@ READS = {
     "device_profiles_sync": {},
     "device_profile_sync": {"mac": ADDRESS},
     "map_sessions_sync": {},
-    "migration_status_sync": {},
-    "migration_statuses_sync": {},
+    "annotated_sync": {},
     "upload_exists_sync": {"upload_id": UPLOAD},
     "integrity_check_sync": {},
     "look_over_sync": {},
@@ -69,8 +68,6 @@ WRITES = {
     "_say_of_archive_sync",
     "_stored_version_sync",
     "audit_action_sync",
-    "backfill_category_batch_sync",
-    "backfill_sprint3_batch_sync",
     "canonicalise_observation_times_sync",
     "canonicalise_receipt_times_sync",
     "check_archive_sync",
@@ -78,12 +75,16 @@ WRITES = {
     "delete_rows_sync",
     "delete_upload_sync",
     "empty_log_sync",
+    "forget_audit_sync",
     "index_entry_sync",
     "ingest_upload_sync",
     "initialize_sync",
+    "keep_annotations_sync",
     "keep_open_sync",
     "reload_lookup_lists_sync",
     "restore_archive_sync",
+    "rewrite_searches_sync",
+    "say_all_filed_sync",
     "take_over_sync",
     "update_observation_sync",
 }
@@ -111,11 +112,14 @@ def db(tmp_path) -> WardriveDatabase:
     database = WardriveDatabase(tmp_path / "index.sqlite3")
     database.initialize_sync()
     assert database.ingest_upload_sync(_drive(), _about(), "incoming/x/a") == 40
-    with database._connect() as writing:  # a new index has had no migration
-        writing.execute(
-            "INSERT INTO migration_state VALUES('made_up_v1','completed','1',1,'a','b','c')"
-        )
+    _write_on(database, 5, "a note")
     return database
+
+
+def _write_on(database: WardriveDatabase, number: int, note: str) -> int | None:
+    return database.update_observation_sync(
+        number, note=note, review_status="new", map_excluded=False, folder_of=lambda _place: None
+    )
 
 
 def _in_a_thread(work, seconds: float = SECONDS):
@@ -192,14 +196,7 @@ def test_a_change_waits_only_while_an_upload_is_stored(db, monkeypatch):
     upload.start()
     try:
         assert making.wait(SECONDS)
-        note = partial(
-            db.update_observation_sync,
-            observation_id=1,
-            note="seen",
-            review_status="new",
-            map_excluded=False,
-        )
-        assert _in_a_thread(note)
+        assert _in_a_thread(partial(_write_on, db, 1, "seen")) == 0
         assert db.get_observation_sync(1)["note"] == "seen"
     finally:
         go_on.set()

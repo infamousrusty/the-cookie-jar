@@ -17,11 +17,13 @@ Blocking file I/O: call these from a worker thread, never from the event loop.
 from __future__ import annotations
 
 import json
-import os
+import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from ..files import replace_file
 
 
 class StateError(RuntimeError):
@@ -50,38 +52,12 @@ def newer_version(data: object, known: int, key: str = "version") -> int | None:
     return found if type(found) is int and found > known else None
 
 
-def fsync_directory(directory: Path) -> None:
-    """Flush a directory entry so a rename survives power loss."""
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def write_json_atomic(path: Path, data: Any) -> None:
-    """Replace ``path`` with ``data`` so a reader sees the old or the new file.
-
-    The new content is written to a sibling temporary file created with mode
-    0600, flushed to disk, then renamed over the target. A crash at any point
-    leaves either the previous file or the complete new one, never a torn one.
-    """
+    """Replace ``path`` with ``data``, whole or not at all (:func:`replace_file`)."""
     encoded = json.dumps(data, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    temporary = path.with_name(f".{path.name}.tmp-{secrets.token_hex(4)}")
     try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(encoded)
-                handle.flush()
-                os.fsync(handle.fileno())
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
-        os.replace(temporary, path)
-        fsync_directory(path.parent)
+        replace_file(path, encoded)
     except OSError as err:
-        temporary.unlink(missing_ok=True)
         raise StateError(f"cannot write {path.name}: {err.strerror or err}") from err
 
 
@@ -102,3 +78,23 @@ def read_json(path: Path) -> Any | None:
         return json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError) as err:
         raise StateError(f"{path.name} is not valid JSON; move it aside to start afresh") from err
+
+
+_KEY = re.compile(r"[0-9a-f]{64}")
+
+
+def load_or_create_key(path: Path) -> bytes:
+    """A key of this install: 32 random bytes, created on first use.
+
+    A file that exists but is not a key is an error, never replaced: under a new key
+    everything that was named with the old one would have another name.
+    """
+    saved = read_json(path)
+    if saved is None:
+        key = secrets.token_bytes(32)
+        write_json_atomic(path, {"key": key.hex()})
+        return key
+    value = saved.get("key") if isinstance(saved, dict) else None
+    if not isinstance(value, str) or not _KEY.fullmatch(value):
+        raise StateError(f"{path.name} does not hold a key; move it aside to make a new one")
+    return bytes.fromhex(value)

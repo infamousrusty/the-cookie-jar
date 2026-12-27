@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from wardrive_receiver import files as files_module
 from wardrive_receiver.database import WardriveDatabase, normalise_record
 from wardrive_receiver.enrichment import OfflineRegistry
 from wardrive_receiver.parser import (
@@ -26,7 +27,6 @@ from wardrive_receiver.security import (
     token_is_strong,
     valid_token,
 )
-from wardrive_receiver.service import state as state_module
 from wardrive_receiver.service.archive import ArchiveStore
 from wardrive_receiver.service.limits import FailureThrottle, WindowLimiter, peer_key
 from wardrive_receiver.service.settings import MIB, ConfigError, from_mapping, load
@@ -191,7 +191,7 @@ def test_a_failed_write_keeps_the_previous_state_and_leaves_no_debris(tmp_path, 
     def fail(source, destination):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(state_module.os, "replace", fail)
+    monkeypatch.setattr(files_module.os, "replace", fail)
     with pytest.raises(StateError, match="No space left"):
         write_json_atomic(path, {"generation": 2})
     assert read_json(path) == {"generation": 1}

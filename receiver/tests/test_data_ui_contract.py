@@ -36,7 +36,8 @@ from biscuit_bridge.receiver_admin import ReceiverAdmin
 from biscuit_bridge.receiver_entities import ReceiverMonitor
 from biscuit_bridge.webui import build_app
 from wardrive_receiver import lookup_lists, map_layers, models
-from wardrive_receiver.database import ALLOWED_REVIEW_STATES, RADIO_ALIASES
+from wardrive_receiver.database import RADIO_ALIASES
+from wardrive_receiver.notes import REVIEW_STATES
 from wardrive_receiver.service import archive, data_api, lookups, room, searches
 from wardrive_receiver.service import receiver as receiver_module
 from wardrive_receiver.service.server import Service
@@ -110,7 +111,13 @@ def test_every_data_view_works_end_to_end(tmp_path):
 
         async with ui.patch(
             f"/app/api/data/observations/{observation['id']}",
-            json={"note": "check later", "review_status": "interesting", "map_excluded": True},
+            json={
+                "note": "check later",
+                "review_status": "interesting",
+                "map_excluded": True,
+                "upload_id": inspected["upload_id"],
+                "source_row": inspected["source_row"],
+            },
             headers={**WRITE, **ADMIN, REMOTE_USER_ID_HEADER: ACTOR},
         ) as resp:
             assert resp.status == 200
@@ -195,8 +202,13 @@ def test_a_damaged_index_is_made_anew_through_the_page(tmp_path):
         before = await _get(ui, "/app/api/data/rebuild")
         assert before.pop("free_bytes") > before.pop("needed_bytes") > stats["archive_bytes"]
         assert before == {"state": "none"}
+        first = await _get(ui, "/app/api/data/observations/1")
         note = {"note": "kept", "review_status": "new", "map_excluded": False}
+        note |= {name: first[name] for name in ("upload_id", "source_row")}
         assert (await ask("PATCH", "data/observations/1", json=note))[0] == 200
+        note["source_row"] += 1  # As from a page that is older than the index.
+        changed = await ask("PATCH", "data/observations/1", json=note)
+        assert changed == (409, {"error": "observation_changed"})
 
         receiver._give_up_index("a page is wrong")
         assert await ask("GET", "data/stats") == (502, {"error": "index_damaged"})
@@ -219,6 +231,8 @@ def test_a_damaged_index_is_made_anew_through_the_page(tmp_path):
         assert await _get(ui, "/app/api/data/stats") == {
             **stats,
             "index_bytes": receiver.database.size_sync(),
+            # The note is in the archive too.
+            "archive_bytes": receiver._archive.size_bytes_sync(),
         }
         audit = await _get(ui, "/app/api/data/audit")
         assert audit["items"][0]["action"] == "index_rebuilt"
@@ -489,7 +503,7 @@ def test_the_lists_in_the_page_are_the_receivers():
     named = _keys(_of_the_page("data.js", "FILTER_NAMES"))
     assert set(named) == (data_api._FILTERS_OBSERVATIONS | data_api._FILTERS_DEVICES) - paged
     states = _first_of_each(_of_the_page("data.js", "REVIEW_STATES"))
-    assert set(states) == ALLOWED_REVIEW_STATES
+    assert set(states) == REVIEW_STATES
     decimals = _first_of_each(_of_the_page("data.js", "DECIMALS"))
     assert sorted(map(int, decimals)) == list(data_api.SHARE_SAFE_DECIMALS)
     kinds = _first_of_each(_of_the_page("settings.js", "KINDS"))
@@ -544,7 +558,7 @@ def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
         assert set(built_in) <= set(receiver_data.LOOKUP_FIELDS)
     assert receiver_data.MAX_SAVED_SEARCHES == searches.MAX_SAVED_SEARCHES
     assert receiver_data.MAX_SEARCH_NAME == searches.MAX_NAME_LENGTH
-    assert receiver_data.REVIEW_STATES == ALLOWED_REVIEW_STATES
+    assert receiver_data.REVIEW_STATES == REVIEW_STATES
     assert receiver_data.PAYLOAD_EXTENSIONS == archive.PAYLOAD_EXTENSIONS
     assert receiver_admin.ACTOR_HEADER == data_api.ACTOR_HEADER
     assert receiver_data._ACTOR.pattern == data_api._ACTOR.pattern

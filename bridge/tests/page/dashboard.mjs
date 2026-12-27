@@ -9,8 +9,7 @@ const stats = {
   radio_types: {}, detection_categories: {},
 };
 const health = {
-  integrity: { ok: false, results: ["a page is wrong"], schema_version: 9, foreign_key_violations: 0 },
-  migrations: [],
+  integrity: { ok: false, results: ["a page is wrong"], schema_version: 10, foreign_key_violations: 0 },
 };
 const failing = (code) => ({ ok: false, status: 502, json: async () => ({ error: code }) });
 const giving = (data) => ({ ok: true, status: 200, json: async () => data });
@@ -55,7 +54,7 @@ const start = async () => { press(START); press(CONFIRM); await settle(); };
 
 // Damaged: the page says so, what making it anew can lose and needs, and offers that.
 await show();
-says("The index of the uploads is damaged", "what cannot be read of them is lost", "uploads that are deleted in that time");
+says("The index of the uploads is damaged", "what cannot be read of it is lost", "uploads that are deleted in that time");
 says("Needs 5.00 GiB free", "7.00 GiB are free");
 assert.deepEqual(offered(), [START]);
 press(START);
@@ -121,9 +120,9 @@ rebuild = {
 };
 index = giving(stats);
 await start();
-const RESULT = ["The index was made anew on ", ": 3 uploads", "of 4 observations", "5 lines of the audit log",
+const RESULT = ["The index was made anew on ", ": 3 uploads", "on 4 of their observations", "5 lines of the audit log",
   "1 files could not be indexed", "2 files could not be read. They stay in the archive",
-  "6 entries of the old index", "8 observations of the old index could not be read", "7 uploads of the old index are not in the new one",
+  "6 notes or lines of the audit log could not be taken over", "8 observations of the old index could not be read", "7 uploads of the old index are not in the new one",
   "Parts of the old index"];
 says(...RESULT, "3.0 MiB of 8.00 GiB");
 assert.ok(!page.textContent.includes("Nothing was lost"));

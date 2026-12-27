@@ -663,7 +663,7 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
 
 | View | What it does |
 | --- | --- |
-| Dashboard (`#/data/dashboard`) | Totals, how much of the storage limit is used, counts by radio, detection, upload format and review state, each linking into Observations; index health (`PRAGMA quick_check` and the schema migrations) and a confirmed Re-index; **Make the index anew** where the index is damaged or the check finds something wrong |
+| Dashboard (`#/data/dashboard`) | Totals, how much of the storage limit is used, counts by radio, detection, upload format and review state, each linking into Observations; index health (`PRAGMA quick_check` and the schema version) and a confirmed Re-index; **Make the index anew** where the index is damaged or the check finds something wrong |
 | Observations (`#/data/observations`) | Search and filters (radio, detection, review state, signal range, dates, upload, with GPS only), kept in the address so a view can be bookmarked; inspect one record with its original row fields; set its review state, note and map exclusion |
 | Device profiles (`#/data/devices`) | Each address seen, with first and last seen, count, average signal and sessions; a profile with every sighting |
 | Uploads (`#/data/uploads`) | Each accepted upload with its node, format, size, hash and record count; its observations; the original file; delete |
@@ -788,7 +788,9 @@ Stage 2, third part.
 - **Every export is audited, and fails closed.** The audit entry
   (`data_exported` or `evidence_exported`) records the format, profile,
   rows, matches, size, the file's SHA-256, the filters and the account that
-  asked. If the entry cannot be written, no file is returned. The SHA-256 is
+  asked. Of a searched text it has a keyed digest, not the text
+  ([ADR-0043](architecture/decisions/0043-what-people-wrote-lies-beside-the-upload.md)).
+  If the entry cannot be written, no file is returned. The SHA-256 is
   shown to the user, so a file handed on can be matched to its entry.
 - **Spreadsheet formula guard.** A CSV cell that starts with `=`, `+`, `-`,
   `@`, a tab, a carriage return or a line feed (and the full-width forms of

@@ -173,6 +173,7 @@ globalThis.document = {
   querySelector: (selector) => document.body.querySelector(selector),
   createTextNode: (text) => new Text(text),
   getSelection: () => null,
+  getElementById: (id) => all(document.body, (el) => el.id === id)[0] || null,
 };
 document.body = new Element("body");
 document.activeElement = document.body;

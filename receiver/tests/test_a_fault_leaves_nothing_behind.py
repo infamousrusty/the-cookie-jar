@@ -18,12 +18,14 @@ from pathlib import Path
 import pytest
 from service_helpers import CSV_UPLOAD, STREAM_UPLOAD, make_config, run
 
+from wardrive_receiver import files as files_module
+from wardrive_receiver import notes
 from wardrive_receiver.database import WardriveDatabase
 from wardrive_receiver.service import archive as archive_module
 from wardrive_receiver.service import receiver as receiver_module
-from wardrive_receiver.service import state as state_module
 from wardrive_receiver.service.errors import AdminError
 from wardrive_receiver.service.receiver import IngestRejected, Receiver
+from wardrive_receiver.service.state import StateError
 
 DAY = timedelta(days=1)
 
@@ -75,7 +77,7 @@ def disk(monkeypatch) -> _Disk:
     disk = _Disk()
     monkeypatch.setattr(archive_module, "os", disk)
     monkeypatch.setattr(archive_module, "shutil", disk)
-    monkeypatch.setattr(state_module, "os", disk)
+    monkeypatch.setattr(files_module, "os", disk)
     mkdir = Path.mkdir
 
     def counted(self, *args, **kwargs):
@@ -111,7 +113,9 @@ async def _send(receiver, token, payload=CSV_UPLOAD, key="one"):
 
 
 def _entries(receiver):
-    return sorted(path.parent.name for path in receiver._archive.root.glob("incoming/*/*/*.json"))
+    return sorted(
+        path.parent.name for path in receiver._archive.root.glob("incoming/*/*/metadata.json")
+    )
 
 
 def _agree(receiver, uploads):
@@ -170,6 +174,62 @@ def test_an_upload_that_was_refused_can_be_sent_again(tmp_path, disk, for_good, 
         run(_with(home, first))
         if restart:
             run(_with(home, again))
+
+    _each_step(disk, attempt, for_good=for_good)
+
+
+def test_a_note_is_on_the_disk_before_anybody_hears_that_it_is_kept(tmp_path, disk):
+    async def body(receiver):
+        await _send(receiver, await _node(receiver))
+        [upload] = _entries(receiver)
+        disk.to_the_disk.clear()
+        await receiver.annotate(1, note="n", review_status="new", map_excluded=False)
+        (_, file), folder = disk.to_the_disk
+        assert file.startswith(f".{notes.FILE}.tmp-") and folder == ("fsync", upload)
+        [path] = receiver._archive.root.glob(f"incoming/*/{upload}/{notes.FILE}")
+        assert disk.written[file] == path.read_bytes()
+
+    run(_with(tmp_path, body))
+
+
+@pytest.mark.parametrize("for_good", [False, True], ids=["once", "from then on"])
+def test_a_note_is_kept_in_both_places_or_in_none(tmp_path, disk, for_good):
+    """What people wrote stands in a file beside the upload and in the index."""
+
+    def attempt(step):
+        home = tmp_path / str(step)
+
+        def of(receiver):
+            [upload] = _entries(receiver)
+            row = receiver.database.get_observation_sync(1)
+            [folder] = receiver._archive.root.glob(f"incoming/*/{upload}")
+            return row["note"], [item.note for item in notes.read(folder)]
+
+        async def first(receiver):
+            token = await _node(receiver)
+            [upload] = [(await _send(receiver, token)).upload_id]
+            words = {"review_status": "new", "map_excluded": False}
+            await receiver.annotate(1, note="before", **words)
+            with disk.failing(step, for_good=for_good):
+                try:
+                    is_kept = await receiver.annotate(1, note="after", **words)
+                except StateError:
+                    is_kept = False
+            note, filed = of(receiver)
+            assert note == ("after" if is_kept else "before")
+            # Where the disk fails for good, the file may be ahead of the index.
+            assert filed == [note] or (for_good and filed == ["after"])
+            if not for_good:
+                _agree(receiver, [upload])
+            return note
+
+        async def again(receiver):
+            note, filed = of(receiver)
+            _agree(receiver, _entries(receiver))
+            return [note] == filed and note
+
+        said = run(_with(home, first))
+        assert run(_with(home, again)) in ({said, "after"} if for_good else {said})
 
     _each_step(disk, attempt, for_good=for_good)
 

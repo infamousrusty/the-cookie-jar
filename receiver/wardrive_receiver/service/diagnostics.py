@@ -38,7 +38,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-from ..database import DB_SCHEMA_VERSION
+from ..schema import DB_SCHEMA_VERSION
 from .settings import ServiceConfig
 from .state import INDEX, LOOKUPS, NODES, SEARCHES, Newer
 

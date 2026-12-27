@@ -26,7 +26,9 @@ Home-Assistant-independent and importable with no network or event loop:
 | `device_lines.py` | The lines that a Biscuit prints: which hold an observation, and what it says |
 | `fields.py` | The names under which sources give an address, a name, a position or a cell |
 | `cells.py` | The cells of mobile networks in a WiGLE export |
-| `database.py` | SQLite schema, normalisation, migrations, queries, making the index agree with the archive |
+| `schema.py` | The tables and database indexes, and how the index of an earlier release gets them |
+| `database.py` | Normalisation, queries, making the index agree with the archive |
+| `notes.py` | What people wrote on an upload: the file beside it, and finding its observations again |
 | `security.py` | Hashed per-node token registry, token generation, rolling-hour quotas, export privacy |
 | `classification.py` | Explainable, offline rule-based classification |
 | `enrichment.py` | Offline IEEE OUI / Bluetooth SIG lookups |
@@ -300,6 +302,7 @@ warning.
 - Each deletion writes an audit row (`retention_purge`) holding the upload id,
   its hash and its record count, and nothing from the capture. For one without an index, the
   row is written when there is one again.
+- The same run deletes the entries of the audit trail that are older than 365 days.
 - An `Idempotency-Key` is remembered exactly as long as its upload. Once the
   upload is purged, the same key stores a new upload.
 
@@ -377,12 +380,14 @@ columns. If the reserve is reached on the way, the new index is given up and the
 What is due by its period is deleted before that. Retention waits meanwhile, and goes on right
 after it. What had begun is finished first, such as the deletion of a large upload.
 
-What people did is in no upload: review states, notes, what was taken off the map, and the
-audit trail. It is taken over from the old index as far as that can be read. An observation is
-known again by its upload, its address and its line, whatever its number and its place among the
-others are now, and the audit trail names it by its new number. What is missing is counted
-against what the old index says it had, because a damaged page can look like a page with fewer
-rows. `GET /v1/data/rebuild` says how far it is, and then what came of it:
+Review states, notes and what was taken off the map are
+[in the archive as well](#what-people-wrote), and go into the new index with their upload. The
+audit trail is only in the old one, and is taken over as far as that can be read. So is what
+people wrote on an upload without such a file. An observation is known again by its upload, its
+address and its line, whatever its number and its place among the others are now, and the audit
+trail names it by its new number. What is missing is counted against what the old index says it
+had, because a damaged page can look like a page with fewer rows. `GET /v1/data/rebuild` says how
+far it is, and then what came of it:
 
 | Field | Meaning |
 | --- | --- |
@@ -392,9 +397,9 @@ rows. `GET /v1/data/rebuild` says how far it is, and then what came of it:
 | `finished_at` | When it was done or failed |
 | `uploads`, `failed` | Afterwards: how many are in the new index, and how many could not be indexed; those are in the quarantine |
 | `unreadable` | Uploads whose file the disk could not read. They stay in the archive, the log names them, and each start tries them again |
-| `annotations`, `audit_rows` | Observations whose review was taken over, and entries of the audit trail |
-| `not_taken_over` | Reviews whose observation is not there any more, and entries of the audit trail that are known to be lost |
-| `observations_unread` | Observations that could not be read, so nobody can say whether somebody had written on them |
+| `annotations`, `audit_rows` | Observations in the new index with something that people wrote, and entries of the audit trail that were taken over |
+| `not_taken_over` | What people wrote on an observation that is not there any more (it stays in its file), and entries of the audit trail that are known to be lost |
+| `observations_unread` | Observations that could not be read, so nobody can say whether somebody had written on them. 0 if the old index says that all of that is in the archive |
 | `parts_unread` | Tables of the old index of which nobody can say how much is missing |
 | `uploads_lost` | Uploads that the old index had, that were not due, and that are not in the new one |
 
@@ -405,6 +410,24 @@ exchange is finished at the next start. The old index is kept in the quarantine 
 time**, and it is in the app's backups. The entry in the audit trail is `index_rebuilt`.
 
 `POST /v1/data/reindex` is the smaller tool: it makes a sound index agree with the archive.
+
+### What people wrote
+
+Review states, notes and what was taken off the map lie in `annotations.json`, in the folder
+of the upload (`archive/incoming/<day>/<upload>/`), and in the index. The file is written first,
+and the request is answered when both have it. It names each observation by its place in the
+upload (`row`), its line (`line`, the number that the parser gave it; JSON has none) and its
+address (`mac`), and goes with the upload when that is deleted. It counts against
+`max_archive_mib`.
+
+At each start the two are compared: what only one has goes to the other, and where they differ
+the file counts. The index counts where it was written to alone: by a release that does not know
+the files (up to 1.0.0-alpha.13), or while the folder of the upload was away. The log says for
+how many observations something was put back into the index, and the audit trail has it as
+`annotations_put_back`. A file that cannot be read is renamed to `annotations.unreadable.json`
+(with a random part in the name if there is one already), and the log names the upload. The
+index then writes a new one. The renamed file goes with the upload, and not before. How and why
+is in [ADR-0043](../docs/architecture/decisions/0043-what-people-wrote-lies-beside-the-upload.md).
 
 ### Backups
 
@@ -434,7 +457,9 @@ around it.
 These name the version of their format: the index (`wardrive.sqlite3`), the
 upload nodes (`sources.json`), the saved searches (`saved_searches.json`) and the
 lookup lists (`lookup_lists.json`). The archive has no version of its own and is
-covered by the index's. An older format is brought up to date at the start. A higher version than this release
+covered by the index's. An older format is brought up to date at the start. For the index that is
+one transaction, so an app that is stopped meanwhile begins again. An index from before the
+first release is treated like a damaged one. A higher version than this release
 knows means that a newer release wrote the file, and the app was then replaced
 by an older one. **This release leaves such a file exactly as it is.** Writing
 it would drop, without a word, what only the newer release knows.
@@ -513,13 +538,13 @@ owner-only and has no other authentication; the bridge is its only client.
 
 | Route | Does |
 | --- | --- |
-| `GET stats`, `GET health` | Totals and counts; `PRAGMA quick_check`, the schema version and each migration |
+| `GET stats`, `GET health` | Totals and counts; `PRAGMA quick_check` and the schema version |
 | `POST reindex` | Recovery as at start (an archived upload missing from the index is indexed, a damaged one quarantined), then the archive size measured again; audited. Afterwards every file is compared with the digest that it arrived with, in the background |
 | `GET rebuild`, `POST rebuild` | [The index made anew](#making-the-index-anew): body `{"confirm": "rebuild"}`, answered `202` at once; how far it is, and what came of it; audited |
 | `GET uploads`, `GET uploads/<id>` | Upload rows (never the archive path) |
 | `POST uploads/<id>/original` | The archived payload, as it arrived; the audit row (`upload_downloaded`) is written first and the download refused (500 `audit_not_written`) if it cannot be; 410 `archive_missing` when the index names a file that is gone |
 | `DELETE uploads/<id>` | Body `{"confirm": "<id>"}`. Archive first, then the index rows, under the same lock as an upload; if the archive cannot be removed nothing is deleted (500 `archive_not_removed`); audited with the hash and record count |
-| `GET observations`, `GET observations/<id>`, `PATCH observations/<id>` | Search and filters; one record with its original row; review state, note (2000 characters) and map exclusion, all three required, audited |
+| `GET observations`, `GET observations/<id>`, `PATCH observations/<id>` | Search and filters; one record with its original row; review state, note (2000 characters) and map exclusion, all three required, audited. With `upload_id` and `source_row`, both or neither, it is refused with 409 `observation_changed` if the number is that of another observation now: an index that is made anew numbers them afresh |
 | `GET devices`, `GET devices/profile` | One row per address; every sighting of one address |
 | `GET sessions`, `GET audit` | Upload sessions; the audit trail, paged |
 | `GET map/summary` | How many observations the filters leave on the map, and the rectangle they lie in. The observation filters apply to all three map routes, less paging and `has_gps` |
@@ -536,6 +561,11 @@ owner-only and has no other authentication; the bridge is its only client.
 - **Who.** `X-Cookie-Jar-Actor`, when present, must be 32 hexadecimal digits
   (a Home Assistant user id); it is put into each audit row the request
   writes.
+- **No searched text in the audit trail.** An export says which filters it used. For a
+  searched text, which can be an address or a network name, that is a keyed digest
+  (`query_hmac`: the first 32 hexadecimal digits of HMAC-SHA256 under the key in
+  `audit_key.json`, over `wardrive-audit-search-v1`, a zero byte and the text in lower case
+  without white space around it).
 - **Payload path.** The original is found inside the archive root only: a
   symbolic link, at the entry or the payload, or anything other than exactly
   one `payload.*` regular file, is refused.

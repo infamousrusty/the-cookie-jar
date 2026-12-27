@@ -4,6 +4,8 @@ Layout, which ``WardriveDatabase.restore_archive_sync`` reads back:
 
     <root>/incoming/<YYYY-MM-DD>/<upload id>/payload.<ext>
     <root>/incoming/<YYYY-MM-DD>/<upload id>/metadata.json
+    <root>/incoming/<YYYY-MM-DD>/<upload id>/annotations.json
+                                           what people wrote on it, if they did (``notes.py``)
     <root>/staging/<upload id>/            work in progress, never indexed
     <root>/quarantine/<time>-<name>/       could not be read or indexed, or an index
                                            that was replaced
@@ -34,7 +36,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .state import fsync_directory
+from ..files import fsync_directory
+from ..notes import is_written_on
 
 PAYLOAD_EXTENSIONS = {"json": "json", "csv": "csv", "biscuit_stream": "txt"}
 
@@ -197,6 +200,14 @@ class ArchiveStore:
             raise ValueError("not an archived upload")
         return target
 
+    def folder_sync(self, relative: str) -> Path | None:
+        """The folder of an archived upload, or ``None`` if it is not there any more."""
+        try:
+            folder = self._confined(relative)
+        except ValueError:
+            return None
+        return folder if folder.is_dir() and not (self.root / relative).is_symlink() else None
+
     def payload_path_sync(self, relative: str) -> Path | None:
         """The archived payload file of one upload, or ``None``.
 
@@ -206,12 +217,8 @@ class ArchiveStore:
         regular file. Symbolic links are never followed, so nothing outside the
         archive can be served on the index's word.
         """
-        try:
-            target = self._confined(relative)
-        except ValueError:
-            return None
-        unresolved = self.root / relative
-        if unresolved.is_symlink() or not target.is_dir():
+        target = self.folder_sync(relative)
+        if target is None:
             return None
         payloads = sorted(target.glob("payload.*"))
         if len(payloads) != 1:
@@ -236,8 +243,9 @@ class ArchiveStore:
         freed = 0
         if os.path.lexists(target):
             _delete(doomed)
-            freed = _tree_bytes(target)
             os.rename(target, doomed)
+            # Not before: somebody may be writing on it.
+            freed = _tree_bytes(doomed)
         if target.parent.is_dir():
             fsync_directory(target.parent)
         _delete(doomed)
@@ -249,13 +257,14 @@ class ArchiveStore:
         What stands under its id is from an earlier attempt that failed and could not be
         taken back, or that could not be indexed at the start. The same file again is
         deleted, because it is about to be stored. Another one is set aside: its sender
-        may have been told that it was accepted.
+        may have been told that it was accepted. So is one that somebody wrote on.
         """
         leftovers = sorted(self._incoming.glob(f"*/{upload_id}"))
         for entry in leftovers:
             relative = str(entry.relative_to(self.root)).replace(os.sep, "/")
             stored = self.payload_path_sync(relative)
-            if stored is not None and stored.read_bytes() == payload:
+            is_the_same = stored is not None and stored.read_bytes() == payload
+            if is_the_same and not is_written_on(entry):
                 self.remove_sync(relative)
             else:
                 self.quarantine_sync(entry, "replaced")

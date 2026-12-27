@@ -41,6 +41,8 @@ from biscuit_bridge.webui_app import build_shell_app  # noqa: E402
 
 WRITE = {WRITE_HEADER: "1"}
 UPLOAD = "0123456789abcdef0123456789abcdef"
+# Which observation a page means when it writes on one.
+PLACE = {"upload_id": UPLOAD, "source_row": 3}
 ACTOR = "a" * 32
 SHA = "ab" * 32
 PAYLOAD = b"MAC,SSID\nAA:BB:CC:DD:EE:FF,net\n"
@@ -197,10 +199,9 @@ class FakeData:
                         "check": "quick_check",
                         "results": ["ok"],
                         "foreign_key_violations": 0,
-                        "schema_version": 9,
+                        "schema_version": 10,
                         "path": "/data",
                     },
-                    "migrations": [{"migration_key": "m", "state": "completed", "cursor": 5}],
                 }
             )
         if (method, path) == ("POST", "/v1/data/reindex"):
@@ -595,7 +596,15 @@ def test_answers_are_allow_listed_projections():
         {key: ({"id": 7, "rssi": -50.0}).get(key) for key in receiver_data.DEVICE_HISTORY_FIELDS}
     ]
     assert out["audit"]["items"][0]["details"] == {"actor": ACTOR, "nested": None}
-    assert out["health"]["migrations"][0]["state"] == "completed"
+    assert out["health"] == {
+        "integrity": {
+            "ok": True,
+            "check": "quick_check",
+            "results": ["ok"],
+            "foreign_key_violations": 0,
+            "schema_version": 10,
+        }
+    }
 
 
 def test_a_malformed_answer_is_not_passed_on():
@@ -610,7 +619,7 @@ def test_a_malformed_answer_is_not_passed_on():
             fake.override = lambda _request, payload=payload: web.json_response(payload)
             async with client.get("/app/api/data/uploads") as resp:
                 answers.append(await _json(resp))
-        fake.override = lambda _request: web.json_response({"integrity": "x", "migrations": []})
+        fake.override = lambda _request: web.json_response({"integrity": "x"})
         async with client.get("/app/api/data/health") as resp:
             answers.append(await _json(resp))
         fake.override = lambda _request: web.json_response({"summary": {}, "history": "x"})
@@ -725,7 +734,7 @@ def test_ids_in_paths_must_match_before_they_cross():
             payload = (
                 {"confirm": "xyz"}
                 if method == "DELETE"
-                else {"note": "", "review_status": "new", "map_excluded": False}
+                else {"note": "", "review_status": "new", "map_excluded": False, **PLACE}
             )
             async with client.request(method, path, json=payload, headers=WRITE) as resp:
                 statuses.append(resp.status)
@@ -737,7 +746,7 @@ def test_ids_in_paths_must_match_before_they_cross():
 
 
 def test_annotation_is_checked_rebuilt_and_carries_the_actor():
-    good = {"note": "a\nb", "review_status": "reviewed", "map_excluded": True}
+    good = {"note": "a\nb", "review_status": "reviewed", "map_excluded": True, **PLACE}
 
     async def body(client, fake):
         refused = []
@@ -748,6 +757,12 @@ def test_annotation_is_checked_rebuilt_and_carries_the_actor():
             {**good, "note": "\x00"},
             {**good, "note": "n" * 2001},
             {**good, "note": None},
+            {**good, "upload_id": "../x"},
+            {**good, "upload_id": 1},
+            {**good, "source_row": 0},
+            {**good, "source_row": True},
+            {**good, "source_row": 2**63},
+            {name: value for name, value in good.items() if name not in PLACE},
         ):
             async with client.patch(
                 "/app/api/data/observations/7", json=bad, headers=WRITE

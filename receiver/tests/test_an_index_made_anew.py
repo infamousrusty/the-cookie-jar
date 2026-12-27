@@ -121,8 +121,23 @@ def _stored(config, uploads: int = 4, names: int = 200) -> str:
     return run(_with(config, body))
 
 
-def _damage(path: Path, table: str) -> None:
-    """Overwrite one page that holds rows of a table, from the middle of it."""
+def _only_in_the_index(config) -> None:
+    """As an earlier release left it: what people did is in no file beside the uploads."""
+    files = list(config.storage.data_dir.glob("archive/incoming/*/*/annotations.json"))
+    assert files
+    for path in files:
+        path.unlink()
+    with closing(sqlite3.connect(_index(config))) as db:
+        db.execute("DELETE FROM meta WHERE key='annotations_filed'")
+        db.execute("DROP INDEX idx_obs_annotated")
+        db.commit()
+
+
+def _damage(path: Path, table: str, *, silently: bool = False) -> None:
+    """Overwrite one page that holds rows of a table, from the middle of it.
+
+    Or let it say that it holds fewer than it does: nobody who reads it notices that.
+    """
     with closing(sqlite3.connect(path)) as db:
         (size,) = db.execute("PRAGMA page_size").fetchone()
         (root,) = db.execute("SELECT rootpage FROM sqlite_master WHERE name=?", (table,)).fetchone()
@@ -134,7 +149,12 @@ def _damage(path: Path, table: str) -> None:
         pointer = start + 12 + 2 * (cells // 2)
         cell = start + int.from_bytes(data[pointer : pointer + 2], "big")
         page = int.from_bytes(data[cell : cell + 4], "big")
-    data[(page - 1) * size : page * size] = b"\xa5" * size
+    start = (page - 1) * size
+    if silently:
+        assert int.from_bytes(data[start + 3 : start + 5], "big") > 2
+        data[start + 3 : start + 5] = (2).to_bytes(2, "big")
+    else:
+        data[start : start + size] = b"\xa5" * size
     path.write_bytes(data)
 
 
@@ -405,7 +425,7 @@ def test_what_an_index_takes_of_the_disk(tmp_path):
     file = _index(config).stat().st_size
     assert database.size_sync() == file
     with closing(sqlite3.connect(_index(config))) as other:
-        other.execute("UPDATE observations SET note='x'")
+        other.execute("UPDATE observations SET serial='x'")
         other.commit()
         log = _index(config).with_name("wardrive.sqlite3-wal").stat().st_size
         assert log > 0 and database.size_sync() == file + log
@@ -593,6 +613,7 @@ def test_what_can_be_read_of_a_damaged_index_is_taken_over(tmp_path):
     with sqlite3.connect(_index(config)) as db:
         db.execute("UPDATE observations SET note='row '||id")
     db.close()
+    _only_in_the_index(config)
     seen = _rows(_index(config), WHAT_WAS_SEEN)
     _damage(_index(config), "observations")
 
@@ -611,6 +632,111 @@ def test_what_can_be_read_of_a_damaged_index_is_taken_over(tmp_path):
     assert (kept.parent / "entry").read_bytes().startswith(b"SQLite format 3")
 
 
+def _write_on_all(config) -> None:
+    """Something on each of the 1,600, in the index and in no file."""
+    _stored(config, names=400)
+    with closing(sqlite3.connect(_index(config))) as db:
+        db.execute("UPDATE observations SET note='row '||id")
+        db.commit()
+    _only_in_the_index(config)
+
+
+def _all_filed(config) -> bool:
+    said = _rows(_index(config), "SELECT value FROM meta WHERE key='annotations_filed'")
+    return said == [("1",)]
+
+
+def _annotations(config) -> list[Path]:
+    return sorted(config.storage.data_dir.glob("archive/incoming/*/*/annotations.json"))
+
+
+def test_what_is_beside_the_uploads_is_not_in_doubt(tmp_path):
+    """Nobody is told to look for something that is there."""
+    config = make_config(tmp_path)
+    _write_on_all(config)
+
+    async def look(_ingest, _admin, receiver):
+        await receiver._looking
+
+    run(_with(config, look))
+    assert _all_filed(config) and len(_annotations(config)) == 4
+    with closing(sqlite3.connect(_index(config))) as db:
+        # Nobody wrote that: no entry of the audit log says so.
+        db.execute("UPDATE observations SET note='of the damage' WHERE id=1")
+        db.commit()
+    _damage(_index(config), "observations")
+
+    async def body(_ingest, admin, receiver):
+        await _until(lambda: receiver.refusal == INDEX_DAMAGED)
+        result = await _rebuilt(admin, receiver)
+        assert (result["annotations"], result["not_taken_over"]) == (1600, 0)
+        assert (result["observations_unread"], result["parts_unread"]) == (0, 0)
+
+    run(_with(config, body))
+    notes = {row[4] for row in _rows(_index(config), WHAT_PEOPLE_DID)}
+    assert notes == {f"row {number}" for number in range(1, 1601)}
+    assert _all_filed(config)
+
+
+async def _in_doubt(admin, receiver) -> None:
+    result = await _rebuilt(admin, receiver)
+    lost = 1600 - result["annotations"]
+    assert (0 < lost <= 40) and result["observations_unread"] == lost
+    assert (result["not_taken_over"], result["parts_unread"]) == (0, 0)
+
+
+@pytest.mark.parametrize("silently", [True, False])
+def test_what_was_in_no_file_when_the_index_was_damaged_is_in_doubt(tmp_path, silently):
+    """The first start writes the files from an index before that was looked over."""
+    config = make_config(tmp_path)
+    _write_on_all(config)
+    _damage(_index(config), "observations", silently=silently)
+
+    async def body(_ingest, admin, receiver):
+        await _until(lambda: receiver.refusal == INDEX_DAMAGED)
+        await _in_doubt(admin, receiver)
+
+    run(_with(config, body))
+
+
+@pytest.mark.parametrize("is_started_again", [True, False])
+def test_what_was_in_a_file_that_cannot_be_read_is_in_doubt(tmp_path, is_started_again):
+    config = make_config(tmp_path)
+    _write_on_all(config)
+
+    async def body(_ingest, admin, receiver):
+        await receiver._looking
+        assert _all_filed(config)
+        for path in _annotations(config):
+            path.write_text("{")
+        _damage(_index(config), "observations")
+        if not is_started_again:
+            await _in_doubt(admin, receiver)
+
+    run(_with(config, body))
+
+    async def again(_ingest, admin, receiver):
+        await _until(lambda: receiver.refusal == INDEX_DAMAGED)
+        await _in_doubt(admin, receiver)
+
+    if is_started_again:
+        run(_with(config, again))
+
+
+def test_a_note_in_a_file_that_fits_nothing_is_counted(tmp_path):
+    config = make_config(tmp_path)
+    _stored(config)
+    first = _annotations(config)[0]
+    first.write_text(first.read_text().replace('"02:', '"06:'))
+
+    async def body(_ingest, admin, receiver):
+        result = await _rebuilt(admin, receiver)
+        # And what the index says of the observation that it was written on is there.
+        assert (result["annotations"], result["not_taken_over"]) == (3, 1)
+
+    run(_with(config, body))
+
+
 def test_rows_that_can_be_read_and_make_no_sense(tmp_path):
     config = make_config(tmp_path)
     _stored(config)
@@ -626,6 +752,7 @@ def test_rows_that_can_be_read_and_make_no_sense(tmp_path):
             db.execute("UPDATE observations SET note=CAST(x'ff41' AS TEXT) WHERE note<>''")
             db.execute("UPDATE observations SET note=NULL WHERE review_status='ignored'")
         db.close()
+        _only_in_the_index(config)
         result = await _rebuilt(admin, receiver)
         assert (result["annotations"], result["audit_rows"]) == (3, 3)
         assert (result["not_taken_over"], result["parts_unread"]) == (1, 0)
@@ -639,12 +766,14 @@ def test_a_note_is_not_put_on_somebody_else(tmp_path):
     """What an earlier release read in a line may not be what is read there now."""
     config = make_config(tmp_path)
     _stored(config)
-    with sqlite3.connect(_index(config)) as db:
-        db.execute("UPDATE observations SET mac='02:00:00:00:99:99' WHERE note<>''")
-        db.execute("UPDATE observations SET review_status='unheard of' WHERE map_excluded")
-    db.close()
 
     async def body(_ingest, admin, receiver):
+        await receiver._looking
+        with sqlite3.connect(_index(config)) as db:
+            db.execute("UPDATE observations SET mac='02:00:00:00:99:99' WHERE note<>''")
+            db.execute("UPDATE observations SET review_status='unheard of' WHERE map_excluded")
+        db.close()
+        _only_in_the_index(config)
         result = await _rebuilt(admin, receiver)
         assert (result["annotations"], result["not_taken_over"]) == (1, 2)
 

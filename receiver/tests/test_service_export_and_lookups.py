@@ -12,6 +12,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import shutil
 import socket
 import ssl
@@ -231,7 +232,7 @@ def test_an_evidence_export_is_the_data_as_captured_and_says_so_in_the_audit(tmp
         (entry, *_rest) = await _audit(receiver)
         assert entry["action"] == "evidence_exported"
         assert entry["details"]["profile"] == "evidence"
-        assert entry["details"]["filters"] == "query=home-of-jo"
+        assert re.fullmatch(r"query_hmac=[0-9a-f]{32}", entry["details"]["filters"])
         assert entry["details"]["sha256"] == _sha(payload)
         assert "coordinate_decimals" not in entry["details"]
 

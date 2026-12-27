@@ -1,9 +1,9 @@
 """Make the index anew from the archive, beside the one that is in use.
 
-The archive holds every upload as it arrived, so the index can be made again: when it is
-damaged, or to get rid of the empty pages of a file that was much larger once. What people
-wrote about the uploads is only in the index, and is taken over from the old one as far as
-that can be read (``WardriveDatabase.take_over_sync``).
+The archive holds every upload as it arrived, with what people wrote on it, so the index can
+be made again: when it is damaged, or to get rid of the empty pages of a file that was much
+larger once. What only the old index has is taken over as far as that can be read
+(``WardriveDatabase.take_over_sync``).
 
 Two names stand beside the index while that is done. ``<index>.new`` is being written, and
 is thrown away at the next start. ``<index>.ready`` is whole, and only has to take the
@@ -25,8 +25,9 @@ from pathlib import Path
 from typing import Any
 
 from ..database import WardriveDatabase
+from ..files import fsync_directory
+from ..notes import FILE, is_written_on
 from .archive import ArchiveStore, inspect_upload
-from .state import fsync_directory
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,6 +78,8 @@ class Rebuild:
         # Those of them that never can be indexed, and those that could not be read now.
         self.failed = 0
         self.unreadable = 0
+        # What people wrote, by the files, on observations that there are not any more.
+        self._unplaced = 0
 
     def begin_sync(self) -> None:
         # An earlier run can have failed at the very end, with the old index moved away.
@@ -86,6 +89,8 @@ class Rebuild:
         )
         self._database.initialize_sync()
         entries = [entry for entry in self._archive.entries_sync() if not inspect_upload(entry)]
+        # Of two entries of one upload, the one that people wrote on is indexed.
+        entries.sort(key=lambda entry: not is_written_on(entry))
         self.uploads = len(entries)
         self._entries = iter(entries)
 
@@ -95,8 +100,11 @@ class Rebuild:
         until = time.monotonic() + seconds
         for entry in self._entries:
             try:
-                if not self._database.index_entry_sync(self._archive.root, entry):
+                unplaced = self._database.index_entry_sync(self._archive.root, entry)
+                if unplaced is None:
                     self.failed += 1
+                else:
+                    self._unplaced += unplaced
             except OSError as err:
                 # One bad place on the disk is not to cost all the others. Every start
                 # tries this one again.
@@ -114,9 +122,15 @@ class Rebuild:
     def take_over_sync(self, cutoff: datetime) -> dict[str, int]:
         assert self._database is not None
         if not self._index.exists():
-            return {"parts_unread": 1}  # Nobody can say what was in it.
-        taken: dict[str, int] = self._database.take_over_sync(self._index, cutoff)
-        return taken
+            # Nobody can say what was in it.
+            taken = {"parts_unread": 1, "annotations": self._database.annotated_sync()}
+        else:
+            # One that cannot be read was moved aside when its upload was indexed.
+            written_on = {e for e in self._archive.entries_sync() if is_written_on(e)}
+            filed = {entry.name for entry in written_on if (entry / FILE).is_file()}
+            in_doubt = {entry.name for entry in written_on} - filed
+            taken = self._database.take_over_sync(self._index, cutoff, filed, in_doubt)
+        return {**taken, "not_taken_over": taken.get("not_taken_over", 0) + self._unplaced}
 
     def finish_sync(self) -> None:
         """Put the new index in the place of the old one, if it is whole and in its file."""

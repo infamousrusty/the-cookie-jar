@@ -121,6 +121,7 @@ _KNOWN_ERRORS = frozenset(
         "confirmation_required",
         "upload_not_found",
         "observation_not_found",
+        "observation_changed",
         "device_not_found",
         "archive_missing",
         "archive_not_removed",
@@ -515,7 +516,7 @@ class ReceiverAdmin:
         return data.project_stats(await self._read("/v1/data/stats"))
 
     async def health(self) -> dict[str, Any]:
-        """A quick integrity check of the index, its schema and its migrations."""
+        """A quick integrity check of the index, and the version of its schema."""
         return data.project_health(await self._read("/v1/data/health"))
 
     async def reindex(self, *, actor: str | None = None) -> dict[str, int]:

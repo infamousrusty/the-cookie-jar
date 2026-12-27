@@ -423,6 +423,18 @@ def test_a_counter_beyond_belief_is_not_believed(old, given):
     assert said == {**expected, **NOTHING_IS_LOST, "parts_unread": 1}
 
 
+def test_a_number_of_what_was_deleted_that_cannot_be_read_is_none(old):
+    """The entries that retention deleted are not said to be lost, nor that all are there."""
+    deleted = "DELETE FROM audit_log WHERE id<=20"
+    _change(old, deleted, f"INSERT INTO meta VALUES('{salvage.AUDIT_DELETED}','20')")
+    expected = {"annotations": OF_ALL, "audit_rows": OF_ALL // 6 - 20, **NOTHING_IS_LOST}
+    assert _take_over(old)[0] == expected
+    _wreck(old, "meta", 0)
+    _index(old.with_name("again"), range(UPLOADS, 0, -1))
+    said = WardriveDatabase(old.with_name("again")).take_over_sync(old, CUTOFF)
+    assert said == {**expected, "parts_unread": 1}
+
+
 def test_an_upload_whose_time_was_up_is_in_the_audit_log(old):
     _forget(old.with_name("new"), 1, 2)
     _change(old, ("UPDATE uploads SET received_at=? WHERE upload_id=?", (LONG_AGO, _id(1))))

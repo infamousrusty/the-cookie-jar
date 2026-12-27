@@ -31,11 +31,12 @@ from typing import Any
 
 from aiohttp import web
 
-from ..database import ALLOWED_REVIEW_STATES
 from ..map_layers import MAX_ZOOM, MIN_ZOOM, Area
 from ..models import LABEL
+from ..notes import REVIEW_STATES
+from .errors import AdminError
 from .lookups import valid_id as valid_lookup_id
-from .receiver import EXPORT_PROFILES, AdminError, Receiver
+from .receiver import EXPORT_PROFILES, Receiver
 from .searches import MAX_SAVED_SEARCHES, SavedSearches
 from .searches import valid_id as valid_search_id
 
@@ -92,7 +93,7 @@ MAP_FIELDS = (
 # thousands. The first few say enough.
 MAX_INTEGRITY_LINES = 20
 
-REVIEW_FILTERS = frozenset({"all", *ALLOWED_REVIEW_STATES})
+REVIEW_FILTERS = frozenset({"all", *REVIEW_STATES})
 
 # Upload fields that may leave the receiver. Notably not the archive path.
 UPLOAD_FIELDS = (
@@ -528,21 +529,25 @@ def clean_note(value: object) -> str:
 async def update_observation(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     observation_id = _observation_id(request)
-    data = await json_body(request, frozenset({"note", "review_status", "map_excluded"}))
-    if set(data) != {"note", "review_status", "map_excluded"}:
+    place = {"upload_id", "source_row"}
+    data = await json_body(request, frozenset({"note", "review_status", "map_excluded", *place}))
+    if (
+        set(data) - place != {"note", "review_status", "map_excluded"}
+        or len(place & set(data)) == 1
+    ):
         raise AdminError(400, "missing_field")
     review = data["review_status"]
-    if not isinstance(review, str) or review not in ALLOWED_REVIEW_STATES:
+    if not isinstance(review, str) or review not in REVIEW_STATES:
         raise AdminError(400, "invalid_review_status")
     excluded = data["map_excluded"]
     if not isinstance(excluded, bool):
         raise AdminError(400, "invalid_map_excluded")
-    updated = await receiver.change(
-        receiver.database.update_observation_sync,
-        observation_id=observation_id,
+    updated = await receiver.annotate(
+        observation_id,
         note=clean_note(data["note"]),
         review_status=review,
         map_excluded=excluded,
+        place=(data["upload_id"], data["source_row"]) if place <= set(data) else None,
         actor=_actor(request),
     )
     if not updated:
@@ -621,11 +626,10 @@ async def list_audit(request: web.Request) -> web.Response:
 
 
 async def get_health(request: web.Request) -> web.Response:
-    """Index health: a quick integrity check, the schema and every migration."""
+    """Index health: a quick integrity check, and the version of the schema."""
     receiver = _receiver(request)
     _only(request, frozenset())
     integrity = await receiver.look_over(receiver.database.integrity_check_sync, full=False)
-    migrations = await receiver.read(receiver.database.migration_statuses_sync)
     if not integrity["ok"]:
         receiver.look_again()
     return _no_store(
@@ -637,20 +641,6 @@ async def get_health(request: web.Request) -> web.Response:
                 "foreign_key_violations": len(integrity["foreign_key_violations"]),
                 "schema_version": integrity["schema_version"],
             },
-            "migrations": [
-                {
-                    key: item.get(key)
-                    for key in (
-                        "migration_key",
-                        "state",
-                        "rows_processed",
-                        "started_at",
-                        "updated_at",
-                        "completed_at",
-                    )
-                }
-                for item in migrations
-            ],
         }
     )
 

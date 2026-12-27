@@ -41,9 +41,10 @@ def test_index_filters_and_annotations(tmp_path):
     assert db.list_observations_sync(radio_type="BLE")["total"] == 1
     assert db.list_observations_sync(has_gps=True)["total"] == 1
     assert db.map_summary_sync()["total"] == 1
-    assert db.update_observation_sync(
-        1, note="reviewed", review_status="interesting", map_excluded=True
-    )
+    written = {"note": "reviewed", "review_status": "interesting", "map_excluded": True}
+    nowhere = lambda _place: None  # noqa: E731
+    assert db.update_observation_sync(1, **written, folder_of=nowhere) == 0
+    assert db.update_observation_sync(99, **written, folder_of=nowhere) is None
     assert db.get_observation_sync(1)["note"] == "reviewed"
     assert db.map_summary_sync() == {"total": 0, "bounds": None}
     assert db.audit_log_sync()["total"] == 1
@@ -295,42 +296,6 @@ def test_extended_technology_and_detection_categories_are_indexed_and_filterable
     assert db.stats_sync()["radio_types"]["UNKNOWN"] >= 1
     assert db.stats_sync()["detection_categories"]["AIRTAG"] == 1
     assert db.get_observation_sync(6)["raw"]["detectionCategory"] == "AirTag"
-
-
-def test_schema_migration_backfills_category_without_losing_annotations(tmp_path):
-    import sqlite3
-
-    path = tmp_path / "wardrive.sqlite"
-    db = WardriveDatabase(path)
-    db.initialize_sync()
-    payload = json.dumps({"observations": [{"Type": "AirTag", "name": "unknown-address"}]}).encode()
-    upload_id = "b2" * 16
-    meta = metadata(upload_id, payload)
-    meta["format"] = "json"
-    db.ingest_upload_sync(payload, meta, f"incoming/2026-10-12/{upload_id}")
-    db.update_observation_sync(
-        1, note="keep this annotation", review_status="interesting", map_excluded=True
-    )
-    # Simulate the v2 schema, which had no detection_category column and could mistake
-    # the device label for a transport type.
-    with sqlite3.connect(path) as conn:
-        for index in ("idx_obs_category", "idx_obs_map_area", "idx_obs_map_drive"):
-            conn.execute(f"DROP INDEX IF EXISTS {index}")
-        conn.execute("ALTER TABLE observations DROP COLUMN detection_category")
-        conn.execute("UPDATE observations SET radio_type='AIRTAG'")
-        conn.execute("UPDATE meta SET value='3' WHERE key='schema_version'")
-    db.initialize_sync()
-    # Migration is resumable and intentionally processed in bounded batches.
-    while True:
-        batch = db.backfill_category_batch_sync(1)
-        if batch["done"]:
-            break
-    result = db.get_observation_sync(1)
-    assert result["detection_category"] == "AIRTAG"
-    assert result["radio_type"] == "UNKNOWN"
-    assert result["note"] == "keep this annotation"
-    assert result["review_status"] == "interesting"
-    assert result["map_excluded"] == 1
 
 
 def test_all_requested_aliases_normalise_to_expected_filters(tmp_path):

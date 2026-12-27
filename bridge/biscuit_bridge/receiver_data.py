@@ -222,15 +222,6 @@ MAP_FIELDS = (
 
 AUDIT_FIELDS = ("id", "created_at", "action", "target_type", "target_id")
 
-MIGRATION_FIELDS = (
-    "migration_key",
-    "state",
-    "rows_processed",
-    "started_at",
-    "updated_at",
-    "completed_at",
-)
-
 REINDEX_FIELDS = ("indexed", "missing", "quarantined", "deferred")
 # An index that is made anew: the counts that each state has.
 _REBUILD_ROOM = ("needed_bytes", "free_bytes")
@@ -563,9 +554,18 @@ def session_filters(params: Mapping[str, str]) -> dict[str, str]:
 
 
 def clean_annotation(body: Mapping[str, Any]) -> dict[str, Any]:
-    """An annotation as the receiver takes it: all three fields, checked."""
-    if set(body) != {"note", "review_status", "map_excluded"}:
+    """An annotation as the receiver takes it: all fields, checked.
+
+    ``upload_id`` and ``source_row`` say which observation the page shows. When the index is
+    made anew, its number becomes that of another one.
+    """
+    if set(body) != {"note", "review_status", "map_excluded", "upload_id", "source_row"}:
         raise _refuse("missing_field")
+    upload_id, row = body["upload_id"], body["source_row"]
+    if not isinstance(upload_id, str) or not _UPLOAD_ID.fullmatch(upload_id):
+        raise _refuse("invalid_upload_id")
+    if type(row) is not int or not 0 < row < 2**63:
+        raise _refuse("invalid_source_row")
     note = body["note"]
     if (
         not isinstance(note, str)
@@ -579,7 +579,13 @@ def clean_annotation(body: Mapping[str, Any]) -> dict[str, Any]:
     excluded = body["map_excluded"]
     if not isinstance(excluded, bool):
         raise _refuse("invalid_map_excluded")
-    return {"note": note, "review_status": review, "map_excluded": excluded}
+    return {
+        "note": note,
+        "review_status": review,
+        "map_excluded": excluded,
+        "upload_id": upload_id,
+        "source_row": row,
+    }
 
 
 # -- projecting answers --------------------------------------------------------
@@ -864,8 +870,7 @@ def project_audit_entry(raw: object) -> dict[str, Any]:
 
 def project_health(raw: Mapping[str, Any]) -> dict[str, Any]:
     integrity = raw.get("integrity")
-    migrations = raw.get("migrations")
-    if not isinstance(integrity, Mapping) or not isinstance(migrations, list):
+    if not isinstance(integrity, Mapping):
         raise ReceiverUnavailable("receiver_bad_response")
     results = integrity.get("results")
     return {
@@ -878,7 +883,6 @@ def project_health(raw: Mapping[str, Any]) -> dict[str, Any]:
             "foreign_key_violations": scalar(integrity.get("foreign_key_violations")),
             "schema_version": scalar(integrity.get("schema_version")),
         },
-        "migrations": [project_row(entry, MIGRATION_FIELDS) for entry in migrations[:50]],
     }
 
 

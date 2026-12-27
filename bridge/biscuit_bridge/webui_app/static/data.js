@@ -213,11 +213,11 @@ function rebuildResult(r) {
   if (r.failed) lost.push(formatNumber(r.failed) + " files could not be indexed and are in the quarantine.");
   if (r.unreadable) lost.push(formatNumber(r.unreadable) + " files could not be read. They stay in the archive, and each start of the app tries them again.");
   if (r.uploads_lost) lost.push(formatNumber(r.uploads_lost) + " uploads of the old index are not in the new one, because of their file: it is missing, or one of those above.");
-  if (r.not_taken_over) lost.push(formatNumber(r.not_taken_over) + " entries of the old index could not be taken over.");
+  if (r.not_taken_over) lost.push(formatNumber(r.not_taken_over) + " notes or lines of the audit log could not be taken over.");
   if (r.observations_unread) lost.push(formatNumber(r.observations_unread) + " observations of the old index could not be read, so nobody can say whether they had a review state or a note.");
   if (r.parts_unread) lost.push("Parts of the old index could not be read at all, so nobody can say what else was in them.");
-  return "The index was made anew on " + formatTime(r.finished_at) + ": " + formatNumber(r.uploads) + " uploads. Taken over from the old one: review states, notes and map settings of "
-    + formatNumber(r.annotations) + " observations, and " + formatNumber(r.audit_rows) + " lines of the audit log. "
+  return "The index was made anew on " + formatTime(r.finished_at) + ": " + formatNumber(r.uploads) + " uploads, with what was written on " + formatNumber(r.annotations)
+    + " of their observations (review states, notes and map settings), and " + formatNumber(r.audit_rows) + " lines of the audit log. "
     + (lost.length ? lost.join(" ") : "Nothing was lost.");
 }
 
@@ -242,7 +242,7 @@ function rebuildCard(again, rebuild) {
   const body = h("div", {}, []);
   const card = h("div", { class: "card" }, [
     h("h2", { class: "card-title", text: "Make the index anew" }),
-    h("p", { class: "muted", text: "Reads every upload in the archive again, which can take many minutes. Uploads are refused meanwhile, and nothing can be looked at. Review states, notes, map settings and the audit log are taken over from the old index as far as they can be read: what cannot be read of them is lost, and so are uploads whose file is missing. The old index is kept in the quarantine for as long as other files there, with what it says of uploads that are deleted in that time." }),
+    h("p", { class: "muted", text: "Reads every upload in the archive again, which can take many minutes. Uploads are refused meanwhile, and nothing can be looked at. Review states, notes and map settings are in the archive as well, and come back with their uploads. If the index was damaged before this version of the app first ran, they are taken from it as far as they can be read. The audit log is only in the old index: what cannot be read of it is lost, and so are uploads whose file is missing. The old index is kept in the quarantine for as long as other files there, with what it says of uploads that are deleted in that time." }),
     rebuild && rebuild.needed_bytes !== undefined
       ? h("p", { class: "muted", text: "Needs " + formatBytes(rebuild.needed_bytes) + " free on the disk, the reserve for Home Assistant included. " + formatBytes(rebuild.free_bytes) + " are free." })
       : null,
@@ -295,7 +295,6 @@ function healthCard(again) {
       return;
     }
     const integrity = r.data.integrity;
-    const migrations = r.data.migrations || [];
     render(body, [
       h("div", { class: "stat-grid" }, [
         stat("Integrity", integrity.ok ? "ok" : "problems found", integrity.ok ? "ok" : "warn"),
@@ -303,13 +302,6 @@ function healthCard(again) {
         stat("Foreign-key problems", String(integrity.foreign_key_violations ?? 0), integrity.foreign_key_violations ? "warn" : ""),
       ]),
       integrity.ok ? null : h("ul", { class: "mono" }, integrity.results.map((line) => h("li", { text: line }))),
-      migrations.length
-        ? table(
-            ["Migration", "State", "Rows", "Updated"],
-            migrations.map((m) => [h("span", { class: "mono", text: m.migration_key || "—" }), m.state || "—", formatNumber(m.rows_processed), formatTime(m.updated_at)]),
-            "Migrations",
-          )
-        : placeholder("No migrations are recorded."),
       integrity.ok ? null : rebuildCard(again, (await api("GET", "api/data/rebuild")).data),
     ]);
   }, "secondary");
@@ -460,6 +452,9 @@ function annotationForm(observation, onSaved) {
       note: note.value,
       review_status: review.value,
       map_excluded: exclude.checked,
+      // Which one is meant: its number is another one in an index that was made anew.
+      upload_id: observation.upload_id,
+      source_row: observation.source_row,
     });
     status.textContent = r.ok ? "Saved. The change is in the audit log; the original upload is untouched." : r.error;
     if (r.ok) onSaved({ id: observation.id, leftOff: exclude.checked });

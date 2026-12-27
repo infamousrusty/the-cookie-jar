@@ -14,6 +14,14 @@ LABEL = re.compile(r"[A-Z0-9_+-]{1,40}")
 _LONGEST_READ = 1024
 
 
+def as_address(text: str) -> str:
+    """An address as a device is asked for by it: short, and with nothing that does not show."""
+    text = text.strip()[:64]
+    if text.isprintable():
+        return text
+    return "".join(char if char.isprintable() else "\ufffd" for char in text)
+
+
 def as_label(text: str, otherwise: str) -> str:
     """A name from an upload or a list of rules, in the form that ``LABEL`` allows."""
     text = normalize("NFKD", text.strip()[:_LONGEST_READ])

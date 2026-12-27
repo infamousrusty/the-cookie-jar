@@ -1,7 +1,8 @@
 """Local SQLite index for uploads and normalised wardrive observations.
 
-The original uploaded file remains the authoritative evidence artefact. This database is
-an expendable, rebuildable index plus user annotations and an audit trail.
+The original uploaded file remains the authoritative evidence artefact, and what people
+wrote on its observations stands in a file beside it (``notes.py``). This database is
+an expendable, rebuildable index of both, plus an audit trail.
 """
 
 from __future__ import annotations
@@ -17,15 +18,17 @@ import sqlite3
 import string
 import time
 import zlib
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Iterator
+from contextlib import closing, contextmanager, suppress
+from datetime import UTC, datetime, timedelta
 from functools import wraps
 from operator import itemgetter
 from pathlib import Path
 from threading import RLock
 from typing import Any
 
+from . import notes
 from .cells import TECHNOLOGIES, read_cell
 from .classification import classify, load_rules, normalise_rules
 from .enrichment import OfflineRegistry, get_default_registry
@@ -43,6 +46,7 @@ from .fields import (
     Fields,
     read_event,
 )
+from .files import leftovers
 from .map_layers import (
     DRIVE_CANDIDATES,
     DRIVE_MIN_SPAN_DEG,
@@ -57,22 +61,21 @@ from .map_layers import (
     grid_for,
     merge_cells,
 )
-from .models import CanonicalObservation, as_label
+from .models import CanonicalObservation, as_address, as_label
+from .notes import REVIEW_STATES
 from .parser import ARCHIVE_LIMITS, ARCHIVE_MAX_RECORDS, iter_records
-from .salvage import take_over
+from .salvage import AUDIT_DELETED, take_over
+from .schema import (
+    DB_SCHEMA_VERSION,
+    DEVICE_KEY_SQL,
+    IS_OPTED_OUT_SQL,
+    KEY_SQL,
+    prepare,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
-DB_SCHEMA_VERSION = 9
-
-# The form in which an address identifies a device: surrounding ASCII white
-# space removed, letters lowered. It is written once because SQLite uses an
-# index on an expression only for a query that repeats the expression. The
-# stored address and the candidate are both put through it by SQLite, so the
-# two sides of the comparison cannot disagree about what "lowered" means.
-_KEY_SQL = "lower(trim({}, ' ' || char(9,10,11,12,13)))"
-_DEVICE_KEY_SQL = _KEY_SQL.format("mac")
-_CANDIDATE_KEY_SQL = _KEY_SQL.format("?")
+_CANDIDATE_KEY_SQL = KEY_SQL.format("?")
 _ASCII_WHITE_SPACE = " \t\n\x0b\x0c\r"
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
@@ -87,7 +90,7 @@ def _device_signal_sql(device: str, order: str) -> str:
     return (
         "(SELECT one.rssi FROM observations AS one INDEXED BY idx_obs_address "  # nosec B608 - both arguments are constants of this module
         f"WHERE one.technology={device}.technology "
-        f"AND {_KEY_SQL.format('one.mac')}={device}.device_key AND one.rssi IS NOT NULL "
+        f"AND {KEY_SQL.format('one.mac')}={device}.device_key AND one.rssi IS NOT NULL "
         f"ORDER BY COALESCE(one.timestamp,'') {order},one.id {order} LIMIT 1)"
     )
 
@@ -95,7 +98,7 @@ def _device_signal_sql(device: str, order: str) -> str:
 def device_key(mac: str) -> str:
     """The address as it identifies a device, for use outside a query.
 
-    Mirrors ``_DEVICE_KEY_SQL`` as SQLite is normally built: only ASCII is
+    Mirrors ``DEVICE_KEY_SQL`` as SQLite is normally built: only ASCII is
     folded. An address is hexadecimal; anything else in the field is matched
     as it was received. It is used to tell two rows of one upload apart, never
     compared with a stored value: that comparison is made by SQLite alone.
@@ -222,11 +225,39 @@ def _compare(payload: Path, sha256: str, metadata: object) -> str:
 # of them, that takes about 80 ms.
 DELETE_BLOCK = 250
 
-ALLOWED_REVIEW_STATES = {"new", "reviewed", "interesting", "ignored"}
-
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _audit(
+    db: sqlite3.Connection, action: str, target_type: str, target_id: str, details: dict[str, Any]
+) -> None:
+    """Write an entry of the audit log, in the transaction that ``db`` is in."""
+    db.execute(
+        "INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) "
+        "VALUES(?,?,?,?,?)",
+        (_now(), action, target_type, target_id, json.dumps(details, separators=(",", ":"))),
+    )
+
+
+def _written_on(folder: Path) -> list[notes.Annotation] | None:
+    """What people wrote on an upload, by the file in its folder; ``None`` if nobody can say."""
+    try:
+        return notes.read(folder)
+    except notes.AnnotationsUnreadable as err:
+        _LOGGER.error(
+            "what was written on the observations of an upload cannot be read from its file, "
+            "which is moved aside: upload_id=%s name=%s error=%s",
+            folder.name,
+            err.moved_to,
+            err,
+        )
+        return None
+
+
+class ObservationChanged(Exception):
+    """The number of an observation is that of another one now: the index was made anew."""
 
 
 def _utc_iso(value: Any) -> str:
@@ -355,11 +386,8 @@ def _clip(value: Any, length: int = 2048) -> str | None:
 
 
 def _address(value: Any) -> str | None:
-    """An address as a device is asked for by it: short, and with nothing that does not show."""
     text = _clip(value)
-    if text is None or (text := text.strip()[:64]).isprintable():
-        return text
-    return "".join(char if char.isprintable() else "\ufffd" for char in text)
+    return None if text is None else as_address(text)
 
 
 RADIO_ALIASES = {
@@ -851,13 +879,6 @@ _OBSERVATION_COLUMNS = (
 )
 
 
-_MAP_INDEXES = (
-    (
-        "idx_obs_map_area",
-        "latitude,longitude,radio_type,timestamp,detection_category,rssi,review_status",
-    ),
-    ("idx_obs_map_drive", "upload_id,timestamp,latitude,longitude,radio_type"),
-)
 # The index is named and not left to the planner. Without statistics it takes
 # the index of whichever filter is an equality, such as the technology, and
 # then reads the wide row of every match in the collection to find its position.
@@ -870,13 +891,12 @@ _ON_MAP_BY_DRIVE = "observations INDEXED BY idx_obs_map_drive"
 # the index, whatever technology a record was labelled with. It is worked out
 # when it is asked for, through two indexes, and never stored: deleting the
 # upload that held the name takes the name with it.
-_IS_OPTED_OUT_SQL = f"NOT ({OPTED_IN_SQL})"
 _NETWORK_OPTED_IN_SQL = (
-    f"id NOT IN (SELECT other.id FROM (SELECT DISTINCT {_DEVICE_KEY_SQL} AS its_key "  # nosec B608 - constants only
+    f"id NOT IN (SELECT other.id FROM (SELECT DISTINCT {DEVICE_KEY_SQL} AS its_key "  # nosec B608 - constants only
     f"FROM observations INDEXED BY idx_obs_opted_out "
-    f"WHERE {_IS_OPTED_OUT_SQL} AND {_DEVICE_KEY_SQL}<>'') "
+    f"WHERE {IS_OPTED_OUT_SQL} AND {DEVICE_KEY_SQL}<>'') "
     "CROSS JOIN observations AS other INDEXED BY idx_obs_address "
-    f"ON {_KEY_SQL.format('other.mac')}=its_key)"
+    f"ON {KEY_SQL.format('other.mac')}=its_key)"
 )
 # What a map layer, and a share-safe file, may show of an observation.
 _ON_MAP = (MAPPABLE_SQL, _NETWORK_OPTED_IN_SQL)
@@ -937,6 +957,10 @@ def _contains(text: str) -> str:
     ``_nomap`` finds that and not every name with ``nomap`` after some letter.
     """
     return "%" + re.sub(r"([\\%_])", r"\\\1", text.strip()[:100]) + "%"
+
+
+# As the database indexes hold them (``schema.py``), so that a page is read and not sorted.
+_NEWEST_FIRST = "ORDER BY timestamp DESC,id DESC"
 
 
 def _observation_where(
@@ -1070,13 +1094,13 @@ class _NewDevices:
     # parameter.
     _KNOWN = (
         "SELECT 1 FROM observations INDEXED BY idx_obs_address "  # nosec B608
-        f"WHERE technology=? AND {_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} LIMIT 1"
+        f"WHERE technology=? AND {DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} LIMIT 1"
     )
     # A network that asks not to be mapped makes no event, not even for a record of it
     # that came without the name or under another technology, now or in an earlier upload.
     _ASKED_BEFORE = (
         "SELECT 1 FROM observations INDEXED BY idx_obs_opted_out "  # nosec B608
-        f"WHERE {_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} AND {_IS_OPTED_OUT_SQL} LIMIT 1"
+        f"WHERE {DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} AND {IS_OPTED_OUT_SQL} LIMIT 1"
     )
 
     def __init__(self, opted_out: set[str], received_at: Any) -> None:
@@ -1152,6 +1176,7 @@ class WardriveDatabase:
         lock_key = str(self.path.resolve())
         with _DB_LOCKS_GUARD:
             self._operation_lock = _DB_LOCKS.setdefault(lock_key, RLock())
+        self._files_have_all = False
         # Whether the write-ahead log still holds something: :meth:`empty_log_sync`.
         self.log_is_left = False
         self._kept_open: sqlite3.Connection | None = None
@@ -1215,16 +1240,7 @@ class WardriveDatabase:
     ) -> None:
         """Record a non-sensitive administrator action without retaining secret material."""
         with self._connect() as db:
-            db.execute(
-                "INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)",
-                (
-                    _now(),
-                    action[:80],
-                    target_type[:80],
-                    target_id[:128],
-                    json.dumps(details, separators=(",", ":")),
-                ),
-            )
+            _audit(db, action[:80], target_type[:80], target_id[:128], details)
 
     @contextmanager
     def _read(self) -> Iterator[sqlite3.Connection]:
@@ -1349,7 +1365,8 @@ class WardriveDatabase:
         """Create the index, or bring it up to date.
 
         An index with a higher version than this release knows is not touched:
-        :class:`NewerIndexError`.
+        :class:`NewerIndexError`. What an older one needs is done whole or not at all
+        (``schema.py``).
         """
         previous_version = self._stored_version_sync()
         if previous_version > DB_SCHEMA_VERSION:
@@ -1363,425 +1380,11 @@ class WardriveDatabase:
                 if resulting_mode != "wal":
                     raise sqlite3.OperationalError("unable_to_enable_wal")
             db.execute("PRAGMA wal_autocheckpoint=1000")
-            db.executescript("""
-            CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS uploads (
-                upload_id TEXT PRIMARY KEY, received_at TEXT NOT NULL, format TEXT NOT NULL,
-                content_type TEXT NOT NULL, sha256 TEXT NOT NULL, integrity_status TEXT NOT NULL DEFAULT 'verified', payload_bytes INTEGER NOT NULL,
-                record_count INTEGER NOT NULL DEFAULT 0, archive_relative_path TEXT NOT NULL,
-                indexed_at TEXT NOT NULL, source_metadata_json TEXT NOT NULL DEFAULT '{}',
-                source_id TEXT, source_name TEXT
-            );
-            CREATE TABLE IF NOT EXISTS observations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, upload_id TEXT NOT NULL REFERENCES uploads(upload_id) ON DELETE CASCADE,
-                source_row INTEGER NOT NULL, timestamp TEXT, radio_type TEXT NOT NULL DEFAULT 'UNKNOWN', detection_category TEXT NOT NULL DEFAULT 'UNCLASSIFIED', mac TEXT, ssid TEXT,
-                auth_mode TEXT, channel INTEGER, frequency INTEGER, rssi REAL, latitude REAL, longitude REAL,
-                altitude REAL, accuracy REAL, rcois TEXT, manufacturer_id TEXT, service_uuids TEXT,
-                manufacturer_data TEXT, service_data TEXT, address_type TEXT, source_collection TEXT, node_mac TEXT, serial TEXT, method TEXT,
-                signature_code TEXT, signature_profile TEXT, sf_flags INTEGER, spam_hint INTEGER, record_type TEXT, raw_json TEXT NOT NULL,
-                technology TEXT NOT NULL DEFAULT 'UNKNOWN', classification_confidence REAL NOT NULL DEFAULT 0,
-                classification_rule_id TEXT NOT NULL DEFAULT 'builtin.no-match', classification_evidence TEXT NOT NULL DEFAULT '[]',
-                vendor_name TEXT, vendor_prefix TEXT, vendor_registry TEXT, address_flags TEXT NOT NULL DEFAULT '{}',
-                bluetooth_company_id TEXT, bluetooth_company_name TEXT, service_uuid_names TEXT NOT NULL DEFAULT '[]',
-                mcc TEXT, mnc TEXT, lac TEXT, tac TEXT, cell_id TEXT, enodeb_id TEXT, nci TEXT,
-                pci INTEGER, band TEXT, network_generation TEXT, rsrp REAL, rsrq REAL, sinr REAL,
-                review_status TEXT NOT NULL DEFAULT 'new', note TEXT NOT NULL DEFAULT '', map_excluded INTEGER NOT NULL DEFAULT 0,
-                UNIQUE(upload_id, source_row)
-            );
-            CREATE TABLE IF NOT EXISTS audit_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, action TEXT NOT NULL,
-                target_type TEXT NOT NULL, target_id TEXT NOT NULL, details_json TEXT NOT NULL DEFAULT '{}'
-            );
-            CREATE TABLE IF NOT EXISTS migration_state (
-                migration_key TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'pending',
-                cursor INTEGER NOT NULL DEFAULT 0, rows_processed INTEGER NOT NULL DEFAULT 0,
-                started_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
-            );
-            CREATE TABLE IF NOT EXISTS lookup_sets (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, sha256 TEXT NOT NULL UNIQUE,
-                first_used_at TEXT NOT NULL, summary_json TEXT NOT NULL DEFAULT '{}'
-            );
-            CREATE INDEX IF NOT EXISTS idx_obs_upload ON observations(upload_id, source_row);
-            CREATE INDEX IF NOT EXISTS idx_obs_mac ON observations(mac);
-            CREATE INDEX IF NOT EXISTS idx_obs_ssid ON observations(ssid);
-            CREATE INDEX IF NOT EXISTS idx_obs_timestamp ON observations(timestamp);
-            CREATE INDEX IF NOT EXISTS idx_obs_geo ON observations(latitude, longitude);
-            CREATE INDEX IF NOT EXISTS idx_obs_type_rssi ON observations(radio_type, rssi);
-            CREATE INDEX IF NOT EXISTS idx_upload_date ON uploads(received_at);
-            """)
-            upload_columns = {row[1] for row in db.execute("PRAGMA table_info(uploads)")}
-            if "integrity_status" not in upload_columns:
-                db.execute(
-                    "ALTER TABLE uploads ADD COLUMN integrity_status TEXT NOT NULL DEFAULT 'verified'"
-                )
-            if "source_id" not in upload_columns:
-                db.execute("ALTER TABLE uploads ADD COLUMN source_id TEXT")
-            if "source_name" not in upload_columns:
-                db.execute("ALTER TABLE uploads ADD COLUMN source_name TEXT")
-            observation_columns = {row[1] for row in db.execute("PRAGMA table_info(observations)")}
-            sprint3_columns = {
-                "technology": "TEXT NOT NULL DEFAULT 'UNKNOWN'",
-                "classification_confidence": "REAL NOT NULL DEFAULT 0",
-                "classification_rule_id": "TEXT NOT NULL DEFAULT 'builtin.no-match'",
-                "classification_evidence": "TEXT NOT NULL DEFAULT '[]'",
-                "vendor_name": "TEXT",
-                "vendor_prefix": "TEXT",
-                "vendor_registry": "TEXT",
-                "address_flags": "TEXT NOT NULL DEFAULT '{}'",
-                "bluetooth_company_id": "TEXT",
-                "bluetooth_company_name": "TEXT",
-                "service_uuid_names": "TEXT NOT NULL DEFAULT '[]'",
-                "mcc": "TEXT",
-                "mnc": "TEXT",
-                "lac": "TEXT",
-                "tac": "TEXT",
-                "cell_id": "TEXT",
-                "enodeb_id": "TEXT",
-                "nci": "TEXT",
-                "pci": "INTEGER",
-                "band": "TEXT",
-                "network_generation": "TEXT",
-                "rsrp": "REAL",
-                "rsrq": "REAL",
-                "sinr": "REAL",
-            }
-            for column, sql_type in sprint3_columns.items():
-                if column not in observation_columns:
-                    db.execute(  # nosemgrep
-                        f"ALTER TABLE observations ADD COLUMN {column} {sql_type}"
-                    )
-            if "advertising_data" not in observation_columns:
-                db.execute("ALTER TABLE observations ADD COLUMN advertising_data TEXT")
-            for column, sql_type in (
-                ("source_collection", "TEXT"),
-                ("node_mac", "TEXT"),
-                ("serial", "TEXT"),
-                ("method", "TEXT"),
-                ("signature_code", "TEXT"),
-                ("signature_profile", "TEXT"),
-                ("sf_flags", "INTEGER"),
-                ("spam_hint", "INTEGER"),
-            ):
-                if column not in observation_columns:
-                    db.execute(  # nosemgrep
-                        f"ALTER TABLE observations ADD COLUMN {column} {sql_type}"
-                    )
-            db.execute(
-                "CREATE INDEX IF NOT EXISTS idx_obs_collection ON observations(source_collection)"
-            )
-            if "detection_category" not in observation_columns:
-                # Keep bootstrap bounded: older databases may contain many observations.
-                # Defer source-row classification to resumable batches after setup completes.
-                db.execute(
-                    "ALTER TABLE observations ADD COLUMN detection_category TEXT NOT NULL DEFAULT 'UNCLASSIFIED'"
-                )
-                db.execute(
-                    "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_pending','1')"
-                )
-                db.execute(
-                    "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_cursor','0')"
-                )
-            # Recover safely if an earlier release added the column but was interrupted
-            # before completing its old synchronous backfill.
-            pending_row = db.execute(
-                "SELECT value FROM meta WHERE key='category_backfill_pending'"
-            ).fetchone()
-            if not pending_row:
-                legacy_types = (
-                    "AIRTAG",
-                    "FMNA",
-                    "FMNA_TRACKER",
-                    "DULT_TRACKER",
-                    "IBEACON",
-                    "SMARTTAG",
-                    "FLIPPER_ZERO",
-                    "SKIMMER",
-                    "AXON",
-                    "META",
-                    "META_SMART_GLASSES",
-                    "NYANBOX",
-                    "BISCUIT",
-                    "MESHTASTIC",
-                    "FLOCK",
-                    "DRONE",
-                    "DRONE_REMOTE_ID",
-                    "ADS-B",
-                    "ADS_B",
-                )
-                placeholders = ",".join("?" for _ in legacy_types)
-                legacy = db.execute(  # nosemgrep
-                    f"SELECT 1 FROM observations WHERE UPPER(radio_type) IN ({placeholders}) LIMIT 1",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
-                    legacy_types,
-                ).fetchone()
-                if legacy:
-                    db.execute(
-                        "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_pending','1')"
-                    )
-                    db.execute(
-                        "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_cursor','0')"
-                    )
-            db.execute(
-                "CREATE INDEX IF NOT EXISTS idx_obs_category ON observations(detection_category)"
-            )
-            db.execute("CREATE INDEX IF NOT EXISTS idx_obs_device ON observations(technology,mac)")
-            # First-seen lookups: one probe per candidate device instead of a
-            # read of every device ever indexed (review finding S2). The
-            # expression is a constant of this module, never input. Not a
-            # partial index: SQLite then needs "mac IS NOT NULL" in the query
-            # to use it, and with that term it prefers a range scan of
-            # idx_obs_device over every address of the technology.
-            db.execute(  # nosemgrep
-                "CREATE INDEX IF NOT EXISTS idx_obs_address ON observations"
-                f"({_DEVICE_KEY_SQL}, technology)"
-            )
-            # The same two in the other order, from before a question was asked
-            # about an address alone. An older version makes it again.
-            db.execute("DROP INDEX IF EXISTS idx_obs_device_key")
-            if "lookup_set_id" not in observation_columns:
-                # Which lookup data labelled the row. NULL means it was
-                # labelled before this was recorded; it is never guessed.
-                db.execute("ALTER TABLE observations ADD COLUMN lookup_set_id INTEGER")
-            db.execute("CREATE INDEX IF NOT EXISTS idx_obs_vendor ON observations(vendor_name)")
-            # The map: what it may show, in the order each question is asked,
-            # with the columns its common filters need, so that counting a
-            # city or following a drive never reads the wide rows themselves.
-            # The condition is a constant of map_layers.py, never input.
-            for name, columns in _MAP_INDEXES:
-                db.execute(  # nosemgrep
-                    f"CREATE INDEX IF NOT EXISTS {name} ON observations({columns}) "
-                    f"WHERE {MAPPABLE_SQL}"
-                )
-            db.execute(  # nosemgrep
-                "CREATE INDEX IF NOT EXISTS idx_obs_opted_out ON observations"
-                f"({_DEVICE_KEY_SQL}) WHERE {_IS_OPTED_OUT_SQL}"
-            )
-            db.execute("CREATE INDEX IF NOT EXISTS idx_obs_cell ON observations(mcc,mnc,cell_id)")
-            has_observations = (
-                db.execute("SELECT 1 FROM observations LIMIT 1").fetchone() is not None
-            )
-            now = _now()
-            if has_observations and previous_version < 5:
-                # The v2 pass rebuilds all canonical projections, including the v6 columns.
-                db.execute(
-                    """INSERT OR IGNORE INTO migration_state
-                    (migration_key,state,cursor,rows_processed,started_at,updated_at,completed_at)
-                    VALUES('canonical_reclassification_v2','pending',0,0,?,?,NULL)""",
-                    (now, now),
-                )
-            elif has_observations and previous_version < 6:
-                # Existing v5 data only needs the newly introduced signature projection.
-                db.execute(
-                    """INSERT OR IGNORE INTO migration_state
-                    (migration_key,state,cursor,rows_processed,started_at,updated_at,completed_at)
-                    VALUES('canonical_reclassification_v3','pending',0,0,?,?,NULL)""",
-                    (now, now),
-                )
-            if has_observations and previous_version < 8:
-                db.execute(
-                    """INSERT OR IGNORE INTO migration_state
-                    (migration_key,state,cursor,rows_processed,started_at,updated_at,completed_at)
-                    VALUES('sprint3_enrichment_v1','pending',0,0,?,?,NULL)""",
-                    (now, now),
-                )
-            if previous_version != DB_SCHEMA_VERSION:
-                db.execute(
-                    "INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)",
-                    (str(DB_SCHEMA_VERSION),),
-                )
+            prepare(db, previous_version)
         try:
             os.chmod(self.path, 0o600)
         except OSError:
             pass
-
-    @_serialized_sync_operation
-    def backfill_category_batch_sync(self, batch_size: int = 250) -> dict[str, int | bool]:
-        """Resume canonical reclassification in bounded, commit-per-batch transactions."""
-        batch_size = max(1, min(int(batch_size), 2000))
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            migration = db.execute(
-                """SELECT * FROM migration_state
-                   WHERE migration_key LIKE 'canonical_reclassification_%' AND state!='completed'
-                   ORDER BY started_at,migration_key LIMIT 1"""
-            ).fetchone()
-            migration_key = migration["migration_key"] if migration else None
-            if not migration:
-                db.commit()
-                return {"done": True, "updated": 0, "last_id": 0, "errors": 0}
-            cursor = int(migration["cursor"])
-            rows = db.execute(
-                "SELECT id,upload_id,source_row,raw_json FROM observations "
-                "WHERE id>? ORDER BY id LIMIT ?",
-                (cursor, batch_size),
-            ).fetchall()
-            updated = 0
-            errors = 0
-            derived_columns = (
-                "timestamp",
-                "radio_type",
-                "detection_category",
-                "mac",
-                "ssid",
-                "auth_mode",
-                "channel",
-                "frequency",
-                "rssi",
-                "latitude",
-                "longitude",
-                "altitude",
-                "accuracy",
-                "rcois",
-                "manufacturer_id",
-                "service_uuids",
-                "manufacturer_data",
-                "service_data",
-                "advertising_data",
-                "address_type",
-                "source_collection",
-                "node_mac",
-                "serial",
-                "method",
-                "signature_code",
-                "signature_profile",
-                "sf_flags",
-                "spam_hint",
-                "record_type",
-                "raw_json",
-            )
-            set_clause = ",".join(f"{column}=?" for column in derived_columns)
-            for old in rows:
-                try:
-                    original = json.loads(old["raw_json"] or "{}")
-                    if not isinstance(original, dict):
-                        original = {"value": original}
-                    canonical = normalise_record(original, old["upload_id"], old["source_row"])
-                    values = [canonical.get(column) for column in derived_columns]
-                    db.execute(  # nosemgrep
-                        # Relabelled here with the packaged data alone, which
-                        # is not necessarily what is in effect: not recorded.
-                        f"UPDATE observations SET {set_clause},lookup_set_id=NULL WHERE id=?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
-                        (*values, old["id"]),
-                    )
-                    updated += 1
-                except (ValueError, TypeError, RecursionError, OverflowError):
-                    errors += 1
-            last_id = int(rows[-1]["id"]) if rows else cursor
-            done = len(rows) < batch_size
-            now = _now()
-            db.execute(
-                """UPDATE migration_state SET cursor=?,rows_processed=rows_processed+?,
-                   state=?,updated_at=?,completed_at=? WHERE migration_key=?""",
-                (
-                    last_id,
-                    updated,
-                    "completed" if done else "pending",
-                    now,
-                    now if done else None,
-                    migration_key,
-                ),
-            )
-            more_pending = db.execute(
-                """SELECT 1 FROM migration_state
-                   WHERE migration_key LIKE 'canonical_reclassification_%' AND state!='completed'
-                   LIMIT 1"""
-            ).fetchone()
-            all_done = done and not more_pending
-            db.execute(
-                "INSERT OR REPLACE INTO meta(key,value) VALUES('canonical_backfill_cursor',?)",
-                (str(last_id),),
-            )
-            db.execute(
-                "INSERT OR REPLACE INTO meta(key,value) VALUES('canonical_backfill_pending',?)",
-                ("0" if all_done else "1",),
-            )
-            db.execute(
-                "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_cursor',?)",
-                (str(last_id),),
-            )
-            db.execute(
-                "INSERT OR REPLACE INTO meta(key,value) VALUES('category_backfill_pending',?)",
-                ("0" if all_done else "1",),
-            )
-            db.commit()
-            return {"done": all_done, "updated": updated, "last_id": last_id, "errors": errors}
-
-    @_serialized_sync_operation
-    def backfill_sprint3_batch_sync(self, batch_size: int = 250) -> dict[str, int | bool]:
-        """Populate Sprint 3 derived fields in resumable batches without touching annotations."""
-        batch_size = max(1, min(int(batch_size), 2000))
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            migration = db.execute(
-                "SELECT * FROM migration_state WHERE migration_key='sprint3_enrichment_v1' AND state!='completed'"
-            ).fetchone()
-            if not migration:
-                db.commit()
-                return {"done": True, "updated": 0, "last_id": 0, "errors": 0}
-            cursor = int(migration["cursor"])
-            rows = db.execute(
-                "SELECT id,upload_id,source_row,raw_json FROM observations WHERE id>? ORDER BY id LIMIT ?",
-                (cursor, batch_size),
-            ).fetchall()
-            derived_columns = (
-                "timestamp",
-                "radio_type",
-                "detection_category",
-                "technology",
-                "classification_confidence",
-                "classification_rule_id",
-                "classification_evidence",
-                "vendor_name",
-                "vendor_prefix",
-                "vendor_registry",
-                "address_flags",
-                "bluetooth_company_id",
-                "bluetooth_company_name",
-                "service_uuid_names",
-                "mcc",
-                "mnc",
-                "lac",
-                "tac",
-                "cell_id",
-                "enodeb_id",
-                "nci",
-                "pci",
-                "band",
-                "network_generation",
-                "rsrp",
-                "rsrq",
-                "sinr",
-            )
-            set_clause = ",".join(f"{column}=?" for column in derived_columns)
-            updated = errors = 0
-            lookup_set_id = (
-                self._lookup_set_id(db, self.lookup_sha256, self.lookup_counts) if rows else None
-            )
-            for old in rows:
-                try:
-                    original = json.loads(old["raw_json"] or "{}")
-                    if not isinstance(original, dict):
-                        original = {"value": original}
-                    canonical = normalise_record(
-                        original, old["upload_id"], old["source_row"], self.registry, self.rules
-                    )
-                    values = [canonical.get(column) for column in derived_columns]
-                    db.execute(  # nosemgrep
-                        f"UPDATE observations SET {set_clause},lookup_set_id=? WHERE id=?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
-                        (*values, lookup_set_id, old["id"]),
-                    )
-                    updated += 1
-                except (ValueError, TypeError, RecursionError, OverflowError):
-                    errors += 1
-            last_id = int(rows[-1]["id"]) if rows else cursor
-            done = len(rows) < batch_size
-            now = _now()
-            db.execute(
-                """UPDATE migration_state SET cursor=?,rows_processed=rows_processed+?,
-                   state=?,updated_at=?,completed_at=? WHERE migration_key='sprint3_enrichment_v1'""",
-                (last_id, updated, "completed" if done else "pending", now, now if done else None),
-            )
-            db.commit()
-            return {"done": done, "updated": updated, "last_id": last_id, "errors": errors}
 
     def device_profiles_sync(
         self,
@@ -1821,7 +1424,7 @@ class WardriveDatabase:
         where = "WHERE " + " AND ".join(clauses)
         with self._read() as db:
             total = db.execute(  # nosemgrep
-                f"SELECT COUNT(*) FROM (SELECT 1 FROM observations {where} GROUP BY technology,{_DEVICE_KEY_SQL})",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                f"SELECT COUNT(*) FROM (SELECT 1 FROM observations {where} GROUP BY technology,{DEVICE_KEY_SQL})",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 args,
             ).fetchone()[0]
             # The page of devices first, then two probes for each device on it.
@@ -1830,7 +1433,7 @@ class WardriveDatabase:
                     first_seen,last_seen,average_rssi,min_rssi,max_rssi,
                     {_device_signal_sql("page", "DESC")} AS latest_rssi,
                     {_device_signal_sql("page", "ASC")} AS first_rssi,sessions
-                    FROM (SELECT technology,mac,{_DEVICE_KEY_SQL} AS device_key,
+                    FROM (SELECT technology,mac,{DEVICE_KEY_SQL} AS device_key,
                         MAX(vendor_name) AS vendor_name,
                         GROUP_CONCAT(DISTINCT detection_category) AS detection_categories,
                         COUNT(*) AS observations,MIN(timestamp) AS first_seen,
@@ -1863,7 +1466,7 @@ class WardriveDatabase:
         if not address:
             return None
         with self._read() as db:
-            clauses = [f"{_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL}"]
+            clauses = [f"{DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL}"]
             args: list[Any] = [address]
             if technology:
                 clauses.append("technology=?")
@@ -1874,7 +1477,7 @@ class WardriveDatabase:
                     average_rssi,min_rssi,max_rssi,
                     {_device_signal_sql("device", "ASC")} AS first_rssi,
                     {_device_signal_sql("device", "DESC")} AS latest_rssi,sessions
-                    FROM (SELECT technology,mac,{_DEVICE_KEY_SQL} AS device_key,
+                    FROM (SELECT technology,mac,{DEVICE_KEY_SQL} AS device_key,
                         MAX(vendor_name) AS vendor_name,COUNT(*) AS observations,
                         MIN(timestamp) AS first_seen,MAX(timestamp) AS last_seen,
                         AVG(rssi) AS average_rssi,MIN(rssi) AS min_rssi,MAX(rssi) AS max_rssi,
@@ -1915,40 +1518,12 @@ class WardriveDatabase:
             ).fetchall()
         return {"items": [dict(row) for row in rows], "total": len(rows)}
 
-    def migration_status_sync(self) -> dict[str, Any]:
-        with self._read() as db:
-            row = db.execute(
-                """SELECT * FROM migration_state
-                   WHERE migration_key LIKE 'canonical_reclassification_%' AND state!='completed'
-                   ORDER BY started_at,migration_key LIMIT 1"""
-            ).fetchone()
-            if row is None:
-                row = db.execute(
-                    """SELECT * FROM migration_state
-                       WHERE migration_key LIKE 'canonical_reclassification_%'
-                       ORDER BY COALESCE(completed_at,updated_at) DESC,migration_key DESC LIMIT 1"""
-                ).fetchone()
-        return (
-            dict(row)
-            if row
-            else {"migration_key": "canonical_reclassification_v1", "state": "not_required"}
-        )
-
     def upload_exists_sync(self, upload_id: str) -> bool:
         with self._read() as db:
             return (
                 db.execute("SELECT 1 FROM uploads WHERE upload_id=?", (upload_id,)).fetchone()
                 is not None
             )
-
-    def migration_statuses_sync(self) -> list[dict[str, Any]]:
-        """Return bounded metadata for every resumable schema/data migration."""
-        with self._read() as db:
-            rows = db.execute(
-                """SELECT migration_key,state,cursor,rows_processed,started_at,updated_at,completed_at
-                   FROM migration_state ORDER BY started_at,migration_key"""
-            ).fetchall()
-        return [dict(row) for row in rows]
 
     def ingest_upload_sync(
         self,
@@ -1959,6 +1534,7 @@ class WardriveDatabase:
         include_new_devices: bool = False,
         records: Iterable[dict[str, Any]] | None = None,
         row_by_row: bool = False,
+        and_then: Callable[[sqlite3.Connection], None] | None = None,
     ) -> int | tuple[int, NewDevices]:
         """Index one archived upload in a single transaction.
 
@@ -1974,6 +1550,8 @@ class WardriveDatabase:
         first, so that another write waits only while they are stored. With
         ``row_by_row`` it happens while they are stored, for when nobody waits: then
         it does not matter how much memory all of them would take.
+
+        ``and_then`` is called in the same transaction, when all of them are stored.
         """
         upload_id = str(metadata["submission_id"])
         fmt = str(metadata["format"])
@@ -2040,6 +1618,8 @@ class WardriveDatabase:
             db.execute(
                 "UPDATE uploads SET record_count=? WHERE upload_id=?", (rows.count, upload_id)
             )
+            if and_then is not None:
+                and_then(db)
         return (rows.count, new_devices.found) if include_new_devices else rows.count
 
     @_serialized_sync_operation
@@ -2047,6 +1627,9 @@ class WardriveDatabase:
         self, archive_root: Path, failures: dict[str, str] | None = None
     ) -> dict[str, int]:
         """Make the index agree with the archive: index what it lacks, say what is missing.
+
+        What people wrote on an upload goes into the index with it, if there is a file that
+        says so. ``unplaced`` in the answer is how much of that fits no observation.
 
         An upload whose file is where the index says, and was so before, is not read
         again; :meth:`check_archive_sync` does that. One that was missing, or lies
@@ -2061,10 +1644,13 @@ class WardriveDatabase:
         """
         indexed = 0
         failed = 0
+        unplaced = 0
         known = self._archived_sync()
         present: set[str] = set()
         changes: list[tuple[str, str, str]] = []
-        for metadata_path in sorted(archive_root.glob("incoming/*/*/metadata.json")):
+        entries = sorted(archive_root.glob("incoming/*/*/metadata.json"))
+        # Of two entries of one upload, the one that people wrote on.
+        for metadata_path in sorted(entries, key=lambda path: not notes.is_written_on(path.parent)):
             folder = metadata_path.parent
             relative = str(folder.relative_to(archive_root)).replace(os.sep, "/")
             try:
@@ -2097,9 +1683,10 @@ class WardriveDatabase:
                         status = _compare(payload_files[0], stored.sha256, metadata)
                         changes.append((status, relative, upload_id))
                     continue
-                sha256 = self._index_archived(payload_files[0], metadata, relative)
+                sha256, left = self._index_archived(payload_files[0], metadata, relative)
                 known[upload_id] = _Archived(relative, sha256, "verified")
                 indexed += 1
+                unplaced += left
             except (OSError, sqlite3.Error):
                 failed += 1
                 if failures is not None:
@@ -2121,10 +1708,20 @@ class WardriveDatabase:
             if known[upload_id].status != "archive_missing"
         ]
         self._say_of_archive_sync(changes)
-        return {"indexed": indexed, "failed": failed, "missing": len(missing)}
+        return {
+            "indexed": indexed,
+            "failed": failed,
+            "missing": len(missing),
+            "unplaced": unplaced,
+        }
 
-    def _index_archived(self, path: Path, metadata: dict[str, Any], relative: str) -> str:
-        """Index the file of an archived upload. Return its digest."""
+    def _index_archived(
+        self, path: Path, metadata: dict[str, Any], relative: str
+    ) -> tuple[str, int]:
+        """Index the file of an archived upload, with what people wrote on it.
+
+        Return its digest, and how much of what they wrote fits no observation.
+        """
         payload = path.read_bytes()
         fmt = str(metadata.get("format", path.suffix.lstrip("."))).lower()
         if fmt not in {"csv", "json", "biscuit_stream"}:
@@ -2138,39 +1735,137 @@ class WardriveDatabase:
         metadata["content_type"] = str(metadata.get("content_type", ""))
         sha256 = hashlib.sha256(payload).hexdigest()
         metadata["payload_sha256"] = str(metadata.get("payload_sha256") or sha256)
-        self.ingest_upload_sync(payload, metadata, relative, row_by_row=True)
-        return sha256
+        upload_id = str(metadata["submission_id"])
+        written = _written_on(path.parent) or []
+        left: list[notes.Annotation] = []
 
-    def index_entry_sync(self, archive_root: Path, entry: Path) -> bool:
-        """Index one entry of the archive. Return whether it could be.
+        def put_back(db: sqlite3.Connection) -> None:
+            left.extend(notes.put_back(db, upload_id, written)[1])
 
-        ``False`` for one that never can be. ``OSError`` for one that cannot be read, and
-        an error of SQLite where it is the index that fails.
+        self.ingest_upload_sync(
+            payload, metadata, relative, row_by_row=True, and_then=put_back if written else None
+        )
+        return sha256, len(left)
+
+    def index_entry_sync(self, archive_root: Path, entry: Path) -> int | None:
+        """Index one entry of the archive, with what people wrote on it.
+
+        Return how much of what they wrote fits no observation, or ``None`` if the entry
+        never can be indexed. ``OSError`` for one that cannot be read, and an error of
+        SQLite where it is the index that fails.
         """
         relative = str(entry.relative_to(archive_root)).replace(os.sep, "/")
         try:
             metadata = json.loads((entry / "metadata.json").read_text(encoding="utf-8"))
             (path,) = entry.glob("payload.*")
-            self._index_archived(path, metadata, relative)
+            _, unplaced = self._index_archived(path, metadata, relative)
         except (OSError, sqlite3.Error):
             raise
         except Exception:
             # Deliberately broad, as in ``restore_archive_sync``.
-            return False
-        return True
+            return None
+        return unplaced
+
+    def keep_annotations_sync(self, folder_of: Callable[[str], Path | None]) -> Counter[str]:
+        """See to it that the index and the files say the same of what people wrote.
+
+        What only one of them has is given to the other: an index from an earlier release
+        has all of it, and there are no files; and a file is written before the index says
+        so. Where the two differ, the file counts for the same reason, but for what was
+        written while only the index could take it (:func:`notes.ahead`). ``folder_of``
+        gives the folder of an upload in the archive, by the place that the index says.
+
+        Return for how many observations something was ``put_back`` into the index, how
+        many uploads ``failed``, because the disk did, and how many with something written on
+        them are ``away``. Those are tried at the next start.
+        """
+        counts: Counter[str] = Counter()
+        with self._read() as db:
+            query = f"SELECT DISTINCT upload_id FROM observations INDEXED BY idx_obs_annotated WHERE {notes.ANNOTATED_SQL}"  # nosec B608 - a constant
+            annotated = {row[0] for row in db.execute(query)}  # nosemgrep
+            ahead = notes.ahead(db)
+        for upload_id, archived in self._archived_sync().items():
+            folder = folder_of(archived.relative)
+            if folder is None:
+                counts["away"] += upload_id in annotated
+                continue
+            path = folder / notes.FILE
+            try:
+                self._drop_leftovers(path)
+                if upload_id in annotated or os.path.lexists(path):
+                    counts["put_back"] += self._keep_annotations_of(upload_id, folder, ahead)
+            except OSError:
+                counts["failed"] += 1
+        self._files_have_all = not counts["failed"] and not counts["away"]
+        if not self._files_have_all:
+            self._say_all_filed(False)
+        return counts
 
     @_serialized_sync_operation
-    def take_over_sync(self, other: Path, cutoff: datetime) -> dict[str, int]:
-        """Take over from another index what is in no upload, as far as it can be read.
+    def _drop_leftovers(self, path: Path) -> None:
+        """Delete what a crash left of a file. Not beside somebody who is writing it."""
+        for leftover in leftovers(path):
+            leftover.unlink(missing_ok=True)
 
-        That is what people did: review states, notes, what was taken off the map, and
-        the audit log. ``other`` may be damaged, and nothing is written to it. An
-        observation is known again by its upload, its line there and its address. What is
+    @_serialized_sync_operation
+    def say_all_filed_sync(self) -> None:
+        """Keep in the index that the files have all that it has, if that is so.
+
+        For after the whole file was looked over, and is sound: what is in a page that
+        cannot be read was in no file, and nobody saw it.
+        """
+        if self._files_have_all:
+            self._say_all_filed(True)
+
+    @_serialized_sync_operation
+    def _say_all_filed(self, is_so: bool) -> None:
+        with self._read() as db:
+            if notes.are_all_filed(db) == is_so:
+                return
+        with self._connect() as db:
+            notes.say_all_filed(db, is_so)
+
+    @_serialized_sync_operation
+    def _keep_annotations_of(self, upload_id: str, folder: Path, ahead: Collection[int]) -> int:
+        written = _written_on(folder)
+        if written is None:
+            # The next one is made from the index, which nobody has looked over yet.
+            self._say_all_filed(False)
+            written = []
+        with self._read() as db:
+            if set(notes.of_upload(db, upload_id)) == set(written):
+                return 0
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            changed, _ = notes.put_back(db, upload_id, written, ahead)
+            notes.keep(db, upload_id, folder, written)
+            if changed:
+                _audit(db, "annotations_put_back", "upload", upload_id, {"observations": changed})
+        return changed
+
+    @_serialized_sync_operation
+    def take_over_sync(
+        self,
+        other: Path,
+        cutoff: datetime,
+        filed: Collection[str] = (),
+        in_doubt: Collection[str] = (),
+    ) -> dict[str, int]:
+        """Take over from another index what is not in the archive, as far as it can be read.
+
+        That is the audit log, and what people wrote on the observations of uploads that
+        are not among ``filed``, those with a file that says so. Those ``in_doubt`` have one
+        that cannot be read. ``other`` may be damaged, and nothing is written to it. What is
         counted, and how, is in :func:`salvage.take_over`.
         """
         uri = f"{other.resolve().as_uri()}?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as source, self._connect() as db:
-            return take_over(source, db, cutoff, ALLOWED_REVIEW_STATES)
+            return take_over(source, db, cutoff, REVIEW_STATES, filed, in_doubt)
+
+    def annotated_sync(self) -> int:
+        """On how many observations something is written."""
+        with self._read() as db:
+            return notes.how_many(db)
 
     def look_over_sync(self, full: bool = False, stop: Callable[[], bool] = bool) -> str:
         """Look the whole file over. Return the first thing that is wrong, or ``"ok"``.
@@ -2417,7 +2112,7 @@ class WardriveDatabase:
             total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
             rows = db.execute(  # nosemgrep
                 f"""SELECT {_OBSERVATION_COLUMNS} FROM observations {where}
-                ORDER BY COALESCE(timestamp,'') DESC,id DESC LIMIT ? OFFSET ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                {_NEWEST_FIRST} LIMIT ? OFFSET ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 [*args, page_size, offset],
             ).fetchall()
         return {
@@ -2563,43 +2258,67 @@ class WardriveDatabase:
         note: str,
         review_status: str,
         map_excluded: bool,
+        folder_of: Callable[[str], Path | None],
+        place: tuple[str, int] | None = None,
         actor: str | None = None,
-    ) -> bool:
+    ) -> int | None:
         """Set an observation's analyst annotations. The original row is untouched.
 
         ``actor`` is the operator's pseudonymous account id, when known; it is
-        recorded in the audit row, never the note's text.
+        recorded in the audit row, never the note's text. ``place`` is the upload that the
+        observation is meant to be of, and its place there. An index that was made anew has
+        given its number to another one, perhaps: :class:`ObservationChanged`.
+
+        They are written into the folder of the upload first, and then into the index, so
+        that whoever is told that they are kept can rely on both. ``folder_of`` gives that
+        folder, by the place that the index says, or ``None`` if there is none any more.
+        Return by how many bytes it grew, or ``None`` if there is no such observation.
         """
-        if review_status not in ALLOWED_REVIEW_STATES:
+        if review_status not in REVIEW_STATES:
             raise ValueError("invalid_review_status")
-        note = note[:2000]
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT id FROM observations WHERE id=?", (observation_id,)).fetchone()
-            if not row:
-                return False
-            db.execute(
-                "UPDATE observations SET note=?,review_status=?,map_excluded=? WHERE id=?",
-                (note, review_status, int(map_excluded), observation_id),
-            )
-            db.execute(
-                "INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)",
-                (
-                    _now(),
-                    "update_observation",
-                    "observation",
-                    str(observation_id),
-                    json.dumps(
-                        {
-                            "review_status": review_status,
-                            "map_excluded": map_excluded,
-                            **({"actor": actor} if actor else {}),
-                        },
-                        separators=(",", ":"),
-                    ),
-                ),
-            )
-        return True
+        folder: Path | None = None
+        written: list[notes.Annotation] | None = None
+        grown = 0
+        try:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    """SELECT upload_id,source_row,archive_relative_path FROM observations
+                       JOIN uploads USING(upload_id) WHERE id=?""",
+                    (observation_id,),
+                ).fetchone()
+                if not row:
+                    return None
+                upload_id = row["upload_id"]
+                if place is not None and place != (upload_id, row["source_row"]):
+                    raise ObservationChanged
+                folder = folder_of(row["archive_relative_path"])
+                if folder is None:
+                    # It may be there again, with the file as it was.
+                    self._files_have_all = False
+                    notes.say_all_filed(db, False)
+                else:
+                    written = _written_on(folder)
+                    if written is None:
+                        notes.say_all_filed(db, False)
+                        written = []
+                    if set(notes.of_upload(db, upload_id)) != set(written):
+                        # What only the file has is not lost with this change.
+                        notes.put_back(db, upload_id, written, notes.ahead(db))
+                notes.mark(db, observation_id, review_status, note[:2000], map_excluded)
+                details = {"review_status": review_status, "map_excluded": map_excluded}
+                if actor:
+                    details["actor"] = actor
+                _audit(db, notes.WRITTEN, "observation", str(observation_id), details)
+                if folder is not None and written is not None:
+                    grown = notes.keep(db, upload_id, folder, written, observation_id)
+        except (OSError, sqlite3.Error):
+            # The file may say already what the index does not.
+            if folder is not None and written is not None:
+                with suppress(OSError):
+                    notes.write(folder, written)
+            raise
+        return grown
 
     @_serialized_sync_operation
     def delete_rows_sync(self, upload_id: str, until: float) -> bool:
@@ -2650,10 +2369,7 @@ class WardriveDatabase:
             details = {"sha256": row["sha256"], "record_count": row["record_count"]}
             if actor:
                 details["actor"] = actor
-            db.execute(
-                "INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)",
-                (_now(), action, "upload", upload_id, json.dumps(details, separators=(",", ":"))),
-            )
+            _audit(db, action, "upload", upload_id, details)
             db.execute("DELETE FROM uploads WHERE upload_id=?", (upload_id,))
         return True
 
@@ -2723,6 +2439,56 @@ class WardriveDatabase:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    @_serialized_sync_operation
+    def forget_audit_sync(self, cutoff: datetime) -> int:
+        """Delete the entries of the audit log from before ``cutoff``. Return how many.
+
+        One with a time that is still to come, or with none, was written by a clock that
+        was wrong, or is damaged. It goes with the first one after it.
+        """
+        due = cutoff.astimezone(UTC).isoformat()
+        to_come = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            forgotten = db.execute(
+                """DELETE FROM audit_log WHERE created_at<:due OR (created_at>:to_come
+                   AND id<(SELECT MAX(id) FROM audit_log WHERE created_at<:due))""",
+                {"due": due, "to_come": to_come},
+            ).rowcount
+            if forgotten:
+                # Whoever takes the log over from a damaged index can tell what is missing.
+                db.execute(
+                    """INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key)
+                       DO UPDATE SET value=CAST(value AS INTEGER)+CAST(excluded.value AS INTEGER)""",
+                    (AUDIT_DELETED, str(forgotten)),
+                )
+        return forgotten
+
+    @_serialized_sync_operation
+    def rewrite_searches_sync(self, rewrite: Callable[[str], str]) -> int:
+        """Put the filters of exports through ``rewrite`` where they hold a searched text.
+
+        Earlier releases kept that as it was typed. Return how many entries there were.
+        """
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                # Not only the exports: in a damaged entry the action may be what is wrong.
+                "SELECT id,details_json FROM audit_log WHERE details_json LIKE '%query=%' "
+                "AND action NOT LIKE 'lookup_list_%'"
+            ).fetchall()
+            for row in rows:
+                try:
+                    details = json.loads(row["details_json"])
+                    details["filters"] = rewrite(details["filters"])
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    details = {}  # From a damaged index: there is no telling what is in it.
+                db.execute(
+                    "UPDATE audit_log SET details_json=? WHERE id=?",
+                    (json.dumps(details, separators=(",", ":")), row["id"]),
+                )
+        return len(rows)
+
     def audit_log_sync(self, page: int = 1, page_size: int = 50) -> dict[str, Any]:
         page = max(1, page)
         page_size = min(max(1, page_size), 100)
@@ -2782,7 +2548,7 @@ class WardriveDatabase:
             total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
             rows = db.execute(  # nosemgrep
                 f"""SELECT {_OBSERVATION_COLUMNS} FROM observations {where}
-                ORDER BY COALESCE(timestamp,'') DESC,id DESC LIMIT ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                {_NEWEST_FIRST} LIMIT ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 [*args, limit],
             ).fetchall()
         return {"items": [dict(r) for r in rows], "total": total, "truncated": total > limit}

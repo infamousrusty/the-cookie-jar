@@ -1,10 +1,11 @@
 """Take over from an old index what is in no upload, also where its file is damaged.
 
-What people did is only in the index: review states, notes, what was taken off the map,
-and the audit log. Most of that can still be read from a damaged file, if two things are
-not relied on. One is the number of a row. It may be what is damaged, so the rows are read
-in the order in which they lie in the file, whatever their numbers say, and what an
-observation says of itself tells which one it is. The other is that a file says when
+The audit log is only in the index, and so is what people wrote on the observations of an
+upload that has no file with that beside it (:mod:`notes`): one from an earlier release, if
+this one has never opened the index. Most of it can still be read from a damaged file, if
+two things are not relied on. One is the number of a row. It may be what is damaged, so the
+rows are read in the order in which they lie in the file, whatever their numbers say, and
+what an observation says of itself tells which one it is. The other is that a file says when
 something is missing: a page can be wrong in a way that SQLite does not notice, and just
 has fewer rows then. So what was read is counted, and compared with what should be there.
 """
@@ -14,9 +15,21 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from datetime import UTC, datetime
 from typing import Any
+
+from .notes import (
+    ALL_FILED,
+    ANNOTATED_SQL,
+    WRITTEN,
+    Finder,
+    how_many,
+    is_annotated,
+    line_of,
+    mark,
+    say_all_filed,
+)
 
 # Places in which a table cannot be read, before nothing more is expected of it.
 MAX_GAPS = 10_000
@@ -29,11 +42,17 @@ _UNREADABLE = (sqlite3.DatabaseError, UnicodeDecodeError)
 _UPLOAD_ID = re.compile(r"[0-9a-fA-F]{32}")
 _ROW_NUMBER = re.compile(r"[1-9][0-9]{0,17}")
 
+# What the index keeps for this module, in ``meta``: how many entries of the audit log were
+# deleted.
+AUDIT_DELETED = "audit_deleted"
+# The version of the index since which what people write is in files as well. One with a
+# lower version has been written to by a release that does not know them.
+_FILES_SINCE = 10
+
 _AUDIT_COLUMNS = "created_at,action,target_type,target_id,details_json"
-_IS_REVIEWED = "review_status<>'new' OR note<>'' OR map_excluded<>0"
 _OBSERVATION_COLUMNS = (
     "upload_id,source_row,mac,review_status,note,map_excluded,"
-    f"CASE WHEN {_IS_REVIEWED} THEN raw_json END"
+    f"CASE WHEN {ANNOTATED_SQL} THEN raw_json END"
 )
 # In the details of an audit entry about an observation that is not in the new index, so
 # that nobody takes its number for that of another one.
@@ -134,36 +153,6 @@ class Scan:
         return good
 
 
-def _line_of(raw_json: object) -> object:
-    """The line of its file that an observation is from, where a file has lines."""
-    try:
-        raw = json.loads(str(raw_json))
-    except ValueError:
-        return None
-    return raw.get("_source_row_number") if isinstance(raw, dict) else None
-
-
-def _same_observation(
-    db: sqlite3.Connection, upload_id: str, row: object, mac: object, raw_json: object
-) -> int | None:
-    """The number in the new index of an observation of the old one, or ``None``.
-
-    That is the one from the same line of the same upload, with the same address. An
-    earlier release may have made observations of lines that are left out now, so that all
-    after them have another place in the upload.
-    """
-    line = _line_of(raw_json)
-    query = "SELECT id,raw_json FROM observations WHERE upload_id=? AND mac IS ?"
-    for number, found in db.execute(f"{query} AND source_row=?", (upload_id, mac, row)):  # nosec B608 - a constant nosemgrep
-        if _line_of(found) == line:
-            return int(number)
-    if line is not None:
-        for number, found in db.execute(query, (upload_id, mac)):  # nosemgrep
-            if _line_of(found) == line:
-                return int(number)
-    return None
-
-
 def _observation_in(entry: tuple[Any, ...]) -> int | None:
     """Which observation of the old index an entry of its audit log is about, if any."""
     *_, target_type, target_id, details = entry
@@ -194,14 +183,34 @@ def _entry_now(entry: tuple[Any, ...], numbers: dict[int, int | None]) -> tuple[
     return (*start, target_id, details)
 
 
+def _kept(source: sqlite3.Connection, key: str) -> int | None:
+    """A number that the index keeps for this module, 0 for none, or ``None``: unreadable."""
+    try:
+        row = source.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return int(row[0]) if row else 0
+    except (*_UNREADABLE, ValueError):
+        return None
+
+
 def take_over(
-    source: sqlite3.Connection, db: sqlite3.Connection, cutoff: datetime, states: set[str]
+    source: sqlite3.Connection,
+    db: sqlite3.Connection,
+    cutoff: datetime,
+    states: Collection[str],
+    filed: Collection[str] = (),
+    in_doubt: Collection[str] = (),
 ) -> dict[str, int]:
     """Put into the new index ``db`` what only the old one, ``source``, has. Return counts.
 
+    ``annotations`` counts all observations of the new index that something is written on,
+    and ``observations_unread`` those of the old one of which nobody can say whether it had
+    something that is in no file.
     ``uploads_lost`` counts the uploads that only the old one has. One that was received
     before ``cutoff`` is not lost: its time was up, and the audit log says so.
-    ``states`` are the review states there are.
+    ``states`` are the review states there are, and ``filed`` the uploads with a file that
+    says what is written on them. That was written before the index said so, and counts,
+    unless the old index was written to alone (:func:`notes.ahead`). Those ``in_doubt``
+    have a file that cannot be read, so only the old index can say what was in it.
     """
     # One broken letter does not take the rest of the text with it.
     source.text_factory = lambda text: text.decode("utf-8", "replace")
@@ -232,10 +241,16 @@ def take_over(
             seen[upload_id] = bytearray(count + 1 if uploads.gaps else 1)
 
     # -- what people wrote on the observations
+    finder: Finder | None = None
     numbers: dict[int, int | None] = {}
+    written_on = set()
     for _, *entry in Scan(source, "audit_log", _AUDIT_COLUMNS):
         if (number := _observation_in(tuple(entry))) is not None:
             numbers[number] = None
+            if entry[1] == WRITTEN:
+                written_on.add(number)
+    all_filed = (_kept(source, "schema_version") or 0) >= _FILES_SINCE
+    all_filed = all_filed and _kept(source, ALL_FILED) == 1
     for number, upload_id, row, mac, state, note, is_off_map, raw_json in Scan(
         source, "observations", _OBSERVATION_COLUMNS
     ):
@@ -247,7 +262,13 @@ def take_over(
                 continue
             rows[row] = 1
         is_reviewed = bool(state != "new" or note or is_off_map)
-        if not is_reviewed and number not in numbers:
+        is_filed = upload_id in filed
+        if is_filed:
+            # Also that something was taken back is news, if the file does not know it.
+            is_news = not all_filed and (is_reviewed or number in written_on)
+        else:
+            is_news = is_reviewed
+        if not is_news and number not in numbers:
             continue
         if raw_json is None:
             query = "SELECT raw_json FROM observations WHERE rowid=?"
@@ -255,22 +276,29 @@ def take_over(
                 raw_json = (source.execute(query, (number,)).fetchone() or (None,))[0]
             except _UNREADABLE:
                 raw_json = None
-        now = _same_observation(db, upload_id, row, mac, raw_json)
+        if finder is None or finder.upload_id != upload_id:
+            finder = Finder(db, upload_id)
+        now = finder.find(row, line_of(raw_json), mac)
         if number in numbers:
             numbers[number] = now
-        if not is_reviewed:
+        if not is_news:
             continue
         if now is None or state not in states:
-            taken["not_taken_over"] += 1
+            taken["not_taken_over"] += is_reviewed
             continue
-        db.execute(
-            "UPDATE observations SET review_status=?,note=?,map_excluded=? WHERE id=?",
-            (state, str(note or ""), int(bool(is_off_map)), now),
-        )
-        taken["annotations"] += 1
-    taken["observations_unread"] = sum(len(rows) - 1 - sum(rows) for rows in seen.values())
+        if is_filed and number not in written_on and is_annotated(db, now):
+            continue
+        mark(db, now, state, str(note or ""), bool(is_off_map))
+    taken["annotations"] = how_many(db)
+    taken["observations_unread"] = sum(
+        len(rows) - 1 - sum(rows)
+        for upload_id, rows in seen.items()
+        if not all_filed or upload_id in in_doubt
+    )
+    # Until the new index was compared with the files, and is in its place.
+    say_all_filed(db, False)
 
-    # -- the audit log. Nothing is ever deleted from it, so its numbers have no holes.
+    # -- the audit log. What was deleted from it is counted, so its numbers have no other holes.
     audit = Scan(source, "audit_log", _AUDIT_COLUMNS)
     insert = f"INSERT OR IGNORE INTO audit_log({_AUDIT_COLUMNS}) VALUES(?,?,?,?,?)"  # nosec B608 - a constant
     read: set[int] = set()
@@ -280,8 +308,10 @@ def take_over(
         read.add(number)
         added = db.execute(insert, _entry_now(tuple(entry), numbers)).rowcount  # nosemgrep
         taken["audit_rows" if added else "not_taken_over"] += 1
-    if audit.given is not None and len(read) <= audit.given <= len(read) + _MAX_ROWS:
-        taken["not_taken_over"] += audit.given - len(read)
+    deleted = _kept(source, AUDIT_DELETED)
+    expected = -1 if audit.given is None or deleted is None else audit.given - deleted
+    if len(read) <= expected <= len(read) + _MAX_ROWS:
+        taken["not_taken_over"] += expected - len(read)
     else:
         taken["parts_unread"] += 1
 

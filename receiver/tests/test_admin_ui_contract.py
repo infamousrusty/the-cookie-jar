@@ -39,7 +39,7 @@ from biscuit_bridge.receiver_entities import (
 from biscuit_bridge.receiver_errors import DATA_FROM_NEWER_RELEASE
 from biscuit_bridge.webui import build_app
 from wardrive_receiver import security
-from wardrive_receiver.database import DB_SCHEMA_VERSION
+from wardrive_receiver.schema import DB_SCHEMA_VERSION
 from wardrive_receiver.service import admin as receiver_api
 from wardrive_receiver.service import errors, state
 from wardrive_receiver.service.server import Service

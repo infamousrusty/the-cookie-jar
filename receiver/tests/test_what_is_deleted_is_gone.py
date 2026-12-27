@@ -64,10 +64,14 @@ def _somebody_reads(db: WardriveDatabase) -> Iterator[None]:
         reading.execute("SELECT COUNT(*) FROM observations").fetchone()
 
 
+def _note(db: WardriveDatabase, text: str) -> None:
+    db.update_observation_sync(
+        1, note=text, review_status="new", map_excluded=False, folder_of=lambda _place: None
+    )
+
+
 CHANGES = {
-    "a note": lambda db: db.update_observation_sync(
-        1, note="", review_status="new", map_excluded=False
-    ),
+    "a note": lambda db: _note(db, ""),
     "a deletion": lambda db: db.delete_upload_sync(UPLOAD),
     "an upload": lambda db: db.ingest_upload_sync(_drive("More"), _about("b" * 32), "x"),
     "an entry in the log": lambda db: db.audit_action_sync("made_up", "service", "x", {}),
@@ -76,7 +80,7 @@ CHANGES = {
 
 @pytest.mark.parametrize("name", CHANGES)
 def test_a_change_leaves_nothing_behind_or_says_so(db, name):
-    db.update_observation_sync(1, note="Old words", review_status="new", map_excluded=False)
+    _note(db, "Old words")
     log = db.path.with_name(f"{db.path.name}-wal")
     with _somebody_reads(db):
         CHANGES[name](db)

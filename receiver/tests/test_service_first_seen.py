@@ -30,11 +30,10 @@ from wardrive_receiver.service.first_seen import (  # noqa: E402
     MAX_PENDING,
     TAKE_LIMIT,
     FirstSeenEvents,
-    load_or_create_key,
 )
 from wardrive_receiver.service.receiver import Receiver  # noqa: E402
 from wardrive_receiver.service.settings import ConfigError, EventsConfig, from_mapping  # noqa: E402
-from wardrive_receiver.service.state import StateError  # noqa: E402
+from wardrive_receiver.service.state import StateError, load_or_create_key  # noqa: E402
 
 HEADER = (
     "WigleWifi-1.6,appRelease=1.0,model=Biscuit\n"
@@ -329,13 +328,13 @@ def test_diagnostics_say_whether_events_are_on(tmp_path):
 
 
 def test_the_key_file_is_made_once_and_a_damaged_one_is_refused(tmp_path):
-    key = load_or_create_key(tmp_path)
+    key = load_or_create_key(tmp_path / KEY_FILE)
     assert len(key) == 32
-    assert load_or_create_key(tmp_path) == key
+    assert load_or_create_key(tmp_path / KEY_FILE) == key
     for content in ('{"key": 5}', "[]", '{"key": "' + "g" * 64 + '"}', "not json"):
         (tmp_path / KEY_FILE).write_text(content)
         with pytest.raises(StateError):
-            load_or_create_key(tmp_path)
+            load_or_create_key(tmp_path / KEY_FILE)
         assert (tmp_path / KEY_FILE).read_text() == content
 
 

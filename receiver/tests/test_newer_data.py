@@ -17,7 +17,8 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from service_helpers import CSV_UPLOAD, INGEST_PATH, bearer, make_config, run
 
-from wardrive_receiver.database import DB_SCHEMA_VERSION, NewerIndexError, WardriveDatabase
+from wardrive_receiver.database import NewerIndexError, WardriveDatabase
+from wardrive_receiver.schema import DB_SCHEMA_VERSION
 from wardrive_receiver.security import STORE_VERSION
 from wardrive_receiver.service import lookups, searches
 from wardrive_receiver.service.admin import build_admin_app
@@ -243,13 +244,12 @@ def test_a_newer_index_that_was_not_closed_keeps_its_log(tmp_path):
 
 def test_an_index_with_half_a_transaction_in_its_journal_still_opens(tmp_path):
     """The one kind of file that cannot be read without a write."""
-    path = tmp_path / "wardrive.sqlite3"
-    whole, half = tmp_path / "whole.sqlite3", tmp_path / "data" / path.name
+    whole, half = tmp_path / "whole.sqlite3", tmp_path / "data" / "wardrive.sqlite3"
+    WardriveDatabase(whole).initialize_sync()
     half.parent.mkdir()
     db = sqlite3.connect(whole, isolation_level=None)
+    db.execute("PRAGMA journal_mode=DELETE")
     db.execute("PRAGMA cache_size=1")
-    db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-    db.execute("INSERT INTO meta VALUES('schema_version','8')")
     db.execute("BEGIN")
     db.executemany("INSERT INTO meta VALUES(?,?)", ((str(n), "x" * 200) for n in range(3000)))
     shutil.copy(whole, half)
@@ -262,56 +262,6 @@ def test_an_index_with_half_a_transaction_in_its_journal_still_opens(tmp_path):
     with sqlite3.connect(half) as opened:
         assert opened.execute("SELECT count(*) FROM meta").fetchone() == (1,)
     opened.close()
-
-
-# What each version added to the tables, as far as the upgrade in ``database.py``
-# tells: an older index is made by taking it away again.
-_ADDED = {
-    9: ["lookup_set_id"],
-    8: [
-        *("technology", "classification_confidence", "classification_rule_id"),
-        *("classification_evidence", "vendor_name", "vendor_prefix", "vendor_registry"),
-        *("address_flags", "bluetooth_company_id", "bluetooth_company_name"),
-        *("service_uuid_names", "mcc", "mnc", "lac", "tac", "cell_id", "enodeb_id", "nci"),
-        *("pci", "band", "network_generation", "rsrp", "rsrq", "sinr", "advertising_data"),
-    ],
-    6: ["signature_code", "signature_profile", "sf_flags", "spam_hint"],
-    5: ["source_collection", "node_mac", "serial", "method", "detection_category"],
-}
-
-
-def _make_older(index: Path, version: int) -> None:
-    db = sqlite3.connect(index)
-    for (name,) in db.execute(
-        "SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"
-    ).fetchall():
-        db.execute(f"DROP INDEX {name}")
-    for added, columns in _ADDED.items():
-        if version < added:
-            for column in columns:
-                db.execute(f"ALTER TABLE observations DROP COLUMN {column}")
-    if version < 9:
-        db.execute("DROP TABLE lookup_sets")
-    db.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(version),))
-    db.commit()
-    db.close()
-
-
-@pytest.mark.parametrize("version", range(1, DB_SCHEMA_VERSION))
-def test_every_older_index_is_brought_up_to_date_once(tmp_path, version):
-    config = make_config(tmp_path)
-    index = config.storage.data_dir / "wardrive.sqlite3"
-    _source, token = _stored(config)
-    _make_older(index, version)
-
-    async def body(ingest, admin, _receiver):
-        assert (await _upload(ingest, token, "two"))[0] == 200
-        rows = (await _ask(admin, "GET", "/v1/data/observations"))[1]
-        return (await _ask(admin, "GET", "/v1/status"))[1], rows["total"]
-
-    status, rows = run(_with(config, body))
-    assert (status["uploads"], rows, status["newer"]) == (2, 4, {})
-    assert _version(index) == DB_SCHEMA_VERSION
 
 
 def test_a_start_with_the_present_version_changes_nothing(tmp_path, monkeypatch):

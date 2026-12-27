@@ -10,9 +10,8 @@ only reads, and one for looking over the whole index. Two locks order the work:
   the file on disk always matches a state the registry actually passed through.
 * ``_accept_lock`` serialises accepted uploads, which makes "check the upload
   id, archive, index" atomic with respect to a concurrent replay. Retention
-  takes the same lock for each batch it deletes, so the archive size counter
-  has one writer at a time and a replayed upload sees its original either
-  wholly present or wholly gone.
+  takes the same lock for each batch it deletes, so a replayed upload sees its
+  original either wholly present or wholly gone.
 """
 
 from __future__ import annotations
@@ -21,12 +20,14 @@ import asyncio
 import errno
 import functools
 import hashlib
+import hmac
 import logging
 import os
 import re
 import secrets
 import sqlite3
 import stat
+import threading
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -36,11 +37,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode
 
 from ..database import (
-    DB_SCHEMA_VERSION,
     NewerIndexError,
+    ObservationChanged,
     WardriveDatabase,
     is_damage,
     version_of,
@@ -48,6 +49,7 @@ from ..database import (
 from ..exports import serialise_export
 from ..lookup_lists import public_lookup_list
 from ..parser import DEFAULT_LIMITS, SKIPPED_LINES, ParserLimits, PayloadError, parse_upload
+from ..schema import DB_SCHEMA_VERSION
 from ..security import (
     DEFAULT_SOURCE_QUOTA_PER_HOUR,
     STORE_VERSION,
@@ -69,7 +71,8 @@ from .errors import (
     Refusal,
     Unavailable,
 )
-from .first_seen import FirstSeenEvents, load_or_create_key
+from .first_seen import KEY_FILE as FIRST_SEEN_KEY
+from .first_seen import FirstSeenEvents
 from .hold import Hold
 from .lookups import Fetch, LookupLists
 from .rebuild import Rebuild, discard_sync, settle_sync
@@ -81,6 +84,7 @@ from .state import (
     SEARCHES,
     Newer,
     StateError,
+    load_or_create_key,
     newer_version,
     read_json,
     write_json_atomic,
@@ -182,6 +186,11 @@ class ExportDocument:
 MAX_EXPORT_ROWS = 10_000
 # Detection rules shown in Settings; a remote rule list can hold thousands.
 MAX_SIGNATURES_SHOWN = 500
+# The key that names, in the audit trail, what an export was searched for.
+AUDIT_KEY = "audit_key.json"
+# Entries of the audit trail are kept for so long.
+AUDIT_DAYS = 365
+
 # Export profiles. ``share_safe`` redacts addresses, network names and mobile
 # cell identities, drops notes and coarsens positions
 # (``security.share_safe_export_privacy``);
@@ -204,6 +213,11 @@ def idempotent_upload_id(source_id: str, idempotency_key: str) -> str:
         (b"wardrive-upload-v1", source_id.encode("utf-8"), idempotency_key.encode("utf-8"))
     )
     return hashlib.sha256(message).hexdigest()[:32]
+
+
+def _digest_of(text: str, key: bytes) -> str:
+    message = b"wardrive-audit-search-v1\x00" + text.strip().lower().encode("utf-8", "replace")
+    return hmac.new(key, message, hashlib.sha256).hexdigest()[:32]
 
 
 def _now() -> str:
@@ -250,7 +264,11 @@ class Receiver:
         self._is_to_try_again = False
         # What a newer release wrote (``state.Newer``), found at start.
         self._newer: tuple[Newer, ...] = ()
+        # Counted by more than one worker: see :meth:`_count_bytes`.
         self._archive_bytes = 0
+        self._bytes_lock = threading.Lock()
+        # Names the texts that were searched for in the audit trail, if it could be read.
+        self._audit_key: bytes | None = None
         self._executor: ThreadPoolExecutor | None = None
         self._readers: ThreadPoolExecutor | None = None
         self._checkers: ThreadPoolExecutor | None = None
@@ -439,6 +457,27 @@ class Receiver:
             elif entry not in left:
                 rejected[entry] = "index_failed" if kind == "content" else kind
         left |= self._set_aside_sync(rejected)
+        written = database.keep_annotations_sync(self._archive.folder_sync)
+        if written["put_back"]:
+            _LOGGER.warning(
+                "notes and review states put back from the archive: observations=%d",
+                written["put_back"],
+            )
+        if recovery["unplaced"]:
+            _LOGGER.warning(
+                "notes and review states in the archive fit no observation: count=%d",
+                recovery["unplaced"],
+            )
+        if written["failed"]:
+            _LOGGER.error(
+                "notes and review states not written beside their uploads, which is tried again "
+                "at the next start: uploads=%d",
+                written["failed"],
+            )
+        if self._audit_key is None:
+            # The disk had no room for it, perhaps, and has now.
+            self._audit_key = self._audit_key_sync()
+        database.rewrite_searches_sync(self._without_search)
         rewritten = database.canonicalise_receipt_times_sync()
         if rewritten:
             _LOGGER.warning("receipt times rewritten to UTC: uploads=%d", rewritten)
@@ -482,6 +521,7 @@ class Receiver:
             self._registry = SourceTokenRegistry(saved)
             self._newer = self._newer_files_sync()
             self._first_seen = self._first_seen_sync()
+            self._audit_key = self._audit_key_sync()
             return self._open_sync()
         finally:
             os.umask(previous_umask)
@@ -636,7 +676,10 @@ class Receiver:
             except sqlite3.Error as err:
                 _LOGGER.warning("the index could not be looked over: error=%s", type(err).__name__)
                 return
-        if problem != "ok" and self._db is database and self._no_index is None:
+        if problem == "ok" and self._db is database and not self._is_stopping:
+            with suppress(sqlite3.Error):  # Then it is said after the next start.
+                await self._run(database.say_all_filed_sync)
+        elif self._db is database and self._no_index is None:
             self._give_up_index(problem)
             await self._all_done()
             if self._db is database:
@@ -724,6 +767,9 @@ class Receiver:
                 await self._run(self._let_go_sync)
                 await self._run(work.finish_sync)
                 await self._run(self._open_sync)
+                if self._db is not None:
+                    # It was looked over before it took the place of the old one.
+                    await self._run(self._db.say_all_filed_sync)
         except Exception as err:
             # Deliberately broad: whatever went wrong, the receiver has to say so and to
             # go on with what it had.
@@ -894,12 +940,19 @@ class Receiver:
         if not events.first_seen:
             return None
         try:
-            key = load_or_create_key(self._data_dir)
+            key = load_or_create_key(self._data_dir / FIRST_SEEN_KEY)
         except StateError as err:
             _LOGGER.error("first-seen events are off: %s", err)
             return None
         _LOGGER.info("first-seen events are on: at most %d per upload", events.max_per_upload)
         return FirstSeenEvents(key, max_per_upload=events.max_per_upload)
+
+    def _audit_key_sync(self) -> bytes | None:
+        try:
+            return load_or_create_key(self._data_dir / AUDIT_KEY)
+        except StateError as err:
+            _LOGGER.error("the audit trail does not say what was searched for: %s", err)
+            return None
 
     async def stop(self) -> None:
         self._is_stopping = True
@@ -930,7 +983,13 @@ class Receiver:
 
     def _measure_sync(self) -> None:
         """Count the archive anew, where the running total can be off: after a fault."""
-        self._archive_bytes = self._archive.size_bytes_sync()
+        with self._bytes_lock:
+            self._archive_bytes = self._archive.size_bytes_sync()
+
+    def _count_bytes(self, more: int) -> None:
+        """The archive has grown by so much, or got smaller."""
+        with self._bytes_lock:
+            self._archive_bytes = max(0, self._archive_bytes + more)
 
     @property
     def saved_searches_path(self) -> Path:
@@ -1119,7 +1178,7 @@ class Receiver:
                 type(err).__name__,
             )
             raise IngestRejected(500, "storage_error") from None
-        self._archive_bytes += written
+        self._count_bytes(written)
         if self._first_seen is not None and not isinstance(indexed, int):
             # After the commit: an event never names an upload that was not kept.
             self._first_seen.add(indexed[1], indexed[1].more)
@@ -1179,7 +1238,10 @@ class Receiver:
             quarantine_cutoff = moment - timedelta(days=self.config.storage.quarantine_days)
             async with self._hold.change(), self._accept_lock:
                 quarantine_expired, tidy = await self._run(self._tidy_sync, quarantine_cutoff)
-            complete = complete and tidy
+                is_audit_done = await self._run(
+                    self._forget_audit_sync, moment - timedelta(days=AUDIT_DAYS)
+                )
+            complete = complete and tidy and is_audit_done
         return self._purged(moment, cutoff, purged, freed, quarantine_expired, complete)
 
     async def _finish_retention(self) -> None:
@@ -1259,7 +1321,7 @@ class Receiver:
                     err.strerror,
                 )
                 return purged, freed, "failed"
-            self._archive_bytes = max(0, self._archive_bytes - released)
+            self._count_bytes(-released)
             freed += released
             try:
                 if not database.delete_rows_sync(upload_id, until):
@@ -1295,6 +1357,20 @@ class Receiver:
         if not is_clear:
             _LOGGER.error("retention could not clear the archive's work folder")
         return expired, failed == 0 and is_clear
+
+    def _forget_audit_sync(self, cutoff: datetime) -> bool:
+        """Delete the entries of the audit trail whose time is up. Return whether that is done."""
+        if self._db is None:
+            return False
+        try:
+            forgotten = self._db.forget_audit_sync(cutoff)
+        except sqlite3.Error as err:
+            self._suspect(err)
+            _LOGGER.error("retention could not tidy the audit trail: error=%s", type(err).__name__)
+            return False
+        if forgotten:
+            _LOGGER.info("entries of the audit trail deleted: count=%d", forgotten)
+        return True
 
     # -- administration ------------------------------------------------------
 
@@ -1535,6 +1611,52 @@ class Receiver:
         async with self._asked_for():
             return await self._run(functools.partial(function, **kwargs))
 
+    async def annotate(
+        self,
+        observation_id: int,
+        *,
+        note: str,
+        review_status: str,
+        map_excluded: bool,
+        place: tuple[str, int] | None = None,
+        actor: str | None = None,
+    ) -> bool:
+        """Write on an observation. Return whether there is one with this number.
+
+        ``place`` is the upload that it is meant to be of, and its place there, if whoever
+        writes knows them.
+        """
+        async with self._asked_for():
+            grown = await self._run(
+                functools.partial(
+                    self._annotate_sync,
+                    observation_id,
+                    note=note,
+                    review_status=review_status,
+                    map_excluded=map_excluded,
+                    folder_of=self._archive.folder_sync,
+                    place=place,
+                    actor=actor,
+                )
+            )
+        return grown is not None
+
+    def _annotate_sync(self, observation_id: int, **what: Any) -> int | None:
+        # The archive is not measured while a file in it is written and not yet counted.
+        with self._bytes_lock:
+            try:
+                grown = self._index.update_observation_sync(observation_id, **what)
+            except ObservationChanged:
+                raise AdminError(409, "observation_changed") from None
+            except (OSError, sqlite3.Error) as err:
+                if room.is_no_room(err, self._data_dir):
+                    raise Unavailable(NOT_ENOUGH_DISK_SPACE) from None
+                if isinstance(err, sqlite3.Error):
+                    raise
+                raise StateError(f"cannot write beside an upload: {err.strerror}") from err
+            self._archive_bytes = max(0, self._archive_bytes + (grown or 0))
+        return grown
+
     async def _audit(
         self, action: str, target_type: str, target_id: str, details: dict[str, Any]
     ) -> bool:
@@ -1556,10 +1678,10 @@ class Receiver:
         """Delete one upload: its archived bytes, then its index rows. Audited.
 
         Returns ``False`` if there is no such upload. Takes the accept lock for the file,
-        like retention, so an upload is never deleted while it is being replayed, and the
-        archive size counter has one writer at a time. Not for the rows: the upload is
-        known until the last of them, so it is answered as one that was sent before, and
-        a step need not wait until another upload is stored. A backup can come in between.
+        like retention, so an upload is never deleted while it is being replayed. Not for
+        the rows: the upload is known until the last of them, so it is answered as one that
+        was sent before, and a step need not wait until another upload is stored. A backup
+        can come in between.
         """
         with self._deleting():
             async with self._asked_for(), self._accept_lock:
@@ -1591,7 +1713,7 @@ class Receiver:
                 err.strerror,
             )
             raise AdminError(500, "archive_not_removed") from None
-        self._archive_bytes = max(0, self._archive_bytes - released)
+        self._count_bytes(-released)
         return True
 
     def _delete_indexed_sync(self, upload_id: str, actor: str | None) -> bool:
@@ -1730,7 +1852,7 @@ class Receiver:
             "bytes": len(document.body),
             "sha256": document.sha256,
             # As a query string: one plain value the audit view can show.
-            "filters": urlencode(sorted(described.items())),
+            "filters": self._without_search(urlencode(sorted(described.items()))),
         }
         if profile == "share_safe":
             details["coordinate_decimals"] = precision
@@ -1747,6 +1869,21 @@ class Receiver:
             document.rows,
         )
         return document
+
+    def _without_search(self, filters: str) -> str:
+        """The filters of an export as the audit trail keeps them.
+
+        The text that was searched for can be an address or the name of a network, and the
+        trail outlives every upload that had it. So a keyed digest stands there: the same
+        text has the same one on this install, and says nothing to anybody without the key.
+        """
+        described = []
+        for name, value in parse_qsl(filters, keep_blank_values=True):
+            if name == "query":
+                name = "query_hmac"
+                value = _digest_of(value, self._audit_key) if self._audit_key else "unknown"
+            described.append((name, value))
+        return urlencode(described)
 
     def _export_sync(
         self, fmt: str, profile: str, precision: int, filters: dict[str, Any]

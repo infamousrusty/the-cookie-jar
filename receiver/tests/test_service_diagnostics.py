@@ -27,7 +27,7 @@ from biscuit_bridge import receiver_diagnostics  # noqa: E402
 from biscuit_bridge.access import WRITE_HEADER  # noqa: E402
 from biscuit_bridge.receiver_admin import ReceiverAdmin  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
-from wardrive_receiver.database import DB_SCHEMA_VERSION  # noqa: E402
+from wardrive_receiver.schema import DB_SCHEMA_VERSION  # noqa: E402
 from wardrive_receiver.service import cli, diagnostics  # noqa: E402
 from wardrive_receiver.service.admin import build_admin_app  # noqa: E402
 from wardrive_receiver.service.receiver import Receiver  # noqa: E402

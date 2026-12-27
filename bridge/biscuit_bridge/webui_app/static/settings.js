@@ -270,7 +270,7 @@ export async function settingsView(main) {
   const privacy = section("priv-h", "Export privacy", "", [
     h("p", {}, [
       "Exports are share-safe unless an administrator asks for evidence: addresses, network names and mobile cell identities replaced, notes and altitude removed, positions kept to at most two decimal places. ",
-      "An evidence export carries the data as captured and is recorded as one in the audit log. Every export records the file's SHA-256, the filters and who made it.",
+      "An evidence export carries the data as captured and is recorded as one in the audit log. Every export records the file's SHA-256, the filters and who made it. A text that was searched for is recorded only as a keyed digest.",
     ]),
   ]);
   render(main, [

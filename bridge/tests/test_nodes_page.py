@@ -109,3 +109,7 @@ def _run(tmp_path, script, asked):
 
 def test_the_dashboard_makes_a_damaged_index_anew(tmp_path):
     _run(tmp_path, (_PAGE / "dashboard.mjs").read_text(encoding="utf-8"), None)
+
+
+def test_the_review_form_says_which_observation_it_means(tmp_path):
+    _run(tmp_path, (_PAGE / "review.mjs").read_text(encoding="utf-8"), None)

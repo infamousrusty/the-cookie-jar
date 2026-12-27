@@ -1166,7 +1166,9 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
 
     async def annotate(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         body = await _json_object(
-            request, frozenset({"note", "review_status", "map_excluded"}), _MAX_NOTE_BODY_BYTES
+            request,
+            frozenset({"note", "review_status", "map_excluded", "upload_id", "source_row"}),
+            _MAX_NOTE_BODY_BYTES,
         )
         return answer(
             await admin_.annotate(request.match_info["observation_id"], body, actor=_actor(request))
