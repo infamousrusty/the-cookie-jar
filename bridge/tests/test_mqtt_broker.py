@@ -165,6 +165,10 @@ class Observer:
         with self._lock:
             return {topic for topic, _, _ in self.messages}
 
+    def announced(self) -> set[str]:
+        """The discovery topics that hold an entity. An empty message takes one away."""
+        return {topic for topic in self.topics() if "/config" in topic and self.latest(topic)}
+
     def all(self, topic: str) -> list[str]:
         with self._lock:
             return [payload for seen, payload, _ in self.messages if seen == topic]
@@ -245,7 +249,7 @@ def test_the_bridge_starts_without_a_broker_and_joins_it_when_it_appears(broker,
         try:
             _eventually(lambda: observer.latest(publisher.status_topic) == "online")
             _eventually(
-                lambda: sum("/config" in topic for topic in observer.topics()) == 6,
+                lambda: len(observer.announced()) == 6,
                 message="the six discovery configurations",
             )
             time.sleep(0.3)
@@ -302,7 +306,7 @@ def test_state_is_published_again_in_full_when_the_broker_comes_back(broker, tmp
             await asyncio.to_thread(broker.stop)
             await asyncio.to_thread(_eventually, lambda: not publisher.is_connected)
             assert runner.state_snapshot()["mqtt_connected"] is False
-            assert "connection lost" in caplog.text
+            await asyncio.to_thread(_eventually, lambda: "connection lost" in caplog.text)
             # The node carries on while the broker is away, and its state moves.
             runner.connected = "AA:BB:CC:DD:EE:FF"
             runner._set_scan_state("bt")
