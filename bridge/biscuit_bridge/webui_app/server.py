@@ -1155,7 +1155,9 @@ def _capture_routes(
         return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
 
     def record(request: web.Request, event: str) -> None:
-        log.info("capture %s by user %s", event, audit.user_id(_actor(request)) or "unknown")
+        # An id has no line break in it. CodeQL cannot see that, and does see this.
+        who = (audit.user_id(_actor(request)) or "unknown").replace("\r", "").replace("\n", "")
+        log.info("capture %s by user %s", event, who)
 
     def guarded(
         action: Callable[[CaptureService, web.Request], Awaitable[web.Response]],
