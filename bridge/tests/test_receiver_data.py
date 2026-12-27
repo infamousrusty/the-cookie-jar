@@ -589,13 +589,14 @@ def test_answers_are_allow_listed_projections():
     observation = out["observation"]
     assert observation["longitude"] is None
     assert len(observation["advertising_data"]) == 4096
-    assert observation["raw"] == {"MAC": "AA:BB:CC:DD:EE:FF", "nested": None}
+    # A list or an object that a file had is passed on as text, and stays one line.
+    assert observation["raw"] == {"MAC": "AA:BB:CC:DD:EE:FF", "nested": '{"a": 1}'}
     assert set(out["observations"]["items"][0]) == set(receiver_data.OBSERVATION_FIELDS)
-    assert out["upload"]["source_metadata"] == {"device": "Biscuit", "list": None}
+    assert out["upload"]["source_metadata"] == {"device": "Biscuit", "list": "[1, 2]"}
     assert out["device"]["history"] == [
         {key: ({"id": 7, "rssi": -50.0}).get(key) for key in receiver_data.DEVICE_HISTORY_FIELDS}
     ]
-    assert out["audit"]["items"][0]["details"] == {"actor": ACTOR, "nested": None}
+    assert out["audit"]["items"][0]["details"] == {"actor": ACTOR, "nested": '{"x": 1}'}
     assert out["health"] == {
         "integrity": {
             "ok": True,
@@ -1359,22 +1360,29 @@ def test_an_export_is_rebuilt_streamed_and_offered_as_a_file_that_cannot_render(
     assert sent_headers[receiver_admin.ACTOR_HEADER] == ACTOR
 
 
-def test_an_evidence_export_needs_its_confirmation_and_is_named_so():
+@pytest.mark.parametrize(
+    ("fmt", "content_type", "name"),
+    [
+        ("json", "application/json", r"cookie-jar-evidence-\d{8}T\d{6}Z\.json"),
+        ("geojson", "application/geo+json", r"cookie-jar-evidence-\d{8}T\d{6}Z\.geojson"),
+        # Two of them are tables, so the name says which.
+        ("wigle", "text/csv; charset=utf-8", r"cookie-jar-evidence-wigle-\d{8}T\d{6}Z\.csv"),
+    ],
+)
+def test_an_evidence_export_needs_its_confirmation_and_is_named_so(fmt, content_type, name):
+    request = {"format": fmt, "profile": "evidence", "confirm": "evidence"}
+
     async def body(client, fake):
-        fake.export_headers = {
-            **fake.export_headers,
-            "X-Export-Profile": "evidence",
-            "X-Export-Format": "json",
-        }
-        request = {"format": "json", "profile": "evidence", "confirm": "evidence"}
+        said = {"X-Export-Profile": "evidence", "X-Export-Format": fmt}
+        fake.export_headers = {**fake.export_headers, **said}
         async with client.post("/app/api/data/export", json=request, headers=WRITE) as resp:
             return resp.status, dict(resp.headers), fake.calls[0][3]
 
     status, headers, sent = _serve(body)
     assert status == 200
-    assert "cookie-jar-evidence-" in headers["Content-Disposition"]
-    assert headers["Content-Type"] == "application/json"
-    assert sent == {"format": "json", "profile": "evidence", "confirm": "evidence", "filters": {}}
+    assert re.fullmatch(f'attachment; filename="{name}"', headers["Content-Disposition"])
+    assert headers["Content-Type"] == content_type
+    assert sent == {**request, "filters": {}}
 
 
 @pytest.mark.parametrize(
@@ -1386,6 +1394,8 @@ def test_an_evidence_export_needs_its_confirmation_and_is_named_so():
         ({"format": "csv", "profile": "evidence", "confirm": True}, "confirmation_required"),
         ({**EVIDENCE, "coordinate_decimals": 2}, "invalid_coordinate_decimals"),
         ({**SHARE_SAFE, "confirm": "evidence"}, "unknown_field"),
+        ({**SHARE_SAFE, "format": "wigle"}, "evidence_only"),
+        ({**EVIDENCE, "format": "wigle", "confirm": ""}, "confirmation_required"),
         ({**SHARE_SAFE, "coordinate_decimals": 5}, "invalid_coordinate_decimals"),
         ({**SHARE_SAFE, "coordinate_decimals": False}, "invalid_coordinate_decimals"),
         ({"format": "csv", "profile": "share_safe", "filters": {"page": "1"}}, "invalid_filters"),

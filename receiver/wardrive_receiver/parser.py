@@ -4,6 +4,7 @@ Supported input families:
 * WiGLE CSV exports (including the Biscuit/WiGLE metadata preamble)
 * Biscuit ``biscuit-observations`` JSON export v1
 * Generic JSON arrays/envelopes used by earlier integration versions
+* What this project exports itself, as CSV and as JSON (``exchange.py``)
 * A recording of the lines that a Biscuit prints (``device_lines.py``)
 """
 
@@ -20,6 +21,7 @@ from itertools import chain, repeat
 from math import isfinite
 from typing import Any
 
+from . import exchange
 from .device_lines import ABOUT_ITSELF, TELEMETRY, NoObservation, read_line
 from .fields import NAME, TIME, fold, fold_any, names_who_or_where, says_who_or_where
 
@@ -205,7 +207,7 @@ def detect_format(payload: bytes, content_type: str | None) -> str:
         if line.startswith(ABOUT_ITSELF):
             is_of_a_device = True
         elif not line.startswith(TELEMETRY):
-            if not first and _is_csv_header(line):
+            if not first and not line.startswith(("{", "[")) and _is_csv_header(line):
                 return "csv"
             others += 1
         first = first or line
@@ -305,10 +307,11 @@ def parse_upload(
 ) -> ParsedUpload:
     """Detect the format and check the whole payload (review finding S1).
 
-    A file is refused when nothing in it says who was heard or where. This is asked of an
-    upload that arrives and not in ``iter_records``, which also reads what was accepted
-    before. A JSON body is loaded once, for its records and for the metadata of its
-    envelope. CPU-bound: call it from a worker thread, never from an event loop.
+    A file is refused when nothing in it says who was heard or where, unless a receiver
+    wrote it. This is asked of an upload that arrives and not in ``iter_records``, which also
+    reads what was accepted before. A JSON body is loaded once, for its records and for the
+    metadata of its envelope. CPU-bound: call it from a worker thread, never from an event
+    loop.
     """
     limits = limits or DEFAULT_LIMITS
     fmt = detect_format(payload, content_type)
@@ -316,16 +319,20 @@ def parse_upload(
         value = _load_json(payload, limits)
         records = _json_records(value, limits)
         metadata = _source_metadata_from_json(value)
-        if records and not any(map(says_who_or_where, records)):
+        is_own = metadata.get("source_format") == exchange.FORMAT
+        if records and not is_own and not any(map(says_who_or_where, records)):
             raise PayloadError("no_supported_records")
         return ParsedUpload(fmt, len(records), records, metadata)
     metadata = {}
     if fmt == "csv":
         headers, _, rows = _csv_table(payload, limits)
         # Whether a row is good does not need the record that is made of it.
-        count = sum(1 for _ in rows)
+        first = next(rows, None)
+        count = 0 if first is None else 1 + sum(1 for _ in rows)
         if not names_who_or_where(headers):
             raise PayloadError("no_supported_records")
+        if first is not None and exchange.is_own_table(headers):
+            metadata = _about_own_file(first[headers.index(exchange.PROFILE_COLUMN)])
     else:
         count, skipped = _count_stream(payload, limits)
         if skipped:
@@ -432,6 +439,8 @@ def _json_records(value: Any, limits: ParserLimits) -> list[dict[str, Any]]:
             if version != 1:
                 raise PayloadError("unsupported_biscuit_observations_version")
             return _extract_biscuit_observations_v1(value, limits)
+        if value.get("format") == exchange.FORMAT:
+            return _own_records(value, limits)
 
         rows = _find_record_list(value)
         if rows is not None:
@@ -442,6 +451,47 @@ def _json_records(value: Any, limits: ParserLimits) -> list[dict[str, Any]]:
         return [value]
     except RecursionError as err:
         raise PayloadError("invalid_json_nesting") from err
+
+
+def _own_records(value: dict[str, Any], limits: ParserLimits) -> list[dict[str, Any]]:
+    """The records of a JSON file that this project wrote. Each says whose form it has."""
+    _check_own_version(value.get("version"), value.get("profile"))
+    rows = value.get("observations")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise PayloadError("invalid_json")
+    _enforce_record_cap(len(rows), limits)
+    of_file = {exchange.PROFILE_COLUMN: value.get("profile"), "_source_format": exchange.FORMAT}
+    records = [{**row, **of_file} for row in rows]
+    if not all(map(exchange.is_as_written, records)):
+        raise PayloadError("export_was_changed")
+    return records
+
+
+def _check_own_version(version: Any, profile: Any) -> None:
+    """A file of a later version can mean something else by a column that this one has."""
+    if not exchange.is_readable(version) or profile not in exchange.PROFILES:
+        raise PayloadError("unsupported_export_version")
+
+
+def _own_rows(headers: list[str], rows: Iterable[list[str]]) -> Iterator[list[str]]:
+    """The rows of a table that this project wrote, each of the version that it says."""
+    version, profile = map(headers.index, exchange.STAMP_COLUMNS)
+    is_complete = exchange.is_complete(headers)
+    for row in rows:
+        if len(row) != len(headers):
+            raise PayloadError("invalid_csv")
+        _check_own_version(row[version], row[profile])
+        if not is_complete or not exchange.is_as_written(dict(zip(headers, row, strict=True))):
+            raise PayloadError("export_was_changed")
+        yield row
+
+
+def _about_own_file(profile: Any) -> dict[str, Any]:
+    return {
+        "source_format": exchange.FORMAT,
+        "source_version": exchange.VERSION,
+        "source_profile": profile,
+    }
 
 
 # As much of a collection's name as each of its records is kept with.
@@ -493,7 +543,11 @@ MAX_METADATA_PART = 64 * 1024
 
 
 def _source_metadata_from_json(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict) or value.get("format") != "biscuit-observations":
+    if not isinstance(value, dict):
+        return {}
+    if value.get("format") == exchange.FORMAT:
+        return _about_own_file(value.get("profile"))
+    if value.get("format") != "biscuit-observations":
         return {}
     metadata: dict[str, Any] = {
         "source_format": "biscuit-observations",
@@ -559,18 +613,18 @@ class _CsvLines:
 
     def __init__(self, payload: bytes, limit: int) -> None:
         self._text = _open_text(payload)
-        self._limit = limit
+        self.limit = limit
         self.taken = 0
 
     def __iter__(self) -> _CsvLines:
         return self
 
     def __next__(self) -> str:
-        line = self._text.readline(self._limit - self.taken + 1)
+        line = self._text.readline(self.limit - self.taken + 1)
         if not line:
             raise StopIteration
         self.taken += len(line)
-        if self.taken > self._limit:
+        if self.taken > self.limit:
             raise PayloadError("csv_record_too_long")
         return line
 
@@ -581,6 +635,7 @@ def _csv_rows(payload: bytes, limits: ParserLimits) -> Iterator[list[str]]:
     # explicitly so the cap is a documented, deterministic value per deployment.
     csv.field_size_limit(limits.max_line_bytes)
     lines = _CsvLines(payload, limits.max_line_bytes)
+    is_header = True
     try:
         for row in csv.reader(lines, strict=True):
             lines.taken = 0
@@ -588,6 +643,9 @@ def _csv_rows(payload: bytes, limits: ParserLimits) -> Iterator[list[str]]:
                 continue
             if len(row) > limits.max_columns:
                 raise PayloadError("too_many_columns")
+            if is_header and exchange.is_own_table(row):
+                lines.limit = max(lines.limit, exchange.LONGEST_ROW)
+            is_header = False
             yield row
     except UnicodeDecodeError as err:
         raise PayloadError("invalid_csv_encoding") from err
@@ -615,7 +673,10 @@ def _csv_table(payload: bytes, limits: ParserLimits) -> tuple[list[str], int, It
         raise PayloadError("csv_header_missing")
     if len({h.casefold() for h in headers if h}) != len([h for h in headers if h]):
         raise PayloadError("csv_duplicate_headers")
-    return headers, number, _capped(headers, rows, limits)
+    rows = _capped(headers, rows, limits)
+    if exchange.is_own_table(headers):
+        rows = _own_rows(headers, rows)
+    return headers, number, rows
 
 
 def _capped(
@@ -668,6 +729,7 @@ def _csv_records(payload: bytes, limits: ParserLimits) -> Iterator[dict[str, Any
     """One record for each row. A row that ends early has nothing in the rest."""
     headers, first, rows = _csv_table(payload, limits)
     names, times = _columns(headers, NAME), _columns(headers, TIME)
+    is_own = exchange.is_own_table(headers)
     for number, row in enumerate(rows, start=first):
         if len(row) > len(headers):
             row = _with_its_name_whole(row, len(headers), names, times)
@@ -676,6 +738,9 @@ def _csv_records(payload: bytes, limits: ParserLimits) -> Iterator[dict[str, Any
             for header, cell in zip(headers, chain(row, repeat("")), strict=False)
             if header
         }
+        if is_own:
+            record = {name: exchange.unguarded(cell) for name, cell in record.items()}
+            record["_source_format"] = exchange.FORMAT
         if len(row) > len(headers):
             record["_extra_columns"] = row[len(headers) :]
         record.setdefault("_source_format", "csv")

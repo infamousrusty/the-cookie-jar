@@ -35,7 +35,7 @@ from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEAD
 from biscuit_bridge.receiver_admin import ReceiverAdmin
 from biscuit_bridge.receiver_entities import ReceiverMonitor
 from biscuit_bridge.webui import build_app
-from wardrive_receiver import lookup_lists, map_layers, models
+from wardrive_receiver import exchange, exports, lookup_lists, map_layers, models
 from wardrive_receiver.database import RADIO_ALIASES
 from wardrive_receiver.notes import REVIEW_STATES
 from wardrive_receiver.service import archive, data_api, lookups, room, searches
@@ -402,7 +402,7 @@ def test_export_lookup_lists_and_signatures_work_end_to_end(tmp_path, monkeypatc
             headers=writes,
         ) as resp:
             assert resp.status == 200
-            evidence = json.loads(await resp.read())
+            evidence = json.loads(await resp.read())["observations"]
         assert {item["mac"] for item in evidence} >= {"AA:BB:CC:DD:EE:FF"}
         audit = await _get(ui, "/app/api/data/audit")
         actions = [entry["action"] for entry in audit["items"]]
@@ -542,7 +542,12 @@ def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
     ):
         assert getattr(receiver_data, ours) == getattr(map_layers, theirs), ours
     assert receiver_data.EXPORT_FORMATS == data_api.EXPORT_FORMATS
-    assert receiver_data.EXPORT_PROFILES == receiver_module.EXPORT_PROFILES
+    assert receiver_data.EXPORT_PROFILES == exchange.PROFILES
+    assert set(receiver_data.EXPORT_TYPES) == set(exports.FORMATS)
+    assert {
+        name for name, kind in exports.FORMATS.items() if kind.profiles == (exchange.EVIDENCE,)
+    } == receiver_data.EVIDENCE_ONLY_FORMATS
+    assert exports.MAX_BYTES < receiver_admin.MAX_EXPORT_BYTES
     assert tuple(data_api.SHARE_SAFE_DECIMALS) == receiver_data.SHARE_SAFE_DECIMALS
     assert receiver_data.MAX_EXPORT_ROWS == receiver_module.MAX_EXPORT_ROWS
     assert receiver_data.MAX_SIGNATURES_SHOWN == receiver_module.MAX_SIGNATURES_SHOWN

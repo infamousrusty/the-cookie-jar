@@ -71,6 +71,15 @@ export class Element {
   }
 
   // -- attributes and values
+  // Of the radio buttons with one name only one is on.
+  get checked() { return Boolean(this.isOn); }
+  set checked(on) {
+    this.isOn = on;
+    if (on && this.getAttribute("type") === "radio") {
+      const name = this.getAttribute("name");
+      for (const other of all(document.body, (el) => el !== this && el.getAttribute("name") === name)) other.isOn = false;
+    }
+  }
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
     if (MIRRORED.includes(name)) this[name] = true;
@@ -155,6 +164,14 @@ export function tick(id, on = true) {
   box.focus();
   box.checked = on;
   box.fire("change");
+}
+
+/** Pick a radio button. */
+export function pick(el) {
+  if (!visible(el) || el.disabled) throw new Error("cannot pick " + el.id);
+  el.focus();
+  el.checked = true;
+  el.fire("change");
 }
 
 /** Choose this value in a select. */

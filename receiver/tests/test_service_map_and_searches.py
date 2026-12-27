@@ -414,6 +414,25 @@ def test_a_network_that_asks_is_left_off_by_all_its_records(tmp_path):
     _with_data(tmp_path, body)
 
 
+@pytest.mark.parametrize("earlier", ["02-00-00-00-00-0a", "02000000000A", "0200.0000.000A"])
+def test_an_address_that_an_earlier_release_stored_as_written_is_the_same_device(tmp_path, earlier):
+    asked = "02:00:00:00:00:0A"
+
+    async def body(client, receiver):
+        await _upload(receiver, _wifi((asked, "")))
+        with receiver.database._connect() as db:
+            db.execute("UPDATE observations SET mac=?", (earlier,))
+        await _upload(receiver, _wifi((asked, "")))
+        devices = await _json(await client.get("/v1/data/devices"))
+        assert [device["observations"] for device in devices["items"]] == [2]
+        # Its owner says now that it is not to be mapped, which holds for every record of it.
+        assert (await _json(await client.get("/v1/data/map/summary")))["total"] == 2
+        await _upload(receiver, _wifi((asked, "quay_nomap")))
+        assert (await _json(await client.get("/v1/data/map/summary")))["total"] == 0
+
+    _with_data(tmp_path, body)
+
+
 def test_made_up_technologies_cannot_make_a_view_too_large(tmp_path):
     lines = _many_positions(0).decode().replace(",Type", ",radioType").splitlines()
     lines += [
@@ -579,8 +598,8 @@ def test_the_map_reads_its_own_indexes_and_not_the_records(tmp_path):
             reads = [step for step in plan if step.startswith(("SCAN", "SEARCH"))]
             # Which networks ask to be left off is worked out once, not again
             # for every record.
-            assert any("INDEX idx_obs_opted_out" in step for step in reads), plan
-            assert any("INDEX idx_obs_address" in step for step in reads), plan
+            assert any("INDEX idx_obs_key_opted_out" in step for step in reads), plan
+            assert any("INDEX idx_obs_key " in step for step in reads), plan
             assert "CORRELATED LIST" not in " ".join(plan)
             # The single observations themselves are read, once it is known
             # that they are few, and so are those a text search has to look
@@ -628,7 +647,7 @@ def test_the_devices_page_probes_an_index_for_each_device(tmp_path):
 
         probes = [step for step in await receiver.read(plan) if step.startswith("SEARCH one")]
         assert len(probes) == 2
-        assert all("idx_obs_address (<expr>=? AND technology=?)" in step for step in probes)
+        assert all("idx_obs_key (<expr>=? AND technology=?)" in step for step in probes)
 
     _with_data(tmp_path, body)
 

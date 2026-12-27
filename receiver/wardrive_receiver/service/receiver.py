@@ -46,7 +46,8 @@ from ..database import (
     is_damage,
     version_of,
 )
-from ..exports import serialise_export
+from ..exchange import EVIDENCE, SHARE_SAFE, evidence, share_safe
+from ..exports import FORMATS, Stamp, write_export
 from ..lookup_lists import public_lookup_list
 from ..parser import DEFAULT_LIMITS, SKIPPED_LINES, ParserLimits, PayloadError, parse_upload
 from ..schema import DB_SCHEMA_VERSION
@@ -54,9 +55,7 @@ from ..security import (
     DEFAULT_SOURCE_QUOTA_PER_HOUR,
     STORE_VERSION,
     SourceTokenRegistry,
-    apply_export_privacy,
     generate_token,
-    share_safe_export_privacy,
 )
 from . import diagnostics, lookups, room, searches
 from .archive import ArchiveStore
@@ -173,11 +172,9 @@ class ExportDocument:
     """One export, serialised, and what it holds."""
 
     body: bytes
-    content_type: str
-    extension: str
+    format: str
     rows: int
     total: int
-    truncated: bool
     sha256: str
 
 
@@ -190,13 +187,6 @@ MAX_SIGNATURES_SHOWN = 500
 AUDIT_KEY = "audit_key.json"
 # Entries of the audit trail are kept for so long.
 AUDIT_DAYS = 365
-
-# Export profiles. ``share_safe`` redacts addresses, network names and mobile
-# cell identities, drops notes and coarsens positions
-# (``security.share_safe_export_privacy``);
-# ``evidence`` is the captured data as indexed, confirmed separately (review
-# finding S3).
-EXPORT_PROFILES = ("share_safe", "evidence")
 
 
 def idempotent_upload_id(source_id: str, idempotency_key: str) -> str:
@@ -1845,7 +1835,7 @@ class Receiver:
             functools.partial(self._export_sync, fmt, profile, precision, filters)
         )
         details: dict[str, Any] = {
-            "format": document.extension,
+            "format": document.format,
             "profile": profile,
             "rows": document.rows,
             "matched": document.total,
@@ -1854,18 +1844,18 @@ class Receiver:
             # As a query string: one plain value the audit view can show.
             "filters": self._without_search(urlencode(sorted(described.items()))),
         }
-        if profile == "share_safe":
+        if profile == SHARE_SAFE:
             details["coordinate_decimals"] = precision
         if actor:
             details["actor"] = actor
-        action = "evidence_exported" if profile == "evidence" else "data_exported"
+        action = "evidence_exported" if profile == EVIDENCE else "data_exported"
         async with self._asked_for():
             if not await self._audit(action, "observations", document.sha256[:16], details):
                 raise AdminError(500, "audit_not_written")
         _LOGGER.info(
             "observations exported: profile=%s format=%s rows=%d",
             profile,
-            document.extension,
+            document.format,
             document.rows,
         )
         return document
@@ -1888,22 +1878,27 @@ class Receiver:
     def _export_sync(
         self, fmt: str, profile: str, precision: int, filters: dict[str, Any]
     ) -> ExportDocument:
+        is_shared = profile == SHARE_SAFE
+        kind = FORMATS[fmt]
         result = self.database.export_observations_sync(
-            limit=MAX_EXPORT_ROWS, honour_opt_out=profile == "share_safe", **filters
+            limit=MAX_EXPORT_ROWS,
+            honour_opt_out=is_shared,
+            with_place=kind.positions_only,
+            for_wigle=kind.for_wigle,
+            columns=kind.columns,
+            **filters,
         )
-        items = result["items"]
-        if profile == "share_safe":
-            items = share_safe_export_privacy(items, coordinate_precision=precision)
-        else:
-            items = apply_export_privacy(items)
-        body, content_type, extension = serialise_export(items, fmt)
+        rows = result["items"]
+        body, written = write_export(
+            share_safe(rows, precision) if is_shared else evidence(rows),
+            fmt,
+            Stamp(profile, precision if is_shared else None),
+        )
         return ExportDocument(
             body=body,
-            content_type=content_type,
-            extension=extension,
-            rows=len(items),
+            format=fmt,
+            rows=written,
             total=int(result["total"]),
-            truncated=bool(result["truncated"]),
             sha256=hashlib.sha256(body).hexdigest(),
         )
 

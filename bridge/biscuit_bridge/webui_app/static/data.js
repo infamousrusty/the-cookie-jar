@@ -1039,6 +1039,23 @@ const DECIMALS = [
   ["0", "Whole degrees (about 110 km)"],
 ];
 const MAX_EXPORT_ROWS = 10000;
+// The formats, and what each of them holds.
+const FORMATS = [
+  ["csv", "CSV (spreadsheets)", "Every column. An apostrophe stands before whatever a spreadsheet would run as a formula."],
+  ["json", "JSON", "Every field that has something in it, one observation on each line."],
+  ["geojson", "GeoJSON (map programs)", "Every field. Only observations with a position."],
+  ["kml", "KML (Google Earth)", "The name, the time, the kind, the maker and the signal. Only observations with a position."],
+  [
+    "wigle",
+    "WiGLE CSV 1.6",
+    "For programs that read WiGLE's format. Only networks, Bluetooth devices and mobile cells with an address, a time and a position. " +
+      "Left out is what the map here leaves out (a name that asks not to be mapped, and what is marked \"Leave off the map\"), " +
+      "and any name that a spreadsheet would run as a formula. It has no share-safe form. " +
+      "The Cookie Jar sends nothing to WiGLE: whoever uploads the file there publishes where other people's devices are.",
+  ],
+];
+const EVIDENCE_ONLY = "wigle";
+const LEFT_OUT = "The others are left out by this format or profile, or are older than what one file holds. ";
 
 export function withPosition(filters) {
   const next = new URLSearchParams(filters);
@@ -1060,10 +1077,11 @@ function radio(name, value, text, hint, checked) {
   const input = h("input", { attrs: { type: "radio", name, value } });
   input.checked = Boolean(checked);
   input.id = "f-" + name + "-" + value;
-  return h("div", { class: "field checkbox" }, [
+  const row = h("div", { class: "field checkbox" }, [
     input,
     h("label", { attrs: { for: input.id } }, [h("strong", { text }), h("span", { class: "muted block", text: hint })]),
   ]);
+  return [row, input];
 }
 
 async function exportView(main, params) {
@@ -1072,19 +1090,21 @@ async function exportView(main, params) {
   const count = new URLSearchParams(filters);
   count.set("page_size", "1");
   const matched = await api("GET", "api/data/observations?" + count.toString());
+  const total = matched.ok ? matched.data.total : null;
 
-  const format = select([["csv", "CSV (spreadsheets)"], ["json", "JSON"], ["kml", "KML (map apps; positioned observations only)"]], "csv");
+  const format = select(FORMATS.map(([value, label]) => [value, label]), "csv");
+  const about = h("p", { class: "muted" });
   const decimals = select(DECIMALS, "2");
-  const shareSafe = radio(
+  const [shareSafeRow, shareSafe] = radio(
     "profile",
     "share_safe",
     "Share-safe",
-    "Device addresses, network names and mobile cell identities replaced with REDACTED, notes and altitude removed, positions rounded, " +
-      "and networks whose name asks not to be mapped (_nomap, _optout) left out. " +
+    "Device addresses, names, mobile cell identities, what devices say of themselves and what your own classification rules say replaced with REDACTED, altitude and what people wrote or set removed, " +
+      "positions rounded, times rounded to the hour, and networks whose name asks not to be mapped (_nomap, _optout) left out. " +
       "This reduces but does not remove the risk of identifying someone: a track of rounded positions can still point to a home. Treat the file as personal data.",
     true,
   );
-  const evidence = radio(
+  const [evidenceRow, evidence] = radio(
     "profile",
     "evidence",
     "Evidence",
@@ -1103,30 +1123,34 @@ async function exportView(main, params) {
   const go_ = h("button", { class: "btn", text: "Export", attrs: { type: "submit" } });
   const form = h("form", { class: "stack" }, [
     field("Format", format),
-    h("fieldset", { class: "choices" }, [h("legend", { text: "Privacy" }), shareSafe, evidence]),
+    about,
+    h("fieldset", { class: "choices" }, [h("legend", { text: "Privacy" }), shareSafeRow, evidenceRow]),
     decimalsField,
     ackField,
     h("div", { class: "row" }, [go_]),
     msg,
   ]);
 
-  function chosen() {
-    const picked = form.querySelector('input[name="profile"]:checked');
-    return picked ? picked.value : "share_safe";
-  }
   function sync() {
-    const isEvidence = chosen() === "evidence";
-    decimalsField.hidden = isEvidence;
-    ackField.hidden = !isEvidence;
-    go_.textContent = isEvidence ? "Export evidence" : "Export";
-    go_.disabled = isEvidence && !ack.checked;
+    about.textContent = FORMATS.find(([value]) => value === format.value)[2];
+    const needsEvidence = format.value === EVIDENCE_ONLY;
+    if (needsEvidence !== shareSafe.disabled) {
+      // Back to the safe one as soon as there is a choice again.
+      shareSafe.disabled = needsEvidence;
+      (needsEvidence ? evidence : shareSafe).checked = true;
+      ack.checked = false;
+    }
+    decimalsField.hidden = evidence.checked;
+    ackField.hidden = !evidence.checked;
+    go_.textContent = evidence.checked ? "Export evidence" : "Export";
+    go_.disabled = evidence.checked && !ack.checked;
   }
   form.addEventListener("change", sync);
   sync();
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const profile = chosen();
+    const profile = evidence.checked ? "evidence" : "share_safe";
     const body = { format: format.value, profile, filters: Object.fromEntries(filters) };
     if (profile === "evidence") {
       if (!ack.checked) return;
@@ -1136,18 +1160,18 @@ async function exportView(main, params) {
     }
     go_.disabled = true;
     msg.textContent = "Exporting…";
-    const r = await downloadFile("api/data/export", "cookie-jar-export." + format.value, body);
+    const r = await downloadFile("api/data/export", "cookie-jar-export", body);
     sync();
     if (!r.ok) {
       msg.textContent = r.error;
       return;
     }
-    const of = r.matched !== null && r.rows !== null && r.matched > r.rows ? " of " + formatNumber(r.matched) + " that matched (newest first)" : "";
-    msg.textContent =
-      "Saved " + r.name + ": " + formatNumber(r.rows) + " rows" + of + ". SHA-256 " + r.sha256 + ", recorded in the audit log.";
+    // Of all that match, and not only of those that this format and profile are for.
+    const all = total === null ? r.matched : total;
+    const of = r.rows !== null && all > r.rows ? " of the " + formatNumber(all) + " that match. " + LEFT_OUT : ". ";
+    msg.textContent = "Saved " + r.name + ": " + formatNumber(r.rows) + " rows" + of + "SHA-256 " + r.sha256 + ", recorded in the audit log.";
   });
 
-  const total = matched.ok ? matched.data.total : null;
   render(main, [
     ...viewHeader("Export", "The observations that match these filters, as a file, under a privacy profile."),
     observationForm(filters, facets, "data/export", true),

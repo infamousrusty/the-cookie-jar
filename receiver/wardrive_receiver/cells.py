@@ -1,4 +1,4 @@
-"""The cells of mobile networks, as WiGLE's export writes them.
+"""The cells of mobile networks, as WiGLE's CSV has them.
 
 It has no columns for them. The type of the row is the technology, and the column for the
 address holds the network, the area and the cell: ``<MCC and MNC>_<LAC or TAC>_<cell>``.
@@ -8,6 +8,7 @@ A CDMA cell has a key of three other numbers, which stay together in that column
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 _KEY = re.compile(r"([0-9]{3})([0-9]{2,3})_([0-9]{1,19})_([0-9]{1,19})")
@@ -57,3 +58,28 @@ def read_cell(technology: str, key: Any) -> dict[str, str]:
         if known is _NR:
             said["nci"] = str(cell)
     return said
+
+
+_OTHER_KEY = re.compile(r"[0-9]{1,19}(?:_[0-9]{1,19}){2}")
+_OF_GENERATION = {"2G": "GSM", "3G": "WCDMA", "4G": "LTE", "5G": "NR", "UMTS": "WCDMA"}
+
+
+def write_cell(row: Mapping[str, Any]) -> tuple[str, str] | None:
+    """The type of a row and its key, for an observation of the index. None if it lacks a part."""
+    labels = (str(row.get(name) or "").upper() for name in ("record_type", "network_generation"))
+    technology = next(
+        (name for label in labels if (name := _OF_GENERATION.get(label, label)) in TECHNOLOGIES),
+        None,
+    )
+    if technology is None:
+        return None
+    key = str(row.get("mac") or "")
+    column = TECHNOLOGIES[technology].area
+    if (_KEY if column else _OTHER_KEY).fullmatch(key):
+        return technology, key
+    if not column:
+        return None
+    cell = row.get("nci") if technology == "NR" else None
+    network = f"{row.get('mcc') or ''}{row.get('mnc') or ''}"
+    key = f"{network}_{row.get(column) or ''}_{cell or row.get('cell_id') or ''}"
+    return (technology, key) if _KEY.fullmatch(key) else None

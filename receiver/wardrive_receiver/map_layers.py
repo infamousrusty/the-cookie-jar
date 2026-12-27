@@ -80,10 +80,8 @@ OPTED_IN_SQL = (
 # has no fix, not a place anyone recorded. Also the WHERE clause of the two
 # partial indexes that answer the map: a query must carry this text unchanged,
 # and a change to it needs new index names, or old databases keep the old rule.
-MAPPABLE_SQL = (
-    "latitude IS NOT NULL AND longitude IS NOT NULL AND (latitude<>0 OR longitude<>0)"
-    f" AND map_excluded=0 AND {OPTED_IN_SQL}"
-)
+HAS_PLACE_SQL = "latitude IS NOT NULL AND longitude IS NOT NULL AND (latitude<>0 OR longitude<>0)"
+MAPPABLE_SQL = f"{HAS_PLACE_SQL} AND map_excluded=0 AND {OPTED_IN_SQL}"
 
 
 @dataclass(frozen=True, slots=True)

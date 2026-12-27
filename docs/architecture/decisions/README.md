@@ -49,5 +49,6 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0040 | [Reading the upload index takes no lock, and one file may cost only so much](0040-reading-the-index-takes-no-lock.md) | accepted | 2026-12-27 |
 | 0041 | [The upload receiver keeps running with a full disk or a damaged index, and holds still for a backup](0041-a-full-disk-a-damaged-index-and-a-backup.md) | accepted | 2026-12-27 |
 | 0043 | [What people wrote lies beside the upload, and the index can be made from the archive alone](0043-what-people-wrote-lies-beside-the-upload.md) | accepted | 2026-12-27 |
+| 0044 | [An export says what it is and can be read again, and each column has a rule for sharing](0044-an-export-says-what-it-is-and-can-be-read-again.md) | accepted | 2026-12-27 |
 | 0047 | [Stop what was started before letting go of a Biscuit](0047-stop-what-was-started-before-letting-go.md) | accepted | 2026-12-28 |
 | 0070 | [Boards say who they are, and each kind of radio has its own record](0070-boards-that-say-who-they-are-and-what-they-hear.md) | proposed | 2026-12-27 |

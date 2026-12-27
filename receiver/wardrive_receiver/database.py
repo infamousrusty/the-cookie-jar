@@ -28,9 +28,15 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
-from . import notes
+from . import exchange, json_text, notes
 from .cells import TECHNOLOGIES, read_cell
-from .classification import classify, load_rules, normalise_rules
+from .classification import (
+    SHIPPED_RULES,
+    Classification,
+    classify,
+    load_rules,
+    normalise_rules,
+)
 from .enrichment import OfflineRegistry, get_default_registry
 from .fields import (
     ADDRESS,
@@ -50,6 +56,7 @@ from .files import leftovers
 from .map_layers import (
     DRIVE_CANDIDATES,
     DRIVE_MIN_SPAN_DEG,
+    HAS_PLACE_SQL,
     MAPPABLE_SQL,
     MAX_ZOOM,
     OPTED_IN_SQL,
@@ -61,7 +68,15 @@ from .map_layers import (
     grid_for,
     merge_cells,
 )
-from .models import CanonicalObservation, as_address, as_label
+from .models import (
+    END_YEAR,
+    FIRST_YEAR,
+    LABEL,
+    CanonicalObservation,
+    as_address,
+    as_device_address,
+    as_label,
+)
 from .notes import REVIEW_STATES
 from .parser import ARCHIVE_LIMITS, ARCHIVE_MAX_RECORDS, iter_records
 from .salvage import AUDIT_DELETED, take_over
@@ -77,7 +92,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _CANDIDATE_KEY_SQL = KEY_SQL.format("?")
 _ASCII_WHITE_SPACE = " \t\n\x0b\x0c\r"
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase, ":-.")
 
 
 def _device_signal_sql(device: str, order: str) -> str:
@@ -88,7 +103,7 @@ def _device_signal_sql(device: str, order: str) -> str:
     of a page read every record of its technology.
     """
     return (
-        "(SELECT one.rssi FROM observations AS one INDEXED BY idx_obs_address "  # nosec B608 - both arguments are constants of this module
+        "(SELECT one.rssi FROM observations AS one INDEXED BY idx_obs_key "  # nosec B608 - both arguments are constants of this module
         f"WHERE one.technology={device}.technology "
         f"AND {KEY_SQL.format('one.mac')}={device}.device_key AND one.rssi IS NOT NULL "
         f"ORDER BY COALESCE(one.timestamp,'') {order},one.id {order} LIMIT 1)"
@@ -98,8 +113,8 @@ def _device_signal_sql(device: str, order: str) -> str:
 def device_key(mac: str) -> str:
     """The address as it identifies a device, for use outside a query.
 
-    Mirrors ``DEVICE_KEY_SQL`` as SQLite is normally built: only ASCII is
-    folded. An address is hexadecimal; anything else in the field is matched
+    Mirrors ``DEVICE_KEY_SQL`` as SQLite is normally built: the separators are
+    gone and only ASCII is folded. An address is hexadecimal; anything else in the field is matched
     as it was received. It is used to tell two rows of one upload apart, never
     compared with a stored value: that comparison is made by SQLite alone.
     """
@@ -309,6 +324,12 @@ def _int(value: Any) -> int | None:
     return _storable_int(int(number)) if number is not None else None
 
 
+def _whole(value: Any) -> int | None:
+    """A whole number that the index held, which can have more digits than a float keeps."""
+    text = str(value).strip()
+    return _storable_int(int(text)) if re.fullmatch(r"-?[0-9]{1,19}", text) else _int(value)
+
+
 def _hex_int(value: Any) -> int | None:
     if value is None or str(value).strip() == "":
         return None
@@ -319,10 +340,8 @@ def _hex_int(value: Any) -> int | None:
         return None
 
 
-# A time outside these years is a clock that was never set, or no time at all.
-_FIRST_YEAR, _END_YEAR = 1990, 2100
-_FIRST_SECOND = datetime(_FIRST_YEAR, 1, 1, tzinfo=UTC).timestamp()
-_END_SECOND = datetime(_END_YEAR, 1, 1, tzinfo=UTC).timestamp()
+_FIRST_SECOND = datetime(FIRST_YEAR, 1, 1, tzinfo=UTC).timestamp()
+_END_SECOND = datetime(END_YEAR, 1, 1, tzinfo=UTC).timestamp()
 _LONGEST_TIME = 64  # characters
 
 
@@ -344,7 +363,7 @@ def _timestamp(value: Any) -> str | None:
             parsed = datetime.fromtimestamp(seconds, UTC)
     if parsed is None:
         parsed = _calendar_time(raw)
-    if parsed is None or not _FIRST_YEAR <= parsed.year < _END_YEAR:
+    if parsed is None or not FIRST_YEAR <= parsed.year < END_YEAR:
         return None
     return parsed.isoformat()
 
@@ -386,6 +405,12 @@ def _clip(value: Any, length: int = 2048) -> str | None:
 
 
 def _address(value: Any) -> str | None:
+    text = _clip(value)
+    return None if text is None else as_device_address(text)
+
+
+def _cell_key(value: Any) -> str | None:
+    """What stands where an address does, for a cell of a mobile network."""
     text = _clip(value)
     return None if text is None else as_address(text)
 
@@ -675,6 +700,131 @@ def _detection_category(fields: Fields) -> str:
     return "UNCLASSIFIED"
 
 
+def _position(latitude: Any, longitude: Any) -> tuple[float, float] | tuple[None, None]:
+    lat, lon = _float(latitude), _float(longitude)
+    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None, None
+    return lat, lon
+
+
+def _reread(column: exchange.Column, value: Any) -> Any:
+    if value is None:
+        return None
+    if column.kind is exchange.Kind.TEXT:
+        return _clip(value, column.length)
+    return _READERS[column.kind](value)
+
+
+def _label(value: Any) -> str:
+    """A label that an index had, and nothing where it is none."""
+    text = str(value or "")
+    return text if LABEL.fullmatch(text) else as_label(text, "")
+
+
+_READERS: dict[exchange.Kind, Callable[[Any], Any]] = {
+    exchange.Kind.ADDRESS: _address,
+    exchange.Kind.LABEL: _label,
+    exchange.Kind.TIME: _timestamp,
+    exchange.Kind.REAL: _float,
+    exchange.Kind.WHOLE: _whole,
+}
+
+
+def _read_again(
+    row: dict[str, Any],
+    raw_json: str,
+    upload_id: str,
+    source_row: int,
+    registry: OfflineRegistry | None,
+    rules: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """A record of a file that this project wrote, as it was in the index that it came from.
+
+    What was heard is taken as it stands, and so is what the record was classified as: the
+    other index may have had a rule or a field for it that is not here. The names of makers
+    and services are looked up in this install's lists. The address stands in a share-safe
+    file as hidden, so what the file says of the maker is all that is known.
+    """
+    said = {
+        name: _reread(exchange.COLUMNS[name], value) for name, value in exchange.heard(row).items()
+    }
+    said["latitude"], said["longitude"] = _position(said["latitude"], said["longitude"])
+    radio = said["radio_type"] = said["radio_type"] or "UNKNOWN"
+    is_cell = radio == "CELLULAR"
+    if is_cell and said["mac"]:
+        said["mac"] = _cell_key(row["mac"])
+    registry = registry or get_default_registry()
+    is_hidden = row.get(exchange.PROFILE_COLUMN) == exchange.SHARE_SAFE
+    company, said["bluetooth_company_id"] = registry.lookup_company(
+        f"0x{said['bluetooth_company_id']}" if said["bluetooth_company_id"] else None
+    )
+    found = _stated(row, radio, is_hidden) or classify(
+        row, radio, _detection_category(Fields(row)), rules
+    )
+    return CanonicalObservation(
+        **said,
+        **(
+            _stated_maker(row)
+            if is_hidden
+            else registry.lookup_vendor(None if is_cell else said["mac"])
+        ),
+        upload_id=upload_id,
+        source_row=source_row,
+        technology=found.technology,
+        detection_category=found.category,
+        classification_confidence=found.confidence,
+        classification_rule_id=found.rule_id,
+        classification_evidence=json_text.write(found.evidence),
+        bluetooth_company_name=company,
+        service_uuid_names=registry.lookup_services(_stated_services(row) or said["service_uuids"]),
+        raw_json=raw_json,
+    ).as_storage_dict()
+
+
+def _stated(row: dict[str, Any], radio: str, is_hidden: bool) -> Classification | None:
+    """What the index that a record comes from had made of it, if that can be read."""
+    category = _label(row.get("detection_category"))
+    confidence = _float(row.get("classification_confidence"))
+    rule = _clip(row.get("classification_rule_id"), 80)
+    if not category or confidence is None or not 0 <= confidence <= 1 or not rule:
+        return None
+    if is_hidden and rule == exchange.REDACTED:
+        return None
+    reasons = [text for text in _stated_list(row, "classification_evidence") if type(text) is str]
+    return Classification(
+        radio, category, confidence, rule, tuple(reason[:200] for reason in reasons[:20])
+    )
+
+
+def _stated_list(row: dict[str, Any], column: str) -> list[Any]:
+    """A column with a list in it: in a JSON file that is one, and in a table its text."""
+    said = row.get(column)
+    if isinstance(said, str):
+        said = json_text.read(said)
+    return said if isinstance(said, list) else []
+
+
+def _stated_services(row: dict[str, Any]) -> list[Any]:
+    """The services of a record. The column that has only their numbers can be cut or hidden."""
+    services = _stated_list(row, "service_uuid_names")
+    return [service.get("uuid") or "" for service in services if isinstance(service, dict)]
+
+
+def _stated_maker(row: dict[str, Any]) -> dict[str, Any]:
+    said = row.get("address_flags")
+    if isinstance(said, str):
+        said = json_text.read(said)
+    flags = said if isinstance(said, dict) else {}
+    return {
+        "vendor_name": _clip(row.get("vendor_name") or None, 200),
+        "vendor_prefix": None,
+        "vendor_registry": _clip(row.get("vendor_registry") or None, 200),
+        "address_flags": json.dumps(
+            {name: flags.get(name) is True for name in ("locally_administered", "multicast")}
+        ),
+    }
+
+
 def normalise_record(
     row: dict[str, Any],
     upload_id: str,
@@ -684,6 +834,8 @@ def normalise_record(
 ) -> dict[str, Any]:
     """Map a supported source row into the canonical observation model."""
     raw_json = json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str)
+    if row.get("_source_format") == exchange.FORMAT:
+        return _read_again(row, raw_json, upload_id, source_row, registry, rules)
     fields = Fields(row)
     if (expanded := read_event(fields)) is not None:
         row, fields = expanded, Fields(expanded)
@@ -723,14 +875,7 @@ def normalise_record(
             "service_uuids",
         )
     )
-    lat = _float(fields.pick(*LATITUDE))
-    lon = _float(fields.pick(*LONGITUDE))
-    if lat is not None and not -90 <= lat <= 90:
-        lat = None
-    if lon is not None and not -180 <= lon <= 180:
-        lon = None
-    if lat is None or lon is None:
-        lat = lon = None
+    lat, lon = _position(fields.pick(*LATITUDE), fields.pick(*LONGITUDE))
     source_collection = fields.pick("_source_collection", "sourceCollection", "collection")
     record_type = fields.pick("_record_type", "recordType", "Type", "type")
     if not record_type and source_collection:
@@ -745,9 +890,7 @@ def normalise_record(
         technology=classification.technology,
         classification_confidence=classification.confidence,
         classification_rule_id=classification.rule_id,
-        classification_evidence=json.dumps(
-            list(classification.evidence), ensure_ascii=False, separators=(",", ":")
-        ),
+        classification_evidence=json_text.write(classification.evidence),
         vendor_name=vendor["vendor_name"],
         vendor_prefix=vendor["vendor_prefix"],
         vendor_registry=vendor["vendor_registry"],
@@ -773,7 +916,7 @@ def normalise_record(
         rsrp=_float(fields.pick("RSRP", "rsrp", "rsrpDbm")),
         rsrq=_float(fields.pick("RSRQ", "rsrq", "rsrqDb")),
         sinr=_float(fields.pick("SINR", "sinr", "snr")),
-        mac=_address(mac),
+        mac=_cell_key(mac) if is_cell else _address(mac),
         ssid=_clip(ssid, 512),
         auth_mode=_clip(
             fields.pick("AuthMode", "authMode", "security", "Security", "authentication"), 200
@@ -865,7 +1008,13 @@ def normalise_record(
     return record.as_storage_dict()
 
 
-# The columns the observation list and the export read, never raw_json.
+# So many of its categories are named for a device in a list.
+MAX_DEVICE_CATEGORIES = 20
+
+# So many characters are read for one export. Ten thousand ordinary rows have an eighth of it.
+MAX_EXPORT_TEXT = 32 * 1024 * 1024
+
+# The columns the observation list reads, never raw_json.
 _OBSERVATION_COLUMNS = (
     "id,upload_id,source_row,timestamp,radio_type,detection_category,mac,ssid,auth_mode,"
     "channel,frequency,rssi,latitude,longitude,altitude,accuracy,rcois,manufacturer_id,"
@@ -893,14 +1042,21 @@ _ON_MAP_BY_DRIVE = "observations INDEXED BY idx_obs_map_drive"
 # upload that held the name takes the name with it.
 _NETWORK_OPTED_IN_SQL = (
     f"id NOT IN (SELECT other.id FROM (SELECT DISTINCT {DEVICE_KEY_SQL} AS its_key "  # nosec B608 - constants only
-    f"FROM observations INDEXED BY idx_obs_opted_out "
+    f"FROM observations INDEXED BY idx_obs_key_opted_out "
     f"WHERE {IS_OPTED_OUT_SQL} AND {DEVICE_KEY_SQL}<>'') "
-    "CROSS JOIN observations AS other INDEXED BY idx_obs_address "
+    "CROSS JOIN observations AS other INDEXED BY idx_obs_key "
     f"ON {KEY_SQL.format('other.mac')}=its_key)"
 )
 # What a map layer, and a share-safe file, may show of an observation.
 _ON_MAP = (MAPPABLE_SQL, _NETWORK_OPTED_IN_SQL)
 _SHAREABLE = (OPTED_IN_SQL, _NETWORK_OPTED_IN_SQL)
+# What a file for a public map may have: what the app's own map has, and of that the kinds
+# that WiGLE knows, at a time. So the most rows of a file are counted among those. The plus
+# keeps SQLite from looking up each kind and sorting them all: they are read by their time.
+_FOR_WIGLE = (
+    *_ON_MAP,
+    "+radio_type IN ('WIFI','BLE','BLUETOOTH','CELLULAR') AND timestamp IS NOT NULL",
+)
 
 
 def _map_source(filters: dict[str, Any], area: Area | None = None) -> tuple[str, str, list[Any]]:
@@ -1085,7 +1241,7 @@ class NewDevices(list[dict[str, Any]]):
 class _NewDevices:
     """The devices of an upload that the index does not know yet."""
 
-    # Each candidate is one probe of ``idx_obs_address``, so the cost follows the size
+    # Each candidate is one probe of ``idx_obs_key``, so the cost follows the size
     # of the upload and not of the index (review finding S2). ``INDEXED BY`` makes that
     # a condition of the statement: if the index could not answer it, it would fail
     # instead of quietly reading the table. A device whose observations have all been
@@ -1093,13 +1249,13 @@ class _NewDevices:
     # Both interpolated expressions are constants of this module; every value is a bound
     # parameter.
     _KNOWN = (
-        "SELECT 1 FROM observations INDEXED BY idx_obs_address "  # nosec B608
+        "SELECT 1 FROM observations INDEXED BY idx_obs_key "  # nosec B608
         f"WHERE technology=? AND {DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} LIMIT 1"
     )
     # A network that asks not to be mapped makes no event, not even for a record of it
     # that came without the name or under another technology, now or in an earlier upload.
     _ASKED_BEFORE = (
-        "SELECT 1 FROM observations INDEXED BY idx_obs_opted_out "  # nosec B608
+        "SELECT 1 FROM observations INDEXED BY idx_obs_key_opted_out "  # nosec B608
         f"WHERE {DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} AND {IS_OPTED_OUT_SQL} LIMIT 1"
     )
 
@@ -1191,7 +1347,6 @@ class WardriveDatabase:
             custom_directory=self.registry_dir,
             extra_lists=self.lookup_lists,
         )
-        default_rules = Path(__file__).parent / "data" / "classification_rules.json"
         custom_rules = (
             (self.registry_dir / "classification_rules.json") if self.registry_dir else None
         )
@@ -1207,7 +1362,7 @@ class WardriveDatabase:
         self.rules = (
             load_rules(custom_rules)
             if custom_rules and custom_rules.is_file()
-            else [*remote_rules, *load_rules(default_rules)]
+            else [*remote_rules, *load_rules(SHIPPED_RULES)]
         )
         self.lookup_sha256, self.lookup_counts = lookup_fingerprint(self.registry, self.rules)
 
@@ -1447,6 +1602,9 @@ class WardriveDatabase:
             ).fetchall()
         items = [dict(row) for row in rows]
         for item in items:
+            # A file can say another one in each of its records.
+            categories = str(item["detection_categories"] or "").split(",")
+            item["detection_categories"] = ",".join(categories[:MAX_DEVICE_CATEGORIES])
             first, last = item.get("first_rssi"), item.get("latest_rssi")
             item["rssi_trend"] = (
                 round(float(last) - float(first), 1)
@@ -2521,16 +2679,25 @@ class WardriveDatabase:
         until: str = "",
         review_status: str = "all",
         honour_opt_out: bool = False,
+        with_place: bool = False,
+        for_wigle: bool = False,
+        columns: tuple[str, ...] = tuple(exchange.COLUMNS),
     ) -> dict[str, Any]:
         """Up to ``limit`` matching observations, newest first, and how many matched.
 
         ``honour_opt_out`` leaves out networks whose name asks not to be mapped
-        (``map_layers.py``), for a file that is meant to be handed on.
+        (``map_layers.py``), for a file that is meant to be handed on. ``with_place`` takes
+        only those that were heard somewhere, and ``for_wigle`` those that WiGLE's format has
+        a place for and the app's own map shows.
 
         The rows and the count describe the same moment: an upload indexed
-        meanwhile can neither repeat nor drop a row, as paging would.
+        meanwhile can neither repeat nor drop a row, as paging would. There are fewer
+        rows where what devices say of themselves would take too much memory.
         """
         limit = min(max(1, limit), 10000)
+        if unknown := set(columns) - set(exchange.COLUMNS):
+            raise ValueError(f"no such columns: {sorted(unknown)}")
+        always = _FOR_WIGLE if for_wigle else _SHAREABLE if honour_opt_out else ()
         where, args = _observation_where(
             query=query,
             radio_type=radio_type,
@@ -2542,13 +2709,20 @@ class WardriveDatabase:
             review_status=review_status,
             since=since,
             until=until,
-            always=_SHAREABLE if honour_opt_out else (),
+            always=(*always, HAS_PLACE_SQL) if with_place else always,
         )
         with self._read() as db:
             total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
-            rows = db.execute(  # nosemgrep
-                f"""SELECT {_OBSERVATION_COLUMNS} FROM observations {where}
+            found = db.execute(  # nosemgrep
+                f"""SELECT {",".join(columns)} FROM observations {where}
                 {_NEWEST_FIRST} LIMIT ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 [*args, limit],
-            ).fetchall()
-        return {"items": [dict(r) for r in rows], "total": total, "truncated": total > limit}
+            )
+            rows: list[dict[str, Any]] = []
+            room = MAX_EXPORT_TEXT
+            for row in map(dict, found):
+                room -= sum(len(value) for value in row.values() if isinstance(value, str))
+                if room < 0:
+                    break
+                rows.append(row)
+        return {"items": rows, "total": total, "truncated": total > len(rows)}

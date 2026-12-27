@@ -14,12 +14,37 @@ LABEL = re.compile(r"[A-Z0-9_+-]{1,40}")
 _LONGEST_READ = 1024
 
 
+# A time outside these years is a clock that was never set, or no time at all.
+FIRST_YEAR, END_YEAR = 1990, 2100
+
+
 def as_address(text: str) -> str:
     """An address as a device is asked for by it: short, and with nothing that does not show."""
     text = text.strip()[:64]
     if text.isprintable():
         return text
     return "".join(char if char.isprintable() else "\ufffd" for char in text)
+
+
+# The ways in which programs write the 48 bits of an address: with colons or hyphens, with
+# neither, or as some network equipment does, in three groups.
+_48_BITS = re.compile(
+    r"[0-9A-Fa-f]{2}(?:([:-])[0-9A-Fa-f]{2})(?:\1[0-9A-Fa-f]{2}){4}"
+    r"|[0-9A-Fa-f]{12}|[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2}"
+)
+
+
+def as_device_address(text: str) -> str:
+    """The same for the address of a device, which has one form here however it was written.
+
+    A device is known again by it, and a network that asks not to be mapped is left out with
+    every record of its address.
+    """
+    text = as_address(text)
+    if not _48_BITS.fullmatch(text):
+        return text
+    digits = re.sub(r"[:.-]", "", text)
+    return ":".join(digits[at : at + 2] for at in range(0, 12, 2))
 
 
 def as_label(text: str, otherwise: str) -> str:

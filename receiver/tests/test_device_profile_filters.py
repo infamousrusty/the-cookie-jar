@@ -8,8 +8,10 @@ import json
 from wardrive_receiver.database import WardriveDatabase
 
 
-def _ingest(db: WardriveDatabase, rows: list[dict], upload_id: str = "e" * 32) -> None:
-    payload = json.dumps({"observations": rows}).encode()
+def _ingest(
+    db: WardriveDatabase, rows: list[dict], upload_id: str = "e" * 32, **about: object
+) -> None:
+    payload = json.dumps({**about, "observations": rows}).encode()
     db.ingest_upload_sync(
         payload,
         {
@@ -20,6 +22,19 @@ def _ingest(db: WardriveDatabase, rows: list[dict], upload_id: str = "e" * 32) -
         },
         "incoming/device-profile-filter-test",
     )
+
+
+def test_a_device_with_very_many_categories_does_not_fill_the_list(tmp_path):
+    db = WardriveDatabase(tmp_path / "device-filters.sqlite")
+    db.initialize_sync()
+    record = {"mac": "12:20:30:40:50:60", "classification_confidence": 1}
+    record |= {"radio_type": "BLE", "classification_rule_id": "own"}
+    records = [{**record, "detection_category": f"KIND_{number}"} for number in range(500)]
+    about = {"format": "cookie-jar-observations", "version": 2, "profile": "evidence"}
+    _ingest(db, records, **about)
+    (device,) = db.device_profiles_sync()["items"]
+    assert device["observations"] == 500
+    assert len(device["detection_categories"].split(",")) == 20
 
 
 def test_device_profiles_filter_by_detection_category_and_combined_date(tmp_path):

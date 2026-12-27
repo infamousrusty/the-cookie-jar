@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from .files import fsync_directory, replace_file
-from .models import as_address
+from .models import as_device_address
 
 FILE = "annotations.json"
 # What one is called that could not be read, so that it is not written over. If there is one
@@ -77,9 +77,10 @@ def line_of(raw_json: object) -> int | None:
 def _address(mac: object) -> str | None:
     """An address as this release makes it.
 
-    Up to 1.0.0-alpha.9 one was stored with the white space that it had in its file.
+    Up to 1.0.0-alpha.9 one was stored with the white space that it had in its file, and up
+    to 1.0.0-alpha.13 with hyphens or without separators where the file had it so.
     """
-    return as_address(mac) if isinstance(mac, str) else None
+    return as_device_address(mac) if isinstance(mac, str) else None
 
 
 class Finder:

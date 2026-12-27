@@ -29,7 +29,9 @@ from aiohttp.abc import AbstractResolver  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 from service_helpers import make_config, run  # noqa: E402
 
+from wardrive_receiver import database as database_module  # noqa: E402
 from wardrive_receiver import lookup_lists  # noqa: E402
+from wardrive_receiver.exports import FORMATS  # noqa: E402
 from wardrive_receiver.service import lookups  # noqa: E402
 from wardrive_receiver.service import receiver as receiver_module  # noqa: E402
 from wardrive_receiver.service.admin import build_admin_app  # noqa: E402
@@ -41,10 +43,10 @@ ACTOR = "a" * 32
 UPLOAD = (
     "WigleWifi-1.6,appRelease=1.0,model=Biscuit\n"
     "MAC,SSID,Type,FirstSeen,CurrentLatitude,CurrentLongitude,RSSI,AccuracyMeters\n"
-    "AA:BB:CC:DD:EE:FF,home-of-jo,WIFI,2026-10-12 00:01:00,54.512345,-1.187654,-58,8\n"
-    '10:20:30:40:50:60,"=HYPERLINK(""http://x"")",WIFI,2026-10-12 00:01:01,54.6,-1.2,-60,8\n'
-    "20:30:40:50:60:70,\uff1dSUM(1),WIFI,2026-10-12 00:01:02,,,-70,\n"
-    "30:40:50:60:70:80,bell\x07name,WIFI,2026-10-12 00:01:03,54.7,-1.3,-75,8\n"
+    "AA:BB:CC:DD:EE:FF,home-of-jo,WIFI,2026-10-12 00:01:00,54.512345,-31.187654,-58,8\n"
+    '12:20:30:40:50:60,"=HYPERLINK(""http://x"")",WIFI,2026-10-12 00:01:01,54.6,-31.2,-60,8\n'
+    "22:30:40:50:60:70,\uff1dSUM(1),WIFI,2026-10-12 00:01:02,,,-70,\n"
+    "32:40:50:60:70:80,bell\x07name,WIFI,2026-10-12 00:01:03,54.7,-31.3,-75,8\n"
 ).encode()
 
 SHARE_SAFE = {"format": "csv", "profile": "share_safe"}
@@ -200,13 +202,19 @@ def test_a_share_safe_export_redacts_drops_notes_and_coarsens(tmp_path):
 
 def test_share_safe_keeps_two_decimals_unless_told_fewer(tmp_path):
     async def body(client, _receiver, _fake):
-        response = await client.post(
-            "/v1/data/export",
-            json={"format": "json", "profile": "share_safe", "filters": {"has_gps": "1"}},
-        )
-        items = json.loads(await response.read())
+        asked = {"format": "json", "profile": "share_safe", "filters": {"has_gps": "1"}}
+        document = json.loads(await (await client.post("/v1/data/export", json=asked)).read())
+        items = document["observations"]
         assert {item["latitude"] for item in items} == {54.51, 54.6, 54.7}
-        assert {item["longitude"] for item in items} == {-1.19, -1.2, -1.3}
+        assert {item["longitude"] for item in items} == {-31.19, -31.2, -31.3}
+        assert document["coordinate_decimals"] == 2
+        fewer = {**asked, "format": "geojson", "coordinate_decimals": 0}
+        response = await client.post("/v1/data/export", json=fewer)
+        document = json.loads(await response.read())
+        assert document["cookie_jar"]["coordinate_decimals"] == 0
+        places = [feature["geometry"]["coordinates"] for feature in document["features"]]
+        assert places == [[-31.0, 55.0]] * 3
+        assert response.headers["X-Export-Rows"] == response.headers["X-Export-Matched"] == "3"
 
     _with_receiver(tmp_path, body)
 
@@ -224,11 +232,11 @@ def test_an_evidence_export_is_the_data_as_captured_and_says_so_in_the_audit(tmp
             headers={ACTOR_HEADER: ACTOR},
         )
         payload = await response.read()
-        (item,) = json.loads(payload)
+        (item,) = json.loads(payload)["observations"]
         assert item["mac"] == "AA:BB:CC:DD:EE:FF" and item["ssid"] == "home-of-jo"
-        assert item["latitude"] == 54.512345 and item["longitude"] == -1.187654
+        assert item["latitude"] == 54.512345 and item["longitude"] == -31.187654
         # Never the raw row, wherever the fields come from.
-        assert "raw_json" not in item and "advertising_data" not in item
+        assert "raw_json" not in item
         (entry, *_rest) = await _audit(receiver)
         assert entry["action"] == "evidence_exported"
         assert entry["details"]["profile"] == "evidence"
@@ -261,12 +269,12 @@ def test_a_kml_export_holds_positioned_rows_as_valid_xml(tmp_path):
         payload = await response.read()
         root = ET.fromstring(payload)
         names = [
-            element.text
-            for element in root.iter("{http://www.opengis.net/kml/2.2}name")
-            if element.text and element.text.startswith("Observation")
+            placemark.findtext("{http://www.opengis.net/kml/2.2}name")
+            for placemark in root.iter("{http://www.opengis.net/kml/2.2}Placemark")
         ]
         # Three of four have a position; none is named "REDACTED".
-        assert len(names) == 3
+        assert len(names) == 3 and all(name.startswith("Observation ") for name in names)
+        assert response.headers["X-Export-Rows"] == response.headers["X-Export-Matched"] == "3"
         assert b"REDACTED</name>" not in payload
 
         evidence = await client.post(
@@ -277,6 +285,132 @@ def test_a_kml_export_holds_positioned_rows_as_valid_xml(tmp_path):
         assert b"\x07" not in raw and "bell�name".encode() in raw
 
     _with_receiver(tmp_path, body)
+
+
+async def _exported(client, fmt: str, **filters) -> tuple[bytes, Any]:
+    response = await client.post(
+        "/v1/data/export", json={**EVIDENCE, "format": fmt, "filters": filters}
+    )
+    assert response.status == 200, await response.text()
+    return await response.read(), response.headers
+
+
+def _heard(document: bytes) -> list[dict[str, Any]]:
+    """What a JSON export says, without the numbers that an install gives."""
+    given = ("id", "upload_id", "source_row")
+    rows = [
+        {name: value for name, value in row.items() if name not in given}
+        for row in json.loads(document)["observations"]
+    ]
+    return sorted(rows, key=lambda row: row["mac"])
+
+
+@pytest.mark.parametrize("fmt", ["csv", "json"])
+def test_an_export_can_be_uploaded_to_another_receiver(tmp_path, fmt):
+    async def first(client, _receiver, _fake):
+        return (await _exported(client, fmt))[0], (await _exported(client, "json"))[0]
+
+    file, said = _with_receiver(tmp_path / "one", first)
+
+    async def second(client, _receiver, _fake):
+        (upload,) = (await _json(await client.get("/v1/data/uploads")))["items"]
+        about = await _json(await client.get(f"/v1/data/uploads/{upload['upload_id']}"))
+        return about, (await _exported(client, "json"))[0]
+
+    about, again = _with_receiver(tmp_path / "two", second, upload=file)
+    assert _heard(again) == _heard(said) and len(_heard(said)) == 4
+    assert {row["ssid"] for row in _heard(again)} >= {'=HYPERLINK("http://x")', "\uff1dSUM(1)"}
+    assert about["source_metadata"] == {
+        "source_format": "cookie-jar-observations",
+        "source_version": 2,
+        "source_profile": "evidence",
+    }
+
+
+def test_a_file_for_wigle_leaves_out_who_asks_not_to_be_mapped(tmp_path):
+    more = "".join(
+        f"52:00:00:00:00:0{number},{name},WIFI,2026-10-12 00:01:04,54.8,-31.4,-60,8\n"
+        for number, name in enumerate(["cafe", "jo_nomap", "x_optout"], start=1)
+    )
+
+    async def body(client, receiver, _fake):
+        file, headers = await _exported(client, "wigle")
+        about, *table = file.decode().splitlines()
+        assert about.startswith("WigleWifi-1.6,appRelease=")
+        # Of seven, one has no position and two ask not to be mapped: they do not count. One
+        # has a name that a spreadsheet would run, and no place in this format.
+        assert [row["SSID"] for row in csv.DictReader(table)] == [
+            "cafe",
+            "bell\x07name",
+            "home-of-jo",
+        ]
+        assert (headers["X-Export-Rows"], headers["X-Export-Matched"]) == ("3", "4")
+        assert headers["X-Export-Format"] == "wigle"
+        (entry, *_rest) = await _audit(receiver)
+        assert entry["action"] == "evidence_exported" and entry["details"]["format"] == "wigle"
+        assert (entry["details"]["rows"], entry["details"]["matched"]) == (3, 4)
+        # The file with everything has them, as it was received.
+        assert b"jo_nomap" in (await _exported(client, "csv"))[0]
+
+    _with_receiver(tmp_path, body, upload=UPLOAD + more.encode())
+
+
+def test_a_share_safe_file_says_so_also_when_it_is_uploaded_again(tmp_path):
+    async def first(client, _receiver, _fake):
+        response = await client.post("/v1/data/export", json=SHARE_SAFE)
+        return await response.read()
+
+    async def second(client, _receiver, _fake):
+        (upload,) = (await _json(await client.get("/v1/data/uploads")))["items"]
+        return await _json(await client.get(f"/v1/data/uploads/{upload['upload_id']}"))
+
+    file = _with_receiver(tmp_path / "one", first)
+    about = _with_receiver(tmp_path / "two", second, upload=file)
+    assert about["source_metadata"]["source_profile"] == "share_safe"
+
+
+def test_a_file_for_wigle_has_what_the_map_shows_and_of_that_the_newest(tmp_path, monkeypatch):
+    """Rows that have no place in it take none from those that have."""
+    monkeypatch.setattr(receiver_module, "MAX_EXPORT_ROWS", 3)
+    line = "52:00:00:00:00:{:02X},{},{},2026-10-12 00:{:02}:00,{},-31.4,-60,8\n"
+    heard = [
+        *(line.format(number, "tea", "WIFI", number, 54.8) for number in range(1, 5)),
+        line.format(10, "home", "WIFI", 10, 54.8),
+        *(line.format(number, "tea", "ZIGBEE", number, 54.8) for number in range(20, 30)),
+        "52:00:00:00:00:30,no fix,WIFI,2026-10-12 00:30:00,0,0,-60,8\n",
+        "52:00:00:00:00:31,no time,WIFI,,54.8,-31.4,-60,8\n",
+    ]
+    names = "MAC,SSID,Type,FirstSeen,CurrentLatitude,CurrentLongitude,RSSI,AccuracyMeters\n"
+
+    async def body(client, _receiver, _fake):
+        listing = await _json(await client.get("/v1/data/observations?query=home"))
+        marked = {"note": "", "review_status": "new", "map_excluded": True}
+        number = listing["items"][0]["id"]
+        await _json(await client.patch(f"/v1/data/observations/{number}", json=marked))
+        file, headers = await _exported(client, "wigle")
+        rows = [*csv.DictReader(file.decode().splitlines()[1:])]
+        assert [row["FirstSeen"][-5:-3] for row in rows] == ["04", "03", "02"]
+        assert (headers["X-Export-Rows"], headers["X-Export-Matched"]) == ("3", "4")
+        # In the others the mark is a column, and where there was no fix there is no place.
+        for fmt, matched in (("geojson", "16"), ("kml", "16"), ("json", "17"), ("csv", "17")):
+            assert (await _exported(client, fmt))[1]["X-Export-Matched"] == matched
+
+    _with_receiver(tmp_path, body, upload=(names + "".join(heard)).encode())
+
+
+def test_what_is_not_in_a_file_takes_no_room_in_it(tmp_path, monkeypatch):
+    """What devices send out is long, and in WiGLE's format and KML there is none of it."""
+    monkeypatch.setattr(database_module, "MAX_EXPORT_TEXT", 20_000)
+    names = "MAC,SSID,Type,FirstSeen,CurrentLatitude,CurrentLongitude,advertisingData\n"
+    line = "52:00:00:00:00:{:02X},tea,BLE,2026-10-12 00:00:{:02},54.8,-31.4,{}\n"
+    upload = names + "".join(line.format(number, number, "ab" * 1000) for number in range(40))
+
+    async def body(client, _receiver, _fake):
+        rows = {fmt: (await _exported(client, fmt))[1]["X-Export-Rows"] for fmt in FORMATS}
+        assert (rows["wigle"], rows["kml"]) == ("40", "40")
+        assert int(rows["json"]) < 10
+
+    _with_receiver(tmp_path, body, upload=upload.encode())
 
 
 def test_an_export_holds_at_most_the_cap_and_reports_what_matched(tmp_path, monkeypatch):
@@ -324,6 +458,8 @@ def test_an_export_is_refused_when_it_cannot_be_audited(tmp_path, monkeypatch):
             "invalid_coordinate_decimals",
         ),
         ({**SHARE_SAFE, "confirm": "evidence"}, "unknown_field"),
+        ({**SHARE_SAFE, "format": "wigle"}, "evidence_only"),
+        ({"format": "wigle", "profile": "evidence"}, "confirmation_required"),
         ({**SHARE_SAFE, "coordinate_decimals": 3}, "invalid_coordinate_decimals"),
         ({**SHARE_SAFE, "coordinate_decimals": -1}, "invalid_coordinate_decimals"),
         ({**SHARE_SAFE, "coordinate_decimals": True}, "invalid_coordinate_decimals"),

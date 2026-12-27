@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from .models import as_label
 
 _LOGGER = logging.getLogger(__name__)
 MAX_RULE_FILE_BYTES = 1024 * 1024
+SHIPPED_RULES = Path(__file__).parent / "data" / "classification_rules.json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,20 @@ def normalise_rules(payload: Any) -> list[dict[str, Any]]:
             # As it is stored and asked for, so that the list of rules shows no other name.
             rules.append({**item, "category": as_label(category, "UNCLASSIFIED")})
     return rules
+
+
+@lru_cache(maxsize=1)
+def _shipped() -> frozenset[tuple[str, str]]:
+    return frozenset((rule["id"], rule["category"]) for rule in load_rules(SHIPPED_RULES))
+
+
+def is_shipped(rule_id: Any, category: Any) -> bool:
+    """Whether this package itself says so, and no list of somebody's own.
+
+    Such a list can have a rule for one device, and the name of whose it is.
+    """
+    rule = str(rule_id or "")
+    return not rule or rule.startswith("builtin.") or (rule, category) in _shipped()
 
 
 def _matches(row: dict[str, Any], conditions: list[dict[str, Any]]) -> tuple[bool, list[str]]:

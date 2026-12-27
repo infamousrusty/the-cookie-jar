@@ -196,8 +196,9 @@ export const ERRORS = {
   searches_unreadable: "The receiver could not read its saved searches. Nothing was changed; check the app log.",
   searches_not_saved: "The receiver could not save the change. Nothing was changed.",
   // Export.
-  invalid_format: "Choose CSV, JSON or KML.",
+  invalid_format: "Choose one of the formats in the list.",
   invalid_profile: "Choose share-safe or evidence.",
+  evidence_only: "This format has no share-safe form. Choose evidence, or another format.",
   invalid_coordinate_decimals: "A share-safe export keeps 0, 1 or 2 decimal places of position.",
   // Lookup lists.
   lookup_not_found: "That lookup list no longer exists.",

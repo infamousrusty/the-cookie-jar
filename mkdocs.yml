@@ -121,5 +121,6 @@ nav:
       - 0040 Reading the upload index takes no lock: architecture/decisions/0040-reading-the-index-takes-no-lock.md
       - 0041 A full disk, a damaged index and a backup: architecture/decisions/0041-a-full-disk-a-damaged-index-and-a-backup.md
       - 0043 What people wrote lies beside the upload: architecture/decisions/0043-what-people-wrote-lies-beside-the-upload.md
+      - 0044 An export says what it is: architecture/decisions/0044-an-export-says-what-it-is-and-can-be-read-again.md
       - 0047 Stop what was started before letting go of a Biscuit: architecture/decisions/0047-stop-what-was-started-before-letting-go.md
       - 0070 Boards say who they are: architecture/decisions/0070-boards-that-say-who-they-are-and-what-they-hear.md

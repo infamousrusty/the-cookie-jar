@@ -68,7 +68,7 @@ _MAX_MAP_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_ORIGINAL_BYTES = 256 * 1024 * 1024
 # Streaming an original may legitimately take longer than an API answer.
 _ORIGINAL_TIMEOUT_SECONDS = 300.0
-# An export holds at most 10,000 rows; the widest JSON row is a few KiB.
+# An export holds at most 10,000 rows, and the receiver ends a file before it is this large.
 MAX_EXPORT_BYTES = 64 * 1024 * 1024
 # Adding or updating a lookup list waits for the receiver's own fetch (30 s).
 _LOOKUP_TIMEOUT_SECONDS = 45.0
@@ -138,6 +138,7 @@ _KNOWN_ERRORS = frozenset(
         # Export.
         "invalid_format",
         "invalid_profile",
+        "evidence_only",
         "invalid_coordinate_decimals",
         # Lookup lists.
         "lookup_not_found",

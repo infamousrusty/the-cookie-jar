@@ -31,12 +31,14 @@ from typing import Any
 
 from aiohttp import web
 
+from ..exchange import PROFILES
+from ..exports import FORMATS
 from ..map_layers import MAX_ZOOM, MIN_ZOOM, Area
 from ..models import LABEL
 from ..notes import REVIEW_STATES
 from .errors import AdminError
 from .lookups import valid_id as valid_lookup_id
-from .receiver import EXPORT_PROFILES, Receiver
+from .receiver import Receiver
 from .searches import MAX_SAVED_SEARCHES, SavedSearches
 from .searches import valid_id as valid_search_id
 
@@ -717,7 +719,7 @@ async def delete_search(request: web.Request) -> web.Response:
 
 # -- export ---------------------------------------------------------------------
 
-EXPORT_FORMATS = ("csv", "json", "kml")
+EXPORT_FORMATS = tuple(FORMATS)
 # Decimal places a share-safe export may keep: two is about 1.1 km of
 # latitude. More would make "share-safe" a position again.
 SHARE_SAFE_DECIMALS = range(0, 3)
@@ -727,10 +729,10 @@ _EXPORT_FIELDS = frozenset({"format", "profile", "coordinate_decimals", "filters
 async def export_observations(request: web.Request) -> web.Response:
     """The matching observations as a file, under a privacy profile.
 
-    ``share_safe`` (the default the interface offers) redacts addresses,
-    network names and mobile cell identities, drops notes and altitude and
-    keeps 0 to 2 decimal places of position.
-    ``evidence`` is the data as indexed; it must be asked for by name
+    ``share_safe`` (the default the interface offers) hides addresses, names, the
+    identities of mobile cells and what a device says of itself, drops notes and
+    altitude, and keeps 0 to 2 decimal places of a position and the hour of a time
+    (``exchange.py``). ``evidence`` is the data as indexed; it must be asked for by name
     (``"confirm": "evidence"``) and is audited as an evidence export.
     """
     receiver = _receiver(request)
@@ -739,8 +741,10 @@ async def export_observations(request: web.Request) -> web.Response:
     if fmt not in EXPORT_FORMATS:
         raise AdminError(400, "invalid_format")
     profile = data.get("profile")
-    if profile not in EXPORT_PROFILES:
+    if profile not in PROFILES:
         raise AdminError(400, "invalid_profile")
+    if profile not in FORMATS[fmt].profiles:
+        raise AdminError(400, "evidence_only")
     decimals = data.get("coordinate_decimals", max(SHARE_SAFE_DECIMALS))
     if profile == "evidence":
         if data.get("confirm") != "evidence":
@@ -768,7 +772,7 @@ async def export_observations(request: web.Request) -> web.Response:
         headers={
             "Content-Type": "application/octet-stream",
             "Cache-Control": "no-store",
-            "X-Export-Format": document.extension,
+            "X-Export-Format": document.format,
             "X-Export-Profile": str(profile),
             "X-Export-Rows": str(document.rows),
             "X-Export-Matched": str(document.total),

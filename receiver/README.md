@@ -25,15 +25,16 @@ Home-Assistant-independent and importable with no network or event loop:
 | `parser.py` | Strict, resource-bounded parsing of CSV / JSON / recordings of a Biscuit's lines |
 | `device_lines.py` | The lines that a Biscuit prints: which hold an observation, and what it says |
 | `fields.py` | The names under which sources give an address, a name, a position or a cell |
-| `cells.py` | The cells of mobile networks in a WiGLE export |
+| `cells.py` | The cells of mobile networks in WiGLE's CSV, read and written |
 | `schema.py` | The tables and database indexes, and how the index of an earlier release gets them |
 | `database.py` | Normalisation, queries, making the index agree with the archive |
 | `notes.py` | What people wrote on an upload: the file beside it, and finding its observations again |
-| `security.py` | Hashed per-node token registry, token generation, rolling-hour quotas, export privacy |
+| `security.py` | Hashed per-node token registry, token generation, rolling-hour quotas |
 | `classification.py` | Explainable, offline rule-based classification |
 | `enrichment.py` | Offline IEEE OUI / Bluetooth SIG lookups |
 | `lookup_lists.py` | Validation of administrator-managed enrichment lists |
-| `exports.py` | CSV / JSON / KML serialisation with formula-injection mitigation |
+| `exchange.py` | Every column of an export: how it is read again, and what a share-safe file has of it |
+| `exports.py` | The files: CSV, JSON, GeoJSON, KML and WiGLE's CSV |
 | `events.py` | Pseudonymous first-seen device-event payloads (HMAC-keyed) |
 | `map_layers.py` | What the map is made of: the names left off it, the counting grid, drives as lines |
 | `models.py`, `saved_searches.py` | Canonical records and bounded saved-search filters |
@@ -47,7 +48,7 @@ Review findings fixed in this layer:
   exist at once; those of a JSON file do.
 - **S2** (the device half) — telling whether a device has been seen before
   used to read every device in the index on each upload. It is now one probe
-  of an index per device in the upload (`idx_obs_address`), and the
+  of an index per device in the upload (`idx_obs_key`), and the
   statement is bound to that index, so it fails instead of reading the table
   if the index is ever missing. A device is the technology plus the address
   with surrounding white space removed and letters lowered. Nothing about a
@@ -67,8 +68,8 @@ Review findings fixed in this layer:
   (`lookup_lists.require_pin`); loading one without a pin needs an explicit
   per-list `allow_unpinned`. The receiver service still loads the packaged
   lists only and fetches nothing.
-- **S9** — `security.share_safe_export_privacy` adds SSID suppression and
-  note-dropping to the existing MAC-redaction / coordinate-rounding profile.
+- **S9** — what may be handed on has a profile of its own (`exchange.share_safe`,
+  [below](#exports)): each column has a rule, and one without is not in the file.
 
 ## The service (`wardrive_receiver/service/`)
 
@@ -168,9 +169,9 @@ Properties worth knowing:
 
 | Format | Known by |
 | --- | --- |
-| `csv` | A first line that names a column known here, such as `MAC`, `SSID` or `CurrentLatitude`, or WiGLE's own line before it (`WigleWifi-…`) |
+| `csv` | A first line that names a column known here, such as `MAC`, `SSID` or `CurrentLatitude`, or WiGLE's own line before it (`WigleWifi-…`). Also [an export of this receiver](#a-file-that-is-uploaded-again) |
 | `biscuit_stream` | A record, `DATA:…`, at the start of a line, with at most 100 lines before it that a Biscuit does not say of itself |
-| `json` | `{` or `[` at the start: a `biscuit-observations` file, a list of records, an object with such a list, or one record |
+| `json` | `{` or `[` at the start: a `biscuit-observations` file, a list of records, an object with such a list, or one record; or an export of this receiver |
 
 A file sent as `application/json` is read as JSON and as nothing else. With any other
 `Content-Type`, or none, the file says which it is, so a recording or a JSON document that
@@ -202,6 +203,9 @@ What a value is read as:
   there is one behind it in WiGLE's form (`2026-10-12 13:47:21`). A network's name is any 32
   bytes: what is no text in one becomes `�`, and so does half of a character that JSON writes
   in two (`\ud83c`), as a name has that was cut inside an emoji.
+- **Addresses.** 48 bits are stored with colons, also where a file has hyphens, three groups
+  or no separators (`02-00-5E-00-53-01`, `0200.5E00.5301`, `02005E005301`). So a device is
+  one device, and a network that asks not to be mapped is left out, whoever wrote it down.
 - **Times** are read as seconds, milliseconds or smaller parts since 1970, as ISO 8601,
   and in the forms that CSV exports have. A time before 1990 or after 2099 is that of a
   clock that was never set. That, a time in a form that is not known here
@@ -234,12 +238,12 @@ so its size is not the only limit:
 | Columns of a table, or fields of any object in a JSON document | 256 | `400 too_many_columns` |
 | Cells of a table, its names included, or values of a JSON document, where a list counts as two and an object as four | 2,000,000 | `400 too_many_cells` |
 | The names of a table's columns, counted once for each row, because each row is kept with them | 64 Mi characters | `400 column_names_too_long` |
-| One record of a table, on however many lines it is | 65,536 characters | `400 csv_record_too_long` |
+| One record of a table, on however many lines it is | 65,536 characters; 262,144 in an export of this project | `400 csv_record_too_long` |
 | One line of a recording | 65,536 characters | `400 stream_line_too_long_<line>` |
 | Lines of a recording, with or without an observation | 500,000 | `400 too_many_lines` |
 | Nesting of a JSON document | 64 levels | `400 json_nesting_too_deep` |
 
-A WiGLE export has 14 columns, so a drive reaches the size or the number of records
+WiGLE's CSV has 14 columns, so a drive reaches the size or the number of records
 before anything else. Split a longer one, for example with one file for each day. What an
 earlier release accepted under wider limits stays: when the index is made anew from the
 archive, the limits of that time apply (250,000 records, and none on columns, cells, names or
@@ -551,7 +555,7 @@ owner-only and has no other authentication; the bridge is its only client.
 | `GET map/view` | One view: `south`, `west`, `north`, `east` (degrees; `west` above `east` crosses the 180th meridian) and `zoom` (1 to 19), all required. `items` (id, time, radio, detection, address, name, signal, position, review state) if at most `limit` (2,000) are in it, else `cells`: counts by area and technology. `in_view` is always everything that matches |
 | `GET map/tracks` | The newest drives (10, at most 20) with a match in the same rectangle, each as line segments with its upload, time and length in metres; `more` if there are others. An upload that stays within about 100 m is not a drive. One such question is answered at a time |
 | `GET searches`, `POST searches`, `PUT searches/<id>`, `DELETE searches/<id>` | Saved searches (`searches.py`): a name of 1 to 64 printable characters, unique ignoring case, and the observation filters (text values, checked as a live request), at most 50. Kept in `saved_searches.json` (mode 0600, atomic writes); entries are checked again when read and skipped if they fail; a file that cannot be read is answered 500 `searches_unreadable` and never overwritten |
-| `POST export` | Body `{"format": "csv"\|"json"\|"kml", "profile": "share_safe"\|"evidence", "coordinate_decimals": 0-2 (share-safe only, default 2), "filters": {…}, "confirm": "evidence" (evidence only)}`. The matching observations, newest first, at most 10,000. Share-safe replaces addresses, network names and mobile cell identities with `REDACTED`, drops notes and altitude, rounds positions and leaves out networks whose name asks not to be mapped (`_nomap`, `_optout`), with every record of their address; evidence is the data as captured. Headers `X-Export-Sha256`, `X-Export-Rows`, `X-Export-Matched`. The audit row (`data_exported` / `evidence_exported`, with the SHA-256, filters and actor) is written first; if it cannot be, nothing is returned (500 `audit_not_written`) |
+| `POST export` | Body `{"format": "csv"\|"json"\|"geojson"\|"kml"\|"wigle", "profile": "share_safe"\|"evidence", "coordinate_decimals": 0-2 (share-safe only, default 2), "filters": {…}, "confirm": "evidence" (evidence only)}`. The matching observations, newest first, at most 10,000: [what is in them](#exports). `wigle` as share-safe is 400 `evidence_only`. Headers `X-Export-Sha256`, `X-Export-Rows` and `X-Export-Matched`: with fewer rows than matched, the others did not fit or have no place in the format. The audit row (`data_exported` / `evidence_exported`, with the SHA-256, filters and actor) is written first; if it cannot be, nothing is returned (500 `audit_not_written`) |
 | `GET lookups`, `POST lookups`, `PUT lookups/<id>`, `DELETE lookups/<id>` | Lookup lists (`lookups.py`): the built-in ones and those added. Add takes a name, a kind, an HTTPS address on `raw.githubusercontent.com`, `gist.githubusercontent.com` or `github.com`, and the file's SHA-256 (`expected_sha256`, required). The file is fetched once with no redirects, at most 4 MiB after decompression, 30 s, no environment proxy; a digest that differs is 409 `lookup_pin_mismatch` and nothing changes. Update takes a new SHA-256 for the same address; remove needs `{"confirm": "<id>"}`. At most 16, kept in `lookup_lists.json` (mode 0600, atomic) and applied under the upload lock; each change audited |
 | `GET signatures` | The classification rules in the order they are tried (at most 500 shown) with where each came from, the fingerprint of the lookup data in use and its counts, and the lookup data sets that have labelled observations |
 
@@ -577,6 +581,77 @@ owner-only and has no other authentication; the bridge is its only client.
   removal of the file, a change to a lookup list and `POST reindex` wait until the upload is done.
 - **Database errors** are answered 500 `index_error`; the log names the error
   class only.
+
+### Exports
+
+An export says what it is: the format `cookie-jar-observations`, its version (2) and the
+profile. JSON says so beside the list, GeoJSON in the member `cookie_jar`, KML in the
+`ExtendedData` of the document, and CSV in the columns `export_version` and `export_profile`
+at the end of every row. The reasons are in
+[ADR-0044](../docs/architecture/decisions/0044-an-export-says-what-it-is-and-can-be-read-again.md).
+
+| Format | Observations | What is in it |
+| --- | --- | --- |
+| `csv` | All | Every column below. UTF-8 with a mark at the beginning, RFC 4180. An apostrophe stands before whatever a spreadsheet would run as a formula, also behind a semicolon, a tab, a line break or a space in a name. A number with three decimals has a fourth, a zero: where a point separates the thousands, a spreadsheet takes 54.512 for 54512 |
+| `json` | All | `{"format", "version", "profile", "observations": […]}`, one observation on each line, with the columns that have something in them |
+| `geojson` | With a position | RFC 7946. Every column that has something in it is a property; position and altitude are the point |
+| `kml` | With a position | OGC KML 2.2: the name, the time, the kind, the maker and the signal |
+| `wigle` | With a position, an address or the key of a cell, and a time | WiGLE's CSV 1.6 with its 14 columns. As evidence only. It is for a public map, so it has what the app's own map shows: no networks whose name asks not to be mapped, and nothing that is marked "Leave off the map". Names that a spreadsheet would run as a formula are left out too: the format has no mark for them. Nothing here sends a file to WiGLE |
+
+A position of exactly 0, 0 is none: a receiver without a fix writes it. What an earlier
+release stored and this one would not is in the original file only: a time that is none, a
+company's number of more than 16 bits, and more than 64 services of one device.
+
+A share-safe file leaves out networks whose name asks not to be mapped (`_nomap`,
+`_optout`), with every record of their address, and has this of each column:
+
+| Column | What it says | In a share-safe file |
+| --- | --- | --- |
+| `id`, `upload_id`, `source_row` | The numbers of the observation and its upload here, and its place in the upload | Nothing |
+| `timestamp` | When it was heard | Rounded down to the hour |
+| `technology`, `radio_type`, `record_type`, `source_collection` | The kind of radio, as it is taken here and as the source had it | As it is |
+| `detection_category`, `classification_rule_id`, `classification_evidence` | What it was taken for, by which rule, and which fields that rule looked at | As it is, by a rule that comes with the receiver. `REDACTED` by any other: a rule of your own can be about one device, and have its owner's name |
+| `classification_confidence` | How sure that rule is | As it is |
+| `method`, `signature_code`, `signature_profile`, `sf_flags`, `spam_hint` | What the source said about its own detection | As it is |
+| `vendor_name`, `vendor_registry`, `bluetooth_company_id`, `bluetooth_company_name` | The maker, by the lookup lists | As it is |
+| `address_type`, `address_flags` | Whether the address is one that a device made up, or a group's | As it is |
+| `auth_mode`, `channel`, `frequency`, `band`, `network_generation`, `mcc`, `mnc` | The network: its security, its frequency, the operator | As it is |
+| `rssi`, `rsrp`, `rsrq`, `sinr`, `accuracy` | The signal, and how exact the position is | As it is |
+| `latitude`, `longitude` | Where the receiver was | Rounded to 0, 1 or 2 decimal places |
+| `mac`, `node_mac`, `vendor_prefix` | The address, that of the node, and the part of it that is the maker's | `REDACTED` |
+| `ssid`, `rcois`, `serial` | The name, the roaming consortia, the serial number | `REDACTED` |
+| `lac`, `tac`, `cell_id`, `enodeb_id`, `nci`, `pci` | The mobile cell. Public lists have the place of each | `REDACTED` |
+| `manufacturer_id`, `manufacturer_data`, `service_uuids`, `service_data`, `advertising_data` | What a device says of itself, as the source had it | `REDACTED` |
+| `service_uuid_names` | The Bluetooth services, by the lookup lists | Those with a name there |
+| `altitude` | The height | Nothing |
+| `note`, `review_status`, `map_excluded` | What somebody wrote or set in the app | Nothing |
+
+Its rows are in the order of what they say then, and not in the one in which things were
+heard. That lowers the risk that somebody is recognised and does not end it: a share-safe
+file is still personal data. An export has at most 10,000 rows, and ends earlier when their text
+reaches 32 Mi characters or the file 60 MiB. Two things of the index are in no file: the
+record as the source had it, which is in the original upload, and the number of the set of
+lookup lists that named the maker.
+
+#### A file that is uploaded again
+
+A CSV or JSON export can be uploaded like any other file, to this receiver or another. What
+was heard is then the same in every column, the apostrophes are gone again, and what the
+observation was taken for stands, also where this receiver has no such rule. The names of
+makers and services are looked up in the lists of this receiver. Notes, review states, map
+settings and the numbers in the file stay behind. What a share-safe file hides is nothing;
+of the maker it says the name, which stands as it is there.
+
+A file with another version is refused with `400 unsupported_export_version`. A spreadsheet
+that saves a table can write times and numbers in the way of its country, take the number of
+a company (`00E0`) for one of its own, or leave columns out: such a file is refused with
+`400 export_was_changed`, instead of being read without them. It can also take the zeros off
+the front of `mcc` and `mnc`, which nothing shows. A file
+from before there was a version (up to 1.0.0-alpha.13) is read by the names of its columns,
+like the file of any other program.
+
+Ten thousand ordinary observations are about 5 MB as CSV and 9 MB as JSON; with much
+advertising data a file can be larger than an upload may be (`max_payload_mib`).
 
 ### Configuration
 

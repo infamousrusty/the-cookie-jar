@@ -1,4 +1,4 @@
-"""The pages Upload nodes and Dashboard, run as shipped in Node, for each answer of the receiver.
+"""Pages of the interface, run as shipped in Node, for each answer of the receiver.
 
 ``tests/page`` holds the stand-in for the document. ``app.js`` starts itself on its last
 line, which needs the whole page, so the copy that is run here offers the view instead.
@@ -113,3 +113,7 @@ def test_the_dashboard_makes_a_damaged_index_anew(tmp_path):
 
 def test_the_review_form_says_which_observation_it_means(tmp_path):
     _run(tmp_path, (_PAGE / "review.mjs").read_text(encoding="utf-8"), None)
+
+
+def test_the_export_page_asks_for_what_it_says(tmp_path):
+    _run(tmp_path, (_PAGE / "export.mjs").read_text(encoding="utf-8"), None)

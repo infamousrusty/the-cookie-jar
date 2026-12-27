@@ -74,6 +74,8 @@ QUESTIONS = {
         _list(query="net"),
         _list(has_gps=True),
         _export(),
+        _export(with_place=True, honour_opt_out=True),
+        _export(with_place=True, for_wigle=True),
     ],
     "idx_obs_type_time": [
         _list(radio_type="WIFI"),
@@ -92,14 +94,14 @@ QUESTIONS = {
     "idx_obs_geo": [_list(has_gps=True)],
     "idx_obs_ssid": [_export(honour_opt_out=True)],
     "idx_obs_device": [lambda database: database.device_profiles_sync(technology="WIFI")],
-    "idx_obs_address": [
+    "idx_obs_key": [
         lambda database: database.device_profiles_sync(),
         lambda database: database.device_profile_sync("02:00:00:00:00:01"),
         lambda database: database.device_profile_sync("02:00:00:00:00:01", "WIFI"),
     ],
     "idx_obs_map_area": [lambda database: database.map_view_sync(AREA, 9, limit=5)],
     "idx_obs_map_drive": [lambda database: database.map_tracks_sync(AREA, limit=5)],
-    "idx_obs_opted_out": [lambda database: database.map_summary_sync()],
+    "idx_obs_key_opted_out": [lambda database: database.map_summary_sync()],
     "idx_obs_annotated": [lambda database: database.annotated_sync()],
 }
 

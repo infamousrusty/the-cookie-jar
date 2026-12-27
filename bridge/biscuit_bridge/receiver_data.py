@@ -18,6 +18,7 @@ The limits mirror the receiver's. A contract test
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Callable, Mapping
@@ -66,14 +67,18 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 # Export: formats, profiles, and the decimal places a share-safe export may
 # keep (two is about 1.1 km of latitude). The receiver enforces the same.
-EXPORT_FORMATS = ("csv", "json", "kml")
+EXPORT_FORMATS = ("csv", "json", "kml", "geojson", "wigle")
 EXPORT_PROFILES = ("share_safe", "evidence")
 SHARE_SAFE_DECIMALS = (0, 1, 2)
 MAX_EXPORT_ROWS = 10_000
+# WiGLE's format is made of addresses and exact positions.
+EVIDENCE_ONLY_FORMATS = frozenset({"wigle"})
 EXPORT_TYPES = {
     "csv": "text/csv; charset=utf-8",
     "json": "application/json",
     "kml": "application/vnd.google-earth.kml+xml",
+    "geojson": "application/geo+json",
+    "wigle": "text/csv; charset=utf-8",
 }
 
 # Lookup lists: what the receiver accepts, mirrored so a bad value is refused
@@ -615,7 +620,11 @@ def project_row(raw: object, fields: tuple[str, ...]) -> dict[str, Any]:
 
 
 def project_mapping(raw: object, *, keys: int = _MAX_RAW_FIELDS) -> dict[str, Any]:
-    """A flat mapping of text keys to scalars: original row fields, metadata."""
+    """A flat mapping of text keys to scalars: original row fields, metadata.
+
+    A list or an object in it, such as the drive that an upload says it is of, is passed on
+    as the text that it has as JSON.
+    """
     if not isinstance(raw, Mapping):
         return {}
     projected: dict[str, Any] = {}
@@ -626,6 +635,8 @@ def project_mapping(raw: object, *, keys: int = _MAX_RAW_FIELDS) -> dict[str, An
             continue
         if not key.isprintable():
             continue
+        if isinstance(value, (list, dict)):
+            value = json.dumps(value, ensure_ascii=False)
         projected[key] = scalar(value)
     return projected
 
@@ -933,6 +944,8 @@ def clean_export(body: Mapping[str, Any]) -> dict[str, Any]:
         raise _refuse("invalid_format")
     if profile not in EXPORT_PROFILES:
         raise _refuse("invalid_profile")
+    if fmt in EVIDENCE_ONLY_FORMATS and profile != "evidence":
+        raise _refuse("evidence_only")
     clean: dict[str, Any] = {
         "format": fmt,
         "profile": profile,
@@ -959,7 +972,10 @@ def export_name(fmt: str, profile: str, when: datetime) -> str:
     if fmt not in EXPORT_FORMATS or profile not in EXPORT_PROFILES:
         raise ReceiverUnavailable("receiver_bad_response")
     label = "evidence" if profile == "evidence" else "share-safe"
-    return f"cookie-jar-{label}-{when.strftime('%Y%m%dT%H%M%SZ')}.{fmt}"
+    ending = fmt
+    if fmt == "wigle":
+        label, ending = "evidence-wigle", "csv"
+    return f"cookie-jar-{label}-{when.strftime('%Y%m%dT%H%M%SZ')}.{ending}"
 
 
 # -- lookup lists and detection signatures -----------------------------------------

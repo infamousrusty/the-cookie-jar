@@ -130,6 +130,14 @@ def test_what_a_document_says_counts_and_not_the_type_it_is_sent_as():
         assert (parsed.format, parsed.count) == ("json", 1), content_type
 
 
+@pytest.mark.parametrize("name", ["", "-", "\u0414\u043e\u043c", "\u5bb6"])
+def test_a_list_on_one_line_is_no_table_for_its_first_name(name):
+    # Split at its commas, one part of it is no more than the name of a column.
+    document = json.dumps([{"mac": "02:00:5E:12:34:56", "ssid": name, "rssi": -50}])
+    for content_type in ("text/plain", "application/octet-stream", "text/csv", None):
+        assert parse_upload(document.encode(), content_type).format == "json"
+
+
 def test_a_table_is_known_by_any_name_that_the_index_reads():
     table = b"record,address,name,lat,lon\nDATA:BT,02:00:00:00:00:01,Watch,54.5,-1.5\n"
     for payload in (table, b"WigleWifi-1.6,app\n" + table):

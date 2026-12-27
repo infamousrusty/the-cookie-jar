@@ -768,23 +768,30 @@ Stage 2, third part.
 
 - **Export (`#/data/export`).** The observations that match the filters (the
   "Export these…" link on the observations view and the map carries them
-  over), as CSV, JSON or KML, newest first, at most 10,000 rows; the view
-  says how many match and the file headers say how many were written. Free-text
+  over), as CSV, JSON, GeoJSON, KML or WiGLE's CSV, newest first, at most 10,000 rows;
+  below the choice stands what each of them holds. The view says how many match, and after
+  the export how many of those are in the file, whatever kept the others out. A CSV or JSON file can be uploaded again
+  ([what is in a file](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/README.md#exports),
+  [ADR-0044](architecture/decisions/0044-an-export-says-what-it-is-and-can-be-read-again.md)). Free-text
   search, here and in the views, finds exactly what was typed: `%` and `_` are
   not wildcards. The
   receiver builds the file and the bridge streams it to the browser with a
   64 MiB ceiling, as a download only (`Content-Disposition: attachment`,
   `nosniff`, a `sandbox` CSP).
-- **Two privacy profiles.** *Share-safe* is the default: device addresses,
-  network names and mobile cell identities become `REDACTED`, notes and
-  altitude are dropped, networks whose name asks not to be mapped are left out
-  with every record of their address, and positions keep 0, 1 or 2 decimal
-  places (2 ≈ 1 km).
-  A cell identity is hidden because public lists turn it back into a place. The view says plainly that this
+- **Two privacy profiles.** *Share-safe* is the default: device addresses, names,
+  mobile cell identities, what devices say of themselves and what your own classification
+  rules say become `REDACTED`; altitude, the
+  numbers of the index and what people wrote or set are dropped; networks whose name asks not
+  to be mapped are left out with every record of their address; positions keep 0, 1 or 2
+  decimal places (2 ≈ 1 km), and times the hour. The rows are in the order of what they say
+  then. A cell identity is hidden because public lists turn it back into a place. The view
+  says plainly that this
   reduces, but does not remove, the risk of identifying someone. *Evidence*
   carries the data as captured, for an investigation or a lawful request;
   it is named twice (the profile and a separate acknowledgement the button
-  waits for) and the request must carry `confirm: "evidence"`.
+  waits for) and the request must carry `confirm: "evidence"`. WiGLE's CSV is evidence
+  only: choosing it switches share-safe off, and the page says that The Cookie Jar sends
+  nothing to WiGLE. With the next format the choice is share-safe again.
 - **Every export is audited, and fails closed.** The audit entry
   (`data_exported` or `evidence_exported`) records the format, profile,
   rows, matches, size, the file's SHA-256, the filters and the account that
@@ -792,10 +799,11 @@ Stage 2, third part.
   ([ADR-0043](architecture/decisions/0043-what-people-wrote-lies-beside-the-upload.md)).
   If the entry cannot be written, no file is returned. The SHA-256 is
   shown to the user, so a file handed on can be matched to its entry.
-- **Spreadsheet formula guard.** A CSV cell that starts with `=`, `+`, `-`,
-  `@`, a tab, a carriage return or a line feed (and the full-width forms of
-  the first four) is prefixed with `'`, so a captured network name cannot
-  run as a formula. KML text has characters XML does not allow replaced and
+- **Spreadsheet formula guard.** What a spreadsheet would run in a CSV cell gets a `'` before
+  it: `=`, `+`, `-`, `@` (and their full-width forms), a tab, a carriage return or a line
+  feed, at the beginning of the cell or behind a semicolon, a tab or a line break in it, where
+  another separator than the comma begins a cell. The receiver takes it off when it reads the
+  file again. WiGLE's CSV has no such mark, so those names are not in it. KML text has characters XML does not allow replaced and
   is escaped; a placemark is named after the network or address, never
   "REDACTED".
 - **Lookup lists (Settings).** The built-in vendor prefixes, Bluetooth

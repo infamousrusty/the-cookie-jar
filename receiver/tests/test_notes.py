@@ -561,8 +561,11 @@ def test_a_file_that_cannot_be_read_is_set_aside_and_costs_nothing_else(tmp_path
     assert not os.path.lexists(folder / notes.FILE)
 
 
-def test_an_earlier_release_that_took_white_space_into_an_address(tmp_path):
-    """This one leaves it out, so the same device has another address in a new index."""
+@pytest.mark.parametrize(
+    "as_it_was", ["' ' || mac || char(9)", "replace(mac,':','-')", "replace(mac,':','')"]
+)
+def test_an_address_that_an_earlier_release_stored_as_the_file_had_it(tmp_path, as_it_was):
+    """The same device has another address in a new index, and what was written on it stays."""
     config = make_config(tmp_path)
 
     async def write(receiver):
@@ -573,7 +576,7 @@ def test_an_earlier_release_that_took_white_space_into_an_address(tmp_path):
 
     folder = run(_with(config, write))
     said = _in_index(config)
-    earlier = "UPDATE observations SET mac=' ' || mac || char(9)"
+    earlier = f"UPDATE observations SET mac={as_it_was}"  # nosec B608 - constants above
     (folder / notes.FILE).unlink()
     _write_in_index(config, earlier)
     run(_with(config, _nothing))

@@ -11,7 +11,8 @@ import xml.etree.ElementTree as ET
 
 from wardrive_receiver.database import WardriveDatabase
 from wardrive_receiver.events import build_device_event_payload
-from wardrive_receiver.exports import serialise_export
+from wardrive_receiver.exchange import EVIDENCE, share_safe
+from wardrive_receiver.exports import Stamp, write_export
 from wardrive_receiver.saved_searches import normalise_saved_filters
 
 CSV_SAMPLE = (
@@ -127,25 +128,21 @@ def test_saved_search_filters_are_bounded_and_validated():
     assert normalise_saved_filters({"min_rssi": True}) == {}
 
 
-def test_csv_export_neutralises_formula_injection_and_uses_csv_mime():
+def _export(rows, fmt):
+    return write_export(rows, fmt, Stamp(EVIDENCE))[0]
+
+
+def test_csv_export_neutralises_formula_injection():
     rows = [{"id": 1, "ssid": '=HYPERLINK("https://evil.invalid")', "mac": "AA:BB:CC:DD:EE:FF"}]
-    body, mime, extension = serialise_export(rows, "csv")
-    assert mime == "text/csv"
-    assert extension == "csv"
-    decoded = body.decode("utf-8-sig")
+    decoded = _export(rows, "csv").decode("utf-8-sig")
     parsed = list(csv.DictReader(io.StringIO(decoded)))
     assert parsed[0]["ssid"].startswith("'=")
 
 
 def test_json_export_is_valid_and_has_only_allowlisted_fields():
-    body, mime, extension = serialise_export(
-        [{"id": 1, "mac": "AA:BB:CC:DD:EE:FF", "latitude": 54.5, "private_token": "no"}],
-        "json",
-    )
-    assert mime == "application/json"
-    assert extension == "json"
-    rows = json.loads(body)
-    assert rows == [{"id": 1, "mac": "AA:BB:CC:DD:EE:FF", "latitude": 54.5}]
+    row = {"id": 1, "mac": "AA:BB:CC:DD:EE:FF", "latitude": 54.5}
+    body = _export([{**row, "private_token": "no"}], "json")
+    assert json.loads(body)["observations"] == [row]
 
 
 def test_kml_export_escapes_text_and_skips_invalid_coordinates():
@@ -159,10 +156,7 @@ def test_kml_export_escapes_text_and_skips_invalid_coordinates():
         },
         {"id": 2, "ssid": "invalid", "latitude": 999, "longitude": 0},
     ]
-    body, mime, extension = serialise_export(rows, "kml")
-    assert mime == "application/vnd.google-earth.kml+xml"
-    assert extension == "kml"
-    root = ET.fromstring(body)
+    root = ET.fromstring(_export(rows, "kml"))
     ns = {"k": "http://www.opengis.net/kml/2.2"}
     placemarks = root.findall(".//k:Placemark", ns)
     assert len(placemarks) == 1
@@ -171,14 +165,12 @@ def test_kml_export_escapes_text_and_skips_invalid_coordinates():
 
 
 def test_csv_formula_guard_also_handles_malformed_numeric_fields():
-    body, _, _ = serialise_export([{"rssi": '=WEBSERVICE(\\"https://bad.invalid\\")'}], "csv")
+    body = _export([{"rssi": '=WEBSERVICE(\\"https://bad.invalid\\")'}], "csv")
     parsed = list(csv.DictReader(io.StringIO(body.decode("utf-8-sig"))))
     assert parsed[0]["rssi"].startswith("'=")
 
 
 def test_export_privacy_transform_is_applied_before_serialisation():
-    from wardrive_receiver.security import apply_export_privacy
-
     source = [
         {
             "id": 1,
@@ -188,15 +180,13 @@ def test_export_privacy_transform_is_applied_before_serialisation():
             "ssid": "open-network",
         }
     ]
-    filtered = apply_export_privacy(source, redact_macs=True, coordinate_precision=2)
-    body, _, _ = serialise_export(filtered, "json")
-    exported = json.loads(body)[0]
+    exported = json.loads(_export(share_safe(source, 2), "json"))["observations"][0]
     assert exported["mac"] != "AA:BB:CC:DD:EE:FF"
     assert exported["latitude"] == 54.54
     assert exported["longitude"] == -1.12
 
 
 def test_csv_formula_guard_handles_leading_whitespace_controls():
-    body, _, _ = serialise_export([{"ssid": "\t=SUM(1,1)"}], "csv")
+    body = _export([{"ssid": "\t=SUM(1,1)"}], "csv")
     parsed = list(csv.DictReader(io.StringIO(body.decode("utf-8-sig"))))
     assert parsed[0]["ssid"].startswith("'")

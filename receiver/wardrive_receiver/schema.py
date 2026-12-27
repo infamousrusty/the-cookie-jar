@@ -28,11 +28,15 @@ DB_SCHEMA_VERSION = 10
 OLDEST_VERSION = 8
 
 # The form in which an address identifies a device: surrounding ASCII white
-# space removed, letters lowered. It is written once because SQLite uses an
-# index on an expression only for a query that repeats the expression. The
-# stored address and the candidate are both put through it by SQLite, so the
-# two sides of the comparison cannot disagree about what "lowered" means.
-KEY_SQL = "lower(trim({}, ' ' || char(9,10,11,12,13)))"
+# space and the separators removed, letters lowered. Up to 1.0.0-alpha.13 an
+# address was stored with the separators that its file had. It is written once
+# because SQLite uses an index on an expression only for a query that repeats
+# the expression. The stored address and the candidate are both put through it
+# by SQLite, so the two sides of the comparison cannot disagree about what
+# "lowered" means.
+KEY_SQL = (
+    "replace(replace(replace(lower(trim({}, ' ' || char(9,10,11,12,13))),':',''),'-',''),'.','')"
+)
 DEVICE_KEY_SQL = KEY_SQL.format("mac")
 
 # A network that asks not to be mapped, by its name (``map_layers.py``).
@@ -102,12 +106,14 @@ INDEXES = {
     "idx_obs_ssid": "observations(ssid)",
     # One device among all, and the pages of the devices.
     "idx_obs_device": "observations(technology,mac)",
+    # An index whose expression changes gets another name: an older release that is
+    # installed again makes its own by name, and could not use this one.
     # First-seen lookups: one probe per candidate device instead of a
     # read of every device ever indexed (review finding S2). Not a
     # partial index: SQLite then needs "mac IS NOT NULL" in the query
     # to use it, and with that term it prefers a range scan of
     # idx_obs_device over every address of the technology.
-    "idx_obs_address": f"observations({DEVICE_KEY_SQL}, technology)",
+    "idx_obs_key": f"observations({DEVICE_KEY_SQL}, technology)",
     # The map: what it may show, in the order each question is asked,
     # with the columns its common filters need, so that counting a
     # city or following a drive never reads the wide rows themselves.
@@ -118,7 +124,7 @@ INDEXES = {
     "idx_obs_map_drive": (
         f"observations(upload_id,timestamp,latitude,longitude,radio_type) WHERE {MAPPABLE_SQL}"
     ),
-    "idx_obs_opted_out": f"observations({DEVICE_KEY_SQL}) WHERE {IS_OPTED_OUT_SQL}",
+    "idx_obs_key_opted_out": f"observations({DEVICE_KEY_SQL}) WHERE {IS_OPTED_OUT_SQL}",
     # What people wrote on the observations of an upload.
     "idx_obs_annotated": f"observations(upload_id) WHERE {ANNOTATED_SQL}",
 }

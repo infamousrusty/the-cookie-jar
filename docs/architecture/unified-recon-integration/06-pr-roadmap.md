@@ -533,6 +533,11 @@ Paths marked *(proposed)* do not exist yet; unmarked paths were verified.
 
 ## PR-08: Interchange formats — WiGLE 1.6 and GeoJSON export, import provenance
 
+*Status, December 2026: the two formats are built, not quite as planned here
+([ADR-0044](../decisions/0044-an-export-says-what-it-is-and-can-be-read-again.md)): WiGLE's
+CSV is an evidence export, and names that a spreadsheet would run are left out of it. What
+WiGLE's first line says of the program is not kept on import yet.*
+
 1. **Objective.** Export observations (or a survey) as WiGLE CSV 1.6 and
    GeoJSON; capture `appRelease`/`model`/`device` from WiGLE pre-headers on
    import; fixture corpus for Marauder/GhostESP/Piglet/Biscuit WiGLE files.
