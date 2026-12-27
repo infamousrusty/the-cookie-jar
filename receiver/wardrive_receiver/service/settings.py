@@ -61,7 +61,11 @@ class StorageConfig:
     """Where the index, the raw archive and the credential digests are kept."""
 
     data_dir: Path = Path("/data/receiver")
-    max_archive_bytes: int = 2048 * MIB
+    # Uploads as they arrived, and the index of them, which is about twelve times as large.
+    max_archive_bytes: int = 8192 * MIB
+    # Room on the disk that is left to the rest of the system. The Supervisor makes no
+    # backup and installs no update with less than 2 GB.
+    min_free_bytes: int = 2048 * MIB
     # Days an upload is kept, counted from when it was received. After that
     # its raw archive and every observation indexed from it are deleted.
     retention_days: int = 14
@@ -231,12 +235,15 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
     )
 
     storage = _table(
-        raw, "storage", {"data_dir", "max_archive_mib", "retention_days", "quarantine_days"}
+        raw,
+        "storage",
+        {"data_dir", "max_archive_mib", "min_free_mib", "retention_days", "quarantine_days"},
     )
     storage_defaults = StorageConfig()
     storage_config = StorageConfig(
         data_dir=_path(storage, "storage", "data_dir", storage_defaults.data_dir),
-        max_archive_bytes=_int(storage, "storage", "max_archive_mib", 2048, 64, 102_400) * MIB,
+        max_archive_bytes=_int(storage, "storage", "max_archive_mib", 8192, 64, 102_400) * MIB,
+        min_free_bytes=_int(storage, "storage", "min_free_mib", 2048, 0, 102_400) * MIB,
         retention_days=_int(
             storage, "storage", "retention_days", storage_defaults.retention_days, 1, 365
         ),

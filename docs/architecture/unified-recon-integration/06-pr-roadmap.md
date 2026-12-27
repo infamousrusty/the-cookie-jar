@@ -712,7 +712,10 @@ Paths marked *(proposed)* do not exist yet; unmarked paths were verified.
    receiver CLI that checkpoints WAL and pauses writes (bounded 60 s);
    start-up `PRAGMA integrity_check` (quick_check for large DBs) with
    quarantine+rebuild path; disk-free floor (default 512 MiB) → stop live
-   persistence, finding `STO-04`, keep uploads refused with 507; chaos tests
+   persistence, finding `STO-04`, keep uploads refused with 507 (*the backup hooks,
+   the check at the start with the way to make the index anew, and the disk floor for
+   uploads, 2 GiB, are done ahead of this PR:
+   [ADR-0041](../decisions/0041-a-full-disk-a-damaged-index-and-a-backup.md)*); chaos tests
    (receiver kill, broker loss, USB unplug storm, HA restart stand-in, clock
    jump); performance test (sustained 500 obs/s from 4 sessions for 10 min on
    CI amd64: no unbounded memory, loop lag p99 < 250 ms); diagnostics: device

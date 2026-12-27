@@ -33,7 +33,14 @@ import aiohttp
 
 from . import receiver_data as data
 from . import receiver_diagnostics
-from .receiver_errors import DATA_FROM_NEWER_RELEASE, ReceiverError, ReceiverUnavailable
+from .receiver_errors import (
+    DATA_FROM_NEWER_RELEASE,
+    INDEX_BEING_REBUILT,
+    INDEX_DAMAGED,
+    NOT_ENOUGH_DISK_SPACE,
+    ReceiverError,
+    ReceiverUnavailable,
+)
 
 log = logging.getLogger("biscuit_bridge.receiver_admin")
 
@@ -65,8 +72,9 @@ _ORIGINAL_TIMEOUT_SECONDS = 300.0
 MAX_EXPORT_BYTES = 64 * 1024 * 1024
 # Adding or updating a lookup list waits for the receiver's own fetch (30 s).
 _LOOKUP_TIMEOUT_SECONDS = 45.0
-# A deletion waits for an upload that is being stored, which takes a small machine long.
-_DELETE_TIMEOUT_SECONDS = 60.0
+# A deletion waits for an upload that is being stored, and a drive of 100,000 records is
+# deleted in steps, which takes a small machine minutes.
+_DELETE_TIMEOUT_SECONDS = 300.0
 
 # Header the receiver records in its audit trail as the acting operator.
 ACTOR_HEADER = "X-Cookie-Jar-Actor"
@@ -81,7 +89,11 @@ _KNOWN_ERRORS = frozenset(
         "source_not_found",
         "maximum_sources",
         "state_not_written",
+        "backup_running",
         DATA_FROM_NEWER_RELEASE,
+        INDEX_BEING_REBUILT,
+        INDEX_DAMAGED,
+        NOT_ENOUGH_DISK_SPACE,
         # The indexed data (receiver_data / the receiver's data_api).
         "invalid_filter",
         "unknown_filter",
@@ -150,7 +162,16 @@ _STATUS_FIELDS = (
     "accepted_since_start",
     "replayed_since_start",
     "archive_bytes",
+    "index_bytes",
     "max_archive_bytes",
+    "free_bytes",
+    "min_free_bytes",
+    # 1 for each reason why uploads are refused now, else 0.
+    "index_damaged",
+    "index_being_rebuilt",
+    "disk_full",
+    "quota_reached",
+    "backup_running",
     "uploads",
     "observations",
     "integrity_warnings",
@@ -501,6 +522,20 @@ class ReceiverAdmin:
         result = data.project_reindex(await self._call("POST", "/v1/data/reindex", actor=actor))
         log.info("receiver reindex run from the admin UI")
         return result
+
+    async def rebuild(self, confirm: object, *, actor: str | None = None) -> dict[str, Any]:
+        """Begin to make the index anew. The answer says how far that is, not what came of it."""
+        if confirm != "rebuild":
+            raise ReceiverError(400, "confirmation_required")
+        result = data.project_rebuild(
+            await self._call("POST", "/v1/data/rebuild", {"confirm": "rebuild"}, actor=actor)
+        )
+        log.info("the receiver's index is being made anew, asked for from the admin UI")
+        return result
+
+    async def rebuilt(self) -> dict[str, Any]:
+        """How far the index that is being made anew is, or what came of the last one."""
+        return data.project_rebuild(await self._read("/v1/data/rebuild"))
 
     async def uploads(self, params: Mapping[str, str]) -> dict[str, Any]:
         raw = await self._read("/v1/data/uploads", data.upload_filters(params))

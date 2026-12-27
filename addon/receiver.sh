@@ -106,6 +106,10 @@ for name in receiver_tls_cert receiver_tls_key; do
   fi
 done
 
+# From here on there is a receiver, also while its socket is not there yet: a backup
+# that begins now waits for it (wardrive-receiver backup-begin).
+mkdir -p "${admin_socket%/*}"
+
 # s6 starts a service in its own service directory.
 cd /
 exec env -i HOME=/ ${TZ:+"TZ=${TZ}"} "${receiver}" serve --config "${config}"

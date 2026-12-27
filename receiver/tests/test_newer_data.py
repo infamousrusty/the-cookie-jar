@@ -21,11 +21,11 @@ from wardrive_receiver.database import DB_SCHEMA_VERSION, NewerIndexError, Wardr
 from wardrive_receiver.security import STORE_VERSION
 from wardrive_receiver.service import lookups, searches
 from wardrive_receiver.service.admin import build_admin_app
-from wardrive_receiver.service.errors import DATA_FROM_NEWER_RELEASE
+from wardrive_receiver.service.errors import NEWER_DATA
 from wardrive_receiver.service.ingest import build_ingest_app
-from wardrive_receiver.service.receiver import Receiver
+from wardrive_receiver.service.receiver import IngestRejected, Receiver
 
-REFUSED = (503, {"error": DATA_FROM_NEWER_RELEASE})
+REFUSED = (503, {"error": NEWER_DATA.code})
 NODE = "roof"
 SEARCH = {"name": "Strong", "filters": {"min_rssi": "-60"}}
 
@@ -110,6 +110,9 @@ _NOT_IN_THE_INDEX = {
     ("PUT", "/v1/data/searches/{search_id}"),
     ("DELETE", "/v1/data/searches/{search_id}"),
     ("POST", "/v1/events/first-seen/take"),
+    ("POST", "/v1/backup/begin"),
+    ("POST", "/v1/backup/end"),
+    ("GET", "/v1/data/rebuild"),
 }
 _AREA = {"south": "54", "west": "-2", "north": "55", "east": "-1"}
 _PIN = {"expected_sha256": "3" * 64}
@@ -129,6 +132,7 @@ _BODIES = {
     ("POST", "/v1/sources"): {"name": "two"},
     ("PATCH", "/v1/sources/{source_id}"): {"enabled": False},
     ("DELETE", "/v1/data/uploads/{upload_id}"): {"confirm": "a" * 32},
+    ("POST", "/v1/data/rebuild"): {"confirm": "rebuild"},
     ("PATCH", "/v1/data/observations/{observation_id}"): {
         "note": "",
         "review_status": "reviewed",
@@ -489,7 +493,7 @@ def test_a_node_file_that_no_upload_can_be_counted_in_is_never_written(tmp_path)
     before = path.read_bytes()
 
     async def body(_ingest, _admin, receiver):
-        with pytest.raises(RuntimeError, match="newer release"):
+        with pytest.raises(IngestRejected, match=NEWER_DATA.code):
             await receiver.consume_quota(receiver.authenticate(token))
 
     run(_with(config, body))

@@ -107,6 +107,12 @@ map:
     read_only: true
   - type: homeassistant_config
     read_only: false
+# A backup is made while the app runs. The Supervisor runs these two commands in it
+# before and after it copies /data, and the upload receiver writes nothing in between:
+# its index would be copied half before and half after a change. Both always succeed,
+# also where the receiver is off, because the backup is given up if one fails.
+backup_pre: "/usr/local/bin/wardrive-receiver backup-begin"
+backup_post: "/usr/local/bin/wardrive-receiver backup-end"
 # The oldest Home Assistant the integration is tested on, at each change
 # (requirements-ha-test-min.txt; hacs.json says the same).
 homeassistant: "2026.3.0"

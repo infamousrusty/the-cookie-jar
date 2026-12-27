@@ -27,7 +27,7 @@ from service_helpers import (
     short_directory,
 )
 
-from biscuit_bridge import receiver_admin
+from biscuit_bridge import receiver_admin, receiver_diagnostics, receiver_errors
 from biscuit_bridge.access import WRITE_HEADER
 from biscuit_bridge.receiver_admin import ReceiverAdmin
 from biscuit_bridge.receiver_entities import (
@@ -409,9 +409,20 @@ def test_an_index_of_a_newer_release_is_explained_on_the_page(tmp_path):
         cleanup(root)
 
 
-def test_both_programs_have_the_same_words_for_data_of_a_newer_release():
-    assert errors.DATA_FROM_NEWER_RELEASE == DATA_FROM_NEWER_RELEASE
+def test_both_programs_have_the_same_words_for_what_stops_an_upload():
+    assert errors.NEWER_DATA.code == DATA_FROM_NEWER_RELEASE
     assert receiver_admin.STORED_PARTS == (state.INDEX, state.NODES, state.SEARCHES, state.LOOKUPS)
+    refusals = {item.code for item in vars(errors).values() if isinstance(item, errors.Refusal)}
+    assert refusals | {"no"} == receiver_diagnostics.REFUSALS
+    # One goes to a node only, for an upload.
+    assert refusals - {errors.ARCHIVE_QUOTA_EXCEEDED.code} <= receiver_admin._KNOWN_ERRORS
+    for name in (
+        "INDEX_DAMAGED",
+        "INDEX_BEING_REBUILT",
+        "NOT_ENOUGH_DISK_SPACE",
+        "ARCHIVE_QUOTA_EXCEEDED",
+    ):
+        assert getattr(receiver_errors, name) == getattr(errors, name).code
 
 
 def test_the_ui_knows_every_refusal_the_receiver_can_send_it():

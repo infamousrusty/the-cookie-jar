@@ -49,7 +49,14 @@ from typing import Any, Protocol
 
 from . import __version__
 from .preflight import Finding
-from .receiver_errors import DATA_FROM_NEWER_RELEASE, ReceiverError, ReceiverUnavailable
+from .receiver_errors import (
+    DATA_FROM_NEWER_RELEASE,
+    INDEX_BEING_REBUILT,
+    INDEX_DAMAGED,
+    NOT_ENOUGH_DISK_SPACE,
+    ReceiverError,
+    ReceiverUnavailable,
+)
 
 log = logging.getLogger("biscuit_bridge.receiver_entities")
 
@@ -65,8 +72,11 @@ RETRY_SECONDS = 10.0
 # "not yet" for this many polls (about a minute), and as a warning after that.
 STARTUP_GRACE_POLLS = 6
 
-# Set-up finding: a newer release of the app wrote what the receiver keeps.
+# Set-up findings: there is no room for uploads; a newer release of the app wrote what
+# the receiver keeps; the index is damaged.
+NO_ROOM = "STO-04"
 NEWER_DATA = "STO-05"
+DAMAGED_INDEX = "STO-06"
 # Each part (``receiver_admin.STORED_PARTS``) in words, and what does not work
 # while the receiver leaves it as it is.
 _NEWER_PARTS = {
@@ -83,6 +93,15 @@ _NEWER_PARTS = {
     "lookups": ("The file with the lookup lists", "they are used and cannot be changed"),
 }
 
+# Why there can be no numbers in an answer: the receiver has no index to count in.
+_WITHOUT_INDEX = (
+    ("index_being_rebuilt", INDEX_BEING_REBUILT),
+    ("index_damaged", INDEX_DAMAGED),
+    ("index_version", DATA_FROM_NEWER_RELEASE),
+    ("disk_full", NOT_ENOUGH_DISK_SPACE),
+)
+_GIB = 1024**3
+
 ONLINE = "online"
 OFFLINE = "offline"
 
@@ -93,6 +112,7 @@ _REQUIRED = (
     "observations",
     "sources",
     "archive_bytes",
+    "index_bytes",
     "max_archive_bytes",
     "quarantined",
     "integrity_warnings",
@@ -117,7 +137,8 @@ SENSORS: tuple[SensorSpec, ...] = (
     SensorSpec("observations", "Stored observations"),
     SensorSpec("nodes", "Upload nodes"),
     SensorSpec("archive_bytes", "Archive size", device_class="data_size", unit="B"),
-    SensorSpec("archive_used_percent", "Archive used", unit="%"),
+    # Of what the archive and the index may take together.
+    SensorSpec("archive_used_percent", "Storage used", unit="%"),
     SensorSpec("quarantined", "Quarantined uploads", diagnostic=True),
     SensorSpec("integrity_warnings", "Integrity warnings", diagnostic=True),
     # Counts from zero at every receiver start, which is what this state class
@@ -256,12 +277,12 @@ def state_from_status(status: Mapping[str, int]) -> dict[str, int | float | None
     limit = status["max_archive_bytes"]
     if limit <= 0:
         return None
-    used = status["archive_bytes"]
+    used = status["archive_bytes"] + status["index_bytes"]
     return {
         "uploads": status["uploads"],
         "observations": status["observations"],
         "nodes": status["sources"],
-        "archive_bytes": used,
+        "archive_bytes": status["archive_bytes"],
         # One decimal: enough to see it move, and stable between polls.
         "archive_used_percent": round(min(used, limit) * 100 / limit, 1),
         "quarantined": status["quarantined"],
@@ -292,6 +313,63 @@ def newer_data_findings(status: Mapping[str, int]) -> tuple[Finding, ...]:
         for part, (name, effect) in _NEWER_PARTS.items()
         if f"{part}_version" in status
     )
+
+
+def storage_findings(status: Mapping[str, int]) -> tuple[Finding, ...]:
+    """What stops uploads and an administrator can do something about.
+
+    The texts hold no figure that changes from one answer to the next: a finding that
+    differs from the last one is written to the log.
+    """
+    findings = []
+    if status.get("disk_full"):
+        floor = status.get("min_free_bytes", 0) / _GIB
+        findings.append(
+            Finding(
+                NO_ROOM,
+                "There is too little room on the disk, so the upload receiver refuses uploads. "
+                + (
+                    f"It leaves {floor:g} GiB free, which Home Assistant needs for its backups "
+                    "and updates, and an upload needs room of its own"
+                    if floor
+                    else "An upload and its index would not fit any more"
+                ),
+                "Make room on the disk, for example by deleting old backups. Uploads are taken "
+                "again by themselves then",
+                rechecked=True,
+            )
+        )
+    if status.get("quota_reached"):
+        limit = status.get("max_archive_bytes", 0) / _GIB
+        findings.append(
+            Finding(
+                NO_ROOM,
+                f"The uploads and their index take all of the {limit:g} GiB that they may, so "
+                "the upload receiver refuses uploads",
+                "Delete uploads on this app's Uploads page, or set receiver_retention_days to "
+                "fewer days",
+                rechecked=True,
+            )
+        )
+    if status.get("index_damaged"):
+        findings.append(
+            Finding(
+                DAMAGED_INDEX,
+                "The index of the uploads is damaged, so every upload is refused and none can "
+                "be looked at. The uploads themselves are kept apart from it",
+                "Open this app's Dashboard page and choose Make the index anew. The page says "
+                "what may be lost",
+                rechecked=True,
+            )
+        )
+    return tuple(findings)
+
+
+def _why_no_numbers(status: Mapping[str, int]) -> str:
+    for field, reason in _WITHOUT_INDEX:
+        if status.get(field):
+            return reason
+    return "receiver_bad_response"
 
 
 def config_topics(discovery_prefix: str, node_slug: str) -> list[str]:
@@ -477,7 +555,7 @@ class ReceiverMonitor:
     async def poll_once(self) -> None:
         try:
             status = await self._source.status()
-            findings = newer_data_findings(status)
+            findings = newer_data_findings(status) + storage_findings(status)
             state = state_from_status(status)
             status_events = status.get("first_seen_events")
         except ReceiverUnavailable as exc:
@@ -512,8 +590,7 @@ class ReceiverMonitor:
                 log.warning("set-up needed %s", finding.line())
         self.findings = findings
         if state is None:
-            # Without its index the receiver has no numbers to give.
-            self._went_offline(DATA_FROM_NEWER_RELEASE if findings else "receiver_bad_response")
+            self._went_offline(_why_no_numbers(status))
             return
         if self._available is not True:
             log.info("the upload receiver is answering; publishing its status to MQTT")
@@ -586,7 +663,8 @@ class ReceiverMonitor:
         new_outage = self._available is not False
         if new_outage:
             # One that says what is wrong has answered: there is nothing to wait for.
-            self._from_start = self._available is None and reason != DATA_FROM_NEWER_RELEASE
+            says_why = reason in {code for _field, code in _WITHOUT_INDEX}
+            self._from_start = self._available is None and not says_why
             self._misses = 0
             self._late = False
             self._available = False

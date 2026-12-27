@@ -356,7 +356,9 @@ connects when the cause is gone.
 | `MQTT-11` | The broker on this host was registered by an app other than the one accepted, and the finding names it | If that app is this host's broker, set `mqtt_service_provider` to the name shown. Otherwise use `tls` |
 | `MQTT-12` | `mqtt_connection` is `homeassistant` and `mqtt_plain_text` is on: the announced broker and your own cannot both be used | For your own broker without TLS, set `mqtt_connection` to `tls`. For the announced one, switch `mqtt_plain_text` off |
 | `BLE-01` | The host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine). A Biscuit reached through Bluetooth proxies needs no adapter: add it under **Devices**. Checked again by itself |
+| `STO-04` | The upload receiver refuses uploads because there is no room for them: less than 2 GiB of the disk are free, which Home Assistant needs for its backups and updates, or the uploads and their index take all of the 8 GiB that they may. The finding says which. Nodes are asked to send again later, retention goes on, and what is stored can be looked at. If the app was started without a free byte on the disk, only retention goes on | For the disk, make room, for example by deleting old backups. For the 8 GiB, delete uploads on the **Uploads** page or set `receiver_retention_days` to fewer days. Checked again by itself; for the disk, the finding goes when about 256 MiB more than the 2 GiB are free |
 | `STO-05` | The upload receiver found data that a newer release of the app wrote: its index, its upload nodes, its saved searches or its lookup lists. This happens when an older release is put back. The finding names the part and both versions. The receiver leaves that part as it is and refuses what would change it; with the index or the nodes that is every upload, and with the index no upload is deleted after its period either | Update the app to that release or a later one, or restore a backup of the app from before it, which also removes every upload received since that backup ([what still works meanwhile](../receiver/README.md#data-from-a-newer-release)) |
+| `STO-06` | The index of the uploads is damaged, for example by a memory card that wears out or a power cut. Every upload is refused, and none can be looked at. The uploads themselves are kept apart from the index and are still there | Open the app's **Dashboard** page and choose **Make the index anew**. Reviews, notes and the audit trail are only in the index and are taken over as far as they can be read; the page says how much was not. If this comes back, replace the disk or card ([details](../receiver/README.md#making-the-index-anew)) |
 | `HOST-01` | This system does not hold the app to its AppArmor profile. Everything works, and nothing but the app's own code keeps it away from Home Assistant's passwords and sign-in tokens (see "What the app can reach in Home Assistant's configuration") | Run the app on Home Assistant OS, or on a system that has AppArmor switched on |
 | `HOST-02` | Home Assistant's Supervisor does not say whether the person who opened the page is an administrator, or could not be asked for its version. Everything but the Overview and What's new is for administrators, so it stays closed. The app goes on working | Update the Supervisor to 2026.10.4 or later, then load the page again |
 | `HOST-03` | Home Assistant's Supervisor gave the app no way to reach it. Biscuits in Home Assistant, the broker on this host and every page for administrators need that | Update the app. If there is no update, report it with the version of your Supervisor (**Settings → About**) |
@@ -437,13 +439,14 @@ A node then uploads to
 
 Once it is on, Home Assistant gains a second device, "<node name> upload
 receiver", with the receiver's counters: uploads and observations held, nodes
-registered, archive size and share of its limit, and whether it is running.
+registered, the size of the archive, how much of the storage limit is used, and whether it
+is running.
 They are counts only: no node name, token, address or position is published.
 One of them, **Retention problem**, turns on if a retention run could not
 delete something that was due; build an alert on it. Let the alert cover
-"unavailable" too: while `STO-05` names the index nothing is deleted, and the entity
-is unavailable. Switching the receiver
-off again removes the device's entities.
+"unavailable" too: the entities are unavailable while the receiver has no index to count
+in (`STO-05`, `STO-06`, and `STO-04` if the app was started on a full disk), and while `STO-05` names the index nothing is deleted. Switching
+the receiver off again removes the device's entities.
 [`../docs/mqtt-topics.md`](../docs/mqtt-topics.md) lists them.
 
 The receiver runs under the app's supervisor beside the bridge. If it crashes
@@ -452,6 +455,16 @@ the log says so, and the bridge keeps running either way. A change to its
 options takes effect when the app restarts. Its archive, index and node
 credentials (stored as digests) are in `/data/receiver`, so they are part of
 Home Assistant backups.
+
+**While a backup copies the app's files, uploads are refused** (`503 backup_running`), so that
+what is in the backup belongs together. Nodes send again a minute later. That takes as long as
+copying the files does. After a restore, the uploads received since the backup are gone, and
+so are the tokens of nodes that were added since.
+
+**The archive and its index may take 8 GiB together**, and 2 GiB of the disk are always left
+free. The index is by far the larger part, about twelve times the size of the uploads, so
+8 GiB are enough for some 600 MiB of them. If that is not enough, set
+`receiver_retention_days` to fewer days or delete uploads by hand.
 
 For a bug report, **Download support diagnostics** on the same page gives a
 small JSON file with the receiver's settings, versions, counts and sizes. It

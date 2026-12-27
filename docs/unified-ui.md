@@ -222,9 +222,10 @@ Home Assistant can reach a Biscuit, the card says what (see
   cannot offer (`BLE-01`), for a host that does not enforce the app's AppArmor
   profile (`HOST-01`, `ha_setup.py`), for a request whose user's role is not known
   (`HOST-02`; it is about that request, so only its sender sees it), for an app that
-  the Supervisor gave no way to reach it (`HOST-03`), for data of the upload receiver that a
-  newer release wrote (`STO-05`, `receiver_entities.py`, one finding for each
-  part), and for a part of the app that ended and
+  the Supervisor gave no way to reach it (`HOST-03`), for uploads that have no room
+  (`STO-04`), data of the upload receiver that a newer release wrote (`STO-05`, one
+  finding for each part) and an index that is damaged (`STO-06`, all three in
+  `receiver_entities.py`), and for a part of the app that ended and
   was started again (`APP-01`, `loops.py`; it clears by itself 15 minutes after
   the last time). The Overview page
   shows them in a "Set-up needed" card between the Biscuits and the status
@@ -662,7 +663,7 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
 
 | View | What it does |
 | --- | --- |
-| Dashboard (`#/data/dashboard`) | Totals, archive size, counts by radio, detection, upload format and review state, each linking into Observations; index health (`PRAGMA quick_check` and the schema migrations) and a confirmed Re-index |
+| Dashboard (`#/data/dashboard`) | Totals, how much of the storage limit is used, counts by radio, detection, upload format and review state, each linking into Observations; index health (`PRAGMA quick_check` and the schema migrations) and a confirmed Re-index; **Make the index anew** where the index is damaged or the check finds something wrong |
 | Observations (`#/data/observations`) | Search and filters (radio, detection, review state, signal range, dates, upload, with GPS only), kept in the address so a view can be bookmarked; inspect one record with its original row fields; set its review state, note and map exclusion |
 | Device profiles (`#/data/devices`) | Each address seen, with first and last seen, count, average signal and sessions; a profile with every sighting |
 | Uploads (`#/data/uploads`) | Each accepted upload with its node, format, size, hash and record count; its observations; the original file; delete |
@@ -682,6 +683,13 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
   button asks twice. The receiver removes the archive first, then the index
   rows and records the hash and record count; if the archive cannot be
   removed, nothing is deleted.
+- **An index that is damaged.** The Dashboard then says so in place of the numbers, says
+  what may be lost, and has **Make the index anew**, which asks twice (`POST
+  api/data/rebuild`). It shows how far that is, and at the end what was taken over from the
+  old index and what was not. That stays on the Dashboard until somebody hides it. The page can
+  be left meanwhile. Until it is done, the other
+  views say why they are empty
+  ([what it does](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/README.md#making-the-index-anew)).
 - **Not a proxy.** Every filter is checked and rebuilt in the bridge (known
   keys only, each once; numbers in range; dates as ISO 8601; labels from a
   fixed character set) and checked again by the receiver. Page sizes are at

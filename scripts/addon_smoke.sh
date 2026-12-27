@@ -601,6 +601,20 @@ if docker exec "${app}" test -e /data/receiver.toml -o -e /data/receiver; then
 fi
 pass "the upload receiver is off by default: no listener, no state, bridge unaffected"
 
+# What the Supervisor runs in the app before and after it makes a backup, which it
+# gives up if one of the two fails.
+hook() { # backup_pre | backup_post
+  local command
+  command="$(sed -n "s/^$1: \"\(.*\)\"\$/\1/p" "${repo}/addon/config.yaml")"
+  [ -n "${command}" ] || fail "no $1 in addon/config.yaml"
+  # shellcheck disable=SC2086 # split into words, as the Supervisor does
+  docker exec "${app}" ${command} >"${work}/hook.log" 2>&1 || fail "$1 fails: $(cat "${work}/hook.log")"
+  [ ! -s "${work}/hook.log" ] || fail "$1 complains: $(cat "${work}/hook.log")"
+}
+hook backup_pre
+hook backup_post
+pass "a backup can be made while the upload receiver is off"
+
 key_state() { docker exec "${app}" sh -c 'stat -c %a /data/mac_hash.key /data/bridge.toml | tr "\n" " "; cat /data/mac_hash.key'; }
 read -r key_mode toml_mode key <<<"$(key_state)"
 if [ "${key_mode}" != "600" ] || [ "${toml_mode}" != "600" ]; then
@@ -850,6 +864,16 @@ if grep -q -F -e "smoke node" -e "${token}" "${work}/receiver-state.json"; then
   fail "the receiver's published state carries a node name or token"
 fi
 pass "Home Assistant sees the receiver's counts change, and only counts"
+
+# While a backup is made nothing is written, and all that was is in the index itself.
+hook backup_pre
+[ "$(upload "${token}" third)" = "503" ] || fail "an upload is accepted while a backup is made"
+if docker exec "${app}" test -s /data/receiver/wardrive.sqlite3-wal; then
+  fail "a backup would hold an index whose last changes are in another file"
+fi
+hook backup_post
+[ "$(upload "${token}" third)" = "200" ] || fail "no upload is accepted after a backup"
+pass "uploads wait while a backup is made, and are accepted again after it"
 
 docker stop -t 30 "${app}" >/dev/null
 docker logs "${app}" >"${work}/receiver.log" 2>&1

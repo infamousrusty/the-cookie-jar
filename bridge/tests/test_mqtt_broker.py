@@ -851,7 +851,8 @@ RECEIVER_SOCKET = "/run/wardrive-receiver/admin.sock"
 RECEIVER_STATUS = {
     "sources": 2,
     "accepted_since_start": 7,
-    "archive_bytes": 1000,
+    "archive_bytes": 900,
+    "index_bytes": 100,
     "max_archive_bytes": 4096,
     "uploads": 41,
     "observations": 123456,

@@ -15,6 +15,7 @@ import {
   collapsible,
   confirmButton,
   downloadFile,
+  ERRORS,
   field,
   formatBytes,
   formatNumber,
@@ -29,6 +30,7 @@ import {
   roomy,
   select,
   stat,
+  storage,
   table,
   viewHeader,
 } from "./ui.js";
@@ -200,7 +202,87 @@ function countTable(title, counts, filterName, total) {
   return h("div", { class: "card" }, [h("h2", { class: "card-title", text: title }), table(["", "Observations", "Share"], rows, title)]);
 }
 
-function healthCard() {
+const REBUILD_REFRESH_MS = 2000;
+// When the rebuild finished whose result somebody has hidden on this page.
+let hiddenRebuild = "";
+
+/** What came of an index that was made anew, in words. */
+function rebuildResult(r) {
+  if (r.state === "failed") return "The index could not be made anew on " + formatTime(r.finished_at) + ". " + ERRORS[r.error];
+  const lost = [];
+  if (r.failed) lost.push(formatNumber(r.failed) + " files could not be indexed and are in the quarantine.");
+  if (r.unreadable) lost.push(formatNumber(r.unreadable) + " files could not be read. They stay in the archive, and each start of the app tries them again.");
+  if (r.uploads_lost) lost.push(formatNumber(r.uploads_lost) + " uploads of the old index are not in the new one, because of their file: it is missing, or one of those above.");
+  if (r.not_taken_over) lost.push(formatNumber(r.not_taken_over) + " entries of the old index could not be taken over.");
+  if (r.observations_unread) lost.push(formatNumber(r.observations_unread) + " observations of the old index could not be read, so nobody can say whether they had a review state or a note.");
+  if (r.parts_unread) lost.push("Parts of the old index could not be read at all, so nobody can say what else was in them.");
+  return "The index was made anew on " + formatTime(r.finished_at) + ": " + formatNumber(r.uploads) + " uploads. Taken over from the old one: review states, notes and map settings of "
+    + formatNumber(r.annotations) + " observations, and " + formatNumber(r.audit_rows) + " lines of the audit log. "
+    + (lost.length ? lost.join(" ") : "Nothing was lost.");
+}
+
+/** What came of the last rebuild, for whoever was elsewhere when it finished, until it is hidden. */
+function rebuildNews(rebuild) {
+  if (!rebuild || !["done", "failed"].includes(rebuild.state) || rebuild.finished_at === hiddenRebuild) return null;
+  const news = h("div", { class: "notice", attrs: { role: "status" } }, [
+    h("p", { text: rebuildResult(rebuild) }),
+    button("Hide", () => {
+      hiddenRebuild = rebuild.finished_at;
+      news.remove();
+    }, "secondary"),
+  ]);
+  return news;
+}
+
+/**
+ * Make the index anew from the archive, and say how far that is. `rebuild`: what the
+ * receiver says of it now. `again` shows the whole page anew when it is over.
+ */
+function rebuildCard(again, rebuild) {
+  const body = h("div", {}, []);
+  const card = h("div", { class: "card" }, [
+    h("h2", { class: "card-title", text: "Make the index anew" }),
+    h("p", { class: "muted", text: "Reads every upload in the archive again, which can take many minutes. Uploads are refused meanwhile, and nothing can be looked at. Review states, notes, map settings and the audit log are taken over from the old index as far as they can be read: what cannot be read of them is lost, and so are uploads whose file is missing. The old index is kept in the quarantine for as long as other files there, with what it says of uploads that are deleted in that time." }),
+    rebuild && rebuild.needed_bytes !== undefined
+      ? h("p", { class: "muted", text: "Needs " + formatBytes(rebuild.needed_bytes) + " free on the disk, the reserve for Home Assistant included. " + formatBytes(rebuild.free_bytes) + " are free." })
+      : null,
+    body,
+  ]);
+  const start = confirmButton("Make the index anew", "Confirm: make it anew", async () => {
+    const r = await api("POST", "api/data/rebuild", { confirm: "rebuild" });
+    // Without an answer nobody knows whether it has begun.
+    if (r.ok || !r.code || r.code === "index_being_rebuilt" || r.code === "receiver_unavailable") await look();
+    else render(body, [placeholder(r.error), h("div", { class: "row" }, [start])]);
+  });
+  function show(state) {
+    render(body, [
+      placeholder("Making the index anew: " + formatNumber(state.done) + " of " + formatNumber(state.uploads) + " uploads."),
+      h("progress", { attrs: { max: String(Math.max(state.uploads, 1)), value: String(state.done), "aria-label": "Uploads indexed" } }),
+    ]);
+  }
+  /** Ask until it is over. One answer that does not come, as on a phone that sleeps, ends nothing. */
+  async function look() {
+    const r = await api("GET", "api/data/rebuild");
+    if (!card.isConnected) return; // Left for another page.
+    if (r.ok && r.data.state !== "running") {
+      await again();
+      return;
+    }
+    if (r.ok) show(r.data);
+    else render(body, placeholder("Nobody can say now how far it is. " + r.error + " This is tried again."));
+    later();
+  }
+  function later() {
+    setTimeout(() => card.isConnected && look(), REBUILD_REFRESH_MS);
+  }
+  if (rebuild && rebuild.state === "running") {
+    show(rebuild);
+    later();
+  } else render(body, h("div", { class: "row" }, [start]));
+  return card;
+}
+
+function healthCard(again) {
   const body = h("div", {}, [placeholder("Checks the index without changing it.")]);
   const note = message();
   const check = button("Check index health", async () => {
@@ -228,6 +310,7 @@ function healthCard() {
             "Migrations",
           )
         : placeholder("No migrations are recorded."),
+      integrity.ok ? null : rebuildCard(again, (await api("GET", "api/data/rebuild")).data),
     ]);
   }, "secondary");
   const reindex = confirmButton("Re-index archive", "Confirm: re-read the archive", async () => {
@@ -238,30 +321,43 @@ function healthCard() {
   }, "secondary");
   return h("div", { class: "card" }, [
     h("h2", { class: "card-title", text: "Index health" }),
-    h("p", { class: "muted", text: "Re-indexing reads the upload archive and adds anything the index is missing. Uploads that cannot be read are set aside in quarantine, not deleted. It is recorded in the audit log." }),
+    h("p", { class: "muted", text: "Re-indexing reads the upload archive and adds anything the index is missing. Uploads that cannot be read are set aside in quarantine, not deleted. After that, every file is compared with the digest that it arrived with, which can take minutes. Both are recorded in the audit log, with what they found." }),
     h("div", { class: "row" }, [check, reindex]),
     note,
     body,
   ]);
 }
 
-async function dashboardView(main) {
+async function dashboardView(main, params) {
   render(main, [...viewHeader("Dashboard", "What the receiver holds."), problemCard("Loading…")]);
-  const r = await api("GET", "api/data/stats");
+  const [r, asked] = await Promise.all([api("GET", "api/data/stats"), api("GET", "api/data/rebuild")]);
+  if (!main.isConnected) return;
+  const again = () => dashboardView(main, params);
+  const rebuild = asked.ok ? asked.data : null;
   if (!r.ok) {
-    render(main, [...viewHeader("Dashboard", "What the receiver holds."), problemCard(r.error)]);
+    let card = null;
+    if (r.code === "index_damaged") card = rebuildCard(again, rebuild);
+    // The two answers are not of the same moment.
+    if (r.code === "index_being_rebuilt") card = rebuildCard(again, { uploads: 0, done: 0, ...rebuild, state: "running" });
+    render(main, [
+      ...viewHeader("Dashboard", "What the receiver holds."),
+      rebuildNews(rebuild),
+      problemCard(r.error),
+      card,
+    ]);
     return;
   }
   const s = r.data;
   const latest = s.latest_upload;
   render(main, [
     ...viewHeader("Dashboard", "What the receiver holds."),
+    rebuildNews(rebuild),
     h("div", { class: "card" }, [
       h("div", { class: "stat-grid" }, [
         stat("Uploads", formatNumber(s.uploads)),
         stat("Observations", formatNumber(s.observations)),
         stat("On the map", formatNumber(s.mapped_observations)),
-        stat("Archive", formatBytes(s.archive_bytes) + " of " + formatBytes(s.max_archive_bytes)),
+        stat("Storage used", storage(s)),
         stat("Integrity warnings", formatNumber(s.integrity_warnings), s.integrity_warnings ? "warn" : "ok"),
         stat("Kept for", s.retention_days + " days"),
         stat("Latest upload", latest ? formatTime(latest.received_at) : "none yet"),
@@ -272,7 +368,7 @@ async function dashboardView(main) {
       countTable("By detection", s.detection_categories, "detection_category", s.observations),
     ]),
     h("p", { class: "notice", text: "Detection categories are search labels from the upload and the receiver's rules, not proof of what a device is. Inspect an observation's evidence and original fields before drawing a conclusion." }),
-    healthCard(),
+    healthCard(again),
   ]);
 }
 

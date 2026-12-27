@@ -15,9 +15,10 @@ import os
 import re
 import sqlite3
 import string
+import time
 import zlib
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from functools import wraps
 from operator import itemgetter
@@ -58,6 +59,7 @@ from .map_layers import (
 )
 from .models import CanonicalObservation, as_label
 from .parser import ARCHIVE_LIMITS, ARCHIVE_MAX_RECORDS, iter_records
+from .salvage import take_over
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -148,16 +150,46 @@ class NewerIndexError(RuntimeError):
         self.found = found
 
 
-def _version_of(path: Path, mode: str) -> int:
-    """The version an index has, read over a connection that never creates one."""
-    db = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True, timeout=15)
+def is_damage(err: BaseException) -> bool:
+    """Whether SQLite says that the file is not, or not any more, a sound index."""
+    code = getattr(err, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+@contextmanager
+def _text_is_damage() -> Iterator[None]:
+    """Say of text that is none what SQLite says of the rest: that the index is damaged.
+
+    Python meets it where SQLite quotes the definition of a table in an error.
+    """
     try:
+        yield
+    except UnicodeDecodeError as err:
+        damage = sqlite3.DatabaseError("a text in the index is damaged")
+        damage.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+        raise damage from err
+
+
+def _text(value: bytes) -> str:
+    """One broken letter in the index does not take the rest of the text with it."""
+    return value.decode("utf-8", "replace")
+
+
+def version_of(path: Path, how: str = "mode=ro&immutable=1") -> int:
+    """The version an index has, read over a connection that never creates one.
+
+    0 for none. As it is by default this needs no room on the disk, and leaves out what
+    is still in the write-ahead log.
+    """
+    with (
+        _text_is_damage(),
+        closing(sqlite3.connect(f"{path.resolve().as_uri()}?{how}", uri=True, timeout=15)) as db,
+    ):
+        db.text_factory = _text
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
             return 0
         row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
         return int(row[0]) if row and str(row[0]).isdigit() else 0
-    finally:
-        db.close()
 
 
 def _serialized_sync_operation(method):
@@ -168,6 +200,27 @@ def _serialized_sync_operation(method):
 
     return wrapper
 
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Archived:
+    """What the index says of an upload's file."""
+
+    relative: str
+    sha256: str
+    status: str
+
+
+def _compare(payload: Path, sha256: str, metadata: object) -> str:
+    """Whether a stored file is the one that arrived, as ``integrity_status`` says it."""
+    with payload.open("rb") as handle:
+        found = hashlib.file_digest(handle, "sha256").hexdigest()
+    expected = str(metadata.get("payload_sha256") or "") if isinstance(metadata, dict) else ""
+    return "verified" if found == sha256 and expected in ("", found) else "hash_mismatch"
+
+
+# Observations that are deleted in one transaction. Where the index holds half a million
+# of them, that takes about 80 ms.
+DELETE_BLOCK = 250
 
 ALLOWED_REVIEW_STATES = {"new", "reviewed", "interesting", "ignored"}
 
@@ -1101,6 +1154,7 @@ class WardriveDatabase:
             self._operation_lock = _DB_LOCKS.setdefault(lock_key, RLock())
         # Whether the write-ahead log still holds something: :meth:`empty_log_sync`.
         self.log_is_left = False
+        self._kept_open: sqlite3.Connection | None = None
         try:
             os.chmod(self.path.parent, 0o700)  # nosemgrep
         except OSError:
@@ -1182,12 +1236,13 @@ class WardriveDatabase:
         """
         uri = f"{self.path.resolve().as_uri()}?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=15)
-        conn.row_factory = sqlite3.Row
+        conn.row_factory, conn.text_factory = sqlite3.Row, _text
         try:
-            conn.execute("PRAGMA temp_store=MEMORY")
-            conn.execute("BEGIN")
-            conn.execute("SELECT 1 FROM sqlite_master").fetchone()
-            yield conn
+            with _text_is_damage():
+                conn.execute("PRAGMA temp_store=MEMORY")
+                conn.execute("BEGIN")
+                conn.execute("SELECT 1 FROM sqlite_master").fetchone()
+                yield conn
         finally:
             conn.close()
 
@@ -1202,7 +1257,7 @@ class WardriveDatabase:
         Each one ends with what :meth:`empty_log_sync` does, if nobody reads.
         """
         conn = sqlite3.connect(self.path, timeout=15)
-        conn.row_factory = sqlite3.Row
+        conn.row_factory, conn.text_factory = sqlite3.Row, _text
         try:
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=15000")
@@ -1212,7 +1267,7 @@ class WardriveDatabase:
             # observation stays readable in the file's free pages until SQLite
             # happens to reuse them. Costs extra writes on delete only.
             conn.execute("PRAGMA secure_delete=ON")
-            with conn:
+            with _text_is_damage(), conn:
                 yield conn
             self._empty_log(conn, 0)
         finally:
@@ -1238,6 +1293,22 @@ class WardriveDatabase:
         self.log_is_left = bool(busy)
 
     @_serialized_sync_operation
+    def keep_open_sync(self) -> None:
+        """Keep the files beside the index there, until :meth:`close_sync`.
+
+        SQLite makes them for the first connection and deletes them with the last one, and
+        needs them to read as well. So on a disk that has become full since, not even
+        what is due could be looked up.
+        """
+        self.close_sync()
+        self._kept_open = sqlite3.connect(self.path, timeout=15, check_same_thread=False)
+        self._kept_open.execute("SELECT count(*) FROM sqlite_master").fetchall()
+
+    def close_sync(self) -> None:
+        if self._kept_open is not None:
+            self._kept_open.close()
+            self._kept_open = None
+
     def empty_log_sync(self, wait: float = 1.0) -> bool:
         """See to it that what was deleted or replaced is not on the disk any more.
 
@@ -1264,14 +1335,14 @@ class WardriveDatabase:
         if not self.path.exists():
             return 0
         try:
-            return _version_of(self.path, "ro")
+            return version_of(self.path, "mode=ro")
         except sqlite3.OperationalError as err:
             # A crash can leave half a transaction with its rollback journal, from
             # before the write-ahead log was on. SQLite undoes it before anything
             # else, and for that it has to write.
             if err.sqlite_errorcode != sqlite3.SQLITE_READONLY_ROLLBACK:
                 raise
-            return _version_of(self.path, "rw")
+            return version_of(self.path, "mode=rw")
 
     @_serialized_sync_operation
     def initialize_sync(self) -> None:
@@ -1973,84 +2044,61 @@ class WardriveDatabase:
 
     @_serialized_sync_operation
     def restore_archive_sync(
-        self,
-        archive_root: Path,
-        verify: bool = False,
-        failures: dict[str, str] | None = None,
+        self, archive_root: Path, failures: dict[str, str] | None = None
     ) -> dict[str, int]:
-        """Index missing archives; optionally re-hash every retained source to verify integrity.
+        """Make the index agree with the archive: index what it lacks, say what is missing.
+
+        An upload whose file is where the index says, and was so before, is not read
+        again; :meth:`check_archive_sync` does that. One that was missing, or lies
+        elsewhere now, is compared with its digest, and the index says so.
 
         ``failures``, when given, is filled with one entry per archive that
         could not be indexed: its directory relative to ``archive_root`` mapped
         to ``"storage"`` (the disk or the database failed; the same archive may
-        index next time) or ``"content"`` (the archive itself cannot be indexed
-        and never will be). The caller decides what to do with each kind.
+        index next time), ``"content"`` (the archive itself cannot be indexed
+        and never will be) or ``"duplicate"`` (the index has this upload from
+        another place). The caller decides what to do with each kind.
         """
         indexed = 0
         failed = 0
-        verified = 0
-        mismatched = 0
+        known = self._archived_sync()
         present: set[str] = set()
-        for metadata_path in archive_root.glob("incoming/*/*/metadata.json"):
-            relative = str(metadata_path.parent.relative_to(archive_root)).replace(os.sep, "/")
+        changes: list[tuple[str, str, str]] = []
+        for metadata_path in sorted(archive_root.glob("incoming/*/*/metadata.json")):
+            folder = metadata_path.parent
+            relative = str(folder.relative_to(archive_root)).replace(os.sep, "/")
             try:
                 metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
                 upload_id = str(metadata["submission_id"])
                 if not re.fullmatch(r"[a-fA-F0-9]{32}", upload_id):
                     continue
+                stored = known.get(upload_id)
+                if (
+                    stored is not None
+                    and stored.relative != relative
+                    and (archive_root / stored.relative / "metadata.json").is_file()
+                ):
+                    failed += 1
+                    if failures is not None:
+                        failures[relative] = "duplicate"
+                    continue
                 present.add(upload_id)
-                payload_files = list(metadata_path.parent.glob("payload.*"))
-                exists = self.upload_exists_sync(upload_id)
+                payload_files = list(folder.glob("payload.*"))
                 if len(payload_files) != 1:
                     failed += 1
                     if failures is not None:
                         failures[relative] = "content"
-                    if exists:
+                    if stored is not None:
                         status = "payload_missing" if not payload_files else "payload_ambiguous"
-                        with self._connect() as db:
-                            db.execute(
-                                "UPDATE uploads SET integrity_status=? WHERE upload_id=?",
-                                (status, upload_id),
-                            )
+                        changes.append((status, relative, upload_id))
                     continue
-                if exists and not verify:
+                if stored is not None:
+                    if stored.status != "verified" or stored.relative != relative:
+                        status = _compare(payload_files[0], stored.sha256, metadata)
+                        changes.append((status, relative, upload_id))
                     continue
-                payload = payload_files[0].read_bytes()
-                if exists and verify:
-                    actual_hash = hashlib.sha256(payload).hexdigest()
-                    stored = self.get_upload_sync(upload_id) or {}
-                    expected_hash = str(metadata.get("payload_sha256") or "")
-                    stored_hash = str(stored.get("sha256") or "")
-                    integrity = (
-                        "verified"
-                        if actual_hash == stored_hash
-                        and (not expected_hash or actual_hash == expected_hash)
-                        else "hash_mismatch"
-                    )
-                    with self._connect() as db:
-                        db.execute(
-                            "UPDATE uploads SET integrity_status=? WHERE upload_id=?",
-                            (integrity, upload_id),
-                        )
-                    if integrity == "verified":
-                        verified += 1
-                    else:
-                        mismatched += 1
-                    continue
-                fmt = str(metadata.get("format", payload_files[0].suffix.lstrip("."))).lower()
-                if fmt not in {"csv", "json", "biscuit_stream"}:
-                    suffix = payload_files[0].suffix.lower()
-                    fmt = (
-                        "json"
-                        if suffix == ".json"
-                        else ("biscuit_stream" if suffix in {".txt", ".stream"} else "csv")
-                    )
-                metadata["format"] = fmt
-                metadata["content_type"] = str(metadata.get("content_type", ""))
-                metadata["payload_sha256"] = str(
-                    metadata.get("payload_sha256") or hashlib.sha256(payload).hexdigest()
-                )
-                self.ingest_upload_sync(payload, metadata, relative, row_by_row=True)
+                sha256 = self._index_archived(payload_files[0], metadata, relative)
+                known[upload_id] = _Archived(relative, sha256, "verified")
                 indexed += 1
             except (OSError, sqlite3.Error):
                 failed += 1
@@ -2066,45 +2114,158 @@ class WardriveDatabase:
         # Never delete indexed observations automatically during recovery. The archive may
         # be on a temporarily unavailable or manually restored filesystem. Mark missing
         # originals so the administrator can investigate; explicit UI deletion is audited.
-        missing = 0
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            existing = [r[0] for r in db.execute("SELECT upload_id FROM uploads")]
-            for upload_id in existing:
-                if upload_id not in present:
-                    db.execute(
-                        "UPDATE uploads SET integrity_status='archive_missing' WHERE upload_id=?",
-                        (upload_id,),
-                    )
-                    missing += 1
-        if verify:
-            with self._connect() as db:
-                db.execute(
-                    "INSERT INTO audit_log(created_at,action,target_type,target_id,details_json) VALUES(?,?,?,?,?)",
-                    (
-                        _now(),
-                        "integrity_check",
-                        "archive",
-                        "all",
-                        json.dumps(
-                            {
-                                "indexed": indexed,
-                                "failed": failed,
-                                "verified": verified,
-                                "mismatched": mismatched,
-                                "missing": missing,
-                            },
-                            separators=(",", ":"),
-                        ),
-                    ),
+        missing = [upload_id for upload_id in known if upload_id not in present]
+        changes += [
+            ("archive_missing", known[upload_id].relative, upload_id)
+            for upload_id in missing
+            if known[upload_id].status != "archive_missing"
+        ]
+        self._say_of_archive_sync(changes)
+        return {"indexed": indexed, "failed": failed, "missing": len(missing)}
+
+    def _index_archived(self, path: Path, metadata: dict[str, Any], relative: str) -> str:
+        """Index the file of an archived upload. Return its digest."""
+        payload = path.read_bytes()
+        fmt = str(metadata.get("format", path.suffix.lstrip("."))).lower()
+        if fmt not in {"csv", "json", "biscuit_stream"}:
+            suffix = path.suffix.lower()
+            fmt = (
+                "json"
+                if suffix == ".json"
+                else ("biscuit_stream" if suffix in {".txt", ".stream"} else "csv")
+            )
+        metadata["format"] = fmt
+        metadata["content_type"] = str(metadata.get("content_type", ""))
+        sha256 = hashlib.sha256(payload).hexdigest()
+        metadata["payload_sha256"] = str(metadata.get("payload_sha256") or sha256)
+        self.ingest_upload_sync(payload, metadata, relative, row_by_row=True)
+        return sha256
+
+    def index_entry_sync(self, archive_root: Path, entry: Path) -> bool:
+        """Index one entry of the archive. Return whether it could be.
+
+        ``False`` for one that never can be. ``OSError`` for one that cannot be read, and
+        an error of SQLite where it is the index that fails.
+        """
+        relative = str(entry.relative_to(archive_root)).replace(os.sep, "/")
+        try:
+            metadata = json.loads((entry / "metadata.json").read_text(encoding="utf-8"))
+            (path,) = entry.glob("payload.*")
+            self._index_archived(path, metadata, relative)
+        except (OSError, sqlite3.Error):
+            raise
+        except Exception:
+            # Deliberately broad, as in ``restore_archive_sync``.
+            return False
+        return True
+
+    @_serialized_sync_operation
+    def take_over_sync(self, other: Path, cutoff: datetime) -> dict[str, int]:
+        """Take over from another index what is in no upload, as far as it can be read.
+
+        That is what people did: review states, notes, what was taken off the map, and
+        the audit log. ``other`` may be damaged, and nothing is written to it. An
+        observation is known again by its upload, its line there and its address. What is
+        counted, and how, is in :func:`salvage.take_over`.
+        """
+        uri = f"{other.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as source, self._connect() as db:
+            return take_over(source, db, cutoff, ALLOWED_REVIEW_STATES)
+
+    def look_over_sync(self, full: bool = False, stop: Callable[[], bool] = bool) -> str:
+        """Look the whole file over. Return the first thing that is wrong, or ``"ok"``.
+
+        ``full`` also compares each index with its table, which takes several times as
+        long. ``stop`` is asked now and then, and ends the look: then it is ``""``.
+        """
+        try:
+            with self._read() as db:
+                db.set_progress_handler(stop, 100_000)
+                pragma = "integrity_check" if full else "quick_check"
+                found = str(db.execute(f"PRAGMA {pragma}(1)").fetchone()[0])  # nosemgrep
+        except sqlite3.Error as err:
+            if is_damage(err):
+                return str(err)
+            if getattr(err, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                return ""
+            raise
+        return found
+
+    def size_sync(self) -> int:
+        """Bytes of the disk that the index has in use, its write-ahead log included.
+
+        The file never gets smaller by itself. The pages that a deletion left empty are
+        used again before it grows, so they are not counted.
+        """
+        with self._read() as db:
+            pages, empty, page_bytes = (
+                int(db.execute(f"PRAGMA {name}").fetchone()[0])  # nosemgrep
+                for name in ("page_count", "freelist_count", "page_size")
+            )
+        try:
+            log = self.path.with_name(self.path.name + "-wal").stat().st_size
+        except FileNotFoundError:
+            log = 0
+        return (pages - empty) * page_bytes + log
+
+    def _archived_sync(self, after: str = "", limit: int = -1) -> dict[str, _Archived]:
+        """What the index says of the archive, by the upload's id and in its order."""
+        with self._read() as db:
+            return {
+                row["upload_id"]: _Archived(
+                    row["archive_relative_path"], row["sha256"], row["integrity_status"]
                 )
-        return {
-            "indexed": indexed,
-            "failed": failed,
-            "verified": verified,
-            "mismatched": mismatched,
-            "missing": missing,
-        }
+                for row in db.execute(
+                    """SELECT upload_id,archive_relative_path,sha256,integrity_status
+                       FROM uploads WHERE upload_id>? ORDER BY upload_id LIMIT ?""",
+                    (after, limit),
+                )
+            }
+
+    @_serialized_sync_operation
+    def _say_of_archive_sync(self, changes: list[tuple[str, str, str]]) -> None:
+        """Keep the status and the place of uploads: (status, place, upload id)."""
+        if changes:
+            with self._connect() as db:
+                db.executemany(
+                    "UPDATE uploads SET integrity_status=?,archive_relative_path=? "
+                    "WHERE upload_id=?",
+                    changes,
+                )
+
+    def check_archive_sync(
+        self, archive_root: Path, after: str = "", seconds: float | None = None
+    ) -> dict[str, Any]:
+        """Compare the stored files with the digests they arrived with.
+
+        In the order of the ids, from behind ``after``, and for so many ``seconds``;
+        ``next`` in the answer is where to go on, ``None`` at the end. Files are read
+        without holding anybody up.
+        """
+        some = -1 if seconds is None else 500
+        until = None if seconds is None else time.monotonic() + seconds
+        counts = {"verified": 0, "mismatched": 0, "missing": 0}
+        changes = []
+        known = self._archived_sync(after, some)
+        last = after
+        for upload_id, stored in known.items():
+            if until is not None and last != after and time.monotonic() >= until:
+                break
+            last = upload_id
+            folder = archive_root / stored.relative
+            try:
+                metadata = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
+                (payload,) = folder.glob("payload.*")
+                status = _compare(payload, stored.sha256, metadata)
+            except (OSError, ValueError):
+                status = "archive_missing"
+            name = {"verified": "verified", "hash_mismatch": "mismatched"}.get(status, "missing")
+            counts[name] += 1
+            if status != stored.status and (name != "missing" or stored.status == "verified"):
+                changes.append((status, stored.relative, upload_id))
+        self._say_of_archive_sync(changes)
+        is_all = len(known) != some and sum(counts.values()) == len(known)
+        return {**counts, "next": None if is_all else last}
 
     def integrity_check_sync(self, full: bool = True) -> dict[str, Any]:
         """Run SQLite integrity and foreign-key checks without modifying the DB."""
@@ -2121,145 +2282,6 @@ class WardriveDatabase:
             "results": results,
             "foreign_key_violations": violations,
             "schema_version": version,
-        }
-
-    def backup_sync(self, destination: Path) -> dict[str, Any]:
-        """Create a consistent online backup via sqlite3.Connection.backup()."""
-        import uuid
-
-        destination = Path(destination).expanduser().resolve()
-        live_paths = {
-            self.path.resolve(),
-            Path(str(self.path) + "-wal").resolve(),
-            Path(str(self.path) + "-shm").resolve(),
-        }
-        if destination in live_paths:
-            raise ValueError("backup_destination_is_live_database_file")
-        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        try:
-            os.chmod(destination.parent, 0o700)  # nosemgrep
-        except OSError:
-            pass
-        temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            with self._read() as source:
-                target = sqlite3.connect(temporary)
-                try:
-                    source.backup(target, pages=256, sleep=0.01)
-                    check = [
-                        str(row[0]) for row in target.execute("PRAGMA integrity_check").fetchall()
-                    ]
-                    if check != ["ok"]:
-                        raise sqlite3.DatabaseError("backup_integrity_check_failed")
-                    target.execute("PRAGMA journal_mode=DELETE")
-                    target.commit()
-                finally:
-                    target.close()
-            os.chmod(temporary, 0o600)
-            with temporary.open("rb") as handle:
-                os.fsync(handle.fileno())
-            os.replace(temporary, destination)
-            try:
-                dir_fd = os.open(destination.parent, os.O_RDONLY)
-                try:
-                    os.fsync(dir_fd)
-                finally:
-                    os.close(dir_fd)
-            except OSError:
-                pass
-        except Exception:
-            temporary.unlink(missing_ok=True)
-            raise
-        digest = hashlib.sha256(destination.read_bytes()).hexdigest()
-        return {
-            "path": str(destination),
-            "sha256": digest,
-            "bytes": destination.stat().st_size,
-            "integrity": "ok",
-        }
-
-    @_serialized_sync_operation
-    def restore_backup_sync(
-        self, backup_path: Path, safety_backup_path: Path | None = None
-    ) -> dict[str, Any]:
-        """Validate and atomically restore a SQLite backup.
-
-        A caller may request a safety snapshot of the current DB before replacement.
-        Nothing else may have the DB open during restore: not another process, and
-        no read of this one, because reads take no lock.
-        """
-        import uuid
-
-        backup_path = Path(backup_path).expanduser().resolve()
-        safety_path = (
-            Path(safety_backup_path).expanduser().resolve()
-            if safety_backup_path is not None
-            else None
-        )
-        live_paths = {
-            self.path.resolve(),
-            Path(str(self.path) + "-wal").resolve(),
-            Path(str(self.path) + "-shm").resolve(),
-        }
-        if backup_path in live_paths or not backup_path.is_file():
-            raise ValueError("invalid_backup_path")
-        if safety_path in live_paths | {backup_path}:
-            raise ValueError("invalid_safety_backup_path")
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        temporary = self.path.with_name(f".{self.path.name}.{uuid.uuid4().hex}.restore")
-        source_uri = f"file:{backup_path.as_posix()}?mode=ro"
-        source = sqlite3.connect(source_uri, uri=True, timeout=15)
-        try:
-            source_check = [
-                str(row[0]) for row in source.execute("PRAGMA integrity_check").fetchall()
-            ]
-            if source_check != ["ok"]:
-                raise sqlite3.DatabaseError("restore_source_integrity_check_failed")
-            if self.path.exists() and safety_path is not None:
-                self.backup_sync(safety_path)
-            target = sqlite3.connect(temporary)
-            try:
-                source.backup(target, pages=256, sleep=0.01)
-                target_check = [
-                    str(row[0]) for row in target.execute("PRAGMA integrity_check").fetchall()
-                ]
-                if target_check != ["ok"]:
-                    raise sqlite3.DatabaseError("restored_copy_integrity_check_failed")
-                target.execute("PRAGMA journal_mode=DELETE")
-                target.commit()
-            finally:
-                target.close()
-        finally:
-            source.close()
-        try:
-            os.chmod(temporary, 0o600)
-            if self.path.exists():
-                with self._connect() as current:
-                    checkpoint = current.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-                    if checkpoint and int(checkpoint[0]) != 0:
-                        raise sqlite3.OperationalError("database_wal_checkpoint_busy")
-            os.replace(temporary, self.path)
-            for suffix in ("-wal", "-shm"):
-                Path(str(self.path) + suffix).unlink(missing_ok=True)
-            self.initialize_sync()
-            try:
-                dir_fd = os.open(self.path.parent, os.O_RDONLY)
-                try:
-                    os.fsync(dir_fd)
-                finally:
-                    os.close(dir_fd)
-            except OSError:
-                pass
-        except Exception:
-            temporary.unlink(missing_ok=True)
-            raise
-        integrity = self.integrity_check_sync()
-        if not integrity["ok"]:
-            raise sqlite3.DatabaseError("restored_database_integrity_check_failed")
-        return {
-            "restored_from": str(backup_path),
-            "safety_backup": str(safety_backup_path) if safety_backup_path else None,
-            "integrity": integrity,
         }
 
     def stats_sync(self, archive_bytes: int = 0) -> dict[str, Any]:
@@ -2580,9 +2602,44 @@ class WardriveDatabase:
         return True
 
     @_serialized_sync_operation
+    def delete_rows_sync(self, upload_id: str, until: float) -> bool:
+        """Delete an upload's observations, a block at a time, until ``time.monotonic()``.
+
+        Gives whether all are gone. For an upload that is going to be deleted: many rows
+        take seconds, and in between somebody else can write. The upload itself stays, so
+        that what is left is found again.
+
+        A deletion is written to the log before it is made, so on a disk that is all but
+        full each block is one of its own, and small.
+        """
+        block = DELETE_BLOCK
+        is_tight = False
+        while True:
+            try:
+                with self._connect() as db:
+                    while True:
+                        deleted = db.execute(
+                            """DELETE FROM observations WHERE id IN
+                               (SELECT id FROM observations WHERE upload_id=? LIMIT ?)""",
+                            (upload_id, block),
+                        ).rowcount
+                        if deleted < block:
+                            return True
+                        if time.monotonic() >= until:
+                            return False
+                        if is_tight:
+                            break
+            except sqlite3.OperationalError as err:
+                if err.sqlite_errorcode != sqlite3.SQLITE_FULL or block == 1:
+                    raise
+                block = max(1, block // 10)
+                is_tight = True
+
+    @_serialized_sync_operation
     def delete_upload_sync(
         self, upload_id: str, action: str = "delete_upload", actor: str | None = None
     ) -> bool:
+        """Delete an upload with what is left of its observations, and record that."""
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(

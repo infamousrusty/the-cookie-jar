@@ -57,7 +57,7 @@ from ..lookup_lists import (
     require_pin,
     verify_document,
 )
-from .errors import AdminError, NewerDataError
+from .errors import NEWER_DATA, AdminError, Unavailable
 from .searches import clean_name
 from .state import StateError, newer_version, read_json, write_json_atomic
 
@@ -168,7 +168,7 @@ class LookupLists:
         if data is None:
             return []
         if to_change and newer_version(data, FILE_VERSION):
-            raise NewerDataError
+            raise Unavailable(NEWER_DATA)
         if not isinstance(data, dict) or not isinstance(data.get("items"), list):
             _LOGGER.error("lookup lists file has no item list")
             raise AdminError(500, "lookups_unreadable")

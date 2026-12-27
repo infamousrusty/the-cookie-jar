@@ -26,6 +26,7 @@ from ..security import (
     MAX_SOURCE_QUOTA_PER_HOUR,
 )
 from .data_api import RECEIVER, add_data_routes, json_body
+from .errors import BACKUP_RUNNING
 from .receiver import AdminError, Receiver
 from .state import StateError
 
@@ -33,6 +34,9 @@ _LOGGER = logging.getLogger(__name__)
 
 _SOURCE_ID = re.compile(r"[0-9a-f]{16}")
 _MAX_BODY_BYTES = 16 * 1024
+_BEGIN_BACKUP, _END_BACKUP = "/v1/backup/begin", "/v1/backup/end"
+_TAKE_FIRST_SEEN = "/v1/events/first-seen/take"
+_DIAGNOSTICS = "/v1/diagnostics"
 
 
 def _fail(status: int, code: str) -> web.Response:
@@ -69,9 +73,19 @@ def _source_id(request: web.Request) -> str:
     return source_id
 
 
+def _changes_something(request: web.Request) -> bool:
+    """Whether a request changes a file, if only to record that it was made."""
+    if request.path in (_BEGIN_BACKUP, _END_BACKUP, _TAKE_FIRST_SEEN):
+        return False
+    return request.method != "GET" or request.path == _DIAGNOSTICS
+
+
 @web.middleware
 async def _errors(request: web.Request, handler: Any) -> web.StreamResponse:
     try:
+        if request.app[RECEIVER].is_being_backed_up and _changes_something(request):
+            # Said at once, instead of letting somebody wait for minutes.
+            raise AdminError(BACKUP_RUNNING.status, BACKUP_RUNNING.code)
         response: web.StreamResponse = await handler(request)
     except AdminError as err:
         response = _fail(err.status, err.code)
@@ -99,6 +113,15 @@ async def get_diagnostics(request: web.Request) -> web.Response:
 async def take_first_seen(request: web.Request) -> web.Response:
     # POST: taking removes what is handed over.
     return web.json_response(request.app[RECEIVER].take_first_seen())
+
+
+async def begin_backup(request: web.Request) -> web.Response:
+    return web.json_response({"nothing_is_written": await request.app[RECEIVER].begin_backup()})
+
+
+async def end_backup(request: web.Request) -> web.Response:
+    request.app[RECEIVER].end_backup()
+    return web.json_response({})
 
 
 async def run_retention(request: web.Request) -> web.Response:
@@ -147,9 +170,11 @@ def build_admin_app(receiver: Receiver) -> web.Application:
     app = web.Application(middlewares=[_errors], client_max_size=_MAX_BODY_BYTES)
     app[RECEIVER] = receiver
     app.router.add_get("/v1/status", get_status)
-    app.router.add_get("/v1/diagnostics", get_diagnostics)
+    app.router.add_get(_DIAGNOSTICS, get_diagnostics)
+    app.router.add_post(_BEGIN_BACKUP, begin_backup)
+    app.router.add_post(_END_BACKUP, end_backup)
     app.router.add_post("/v1/retention/run", run_retention)
-    app.router.add_post("/v1/events/first-seen/take", take_first_seen)
+    app.router.add_post(_TAKE_FIRST_SEEN, take_first_seen)
     app.router.add_get("/v1/sources", list_sources)
     app.router.add_post("/v1/sources", add_source)
     app.router.add_post("/v1/sources/{source_id}/rotate", rotate_source)

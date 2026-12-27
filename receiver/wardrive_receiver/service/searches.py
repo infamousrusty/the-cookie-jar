@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .errors import AdminError, NewerDataError
+from .errors import NEWER_DATA, AdminError, Unavailable
 from .state import StateError, newer_version, read_json, write_json_atomic
 
 _LOGGER = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ class SavedSearches:
         if data is None:
             return []
         if to_change and newer_version(data, FILE_VERSION):
-            raise NewerDataError
+            raise Unavailable(NEWER_DATA)
         items = data.get("items") if isinstance(data, dict) else None
         if not isinstance(items, list):
             _LOGGER.error("saved searches file has no item list")

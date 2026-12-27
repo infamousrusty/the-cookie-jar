@@ -19,12 +19,32 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from .receiver_errors import (
+    ARCHIVE_QUOTA_EXCEEDED,
+    DATA_FROM_NEWER_RELEASE,
+    INDEX_BEING_REBUILT,
+    INDEX_DAMAGED,
+    NOT_ENOUGH_DISK_SPACE,
+)
+
 # What the document's parts may be called when one could not be read.
 PARTS = ("index", "quarantine", "files")
 
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,39}")
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
 _BIND_SCOPES = frozenset({"loopback", "all_interfaces", "one_address", "named_host"})
+# Whether the receiver refuses uploads now, and why (``service/errors.py`` there).
+REFUSALS = frozenset(
+    {
+        "no",
+        "backup_running",
+        ARCHIVE_QUOTA_EXCEEDED,
+        DATA_FROM_NEWER_RELEASE,
+        INDEX_BEING_REBUILT,
+        INDEX_DAMAGED,
+        NOT_ENOUGH_DISK_SPACE,
+    }
+)
 
 Check = Callable[[object], object | None]
 
@@ -57,6 +77,10 @@ def _bind(value: object) -> str | None:
     return value if isinstance(value, str) and value in _BIND_SCOPES else None
 
 
+def _refusal(value: object) -> str | None:
+    return value if isinstance(value, str) and value in REFUSALS else None
+
+
 _version = _matching(_VERSION)
 _timestamp = _matching(_TIMESTAMP)
 
@@ -84,6 +108,7 @@ _SECTIONS: dict[str, dict[str, Check]] = {
     },
     "storage": {
         "max_archive_bytes": _count,
+        "min_free_bytes": _count,
         "retention_days": _count,
         "quarantine_days": _count,
     },
@@ -93,6 +118,8 @@ _SECTIONS: dict[str, dict[str, Check]] = {
         "accepted_since_start": _count,
         "replayed_since_start": _count,
         "archive_bytes": _count,
+        "free_bytes": _count,
+        "refusing_uploads": _refusal,
     },
     "nodes": {"registered": _count, "enabled": _count},
     "newer_data": {"index": _count, "nodes": _count, "searches": _count, "lookups": _count},

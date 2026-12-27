@@ -13,20 +13,21 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from functools import partial
+from functools import partial, partialmethod
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("aiohttp")
 from aiohttp.test_utils import TestClient, TestServer
-from service_helpers import CSV_UPLOAD, make_config, run
+from service_helpers import CSV_UPLOAD, INGEST_PATH, bearer, make_config, run
 
 from wardrive_receiver import database as database_module
 from wardrive_receiver.database import WardriveDatabase
 from wardrive_receiver.map_layers import Area
 from wardrive_receiver.service import server
 from wardrive_receiver.service.admin import build_admin_app
+from wardrive_receiver.service.ingest import build_ingest_app
 from wardrive_receiver.service.receiver import Receiver
 
 UPLOAD = "a" * 32
@@ -36,6 +37,7 @@ SECONDS = 10  # until something that must not wait is said to be waiting
 
 # Every method that asks the index something, and a question for it.
 READS = {
+    "_archived_sync": {},
     "device_profiles_sync": {},
     "device_profile_sync": {"mac": ADDRESS},
     "map_sessions_sync": {},
@@ -43,6 +45,8 @@ READS = {
     "migration_statuses_sync": {},
     "upload_exists_sync": {"upload_id": UPLOAD},
     "integrity_check_sync": {},
+    "look_over_sync": {},
+    "size_sync": {},
     "stats_sync": {},
     "lookup_sets_sync": {},
     "list_uploads_sync": {},
@@ -62,19 +66,25 @@ READS = {
 # ``_stored_version_sync`` is asked at the start only, before there is an index to read.
 WRITES = {
     "_reload_lookup_data_sync",
+    "_say_of_archive_sync",
     "_stored_version_sync",
     "audit_action_sync",
     "backfill_category_batch_sync",
     "backfill_sprint3_batch_sync",
     "canonicalise_observation_times_sync",
     "canonicalise_receipt_times_sync",
+    "check_archive_sync",
+    "close_sync",
+    "delete_rows_sync",
     "delete_upload_sync",
     "empty_log_sync",
+    "index_entry_sync",
     "ingest_upload_sync",
     "initialize_sync",
+    "keep_open_sync",
     "reload_lookup_lists_sync",
     "restore_archive_sync",
-    "restore_backup_sync",
+    "take_over_sync",
     "update_observation_sync",
 }
 
@@ -135,7 +145,7 @@ def _something_writes(db: WardriveDatabase) -> Iterator[sqlite3.Connection]:
 
 def test_every_method_is_known_to_read_or_to_write():
     methods = {name for name in vars(WardriveDatabase) if name.endswith("_sync")}
-    assert methods == READS.keys() | WRITES | {"backup_sync"}
+    assert methods == READS.keys() | WRITES
     assert not READS.keys() & WRITES
 
 
@@ -146,15 +156,6 @@ def test_a_question_is_answered_while_something_writes(db, name):
     assert before not in (None, [], {}, False), "the question says nothing"
     with _something_writes(db):
         assert _in_a_thread(ask) == before
-
-
-def test_a_copy_is_made_while_something_writes(db, tmp_path):
-    with _something_writes(db):
-        _in_a_thread(partial(db.backup_sync, tmp_path / "copy.sqlite3"))
-    copy = sqlite3.connect(tmp_path / "copy.sqlite3")
-    assert copy.execute("SELECT COUNT(*),MAX(source_row) FROM observations").fetchone() == (40, 40)
-    assert copy.execute("SELECT source_name FROM uploads").fetchall() == [(None,)]
-    copy.close()
 
 
 def test_everything_in_one_answer_is_of_one_moment(db):
@@ -372,6 +373,65 @@ def test_an_export_does_not_hold_up_the_next_question(tmp_path):
         finally:
             go_on.set()
             await exporting
+
+    _served(tmp_path, body)
+
+
+def test_an_upload_does_not_wait_for_those_who_read(tmp_path):
+    """Two exports, the receiver's own look at the whole index and an administrator's."""
+
+    async def body(client, receiver):
+        reading, go_on = threading.Barrier(5), threading.Event()
+
+        def read() -> None:
+            reading.wait(SECONDS)
+            go_on.wait(SECONDS)
+
+        busy = [
+            asyncio.create_task(ask(read))
+            for ask in (receiver.read, receiver.read, receiver.look_over, receiver.look_over)
+        ]
+        await asyncio.to_thread(reading.wait, SECONDS)
+        ingest = TestClient(TestServer(build_ingest_app(receiver, receiver.config.ingest)))
+        await ingest.start_server()
+        try:
+            _, token = await receiver.add_source("Node South")
+            sent = ingest.post(
+                INGEST_PATH, data=CSV_UPLOAD, headers={**bearer(token), "Content-Type": "text/csv"}
+            )
+            assert (await asyncio.wait_for(sent, SECONDS / 2)).status == 200
+        finally:
+            go_on.set()
+            await asyncio.gather(*busy)
+            await ingest.close()
+
+    _served(tmp_path, body)
+
+
+def test_a_look_at_all_of_the_index_holds_up_no_question(tmp_path, monkeypatch):
+    """The receiver has one at each start, and an administrator can ask for another."""
+    looks = [WardriveDatabase.look_over_sync, WardriveDatabase.integrity_check_sync]
+    looking, go_on = threading.Barrier(3), threading.Event()
+
+    def slowly(self, *args, _look, **kwargs):
+        looking.wait(SECONDS)
+        go_on.wait(SECONDS)
+        return _look(self, *args, **kwargs)
+
+    for look in looks:
+        monkeypatch.setattr(WardriveDatabase, look.__name__, partialmethod(slowly, _look=look))
+
+    async def body(client, receiver):
+        asked = asyncio.create_task(client.get("/v1/data/health"))
+        await asyncio.to_thread(looking.wait, SECONDS)
+        try:
+            for question in ("/v1/status", "/v1/data/stats"):
+                answer = await asyncio.wait_for(client.get(question), SECONDS / 2)
+                assert answer.status == 200
+        finally:
+            go_on.set()
+            assert (await asked).status == 200
+            await receiver._looking
 
     _served(tmp_path, body)
 

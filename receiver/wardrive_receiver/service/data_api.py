@@ -322,6 +322,7 @@ async def get_stats(request: web.Request) -> web.Response:
             "observations": stats["observations"],
             "mapped_observations": stats["mapped_observations"],
             "archive_bytes": stats["archive_bytes"],
+            "index_bytes": await receiver.read(receiver.database.size_sync),
             "max_archive_bytes": receiver.config.storage.max_archive_bytes,
             "integrity_warnings": stats["integrity_warnings"],
             "latest_upload": (
@@ -623,8 +624,10 @@ async def get_health(request: web.Request) -> web.Response:
     """Index health: a quick integrity check, the schema and every migration."""
     receiver = _receiver(request)
     _only(request, frozenset())
-    integrity = await receiver.read(receiver.database.integrity_check_sync, full=False)
+    integrity = await receiver.look_over(receiver.database.integrity_check_sync, full=False)
     migrations = await receiver.read(receiver.database.migration_statuses_sync)
+    if not integrity["ok"]:
+        receiver.look_again()
     return _no_store(
         {
             "integrity": {
@@ -655,6 +658,19 @@ async def get_health(request: web.Request) -> web.Response:
 async def run_reindex(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     return _no_store(await receiver.reindex(actor=_actor(request)))
+
+
+async def run_rebuild(request: web.Request) -> web.Response:
+    """Begin to make the index anew. Asks to be confirmed: not all of it comes back."""
+    data = await json_body(request, frozenset({"confirm"}))
+    if data.get("confirm") != "rebuild":
+        raise AdminError(400, "confirmation_required")
+    return _no_store(await _receiver(request).rebuild(actor=_actor(request)), status=202)
+
+
+async def get_rebuild(request: web.Request) -> web.Response:
+    _only(request, frozenset())
+    return _no_store(await _receiver(request).about_rebuild())
 
 
 def _searches(request: web.Request) -> SavedSearches:
@@ -838,6 +854,8 @@ def add_data_routes(app: web.Application) -> None:
     app.router.add_get("/v1/data/stats", get_stats)
     app.router.add_get("/v1/data/health", get_health)
     app.router.add_post("/v1/data/reindex", run_reindex)
+    app.router.add_get("/v1/data/rebuild", get_rebuild)
+    app.router.add_post("/v1/data/rebuild", run_rebuild)
     app.router.add_get("/v1/data/uploads", list_uploads)
     app.router.add_get("/v1/data/uploads/{upload_id}", get_upload)
     app.router.add_post("/v1/data/uploads/{upload_id}/original", download_original)

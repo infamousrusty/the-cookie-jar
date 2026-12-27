@@ -89,6 +89,12 @@ export const ERRORS = {
   receiver_unavailable: "The receiver is not answering. Check the app log.",
   receiver_bad_response: "The receiver gave an answer this page does not understand.",
   data_from_newer_release: "A newer release of this app wrote this data, so this release leaves it as it is. The Overview page says what to do.",
+  index_damaged: "The index of the uploads is damaged, so every upload is refused and none can be looked at. It can be made anew on the Dashboard page.",
+  index_being_rebuilt: "The index is being made anew from the archive. Uploads are refused until that is done. The Dashboard page says how far it is.",
+  not_enough_disk_space: "There is too little room on the disk. Delete old backups, for example, and try again.",
+  archive_quota_exceeded: "The uploads and their index take all the room that they may. Delete uploads that you no longer need, or keep them for fewer days.",
+  backup_running: "A backup of this app is being made, so nothing is changed or accepted now. Try again when it is done.",
+  rebuild_failed: "The index could not be made anew. Nothing was changed; check the app log.",
   receiver_error: "The receiver reported an error. Check the app log.",
   admin_required: "Only Home Assistant administrators can use this.",
   role_unknown: "This is for administrators, and Home Assistant's Supervisor does not say whether you are one. Update it to version 2026.10.4 or later, then load this page again.",
@@ -393,6 +399,11 @@ export function formatBytes(n) {
   if (n < 1024 * 1024) return Math.round(n / 1024) + " KiB";
   if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MiB";
   return (n / (1024 * 1024 * 1024)).toFixed(2) + " GiB";
+}
+
+/** What the uploads and their index take together, of what they may. */
+export function storage(counts) {
+  return formatBytes(counts.archive_bytes + (counts.index_bytes || 0)) + " of " + formatBytes(counts.max_archive_bytes);
 }
 
 /** Format an ISO time for display in the browser's locale; "—" if absent or unreadable. */

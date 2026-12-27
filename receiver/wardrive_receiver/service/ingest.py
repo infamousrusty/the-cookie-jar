@@ -30,7 +30,7 @@ from typing import Any
 
 from aiohttp import web
 
-from .errors import DATA_FROM_NEWER_RELEASE
+from .errors import NEWER_DATA, NOT_ENOUGH_DISK_SPACE, Refusal, Unavailable
 from .limits import FailureThrottle, WindowLimiter, peer_key
 from .receiver import IngestRejected, Receiver, Source
 from .settings import IngestConfig, IpNetwork
@@ -47,8 +47,6 @@ _BEARER = re.compile(r"[Bb][Ee][Aa][Rr][Ee][Rr] ([A-Za-z0-9._~+/-]{1,512}=*)")
 _IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,200}")
 _CHUNK_BYTES = 64 * 1024
 _BUSY_RETRY_AFTER = 5
-# Until somebody updates the app or restores its backup.
-_NEWER_DATA_RETRY_AFTER = 3600
 
 
 @dataclass(slots=True)
@@ -82,6 +80,10 @@ def _error(
     # rather than keep it alive with an unknown amount of data still in flight.
     response.force_close()
     return response
+
+
+def _refused(refusal: Refusal) -> web.Response:
+    return _error(refusal.status, refusal.code, retry_after=refusal.retry_after)
 
 
 def _parse_address(value: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -166,7 +168,7 @@ async def _authenticate(request: web.Request) -> tuple[Source, str] | web.Respon
     source = receiver.authenticate(token) if token is not None else None
     if source is None and token is not None and receiver.nodes_are_newer:
         # The file may hold this node in a way that this release cannot read.
-        return _error(503, DATA_FROM_NEWER_RELEASE, retry_after=_NEWER_DATA_RETRY_AFTER)
+        return _refused(NEWER_DATA)
     if source is None or token is None:
         if gate.failures.record_failure(peer, now):
             # One line per lock-out, not one per attempt: a guessing run must
@@ -175,8 +177,12 @@ async def _authenticate(request: web.Request) -> tuple[Source, str] | web.Respon
         return _error(
             401, "unauthorized", headers={"WWW-Authenticate": 'Bearer realm="wardrive-ingest"'}
         )
-    if receiver.refuses_uploads:
-        return _error(503, DATA_FROM_NEWER_RELEASE, retry_after=_NEWER_DATA_RETRY_AFTER)
+    if receiver.refusal is not None:
+        return _refused(receiver.refusal)
+    # What the request says of its size is not believed here: a body that is larger than
+    # the cap is refused later, and one without a size is measured when it is stored.
+    if not await receiver.has_room(min(request.content_length or 0, gate.config.max_payload_bytes)):
+        return _refused(NOT_ENOUGH_DISK_SPACE)
     return source, token
 
 
@@ -202,6 +208,8 @@ async def _admitted(request: web.Request, source: Source, token: str) -> web.Res
     receiver = request.app[RECEIVER]
     try:
         retry_after = await receiver.consume_quota(source)
+    except IngestRejected as rejected:
+        return _error(rejected.status, rejected.code, retry_after=rejected.retry_after)
     except StateError as err:
         # Fail closed: an upload that cannot be counted is not accepted.
         _LOGGER.error("quota state not written, upload refused: %s", err)
@@ -242,6 +250,9 @@ async def _admitted(request: web.Request, source: Source, token: str) -> web.Res
         )
     except IngestRejected as rejected:
         return _error(rejected.status, rejected.code, retry_after=rejected.retry_after)
+    except Unavailable as err:
+        # The index was given up while this waited for its turn.
+        return _refused(err.refusal)
     return web.json_response(
         {
             "status": result.status,

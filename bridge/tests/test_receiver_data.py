@@ -70,6 +70,7 @@ class FakeData:
             "Content-Type": "application/octet-stream",
         }
         self.original_body = PAYLOAD
+        self.rebuild: dict = {"state": "running", "uploads": 9, "done": 2, "path": "/data"}
         # When set, the original is sent in these chunks with no declared length.
         self.stream_chunks: list[bytes] | None = None
         self.search = {
@@ -172,6 +173,7 @@ class FakeData:
                     "observations": 2,
                     "mapped_observations": 1,
                     "archive_bytes": 100,
+                    "index_bytes": 200,
                     "max_archive_bytes": 1000,
                     "integrity_warnings": 0,
                     "retention_days": 14,
@@ -205,6 +207,10 @@ class FakeData:
             return web.json_response(
                 {"indexed": 1, "missing": 0, "quarantined": 0, "deferred": 0, "paths": ["/x"]}
             )
+        if (method, path) == ("POST", "/v1/data/rebuild"):
+            return web.json_response(self.rebuild, status=202)
+        if (method, path) == ("GET", "/v1/data/rebuild"):
+            return web.json_response(self.rebuild)
         if (method, path) == ("GET", "/v1/data/uploads"):
             return web.json_response(
                 _page(
@@ -386,6 +392,8 @@ DATA_ROUTES = [
     ("GET", "/app/api/data/stats"),
     ("GET", "/app/api/data/health"),
     ("POST", "/app/api/data/reindex"),
+    ("GET", "/app/api/data/rebuild"),
+    ("POST", "/app/api/data/rebuild"),
     ("GET", "/app/api/data/uploads"),
     ("GET", f"/app/api/data/uploads/{UPLOAD}"),
     ("POST", f"/app/api/data/uploads/{UPLOAD}/original"),
@@ -808,6 +816,79 @@ def test_reindex_carries_the_actor_and_projects_its_summary():
     assert calls[0][4][receiver_admin.ACTOR_HEADER] == ACTOR
 
 
+def test_an_index_is_made_anew_for_somebody_who_confirms_it():
+    async def body(client, fake):
+        url, headers = "/app/api/data/rebuild", {**WRITE, REMOTE_USER_ID_HEADER: ACTOR}
+        answers = []
+        for sent in ({}, {"confirm": True}, {"confirm": "yes"}):
+            async with client.post(url, json=sent, headers=headers) as resp:
+                answers.append(await _json(resp))
+        assert fake.calls == []
+        async with client.post(url, json={"confirm": "rebuild"}, headers=headers) as resp:
+            began = await _json(resp)
+        return answers, began, fake.calls
+
+    refused, began, calls = _serve(body)
+    assert refused == [(400, {"error": "confirmation_required"})] * 3
+    assert began == (202, {"state": "running", "uploads": 9, "done": 2})
+    ((method, path, _query, sent, headers),) = calls
+    assert (method, path, sent) == ("POST", "/v1/data/rebuild", {"confirm": "rebuild"})
+    assert headers[receiver_admin.ACTOR_HEADER] == ACTOR
+
+
+def test_what_came_of_an_index_made_anew_is_told_in_counts_and_known_words():
+    counts = {
+        "uploads": 9,
+        "failed": 1,
+        "unreadable": 4,
+        "annotations": 3,
+        "audit_rows": 40,
+        "not_taken_over": 2,
+        "observations_unread": 5,
+        "parts_unread": 1,
+        "uploads_lost": 0,
+    }
+    finished = {"finished_at": "2026-12-27T01:00:00+00:00"}
+    space = {"needed_bytes": 5, "free_bytes": 7}
+    cases = [
+        ({"state": "none", "uploads": 1, **finished}, (200, {"state": "none"})),
+        ({"state": "none", **space, "path": "/data"}, (200, {"state": "none", **space})),
+        (
+            {"state": "done", **finished, **counts, **space, "actor": "x"},
+            (200, {"state": "done", **finished, **counts, **space}),
+        ),
+        # There was no old index to take anything from.
+        (
+            {"state": "done", **finished, "uploads": 9, "failed": 0},
+            (200, {"state": "done", **finished, **dict.fromkeys(counts, 0), "uploads": 9}),
+        ),
+        *(
+            (
+                {"state": "failed", **finished, "error": told},
+                (200, {"state": "failed", **finished, "error": shown}),
+            )
+            for told, shown in (
+                ("rebuild_failed", "rebuild_failed"),
+                ("not_enough_disk_space", "not_enough_disk_space"),
+                ("<script>", "rebuild_failed"),
+            )
+        ),
+        ({"state": "lost"}, (503, {"error": "receiver_bad_response"})),
+        ({"state": ["done"]}, (503, {"error": "receiver_bad_response"})),
+        ({"state": "running", "done": -1}, (503, {"error": "receiver_bad_response"})),
+        ({"state": "none", "free_bytes": "7"}, (503, {"error": "receiver_bad_response"})),
+    ]
+
+    async def body(client, fake):
+        answers = []
+        for fake.rebuild, _expected in cases:
+            async with client.get("/app/api/data/rebuild") as resp:
+                answers.append(await _json(resp))
+        return answers
+
+    assert _serve(body) == [expected for _answer, expected in cases]
+
+
 # -- the original file ------------------------------------------------------------------
 
 
@@ -929,6 +1010,7 @@ def test_pure_checks():
                         "observations",
                         "mapped_observations",
                         "archive_bytes",
+                        "index_bytes",
                         "max_archive_bytes",
                         "integrity_warnings",
                         "retention_days",

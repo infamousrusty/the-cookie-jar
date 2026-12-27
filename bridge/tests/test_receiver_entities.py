@@ -46,6 +46,7 @@ from biscuit_bridge.receiver_entities import (
     state_from_status,
     state_topic,
     status_topic,
+    storage_findings,
 )
 from biscuit_bridge.receiver_errors import ReceiverError, ReceiverUnavailable
 from biscuit_bridge.runner import Runner
@@ -55,7 +56,8 @@ STATUS = {
     "sources": 2,
     "accepted_since_start": 7,
     "replayed_since_start": 1,
-    "archive_bytes": 1000,
+    "archive_bytes": 900,
+    "index_bytes": 100,
     "max_archive_bytes": 4096,
     "uploads": 41,
     "observations": 123456,
@@ -68,7 +70,8 @@ STATE = {
     "uploads": 41,
     "observations": 123456,
     "nodes": 2,
-    "archive_bytes": 1000,
+    "archive_bytes": 900,
+    # With the index: 1,000 of 4,096.
     "archive_used_percent": 24.4,
     "quarantined": 3,
     "integrity_warnings": 0,
@@ -81,6 +84,7 @@ REQUIRED = (
     "observations",
     "sources",
     "archive_bytes",
+    "index_bytes",
     "max_archive_bytes",
     "quarantined",
     "integrity_warnings",
@@ -123,23 +127,25 @@ def test_a_limit_that_is_not_positive_gives_no_state(limit):
 
 
 @pytest.mark.parametrize(
-    ("used", "limit", "percent"),
+    ("archive", "index", "limit", "percent"),
     [
-        (0, 4096, 0.0),
-        (1, 3, 33.3),
-        (2, 3, 66.7),
-        (4096, 4096, 100.0),
+        (0, 0, 4096, 0.0),
+        (1, 0, 3, 33.3),
+        (1, 1, 3, 66.7),
+        (0, 1, 3, 33.3),
+        (96, 4000, 4096, 100.0),
         # Retention runs hourly, so the archive can sit above its limit for a
         # while. The share is of the limit and stops at all of it.
-        (5000, 4096, 100.0),
+        (5000, 9000, 4096, 100.0),
     ],
 )
-def test_the_share_used_is_one_decimal_and_never_more_than_all(used, limit, percent):
-    state = state_from_status({**STATUS, "archive_bytes": used, "max_archive_bytes": limit})
+def test_the_share_used_is_one_decimal_and_never_more_than_all(archive, index, limit, percent):
+    sizes = {"archive_bytes": archive, "index_bytes": index, "max_archive_bytes": limit}
+    state = state_from_status({**STATUS, **sizes})
     assert state is not None
     assert state["archive_used_percent"] == percent
     # The size itself is reported as it is, over the limit or not.
-    assert state["archive_bytes"] == used
+    assert state["archive_bytes"] == archive
 
 
 @pytest.mark.parametrize(
@@ -568,11 +574,63 @@ def test_a_receiver_with_its_index_is_there_and_the_page_says_what_is_wrong(part
     assert caplog.text.count(f"set-up needed [{NEWER_DATA}]") == 1
 
 
-def test_one_that_answers_from_the_start_is_not_awaited(caplog):
+@pytest.mark.parametrize(
+    ("field", "reason", "code"),
+    [
+        ("index_version", "data_from_newer_release", NEWER_DATA),
+        ("index_damaged", "index_damaged", "STO-06"),
+        ("disk_full", "not_enough_disk_space", "STO-04"),
+        # That is what an administrator asked for, so there is nothing to do.
+        ("index_being_rebuilt", "index_being_rebuilt", None),
+    ],
+)
+def test_one_that_answers_from_the_start_is_not_awaited(field, reason, code, caplog):
     caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
-    _poll(ReceiverMonitor(Source(WITHOUT_AN_INDEX), Recorder()), STARTUP_GRACE_POLLS * 2)
+    answer = {k: v for k, v in WITHOUT_AN_INDEX.items() if not k.startswith("index_")}
+    answer |= _newer("index") if field == "index_version" else {field: 1}
+    monitor = ReceiverMonitor(Source(answer), Recorder())
+    _poll(monitor, STARTUP_GRACE_POLLS * 2)
+    assert monitor.available is False
     assert "not answering yet" not in caplog.text
-    assert caplog.text.count("is not available (data_from_newer_release)") == 1
+    assert caplog.text.count(f"is not available ({reason})") == 1
+    assert [finding.code for finding in monitor.findings] == ([code] if code else [])
+
+
+STORAGE = {"min_free_bytes": 2 * 1024**3, "max_archive_bytes": 8 * 1024**3}
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "says", "fix"),
+    [
+        ({"disk_full": 1}, "STO-04", "It leaves 2 GiB free", "backups"),
+        ({"disk_full": 1, "min_free_bytes": 0}, "STO-04", "would not fit any more", "backups"),
+        ({"quota_reached": 1}, "STO-04", "all of the 8 GiB", "receiver_retention_days"),
+        ({"index_damaged": 1}, "STO-06", "every upload is refused", "Make the index anew"),
+    ],
+)
+def test_what_stops_uploads_is_a_finding_with_the_way_out(answer, code, says, fix):
+    (finding,) = storage_findings({**STATUS, **STORAGE, **answer})
+    assert finding.code == code
+    assert says in finding.problem and "refuse" in finding.problem
+    assert fix in finding.fix
+    assert finding.rechecked is True
+    for figures in ({"free_bytes": 5, "archive_bytes": 7}, {"free_bytes": 6, "index_bytes": 8}):
+        # Said in the log once, not each time that a figure changes.
+        assert storage_findings({**STATUS, **STORAGE, **answer, **figures}) == (finding,)
+
+
+def test_a_receiver_that_takes_uploads_or_is_busy_needs_nothing():
+    nothing = dict.fromkeys(("disk_full", "quota_reached", "index_damaged"), 0)
+    assert storage_findings({**STATUS, **STORAGE, **nothing, "backup_running": 1}) == ()
+    assert storage_findings(STATUS) == ()
+
+
+def test_a_receiver_that_has_no_room_still_gives_its_numbers():
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source({**STATUS, **STORAGE, "disk_full": 1}), recorder)
+    _poll(monitor)
+    assert monitor.available is True
+    assert [finding.code for finding in monitor.findings] == ["STO-04"]
 
 
 def test_a_finding_stands_while_the_receiver_is_asked_again():

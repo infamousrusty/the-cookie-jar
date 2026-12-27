@@ -30,7 +30,6 @@ import {
   button,
   confirmButton,
   ERRORS,
-  formatBytes,
   h,
   menuOpen,
   once,
@@ -41,6 +40,7 @@ import {
   saveAsFile,
   SEE_DEVICES,
   stat,
+  storage,
   table,
   viewHeader,
 } from "./ui.js";
@@ -506,6 +506,16 @@ async function nodesView(main) {
     render(formCard, form);
   }
 
+  /** Why every upload is refused now, as an error code; "" if none is for that reason. */
+  function refusal(st) {
+    if (st.index_version || st.nodes_version) return "data_from_newer_release";
+    if (st.index_damaged) return "index_damaged";
+    if (st.index_being_rebuilt) return "index_being_rebuilt";
+    if (st.disk_full) return "not_enough_disk_space";
+    if (st.quota_reached) return "archive_quota_exceeded";
+    return st.backup_running ? "backup_running" : "";
+  }
+
   async function load() {
     const r = await api("GET", "api/receiver");
     if (!r.ok) {
@@ -532,28 +542,30 @@ async function nodesView(main) {
       return;
     }
     const st = s.status || {};
-    // Its data is from a newer release of the app: no upload, and no change.
-    const refusing = Boolean(st.index_version || st.nodes_version);
-    formCard.hidden = refusing;
+    const reason = refusal(st);
+    const newer = reason === "data_from_newer_release";
+    // Without the index, which has the audit log, no node can be changed either.
+    const locked = newer || reason === "index_damaged" || reason === "index_being_rebuilt";
+    formCard.hidden = locked;
     listCard.hidden = false;
     supportCard.hidden = false;
     render(statusCard, [h("div", { class: "stat-grid" }, [
-      refusing ? stat("Receiver", "refusing uploads", "warn") : stat("Receiver", "running", "ok"),
+      reason ? stat("Receiver", "refusing uploads", "warn") : stat("Receiver", "running", "ok"),
       stat("Nodes", String(s.sources.length)),
       stat("Uploads held", String(st.uploads ?? "—")),
       stat("Observations", String(st.observations ?? "—")),
-      stat("Archive", formatBytes(st.archive_bytes) + " of " + formatBytes(st.max_archive_bytes)),
+      stat("Storage used", storage(st)),
       // Without the index nobody knows what is due.
       st.index_version ? stat("Kept for", "nothing is deleted now", "warn") : stat("Kept for", (st.retention_days ?? "—") + " days"),
       stat("Quarantined", String(st.quarantined ?? "—"), st.quarantined ? "warn" : ""),
-    ]), refusing ? h("p", { class: "placeholder", text: ERRORS.data_from_newer_release }) : null]);
+    ]), reason ? h("p", { class: "placeholder", text: ERRORS[reason] }) : null]);
     if (!s.sources.length) {
-      render(listCard, h("p", { class: "placeholder", text: refusing
-        ? "No nodes can be shown or registered until the app is updated."
+      render(listCard, h("p", { class: "placeholder", text: locked
+        ? "No nodes can be shown or registered until " + (newer ? "the app is updated." : "the index is there again.")
         : "No nodes yet. Until one is registered, every upload is refused." }));
       return;
     }
-    render(listCard, table(["Node", "State", "Quota", ""], s.sources.map((node) => nodeRow(node, !refusing)), "Upload nodes"));
+    render(listCard, table(["Node", "State", "Quota", ""], s.sources.map((node) => nodeRow(node, !locked)), "Upload nodes"));
   }
 
   renderForm();

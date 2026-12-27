@@ -16,7 +16,7 @@ from aiohttp import web
 
 from .admin import build_admin_app
 from .confine import network_sockets_only
-from .errors import NewerDataError
+from .errors import Unavailable
 from .ingest import build_ingest_app
 from .receiver import Receiver
 from .settings import ConfigError, ServiceConfig
@@ -226,8 +226,8 @@ class Service:
             delay = MAINTENANCE_INTERVAL
             try:
                 await self.receiver.purge_expired()
-            except NewerDataError:
-                _LOGGER.error("retention did not run: a newer release wrote the index")
+            except Unavailable as err:
+                _LOGGER.error("retention did not run, and is tried again: %s", err.code)
             except Exception:
                 # Deliberately broad: retention is a standing obligation, and
                 # one failed run must not be the last run.
@@ -238,6 +238,8 @@ class Service:
             self._certificate_task.cancel()
             await asyncio.gather(self._certificate_task, return_exceptions=True)
             self._certificate_task = None
+        # Nothing is to wait for a backup any more.
+        self.receiver.end_backup()
         # Stop taking uploads, let the ones in flight finish, then close the
         # admin socket and the worker pool.
         for runner in (self._ingest_runner, self._admin_runner):

@@ -1,9 +1,10 @@
 """The receiver: credentials, quotas, the archive and the index behind one object.
 
 Everything that touches the disk or the database runs on a private worker pool.
-The event loop only ever awaits. There are two pools, so that a question about the
-index never waits for an upload that is being stored: one for what changes something,
-one for what only reads. Two locks order the work:
+The event loop only ever awaits. There are three pools, so that a question about the
+index never waits for an upload that is being stored, nor an upload for somebody who
+reads: one for what changes something and all else that an upload needs, one for what
+only reads, and one for looking over the whole index. Two locks order the work:
 
 * ``_state_lock`` serialises every change to the credential and quota state, so
   the file on disk always matches a state the registry actually passed through.
@@ -17,6 +18,7 @@ one for what only reads. Two locks order the work:
 from __future__ import annotations
 
 import asyncio
+import errno
 import functools
 import hashlib
 import logging
@@ -26,15 +28,23 @@ import secrets
 import sqlite3
 import stat
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import urlencode
 
-from ..database import DB_SCHEMA_VERSION, NewerIndexError, WardriveDatabase
+from ..database import (
+    DB_SCHEMA_VERSION,
+    NewerIndexError,
+    WardriveDatabase,
+    is_damage,
+    version_of,
+)
 from ..exports import serialise_export
 from ..lookup_lists import public_lookup_list
 from ..parser import DEFAULT_LIMITS, SKIPPED_LINES, ParserLimits, PayloadError, parse_upload
@@ -46,11 +56,23 @@ from ..security import (
     generate_token,
     share_safe_export_privacy,
 )
-from . import diagnostics, lookups, searches
+from . import diagnostics, lookups, room, searches
 from .archive import ArchiveStore
-from .errors import AdminError, NewerDataError
+from .errors import (
+    ARCHIVE_QUOTA_EXCEEDED,
+    BACKUP_RUNNING,
+    INDEX_BEING_REBUILT,
+    INDEX_DAMAGED,
+    NEWER_DATA,
+    NOT_ENOUGH_DISK_SPACE,
+    AdminError,
+    Refusal,
+    Unavailable,
+)
 from .first_seen import FirstSeenEvents, load_or_create_key
+from .hold import Hold
 from .lookups import Fetch, LookupLists
+from .rebuild import Rebuild, discard_sync, settle_sync
 from .settings import ServiceConfig
 from .state import (
     INDEX,
@@ -74,19 +96,29 @@ _UNSUPPORTED_MEDIA = {
 }
 _ERROR_CODE = re.compile(r"[a-z0-9_]{1,80}")
 
-# Retention deletes in batches and gives the lock back between them, so a long
-# purge delays an upload by one batch at most: deleting a 5,000-row upload was
-# measured at about 60 ms on a fast disk, so a batch is well under the time one
-# upload takes to index. The cap bounds a single run at 10,000 uploads; a
+# What is deleted goes in steps of this many seconds, and one block of observations
+# more, with the lock given back in between: a long deletion delays an upload by one
+# step at most. The cap bounds a single run of retention at about half an hour; a
 # backlog larger than that is finished by the next run.
+DELETE_SECONDS = 0.15
 PURGE_BATCH = 10
-PURGE_MAX_BATCHES = 1000
+PURGE_MAX_BATCHES = 10_000
+# The files of the archive are compared with their digests in steps as well, and
+# the disk and the workers are left to others for as long in between.
+CHECK_SECONDS = 0.5
 
 # Seconds that a deletion waits, before it answers, until nobody reads what it has
 # deleted. The bridge waits longer than that for the answer.
 ERASE_WAIT = 5.0
 # After that it is tried again, at most this many seconds apart, until it is done.
 ERASE_PAUSE = 30.0
+
+# Seconds that a backup waits for the upload that is being stored.
+BACKUP_WAIT = 60.0
+# Seconds until an index that could not be opened, because the disk was full, is tried again.
+ROOM_PAUSE = 60.0
+# An index is made anew in steps of so many seconds, so that a backup can come between.
+REBUILD_SECONDS = 2.0
 
 
 class IngestRejected(Exception):
@@ -97,6 +129,10 @@ class IngestRejected(Exception):
         self.status = status
         self.code = code
         self.retry_after = retry_after
+
+    @classmethod
+    def because(cls, refusal: Refusal) -> IngestRejected:
+        return cls(refusal.status, refusal.code, refusal.retry_after)
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +206,10 @@ def idempotent_upload_id(source_id: str, idempotency_key: str) -> str:
     return hashlib.sha256(message).hexdigest()[:32]
 
 
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
 def _safe_code(error: Exception) -> str:
     """Return a parser error code only when it is a plain identifier.
 
@@ -201,15 +241,41 @@ class Receiver:
         # read or made; ``None`` means no events are produced.
         self._first_seen: FirstSeenEvents | None = None
         self._db: WardriveDatabase | None = None
+        # Why there is no index, while there is none. Set before ``_db`` is given up:
+        # nothing new begins then, and what has begun is finished (:meth:`_all_done`).
+        self._no_index: Refusal | None = None
+        # The index whose files are kept open, also when it is not used any more.
+        self._kept_open: WardriveDatabase | None = None
+        # The disk kept the index from being opened, which may pass.
+        self._is_to_try_again = False
         # What a newer release wrote (``state.Newer``), found at start.
         self._newer: tuple[Newer, ...] = ()
         self._archive_bytes = 0
         self._executor: ThreadPoolExecutor | None = None
         self._readers: ThreadPoolExecutor | None = None
+        self._checkers: ThreadPoolExecutor | None = None
         self._state_lock = asyncio.Lock()
         self._accept_lock = asyncio.Lock()
         self._purge_lock = asyncio.Lock()
+        self._open_lock = asyncio.Lock()
+        self._deletions = 0
+        self._nothing_goes = asyncio.Event()
+        self._nothing_goes.set()
+        self._hold = Hold()
         self._erasing: asyncio.Task[None] | None = None
+        self._checking: asyncio.Task[None] | None = None
+        self._looking: asyncio.Task[None] | None = None
+        self._opening: asyncio.Task[None] | None = None
+        self._rebuilding: asyncio.Task[None] | None = None
+        self._rebuilt: dict[str, Any] = {"state": "none"}
+        # Something in the index could not be read, though the disk works.
+        self._is_suspect = False
+        self._is_stopping = False
+        # What an upload was refused for: how much more than the least has to be free on
+        # the disk, and how much smaller than its limit the archive with its index has to
+        # be, until uploads count as taken again (:meth:`_is_disk_full`, :meth:`_is_full`).
+        self._wanted_room = 0
+        self._wanted_quota = 0
         self._last_purge: dict[str, Any] | None = None
         self._accepted = 0
         self._duplicates = 0
@@ -217,20 +283,55 @@ class Receiver:
 
     # -- lifecycle ---------------------------------------------------------
 
+    @asynccontextmanager
+    async def _asked_for(self) -> AsyncIterator[None]:
+        """Around a change that somebody asked for, if it needs the index.
+
+        Refused at once if there is none, or if a backup is being made, instead of letting
+        somebody wait for minutes. Once it has begun, all of its steps are done.
+        """
+        self._require_index()
+        if self._hold.is_on:
+            raise Unavailable(BACKUP_RUNNING)
+        async with self._hold.change():
+            yield
+
+    async def _all_done(self) -> None:
+        """Wait until every change that has begun is done with the index."""
+        await self._nothing_goes.wait()
+        await self._hold.settled()
+
     async def _run(self, function: Callable[..., _T], *args: Any) -> _T:
-        """Run what may change something."""
-        if self._executor is None:
-            raise RuntimeError("receiver is not started")
-        try:
-            return await asyncio.get_running_loop().run_in_executor(self._executor, function, *args)
-        finally:
-            self._erase_soon()
+        """Run what may change something. Waits while a backup is being made."""
+        async with self._hold.change():
+            if self._executor is None:
+                raise RuntimeError("receiver is not started")
+            try:
+                return await asyncio.get_running_loop().run_in_executor(
+                    self._executor, function, *args
+                )
+            except sqlite3.Error as err:
+                self._suspect(err)
+                raise
+            finally:
+                self._look_soon()
+                self._erase_soon()
 
     async def _ask(self, function: Callable[..., _T], *args: Any) -> _T:
         """Run what only reads. Nothing that waits for a writer may be run here."""
-        if self._readers is None:
+        return await self._ask_in(self._readers, function, *args)
+
+    async def _ask_in(
+        self, pool: ThreadPoolExecutor | None, function: Callable[..., _T], *args: Any
+    ) -> _T:
+        if pool is None:
             raise RuntimeError("receiver is not started")
-        return await asyncio.get_running_loop().run_in_executor(self._readers, function, *args)
+        try:
+            return await asyncio.get_running_loop().run_in_executor(pool, function, *args)
+        except sqlite3.Error as err:
+            self._suspect(err)
+            self._look_soon()
+            raise
 
     def _erase_soon(self) -> None:
         """Finish what a change could not, because somebody was reading the index.
@@ -248,7 +349,10 @@ class Receiver:
         began = loop.time()
         pause = 0.1
         is_said = False
-        while not await loop.run_in_executor(pool, database.empty_log_sync):
+        while True:
+            async with self._hold.change():
+                if await loop.run_in_executor(pool, database.empty_log_sync):
+                    break
             if not is_said and loop.time() - began > ERASE_WAIT:
                 is_said = True
                 _LOGGER.warning(
@@ -261,7 +365,11 @@ class Receiver:
             _LOGGER.info("what was deleted from the index is overwritten on the disk now")
 
     async def _erased(self) -> None:
-        """Wait for :meth:`_erase`, but not for ever."""
+        """Wait for :meth:`_erase`, but not for ever.
+
+        Also between the steps of a deletion, so that the log does not take up the disk
+        while somebody reads for long.
+        """
         if self._erasing is not None:
             await asyncio.wait({self._erasing}, timeout=ERASE_WAIT)
 
@@ -272,6 +380,9 @@ class Receiver:
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="receiver")
         # Two for reading: an export takes seconds, and the next question is not to wait.
         self._readers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="receiver-read")
+        # Two for reading all of the index, which can take minutes: one for the receiver's
+        # own look, one for an administrator's.
+        self._checkers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="receiver-check")
         try:
             recovery = await self._run(self._start_sync)
         except BaseException:
@@ -285,11 +396,13 @@ class Receiver:
                 item.found,
                 item.known,
             )
-        if self.refuses_uploads:
+        if self.refusal == NEWER_DATA:
             _LOGGER.error(
                 "every upload is refused until the app is updated, which keeps everything, or a "
                 "backup from before is restored, which removes every upload received since"
             )
+        self._open_soon()
+        self._look_soon(is_first=True)
         _LOGGER.info(
             "receiver ready: sources=%d archive_bytes=%d recovered=%d quarantined=%d "
             "left_for_retry=%d archive_missing=%d",
@@ -304,31 +417,28 @@ class Receiver:
     def _recover_sync(self, database: WardriveDatabase) -> dict[str, int]:
         """Index what a crash left unindexed and set aside what never will index.
 
-        Three kinds of entry can be under ``incoming/`` without being in the
+        Four kinds of entry can be under ``incoming/`` without being in the
         index. An intact upload archived just before a crash is indexed now,
         before the listener can be asked to replay it. An entry that is
-        damaged, or that the indexer rejects, is quarantined: left in place it
-        would be re-read at every start and counted against the archive quota
-        for ever. An entry that failed only because the disk or the database
-        did is left where it is and tried again at the next start.
+        damaged, that the indexer rejects, or that is a second copy of an upload
+        which the index has, is quarantined: left in place it would be re-read at
+        every start and counted against the archive quota for ever. An entry that
+        failed only because the disk or the database did, or that could not be set
+        aside, is left where it is and tried again at the next start.
         """
-        quarantined = 0
-        for reason, count in sorted(self._archive.quarantine_invalid_sync().items()):
-            quarantined += count
-            _LOGGER.warning("archive entries quarantined: reason=%s count=%d", reason, count)
+        aside = dict(self._archive.invalid_sync())
+        left = self._set_aside_sync(aside)
         failures: dict[str, str] = {}
-        recovery: dict[str, int] = database.restore_archive_sync(
-            self._archive.root, failures=failures
-        )
-        deferred = 0
+        recovery = database.restore_archive_sync(self._archive.root, failures)
+        rejected: dict[Path, str] = {}
         for relative, kind in sorted(failures.items()):
-            if kind != "content":
-                deferred += 1
+            entry = self._archive.root / relative
+            if kind == "storage":
+                left.add(entry)
                 _LOGGER.error("archived upload not indexed, storage error: path=%s", relative)
-                continue
-            self._archive.quarantine_sync(self._archive.root / relative, "index_failed")
-            quarantined += 1
-            _LOGGER.warning("archive entries quarantined: reason=index_failed path=%s", relative)
+            elif entry not in left:
+                rejected[entry] = "index_failed" if kind == "content" else kind
+        left |= self._set_aside_sync(rejected)
         rewritten = database.canonicalise_receipt_times_sync()
         if rewritten:
             _LOGGER.warning("receipt times rewritten to UTC: uploads=%d", rewritten)
@@ -338,9 +448,27 @@ class Receiver:
         return {
             "indexed": recovery["indexed"],
             "missing": recovery["missing"],
-            "quarantined": quarantined,
-            "deferred": deferred,
+            "quarantined": len({*aside, *rejected} - left),
+            "deferred": len(left),
         }
+
+    def _set_aside_sync(self, entries: dict[Path, str]) -> set[Path]:
+        """Quarantine entries of the archive, each for its reason. Return what is left."""
+        done: Counter[str] = Counter()
+        left = set()
+        for entry, reason in entries.items():
+            try:
+                self._archive.quarantine_sync(entry, reason)
+            except OSError as err:
+                left.add(entry)
+                _LOGGER.error(
+                    "archive entry not quarantined: reason=%s error=%s", reason, err.strerror
+                )
+            else:
+                done[reason] += 1
+        for reason, count in sorted(done.items()):
+            _LOGGER.warning("archive entries quarantined: reason=%s count=%d", reason, count)
+        return left
 
     def _start_sync(self) -> dict[str, int]:
         previous_umask = os.umask(0o077)
@@ -354,25 +482,290 @@ class Receiver:
             self._registry = SourceTokenRegistry(saved)
             self._newer = self._newer_files_sync()
             self._first_seen = self._first_seen_sync()
-            # Constructed here, on a worker thread: the constructor loads the
-            # offline registries from disk and refuses to run on an event loop.
-            database = WardriveDatabase(
-                self._index_path, lookup_lists=self._lookups.effective_sync()
-            )
+            return self._open_sync()
+        finally:
+            os.umask(previous_umask)
+
+    # -- the index: open, damaged, made anew ---------------------------------
+
+    def _open_sync(self) -> dict[str, int]:
+        """Open the index, and make it agree with the archive.
+
+        Where that cannot be done now, the receiver starts all the same, says why
+        (``_no_index``) and refuses uploads: an administrator can then see what is the
+        matter, and what retention has to delete is deleted.
+        """
+        self._db = None
+        self._let_go_sync()
+        nothing = dict.fromkeys(("indexed", "missing", "quarantined", "deferred"), 0)
+        for is_second_attempt in (False, True):
             try:
+                settle_sync(self._index_path, self._archive)
+                # Constructed here, on a worker thread: the constructor loads the
+                # offline registries from disk and refuses to run on an event loop.
+                database = WardriveDatabase(
+                    self._index_path, lookup_lists=self._lookups.effective_sync()
+                )
                 database.initialize_sync()
+                self._archive.prepare_sync()
+                recovery = self._recover_sync(database)
+                database.keep_open_sync()
             except NewerIndexError as err:
                 # The archive belongs to the index, so it is not touched either.
                 self._newer = (Newer(INDEX, err.found, DB_SCHEMA_VERSION), *self._newer)
-                self._archive_bytes = self._archive.size_bytes_sync()
-                return dict.fromkeys(("indexed", "missing", "quarantined", "deferred"), 0)
-            self._archive.prepare_sync()
-            recovery = self._recover_sync(database)
-            self._db = database
-            self._archive_bytes = self._archive.size_bytes_sync()
-            return recovery
+                self._no_index, self._is_to_try_again = NEWER_DATA, False
+            except Exception as err:
+                # Deliberately broad: whatever is in the file, there is something that an
+                # administrator can do about it, and only while the receiver runs.
+                if room.is_no_room(err, self._data_dir):
+                    if not is_second_attempt:
+                        self._purge_archive_sync()
+                        continue
+                    if self._no_index != NOT_ENOUGH_DISK_SPACE:
+                        _LOGGER.error(
+                            "the disk is full, so the index cannot be opened: uploads are refused, "
+                            "and it is tried again every minute"
+                        )
+                    self._no_index, self._is_to_try_again = NOT_ENOUGH_DISK_SPACE, True
+                elif isinstance(err, (OSError, StateError)):
+                    raise
+                else:
+                    self._archive.prepare_sync()
+                    if self._no_index != INDEX_DAMAGED:
+                        self._give_up_index(f"{type(err).__name__}: {err}")
+                    # Where it was the disk that failed, and not what is on it, that may pass.
+                    self._is_to_try_again = isinstance(
+                        err, sqlite3.OperationalError
+                    ) and not is_damage(err)
+            else:
+                self._db, self._no_index, self._is_to_try_again = database, None, False
+                self._kept_open = database
+            break
+        self._measure_sync()
+        return recovery if self._db is not None else nothing
+
+    def _let_go_sync(self) -> None:
+        """Close the index. Before its file is moved: SQLite deletes its log by the name."""
+        if self._kept_open is not None:
+            self._kept_open.close_sync()
+            self._kept_open = None
+
+    def _is_ours_sync(self) -> bool:
+        """Whether the archive belongs to an index that no newer release has written.
+
+        Asked in a way that needs no room, for when the index cannot be opened for want
+        of it. One that is damaged is ours: it is made anew by this release.
+        """
+        if not self._index_path.exists():
+            return True
+        try:
+            return version_of(self._index_path) <= DB_SCHEMA_VERSION
+        except sqlite3.Error as err:
+            return is_damage(err)
+
+    def _purge_archive_sync(self, now: datetime | None = None) -> tuple[int, int, int]:
+        """Delete what is past its period, without asking the index.
+
+        Return (uploads, bytes, quarantined entries). The rows of these uploads go with
+        the next run of retention that has an index.
+        """
+        moment = now or datetime.now(UTC)
+        storage = self.config.storage
+        count = freed = expired = 0
+        if not self._is_ours_sync():
+            return 0, 0, 0
+        try:
+            expired, _ = self._tidy_sync(moment - timedelta(days=storage.quarantine_days))
+            count, freed, failed = self._archive.expire_sync(
+                moment - timedelta(days=storage.retention_days)
+            )
+            if failed:
+                _LOGGER.error("retention could not delete uploads: count=%d", failed)
+        except OSError as err:
+            _LOGGER.error("retention could not delete from the archive: error=%s", err.strerror)
+        self._measure_sync()
+        return count, freed, expired
+
+    def _open_soon(self) -> None:
+        """Go on trying, if it was the disk that kept the index from being opened."""
+        if self._is_to_try_again and (self._opening is None or self._opening.done()):
+            self._opening = asyncio.create_task(self._open_when_it_can_be())
+
+    async def _open_when_it_can_be(self) -> None:
+        while self._is_to_try_again:
+            await asyncio.sleep(ROOM_PAUSE)
+            try:
+                async with self._open_lock, self._hold.change(), self._accept_lock:
+                    if self._is_to_try_again and self._no_index != INDEX_BEING_REBUILT:
+                        await self._run(self._open_sync)
+            except (OSError, StateError) as err:
+                _LOGGER.error("the index could not be opened: error=%s", type(err).__name__)
+        if self._db is not None:
+            _LOGGER.info("the disk works again, and the index is open")
+            self._look_soon(is_first=True)
+            await self._finish_retention()
+
+    def _suspect(self, err: BaseException) -> None:
+        """Remember that something could not be read as it should be."""
+        self._is_suspect = self._is_suspect or is_damage(err)
+
+    def look_again(self) -> None:
+        """Somebody has found a fault in the index: look all of it over."""
+        self._is_suspect = True
+        self._look_soon()
+
+    def _look_soon(self, *, is_first: bool = False) -> None:
+        """Look the index over in the background, at the start and when there is a reason."""
+        if self._db is None or self._is_stopping or not (is_first or self._is_suspect):
+            return
+        if self._looking is None or self._looking.done():
+            self._looking = asyncio.create_task(self._look(self._db))
+
+    async def _look(self, database: WardriveDatabase) -> None:
+        is_suspect, self._is_suspect = self._is_suspect, False
+        problem = ""
+        while not problem:  # It was ended by a deletion, and begins again after that.
+            await self._nothing_goes.wait()
+            try:
+                problem = await self._ask_in(
+                    self._checkers,
+                    database.look_over_sync,
+                    is_suspect,
+                    lambda: self._is_stopping or not self._nothing_goes.is_set(),
+                )
+            except sqlite3.Error as err:
+                _LOGGER.warning("the index could not be looked over: error=%s", type(err).__name__)
+                return
+        if problem != "ok" and self._db is database and self._no_index is None:
+            self._give_up_index(problem)
+            await self._all_done()
+            if self._db is database:
+                self._db = None
+
+    @contextmanager
+    def _deleting(self) -> Iterator[None]:
+        """Around a deletion of many rows. Meanwhile nobody looks the whole index over.
+
+        What is written stays in the write-ahead log for as long as somebody reads what was
+        there before, so the log would take more and more of a disk that may be full.
+        """
+        self._deletions += 1
+        self._nothing_goes.clear()
+        try:
+            yield
         finally:
-            os.umask(previous_umask)
+            self._deletions -= 1
+            if not self._deletions:
+                self._nothing_goes.set()
+
+    def _give_up_index(self, problem: str) -> None:
+        self._no_index = INDEX_DAMAGED
+        _LOGGER.error(
+            "the index is damaged and is not used any more, and every upload is refused: an "
+            "administrator can have it made anew from the archive, on the app's Dashboard page: "
+            "%s",
+            problem[:200],
+        )
+
+    @property
+    def rebuilt(self) -> dict[str, Any]:
+        """How far the index that is being made anew is, or what came of the last one."""
+        return dict(self._rebuilt)
+
+    async def about_rebuild(self) -> dict[str, Any]:
+        """The same, with how much of the disk has to be free for it, and how much is."""
+        free = await self._ask(room.free_bytes, self._data_dir)
+        return {**self._rebuilt, "needed_bytes": self._needed_to_rebuild, "free_bytes": free}
+
+    @property
+    def _needed_to_rebuild(self) -> int:
+        return self.config.storage.min_free_bytes + room.INDEX_FACTOR * self._archive_bytes
+
+    async def rebuild(self, *, actor: str | None = None) -> dict[str, Any]:
+        """Begin to make the index anew from the archive, and say so at once.
+
+        Uploads are refused, and nothing can be looked at, until it is there.
+        """
+        if self._no_index in (NEWER_DATA, INDEX_BEING_REBUILT, NOT_ENOUGH_DISK_SPACE):
+            raise Unavailable(self._no_index)
+        if await self._ask(room.free_bytes, self._data_dir) < self._needed_to_rebuild:
+            raise Unavailable(NOT_ENOUGH_DISK_SPACE)
+        async with self._open_lock:  # Not while it is being tried to open the old one.
+            if self._no_index == INDEX_BEING_REBUILT:
+                raise Unavailable(INDEX_BEING_REBUILT)
+            before = None if self._no_index else self._db, self._no_index
+            self._no_index = INDEX_BEING_REBUILT
+            self._rebuilt = {"state": "running", "uploads": 0, "done": 0}
+            self._rebuilding = asyncio.create_task(self._rebuild(before, actor))
+        return self.rebuilt
+
+    async def _rebuild(
+        self, before: tuple[WardriveDatabase | None, Refusal | None], actor: str | None
+    ) -> None:
+        _LOGGER.info("the index is being made anew from the archive; uploads are refused meanwhile")
+        try:
+            # What had begun with the old index is finished with it.
+            await self._all_done()
+            self._db = None
+            await self._run(self._purge_archive_sync)
+            lists = await self._run(self._lookups.effective_sync)
+            work = Rebuild(self._index_path, self._archive, lists)
+            await self._run(work.begin_sync)
+            is_done = False
+            while not is_done:
+                self._rebuilt.update(uploads=work.uploads, done=work.done)
+                is_done = await self._run(work.index_some_sync, REBUILD_SECONDS)
+                # It can take more than was reckoned: for some files, several times as much.
+                if not await self._run(self._has_room_sync, 0):
+                    raise OSError(errno.ENOSPC, "less is free than the receiver leaves alone")
+            cutoff = datetime.now(UTC) - timedelta(days=self.config.storage.retention_days)
+            taken = await self._run(work.take_over_sync, cutoff)
+            async with self._hold.change():
+                await self._run(self._let_go_sync)
+                await self._run(work.finish_sync)
+                await self._run(self._open_sync)
+        except Exception as err:
+            # Deliberately broad: whatever went wrong, the receiver has to say so and to
+            # go on with what it had.
+            is_full = room.is_no_room(err, self._data_dir)
+            code = NOT_ENOUGH_DISK_SPACE.code if is_full else "rebuild_failed"
+            _LOGGER.error("the index could not be made anew: error=%s", type(err).__name__)
+            await self._run(self._after_a_failed_rebuild_sync, before)
+            # Not before: until then there is no index, and nothing to start again.
+            self._rebuilt = {"state": "failed", "finished_at": _now(), "error": code}
+            self._open_soon()
+            return
+        details: dict[str, Any] = {
+            "uploads": work.done - work.failed - work.unreadable,
+            "failed": work.failed,
+            "unreadable": work.unreadable,
+            **taken,
+        }
+        self._rebuilt = {"state": "done", "finished_at": _now(), **details}
+        self._open_soon()
+        _LOGGER.info(
+            "the index has been made anew: %s",
+            " ".join(f"{name}={count}" for name, count in details.items()),
+        )
+        if self._db is not None:
+            if actor:
+                details["actor"] = actor
+            await self._audit("index_rebuilt", "service", "index", details)
+            await self._finish_retention()
+
+    def _after_a_failed_rebuild_sync(
+        self, before: tuple[WardriveDatabase | None, Refusal | None]
+    ) -> None:
+        self._db, self._no_index = None, INDEX_DAMAGED
+        try:
+            discard_sync(self._index_path)
+            is_there = self._index_path.exists()
+            if is_there and (before[0] is None or before[0] is self._kept_open):
+                self._db, self._no_index = before
+            else:
+                self._open_sync()  # One of the two is there, and whole.
+        except (OSError, sqlite3.Error, StateError) as err:
+            _LOGGER.error("the index could not be put back: error=%s", type(err).__name__)
 
     def _newer_files_sync(self) -> tuple[Newer, ...]:
         """The state files that a newer release wrote."""
@@ -396,13 +789,94 @@ class Receiver:
     def _require_known(self, *parts: str) -> None:
         """Refuse what needs a part that a newer release wrote."""
         if self._is_newer(*parts):
-            raise NewerDataError
+            raise Unavailable(NEWER_DATA)
+
+    def _require_index(self) -> None:
+        """Refuse what needs the index, if there is none, before anything is changed."""
+        if self._no_index is not None:
+            raise Unavailable(self._no_index)
 
     @property
-    def refuses_uploads(self) -> bool:
-        """Whether no upload can be stored: the index holds them, and the file with
-        the nodes counts them against their quota."""
-        return self._is_newer(INDEX, NODES)
+    def refusal(self) -> Refusal | None:
+        """Why no upload can be stored now, whatever is in it; ``None`` if one can be.
+
+        The index holds the uploads, and the file with the nodes counts them against
+        their quota.
+        """
+        if self._no_index is not None:
+            return self._no_index
+        if self._is_newer(NODES):
+            return NEWER_DATA
+        return BACKUP_RUNNING if self._hold.is_on else None
+
+    # -- room on the disk ----------------------------------------------------
+
+    async def has_room(self, upload_bytes: int = 0) -> bool:
+        """Whether an upload of this size leaves the system the room that it needs."""
+        # Not with the readers: an upload is not to wait until somebody has read enough.
+        return await self._ask_in(self._executor, self._has_room_sync, upload_bytes)
+
+    def _has_room_sync(self, upload_bytes: int) -> bool:
+        needed = room.UPLOAD_FACTOR * upload_bytes
+        if room.free_bytes(self._data_dir) >= self.config.storage.min_free_bytes + needed:
+            return True
+        self._wanted_room = max(self._wanted_room, needed)
+        return False
+
+    def _is_disk_full(self, free: int) -> bool:
+        """Whether uploads are refused for lack of room, with so many bytes free.
+
+        That is so until an upload like the largest one refused could be stored. What is
+        free goes up and down by itself, so there is a margin: an administrator is not to
+        be told every other minute.
+        """
+        if self._no_index == NOT_ENOUGH_DISK_SPACE:
+            return True
+        if free >= self.config.storage.min_free_bytes + self._wanted_room:
+            self._wanted_room = 0
+            return False
+        self._wanted_room = max(self._wanted_room, room.MARGIN)
+        return True
+
+    def _is_full(self, index_bytes: int) -> bool:
+        """Whether uploads are refused because the archive and its index are at their limit."""
+        held = self._archive_bytes + index_bytes
+        if held + self._wanted_quota <= self.config.storage.max_archive_bytes:
+            self._wanted_quota = 0
+            return False
+        return True
+
+    # -- backups -------------------------------------------------------------
+
+    @property
+    def is_being_backed_up(self) -> bool:
+        return self._hold.is_on
+
+    async def begin_backup(self) -> bool:
+        """Let nothing be written until :meth:`end_backup`. Return whether nothing is.
+
+        An upload that is being stored is finished first, if that does not take long.
+        """
+        is_quiet = await self._hold.begin(BACKUP_WAIT)
+        if not is_quiet:
+            _LOGGER.warning(
+                "a backup is being made, and something was still being written after %d seconds: "
+                "the index in this backup may have to be made anew when it is restored",
+                BACKUP_WAIT,
+            )
+            return False
+        if self._db is not None and self._executor is not None:
+            # So that what was deleted is not in the backup either.
+            await asyncio.get_running_loop().run_in_executor(
+                self._executor, self._db.empty_log_sync
+            )
+        _LOGGER.info("a backup is being made: uploads are refused until it is done")
+        return True
+
+    def end_backup(self) -> None:
+        seconds = self._hold.end()
+        if seconds is not None:
+            _LOGGER.info("the backup is done: uploads are taken again after %d seconds", seconds)
 
     @property
     def nodes_are_newer(self) -> bool:
@@ -428,20 +902,35 @@ class Receiver:
         return FirstSeenEvents(key, max_per_upload=events.max_per_upload)
 
     async def stop(self) -> None:
-        pools, self._executor, self._readers = (self._executor, self._readers), None, None
-        if self._erasing is not None:
-            self._erasing.cancel()
+        self._is_stopping = True
+        pools = self._executor, self._readers, self._checkers
+        self._executor = self._readers = self._checkers = None
+        for task in (
+            self._erasing,
+            self._checking,
+            self._looking,
+            self._opening,
+            self._rebuilding,
+        ):
+            if task is not None:
+                task.cancel()
+        self.end_backup()
         for pool in pools:
             if pool is not None:
                 await asyncio.get_running_loop().run_in_executor(None, pool.shutdown, True)
         if self._db is not None:
             # Nobody reads any more.
             await asyncio.get_running_loop().run_in_executor(None, self._db.empty_log_sync)
+        await asyncio.get_running_loop().run_in_executor(None, self._let_go_sync)
 
     @property
     def archive_bytes(self) -> int:
         """Bytes the archive holds now (a running total, measured at start)."""
         return self._archive_bytes
+
+    def _measure_sync(self) -> None:
+        """Count the archive anew, where the running total can be off: after a fault."""
+        self._archive_bytes = self._archive.size_bytes_sync()
 
     @property
     def saved_searches_path(self) -> Path:
@@ -450,8 +939,15 @@ class Receiver:
 
     @property
     def database(self) -> WardriveDatabase:
+        """The index, for whoever has a question."""
+        self._require_index()
+        return self._index
+
+    @property
+    def _index(self) -> WardriveDatabase:
+        """The same for a step of a change, also once it has been given up."""
         if self._db is None:
-            self._require_known(INDEX)
+            self._require_index()
             raise RuntimeError("receiver is not started")
         return self._db
 
@@ -476,8 +972,8 @@ class Receiver:
         on restart is not a budget.
         """
         async with self._state_lock:
-            if self.refuses_uploads:
-                raise StateError("a newer release wrote the data")
+            if self.refusal is not None:
+                raise IngestRejected.because(self.refusal)
             retry_after = self._registry.consume_quota(source.source_id)
             if retry_after is not None:
                 return retry_after
@@ -502,6 +998,8 @@ class Receiver:
             current = self.authenticate(token)
             if current is None or current.source_id != source.source_id:
                 raise IngestRejected(401, "unauthorized")
+            if self.refusal is not None:
+                raise IngestRejected.because(self.refusal)
             result = await self._run(
                 self._accept_sync, current, payload, content_type, idempotency_key
             )
@@ -525,7 +1023,7 @@ class Receiver:
     def _accept_sync(
         self, source: Source, payload: bytes, content_type: str | None, idempotency_key: str | None
     ) -> AcceptResult:
-        database = self.database
+        database = self._index
         sha256 = hashlib.sha256(payload).hexdigest()
         if idempotency_key is None:
             upload_id = secrets.token_hex(16)
@@ -551,8 +1049,17 @@ class Receiver:
             code = _safe_code(err)
             raise IngestRejected(415 if code in _UNSUPPORTED_MEDIA else 400, code) from None
 
-        if self._archive_bytes + len(payload) > self.config.storage.max_archive_bytes:
-            raise IngestRejected(507, "archive_quota_exceeded")
+        if not self._has_room_sync(len(payload)):
+            raise IngestRejected.because(NOT_ENOUGH_DISK_SPACE)
+        try:
+            held = self._archive_bytes + database.size_sync()
+        except sqlite3.Error as err:
+            self._suspect(err)
+            _LOGGER.error("the index could not be measured: error=%s", type(err).__name__)
+            raise IngestRejected(500, "storage_error") from None
+        if held + len(payload) > self.config.storage.max_archive_bytes:
+            self._wanted_quota = max(self._wanted_quota, len(payload))
+            raise IngestRejected.because(ARCHIVE_QUOTA_EXCEEDED)
 
         received_at = datetime.now(UTC)
         metadata: dict[str, Any] = {
@@ -570,10 +1077,15 @@ class Receiver:
         # Archive first: once the raw upload is on disk a failed or interrupted
         # index can be redone from it.
         try:
+            if idempotency_key is not None and self._archive.discard_leftover_sync(
+                upload_id, payload
+            ):
+                self._measure_sync()
             relative, written = self._archive.write_sync(
                 upload_id, received_at, parsed.format, payload, metadata
             )
         except OSError as err:
+            self._measure_sync()
             _LOGGER.error("archive write failed: upload_id=%s error=%s", upload_id, err.strerror)
             raise IngestRejected(500, "storage_error") from None
         try:
@@ -589,11 +1101,13 @@ class Receiver:
             # so nothing may stay: a 5xx must mean "not stored", or a retry
             # would store the upload twice and recovery would re-index an
             # archive the sender was told had failed.
+            self._suspect(err)
             try:
                 self._archive.remove_sync(relative)
             except OSError as removal:
                 # It has left incoming/ (that is one rename) or it has not. If
-                # not, the next start quarantines or indexes it; say so now.
+                # not, a retry replaces it, or the next start indexes it.
+                self._measure_sync()
                 _LOGGER.error(
                     "discarded upload not fully removed: upload_id=%s error=%s",
                     upload_id,
@@ -623,28 +1137,66 @@ class Receiver:
     async def purge_expired(self, now: datetime | None = None) -> dict[str, Any]:
         """Delete every upload older than the retention period. Return a summary.
 
-        Also deletes quarantined entries past their own period. Safe to call at
-        any time and from more than one place: runs do not overlap.
+        Also deletes quarantined entries past their own period, and what a fault left
+        in the archive's work folder. Safe to call at any time and from more than one
+        place: runs do not overlap.
+
+        Without an index the files of these uploads are deleted all the same, and the run
+        is not complete: their rows are still in the index, wherever that is.
+
+        Whoever takes the accept lock here is let through by the backup first. Uploads are
+        refused while one is being made, and none is to wait for that lock instead.
         """
-        self._require_known(INDEX)
         moment = (now or datetime.now(UTC)).astimezone(UTC)
         cutoff = moment - timedelta(days=self.config.storage.retention_days)
         purged = 0
         freed = 0
         complete = False
         async with self._purge_lock:
-            for _ in range(PURGE_MAX_BATCHES):
-                async with self._accept_lock:
-                    count, batch_freed, outcome = await self._run(self._purge_batch_sync, cutoff)
-                purged += count
-                freed += batch_freed
-                if outcome != "more":
-                    complete = outcome == "done"
-                    break
+            if self._no_index in (INDEX_DAMAGED, NOT_ENOUGH_DISK_SPACE):
+                async with self._hold.change(), self._accept_lock:
+                    purged, freed, quarantine_expired = await self._run(
+                        self._purge_archive_sync, moment
+                    )
+                return self._purged(moment, cutoff, purged, freed, quarantine_expired, False)
+            with ExitStack() as while_rows_go:
+                for number in range(PURGE_MAX_BATCHES):
+                    async with self._hold.change(), self._accept_lock:
+                        if number and self._no_index is not None:  # It is given up.
+                            return self._purged(moment, cutoff, purged, freed, 0, False)
+                        count, batch_freed, outcome = await self._run(
+                            self._purge_batch_sync, cutoff
+                        )
+                    purged += count
+                    freed += batch_freed
+                    if outcome != "more":
+                        complete = outcome == "done"
+                        break
+                    if not number:
+                        while_rows_go.enter_context(self._deleting())
+                    await self._erased()
             await self._erased()
             quarantine_cutoff = moment - timedelta(days=self.config.storage.quarantine_days)
-            quarantine_expired, tidy = await self._run(self._tidy_sync, quarantine_cutoff)
+            async with self._hold.change(), self._accept_lock:
+                quarantine_expired, tidy = await self._run(self._tidy_sync, quarantine_cutoff)
             complete = complete and tidy
+        return self._purged(moment, cutoff, purged, freed, quarantine_expired, complete)
+
+    async def _finish_retention(self) -> None:
+        """Do what the last run could not do without an index, now that there is one."""
+        if self._last_purge is not None and not self._last_purge["complete"]:
+            with suppress(Unavailable):  # It is gone again: the next run says so.
+                await self.purge_expired()
+
+    def _purged(
+        self,
+        moment: datetime,
+        cutoff: datetime,
+        purged: int,
+        freed: int,
+        quarantine_expired: int,
+        complete: bool,
+    ) -> dict[str, Any]:
         summary: dict[str, Any] = {
             "ran_at": moment.isoformat(timespec="seconds"),
             "cutoff": cutoff.isoformat(timespec="seconds"),
@@ -668,19 +1220,22 @@ class Receiver:
         """Delete one batch of expired uploads. Return (count, bytes, outcome).
 
         The outcome is ``"done"`` when nothing expired is left, ``"more"`` when
-        the batch was full, and ``"failed"`` when the run must stop: retention
+        there can be more to do, and ``"failed"`` when the run must stop: retention
         deletes oldest first and does not step over an upload it could not
         delete, so a failure is reported, never skipped.
 
         The archive goes first, then the index row. A crash in between leaves
         a row whose archive is gone, which the next run deletes. The other
         order would leave an archive with no row, and recovery would index it
-        again: the purged upload would come back.
+        again: the purged upload would come back. An upload with many observations
+        takes several batches, and its row goes with the last of them.
         """
-        database = self.database
+        database = self._index
+        until = time.monotonic() + DELETE_SECONDS
         try:
             rows = database.uploads_received_before_sync(cutoff, PURGE_BATCH)
         except sqlite3.Error as err:
+            self._suspect(err)
             _LOGGER.error("retention could not read the index: error=%s", type(err).__name__)
             return 0, 0, "failed"
         purged = 0
@@ -697,6 +1252,7 @@ class Receiver:
                     "retention: no archive at the indexed path: upload_id=%s", upload_id
                 )
             except OSError as err:
+                self._measure_sync()
                 _LOGGER.error(
                     "retention stopped, archive not removed: upload_id=%s error=%s",
                     upload_id,
@@ -706,8 +1262,11 @@ class Receiver:
             self._archive_bytes = max(0, self._archive_bytes - released)
             freed += released
             try:
+                if not database.delete_rows_sync(upload_id, until):
+                    return purged, freed, "more"
                 database.delete_upload_sync(upload_id, action="retention_purge")
             except sqlite3.Error as err:
+                self._suspect(err)
                 _LOGGER.error(
                     "retention stopped, index row not removed: upload_id=%s error=%s",
                     upload_id,
@@ -715,14 +1274,17 @@ class Receiver:
                 )
                 return purged, freed, "failed"
             purged += 1
+            if time.monotonic() >= until:
+                return purged, freed, "more"
         return purged, freed, "more" if len(rows) == PURGE_BATCH else "done"
 
     def _tidy_sync(self, quarantine_cutoff: datetime) -> tuple[int, bool]:
-        """Expire the quarantine and drop emptied day directories.
+        """Expire the quarantine, drop emptied day directories and clear the work folder.
 
         Return (quarantined entries deleted, whether everything due was).
         """
         try:
+            is_clear = self._archive.clear_staging_sync()
             expired, failed = self._archive.expire_quarantine_sync(quarantine_cutoff)
             self._archive.prune_empty_days_sync()
         except OSError as err:
@@ -730,7 +1292,9 @@ class Receiver:
             return 0, False
         if failed:
             _LOGGER.error("retention could not delete quarantined entries: count=%d", failed)
-        return expired, failed == 0
+        if not is_clear:
+            _LOGGER.error("retention could not clear the archive's work folder")
+        return expired, failed == 0 and is_clear
 
     # -- administration ------------------------------------------------------
 
@@ -752,31 +1316,24 @@ class Receiver:
         process honouring a credential the file does not record, or the
         reverse.
         """
+        self._require_known(NODES)
         # The index as well: it holds the audit trail of these changes.
-        self._require_known(NODES, INDEX)
-        async with self._state_lock:
-            candidate = SourceTokenRegistry(self._registry.as_store_data())
-            try:
-                outcome = change(candidate)
-            except ValueError as err:
-                code = str(err)
-                raise AdminError(404 if code == "source_not_found" else 409, code) from None
-            await self._run(write_json_atomic, self._sources_path, candidate.as_store_data())
-            self._registry = candidate
-        target = source_id if source_id is not None else str(outcome)
-        _LOGGER.info("node registry changed: action=%s source_id=%s", action, target)
-        # The change is already durable. Failing the request because the audit
-        # row could not be written would hide a token that now works, so the
-        # gap is logged instead.
-        try:
-            await self._run(self.database.audit_action_sync, action, "source", target, details)
-        except sqlite3.Error as err:
-            _LOGGER.error(
-                "audit row not written: action=%s source_id=%s error=%s",
-                action,
-                target,
-                type(err).__name__,
-            )
+        async with self._asked_for():
+            async with self._state_lock:
+                candidate = SourceTokenRegistry(self._registry.as_store_data())
+                try:
+                    outcome = change(candidate)
+                except ValueError as err:
+                    code = str(err)
+                    raise AdminError(404 if code == "source_not_found" else 409, code) from None
+                await self._run(write_json_atomic, self._sources_path, candidate.as_store_data())
+                self._registry = candidate
+            target = source_id if source_id is not None else str(outcome)
+            _LOGGER.info("node registry changed: action=%s source_id=%s", action, target)
+            # The change is already durable. Failing the request because the audit
+            # row could not be written would hide a token that now works, so the
+            # gap is logged instead.
+            await self._audit(action, "source", target, details)
         return outcome
 
     async def add_source(
@@ -833,14 +1390,36 @@ class Receiver:
     async def status(self) -> dict[str, Any]:
         # ``None`` for what only the index and its archive can say.
         stats: dict[str, Any] = {}
-        quarantined = quarantine_bytes = None
-        if self._db is not None:
-            stats = await self._ask(self._db.stats_sync, self._archive_bytes)
-            quarantined, quarantine_bytes = await self._ask(self._archive.quarantine_summary_sync)
+        quarantined = quarantine_bytes = index_bytes = None
+        is_damaged = False
+        # It can be given up while this waits.
+        database = self._db if self._no_index is None else None
+        if database is not None:
+            try:
+                index_bytes = await self._ask(database.size_sync)
+                stats = await self._ask(database.stats_sync, self._archive_bytes)
+                quarantined, quarantine_bytes = await self._ask(
+                    self._archive.quarantine_summary_sync
+                )
+            except (sqlite3.Error, OSError) as err:
+                _LOGGER.warning("the status is incomplete: error=%s", type(err).__name__)
+                # All of it is being looked over now (:meth:`_look`). Why wait for that?
+                is_damaged = is_damage(err)
+        free = await self._ask(room.free_bytes, self._data_dir)
         return {
             "newer": {
                 item.part: {"found": item.found, "known": item.known} for item in self._newer
             },
+            # 1 for each reason to refuse uploads that an administrator can do something
+            # about. The bridge puts them on the Overview page.
+            "index_damaged": int(is_damaged or self._no_index == INDEX_DAMAGED),
+            "index_being_rebuilt": int(self._no_index == INDEX_BEING_REBUILT),
+            "disk_full": int(self._is_disk_full(free)),
+            "quota_reached": int(index_bytes is not None and self._is_full(index_bytes)),
+            "backup_running": int(self._hold.is_on),
+            "index_bytes": index_bytes,
+            "free_bytes": free,
+            "min_free_bytes": self.config.storage.min_free_bytes,
             "uptime_seconds": int(time.time() - self._started_at),
             "sources": len(self._registry.sources),
             "accepted_since_start": self._accepted,
@@ -874,6 +1453,12 @@ class Receiver:
         still yields a document (with that part listed as unavailable), and
         making one is written to the audit trail.
         """
+        status = await self.status()
+        refusal = self.refusal
+        if refusal is None and status["disk_full"]:
+            refusal = NOT_ENOUGH_DISK_SPACE
+        elif refusal is None and status["quota_reached"]:
+            refusal = ARCHIVE_QUOTA_EXCEEDED
         document: dict[str, Any] = {
             "schema": diagnostics.SCHEMA,
             "generated_at": diagnostics.now(),
@@ -884,6 +1469,8 @@ class Receiver:
                 "accepted_since_start": self._accepted,
                 "replayed_since_start": self._duplicates,
                 "archive_bytes": self._archive_bytes,
+                "free_bytes": status["free_bytes"],
+                "refusing_uploads": refusal.code if refusal is not None else "no",
             },
             "nodes": diagnostics.nodes(self._registry.list_sources()),
             "newer_data": diagnostics.newer_data(self._newer),
@@ -897,7 +1484,7 @@ class Receiver:
         async def part(name: str, read: Callable[[], Any]) -> None:
             try:
                 document[name] = await self._ask(read)
-            except (sqlite3.Error, OSError, NewerDataError) as err:
+            except (sqlite3.Error, OSError, Unavailable) as err:
                 # The class of the failure, never its text: an operating
                 # system error message carries a path.
                 _LOGGER.warning("diagnostics: %s could not be read (%s)", name, type(err).__name__)
@@ -918,21 +1505,18 @@ class Receiver:
         # Recorded even though nothing personal is in it: "who took what out,
         # and when" has to be answerable for every kind of output.
         try:
-            await self._run(
-                self.database.audit_action_sync,
-                "diagnostics_created",
-                "service",
-                "support_diagnostics",
-                {"schema": diagnostics.SCHEMA, "unavailable": unavailable},
-            )
-            document["audited"] = True
-        except (sqlite3.Error, NewerDataError) as err:
+            async with self._asked_for():
+                document["audited"] = await self._audit(
+                    "diagnostics_created",
+                    "service",
+                    "support_diagnostics",
+                    {"schema": diagnostics.SCHEMA, "unavailable": unavailable},
+                )
+        except Unavailable as err:
             # Diagnostics are wanted most when the index is unwell, so this
             # does not refuse them. The gap is logged, and the document says
             # that it was not recorded.
-            _LOGGER.error(
-                "audit row not written: action=diagnostics_created error=%s", type(err).__name__
-            )
+            _LOGGER.error("audit row not written: action=diagnostics_created error=%s", err.code)
             document["audited"] = False
         return document
 
@@ -942,18 +1526,21 @@ class Receiver:
         """Run one read on a worker, never on the event loop. No upload holds it up."""
         return await self._ask(functools.partial(function, **kwargs))
 
+    async def look_over(self, function: Callable[..., _T], /, **kwargs: Any) -> _T:
+        """Run one read of all the index, which may take minutes. Nobody waits for it."""
+        return await self._ask_in(self._checkers, functools.partial(function, **kwargs))
+
     async def change(self, function: Callable[..., _T], /, **kwargs: Any) -> _T:
         """Run one change on a worker, never on the event loop."""
-        return await self._run(functools.partial(function, **kwargs))
+        async with self._asked_for():
+            return await self._run(functools.partial(function, **kwargs))
 
     async def _audit(
         self, action: str, target_type: str, target_id: str, details: dict[str, Any]
     ) -> bool:
         """Write one audit row. Return whether it was written; log if not."""
         try:
-            await self._run(
-                self.database.audit_action_sync, action, target_type, target_id, details
-            )
+            await self._run(self._index.audit_action_sync, action, target_type, target_id, details)
         except sqlite3.Error as err:
             safe_target_id = target_id.replace("\r", "").replace("\n", "")
             _LOGGER.error(
@@ -968,18 +1555,23 @@ class Receiver:
     async def delete_upload(self, upload_id: str, *, actor: str | None = None) -> bool:
         """Delete one upload: its archived bytes, then its index rows. Audited.
 
-        Returns ``False`` if there is no such upload. Takes the accept lock,
-        like retention, so an upload is never deleted while it is being
-        replayed and the archive size counter has one writer at a time.
+        Returns ``False`` if there is no such upload. Takes the accept lock for the file,
+        like retention, so an upload is never deleted while it is being replayed, and the
+        archive size counter has one writer at a time. Not for the rows: the upload is
+        known until the last of them, so it is answered as one that was sent before, and
+        a step need not wait until another upload is stored. A backup can come in between.
         """
-        async with self._accept_lock:
-            deleted = await self._run(self._delete_upload_sync, upload_id, actor)
+        with self._deleting():
+            async with self._asked_for(), self._accept_lock:
+                if not await self._run(self._delete_original_sync, upload_id):
+                    return False
+            while not await self._run(self._delete_indexed_sync, upload_id, actor):
+                await self._erased()
         await self._erased()
-        return deleted
+        return True
 
-    def _delete_upload_sync(self, upload_id: str, actor: str | None) -> bool:
-        database = self.database
-        row = database.get_upload_sync(upload_id)
+    def _delete_original_sync(self, upload_id: str) -> bool:
+        row = self._index.get_upload_sync(upload_id)
         if row is None:
             return False
         # Archive first, then the row, for the reason retention does it in this
@@ -992,6 +1584,7 @@ class Receiver:
             released = 0
             _LOGGER.warning("delete: no archive at the indexed path: upload_id=%s", upload_id)
         except OSError as err:
+            self._measure_sync()
             _LOGGER.error(
                 "delete refused, archive not removed: upload_id=%s error=%s",
                 upload_id,
@@ -999,9 +1592,17 @@ class Receiver:
             )
             raise AdminError(500, "archive_not_removed") from None
         self._archive_bytes = max(0, self._archive_bytes - released)
+        return True
+
+    def _delete_indexed_sync(self, upload_id: str, actor: str | None) -> bool:
+        """Delete some of an upload's rows. Return whether nothing of it is left."""
+        database = self._index
         try:
-            deleted = database.delete_upload_sync(upload_id, action="delete_upload", actor=actor)
+            if not database.delete_rows_sync(upload_id, time.monotonic() + DELETE_SECONDS):
+                return False
+            database.delete_upload_sync(upload_id, action="delete_upload", actor=actor)
         except sqlite3.Error as err:
+            self._suspect(err)
             _LOGGER.error(
                 "delete incomplete, index row not removed: upload_id=%s error=%s",
                 upload_id,
@@ -1009,7 +1610,7 @@ class Receiver:
             )
             raise AdminError(500, "index_not_updated") from None
         _LOGGER.info("upload deleted by an operator: upload_id=%s", upload_id)
-        return bool(deleted)
+        return True
 
     async def original(self, upload_id: str, *, actor: str | None = None) -> OriginalPayload:
         """Locate an upload's archived bytes for the operator to download.
@@ -1023,8 +1624,9 @@ class Receiver:
         details: dict[str, Any] = {"sha256": found.sha256, "bytes": found.size}
         if actor:
             details["actor"] = actor
-        if not await self._audit("upload_downloaded", "upload", upload_id, details):
-            raise AdminError(500, "audit_not_written")
+        async with self._asked_for():
+            if not await self._audit("upload_downloaded", "upload", upload_id, details):
+                raise AdminError(500, "audit_not_written")
         return found
 
     def _original_sync(self, upload_id: str) -> OriginalPayload:
@@ -1045,15 +1647,17 @@ class Receiver:
         """Index archived uploads the index lacks; set aside what never will index.
 
         The same recovery the receiver runs at every start, on demand. Under the
-        accept lock, so no upload is half-written while it looks.
+        accept lock, so no upload is half-written while it looks. After the answer
+        every file is compared with its digest (:meth:`_check`).
         """
-        async with self._accept_lock:
-            recovery = await self._run(self._recover_sync, self.database)
-            self._archive_bytes = await self._run(self._archive.size_bytes_sync)
-        details: dict[str, Any] = dict(recovery)
-        if actor:
-            details["actor"] = actor
-        await self._audit("reindex", "service", "index", details)
+        async with self._asked_for():
+            async with self._accept_lock:
+                recovery = await self._run(self._recover_sync, self._index)
+                await self._run(self._measure_sync)
+            details: dict[str, Any] = dict(recovery)
+            if actor:
+                details["actor"] = actor
+            await self._audit("reindex", "service", "index", details)
         _LOGGER.info(
             "reindex: indexed=%d quarantined=%d left_for_retry=%d archive_missing=%d",
             recovery["indexed"],
@@ -1061,7 +1665,40 @@ class Receiver:
             recovery["deferred"],
             recovery["missing"],
         )
+        if self._checking is None or self._checking.done():
+            self._checking = asyncio.create_task(self._check(actor))
         return recovery
+
+    async def _check(self, actor: str | None) -> None:
+        """Compare each file of the archive with its digest, and say so in the index.
+
+        A step at a time: a large archive takes minutes, and uploads go on meanwhile.
+        """
+        counts: Counter[str] = Counter()
+        after: str | None = ""
+        try:
+            while after is not None:
+                async with self._hold.change(), self._accept_lock:
+                    step = await self._run(
+                        self._index.check_archive_sync, self._archive.root, after, CHECK_SECONDS
+                    )
+                after = step.pop("next")
+                counts.update(step)
+                await asyncio.sleep(CHECK_SECONDS)
+        except (sqlite3.Error, AdminError) as err:
+            _LOGGER.error("the check of the archive stopped: error=%s", type(err).__name__)
+            return
+        details: dict[str, Any] = dict(counts)
+        if actor:
+            details["actor"] = actor
+        await self._audit("archive_checked", "service", "archive", details)
+        _LOGGER.log(
+            logging.WARNING if counts["mismatched"] or counts["missing"] else logging.INFO,
+            "archive checked: verified=%d mismatched=%d missing=%d",
+            counts["verified"],
+            counts["mismatched"],
+            counts["missing"],
+        )
 
     # -- export ------------------------------------------------------------------
 
@@ -1100,8 +1737,9 @@ class Receiver:
         if actor:
             details["actor"] = actor
         action = "evidence_exported" if profile == "evidence" else "data_exported"
-        if not await self._audit(action, "observations", document.sha256[:16], details):
-            raise AdminError(500, "audit_not_written")
+        async with self._asked_for():
+            if not await self._audit(action, "observations", document.sha256[:16], details):
+                raise AdminError(500, "audit_not_written")
         _LOGGER.info(
             "observations exported: profile=%s format=%s rows=%d",
             profile,
@@ -1138,7 +1776,7 @@ class Receiver:
         return await self._ask(self._lookups.public_sync)
 
     async def _use_lookups(self, items: list[dict[str, Any]]) -> None:
-        await self._run(self.database.reload_lookup_lists_sync, items)
+        await self._run(self._index.reload_lookup_lists_sync, items)
 
     async def _audit_lookup(
         self, action: str, item: dict[str, Any], actor: str | None, **extra: Any
@@ -1163,15 +1801,16 @@ class Receiver:
         happen under the accept lock, so an upload being indexed is labelled
         with the lists before the change or after it, never a mixture.
         """
-        self._require_known(INDEX)
+        self._require_index()
         new = LookupLists.check_new(name, kind, url, pin)
         await self._run(self._lookups.precheck_add_sync, new)
         digest, entries = await self._lookups.fetch(new)
-        async with self._accept_lock:
-            items = await self._run(self._lookups.add_sync, new, digest, entries)
-            await self._use_lookups(items)
-        added = items[-1]
-        await self._audit_lookup("lookup_list_added", added, actor)
+        async with self._asked_for():
+            async with self._accept_lock:
+                items = await self._run(self._lookups.add_sync, new, digest, entries)
+                await self._use_lookups(items)
+            added = items[-1]
+            await self._audit_lookup("lookup_list_added", added, actor)
         _LOGGER.info("lookup list added: kind=%s entries=%d", added["kind"], len(entries))
         return public_lookup_list(added)
 
@@ -1179,30 +1818,31 @@ class Receiver:
         self, list_id: str, pin: object, *, actor: str | None = None
     ) -> dict[str, Any]:
         """Move a list to the version with a new pin. The old one stays if it fails."""
-        self._require_known(INDEX)
+        self._require_index()
         checked = LookupLists.check_pin(pin)
         current = await self._run(self._lookups.precheck_update_sync, list_id)
         digest, entries = await self._lookups.fetch(
             {"kind": current["kind"], "url": current["url"], "expected_sha256": checked}
         )
-        async with self._accept_lock:
-            previous, items = await self._run(
-                self._lookups.replace_sync, list_id, checked, digest, entries
+        async with self._asked_for():
+            async with self._accept_lock:
+                previous, items = await self._run(
+                    self._lookups.replace_sync, list_id, checked, digest, entries
+                )
+                await self._use_lookups(items)
+            updated = next(item for item in items if item["id"] == list_id)
+            await self._audit_lookup(
+                "lookup_list_updated", updated, actor, previous_sha256=previous["sha256"]
             )
-            await self._use_lookups(items)
-        updated = next(item for item in items if item["id"] == list_id)
-        await self._audit_lookup(
-            "lookup_list_updated", updated, actor, previous_sha256=previous["sha256"]
-        )
         _LOGGER.info("lookup list updated: kind=%s entries=%d", updated["kind"], len(entries))
         return public_lookup_list(updated)
 
     async def remove_lookup_list(self, list_id: str, *, actor: str | None = None) -> None:
-        self._require_known(INDEX)
-        async with self._accept_lock:
-            removed, items = await self._run(self._lookups.remove_sync, list_id)
-            await self._use_lookups(items)
-        await self._audit_lookup("lookup_list_removed", removed, actor)
+        async with self._asked_for():
+            async with self._accept_lock:
+                removed, items = await self._run(self._lookups.remove_sync, list_id)
+                await self._use_lookups(items)
+            await self._audit_lookup("lookup_list_removed", removed, actor)
         _LOGGER.info("lookup list removed: kind=%s", removed["kind"])
 
     async def signatures(self) -> dict[str, Any]:

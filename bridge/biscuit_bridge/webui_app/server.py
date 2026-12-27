@@ -1052,6 +1052,13 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
     async def reindex(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.reindex(actor=_actor(request)))
 
+    async def rebuilt(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.rebuilt())
+
+    async def rebuild(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"confirm"}))
+        return answer(await admin_.rebuild(body.get("confirm"), actor=_actor(request)), 202)
+
     async def uploads(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.uploads(request.rel_url.query))
 
@@ -1204,6 +1211,8 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
         web.get("/api/data/stats", guarded(stats)),
         web.get("/api/data/health", guarded(health)),
         web.post("/api/data/reindex", guarded(reindex)),
+        web.get("/api/data/rebuild", guarded(rebuilt)),
+        web.post("/api/data/rebuild", guarded(rebuild)),
         web.get("/api/data/uploads", guarded(uploads)),
         web.get("/api/data/uploads/{upload_id}", guarded(upload)),
         web.post("/api/data/uploads/{upload_id}/original", guarded(original)),

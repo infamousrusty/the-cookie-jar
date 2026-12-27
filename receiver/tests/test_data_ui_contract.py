@@ -15,8 +15,10 @@ import json
 import re
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 from urllib.parse import urlencode
 
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from service_helpers import (
     CSV_UPLOAD,
@@ -31,10 +33,11 @@ from service_helpers import (
 from biscuit_bridge import receiver_admin, receiver_data
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEADER, WRITE_HEADER
 from biscuit_bridge.receiver_admin import ReceiverAdmin
+from biscuit_bridge.receiver_entities import ReceiverMonitor
 from biscuit_bridge.webui import build_app
 from wardrive_receiver import lookup_lists, map_layers, models
 from wardrive_receiver.database import ALLOWED_REVIEW_STATES, RADIO_ALIASES
-from wardrive_receiver.service import archive, data_api, lookups, searches
+from wardrive_receiver.service import archive, data_api, lookups, room, searches
 from wardrive_receiver.service import receiver as receiver_module
 from wardrive_receiver.service.server import Service
 from wardrive_receiver.service.settings import AdminConfig
@@ -173,6 +176,60 @@ def test_every_data_view_works_end_to_end(tmp_path):
             "/app/api/data/stats", headers={REMOTE_USER_GROUPS_HEADER: "system-users"}
         ) as resp:
             assert resp.status == 403
+
+    _with_ui(tmp_path, body)
+
+
+def test_a_damaged_index_is_made_anew_through_the_page(tmp_path):
+    async def body(ui, service):
+        receiver, admin = service.receiver, ReceiverAdmin(str(service.config.admin.socket))
+        monitor = ReceiverMonitor(admin, Mock(is_connected=False))
+
+        async def ask(method, path, **more):
+            headers = {**WRITE, **ADMIN, REMOTE_USER_ID_HEADER: ACTOR}
+            async with ui.request(method, f"/app/api/{path}", headers=headers, **more) as resp:
+                return resp.status, await resp.json()
+
+        stats = await _get(ui, "/app/api/data/stats")
+        assert stats["index_bytes"] > stats["archive_bytes"] > 0
+        before = await _get(ui, "/app/api/data/rebuild")
+        assert before.pop("free_bytes") > before.pop("needed_bytes") > stats["archive_bytes"]
+        assert before == {"state": "none"}
+        note = {"note": "kept", "review_status": "new", "map_excluded": False}
+        assert (await ask("PATCH", "data/observations/1", json=note))[0] == 200
+
+        receiver._give_up_index("a page is wrong")
+        assert await ask("GET", "data/stats") == (502, {"error": "index_damaged"})
+        assert (await ask("GET", "receiver"))[1]["status"]["index_damaged"] == 1
+        await monitor.poll_once()
+        assert [finding.code for finding in monitor.findings] == ["STO-06"]
+
+        async with receiver._hold.change():  # It waits for what has begun.
+            began = await ask("POST", "data/rebuild", json={"confirm": "rebuild"})
+            assert began == (202, {"state": "running", "uploads": 0, "done": 0})
+            assert await ask("GET", "data/stats") == (502, {"error": "index_being_rebuilt"})
+            await monitor.poll_once()
+            assert (monitor.available, monitor.findings) == (False, ())
+        await receiver._rebuilding
+        result = await _get(ui, "/app/api/data/rebuild")
+        assert result.pop("state") == "done" and result.pop("finished_at").endswith("+00:00")
+        assert result.pop("free_bytes") > result.pop("needed_bytes") > 0
+        assert tuple(result) == receiver_data.REBUILD_FIELDS["done"]
+        assert (result["uploads"], result["annotations"], result["failed"]) == (1, 1, 0)
+        assert await _get(ui, "/app/api/data/stats") == {
+            **stats,
+            "index_bytes": receiver.database.size_sync(),
+        }
+        audit = await _get(ui, "/app/api/data/audit")
+        assert audit["items"][0]["action"] == "index_rebuilt"
+        assert audit["items"][0]["details"] == {**result, "actor": ACTOR}
+        await monitor.poll_once()
+        assert (monitor.available, monitor.findings) == (True, ())
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(room, "free_bytes", lambda _directory: 0)
+            refused = await ask("POST", "data/rebuild", json={"confirm": "rebuild"})
+        assert refused == (502, {"error": "not_enough_disk_space"})
 
     _with_ui(tmp_path, body)
 

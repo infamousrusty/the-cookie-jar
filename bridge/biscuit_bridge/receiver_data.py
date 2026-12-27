@@ -24,7 +24,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
-from .receiver_errors import ReceiverError, ReceiverUnavailable
+from .receiver_errors import NOT_ENOUGH_DISK_SPACE, ReceiverError, ReceiverUnavailable
 
 MAX_QUERY_LENGTH = 100
 MAX_NOTE_LENGTH = 2000
@@ -232,6 +232,24 @@ MIGRATION_FIELDS = (
 )
 
 REINDEX_FIELDS = ("indexed", "missing", "quarantined", "deferred")
+# An index that is made anew: the counts that each state has.
+_REBUILD_ROOM = ("needed_bytes", "free_bytes")
+REBUILD_FIELDS: dict[str, tuple[str, ...]] = {
+    "none": (),
+    "running": ("uploads", "done"),
+    "done": (
+        "uploads",
+        "failed",
+        "unreadable",
+        "annotations",
+        "audit_rows",
+        "not_taken_over",
+        "observations_unread",
+        "parts_unread",
+        "uploads_lost",
+    ),
+    "failed": (),
+}
 
 LOOKUP_FIELDS = (
     "id",
@@ -648,6 +666,7 @@ def project_stats(raw: Mapping[str, Any]) -> dict[str, Any]:
                 "observations",
                 "mapped_observations",
                 "archive_bytes",
+                "index_bytes",
                 "max_archive_bytes",
                 "integrity_warnings",
                 "retention_days",
@@ -865,6 +884,24 @@ def project_health(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 def project_reindex(raw: Mapping[str, Any]) -> dict[str, int]:
     return {key: _whole(raw.get(key)) for key in REINDEX_FIELDS}
+
+
+def project_rebuild(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """An index that is being made anew: the state, and the counts or the error of it."""
+    state = raw.get("state")
+    if not isinstance(state, str) or state not in REBUILD_FIELDS:
+        raise ReceiverUnavailable("receiver_bad_response")
+    projected: dict[str, Any] = {"state": state}
+    if state == "failed":
+        is_known = raw.get("error") == NOT_ENOUGH_DISK_SPACE
+        projected["error"] = NOT_ENOUGH_DISK_SPACE if is_known else "rebuild_failed"
+    # Without the old index there is nothing to say of what was taken over.
+    if state in ("done", "failed"):
+        projected["finished_at"] = scalar(raw.get("finished_at"), 40)
+    # What the answer to the start of one leaves out is not made up here.
+    fields = (*REBUILD_FIELDS[state], *(key for key in _REBUILD_ROOM if key in raw))
+    projected.update((key, _whole(raw.get(key, 0))) for key in fields)
+    return projected
 
 
 def download_name(upload_id: str, payload_format: str) -> str:

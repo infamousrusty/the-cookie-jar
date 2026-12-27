@@ -103,6 +103,7 @@ def configuration(config: ServiceConfig) -> dict[str, dict[str, Any]]:
         },
         "storage": {
             "max_archive_bytes": storage.max_archive_bytes,
+            "min_free_bytes": storage.min_free_bytes,
             "retention_days": storage.retention_days,
             "quarantine_days": storage.quarantine_days,
         },

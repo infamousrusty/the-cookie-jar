@@ -44,7 +44,8 @@ def test_defaults_are_the_safe_ones():
     assert config.ingest.trusted_proxies == ()
     assert config.ingest.max_payload_bytes == 10 * MIB
     assert config.ingest.max_concurrent == 2
-    assert config.storage.max_archive_bytes == 2048 * MIB
+    assert config.storage.max_archive_bytes == 8192 * MIB
+    assert config.storage.min_free_bytes == 2048 * MIB
     assert str(config.admin.socket) == "/run/wardrive-receiver/admin.sock"
 
 

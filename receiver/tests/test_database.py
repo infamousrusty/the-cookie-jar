@@ -182,10 +182,10 @@ def test_archive_restore_verifies_and_flags_modified_payload(tmp_path):
     db = WardriveDatabase(archive_root / "wardrive.sqlite")
     db.initialize_sync()
     assert db.restore_archive_sync(archive_root)["indexed"] == 1
-    assert db.restore_archive_sync(archive_root, verify=True)["verified"] == 1
+    assert db.check_archive_sync(archive_root)["verified"] == 1
     payload_path.write_bytes(SAMPLE + b"\n")
-    result = db.restore_archive_sync(archive_root, verify=True)
-    assert result["mismatched"] == 1
+    result = db.check_archive_sync(archive_root)
+    assert (result["verified"], result["mismatched"], result["next"]) == (0, 1, None)
     assert db.get_upload_sync(upload_id)["integrity_status"] == "hash_mismatch"
     assert db.stats_sync()["integrity_warnings"] == 1
 
@@ -204,9 +204,9 @@ def test_archive_missing_flags_upload_without_deleting_observations(tmp_path):
     import shutil
 
     shutil.rmtree(folder)
-    result = db.restore_archive_sync(archive_root, verify=True)
-    assert result["missing"] == 1
-    assert db.get_upload_sync(upload_id)["integrity_status"] == "archive_missing"
+    for look in (db.check_archive_sync, db.restore_archive_sync):
+        assert look(archive_root)["missing"] == 1
+        assert db.get_upload_sync(upload_id)["integrity_status"] == "archive_missing"
     assert db.stats_sync()["observations"] == 2
 
 
@@ -220,8 +220,10 @@ def test_missing_payload_file_is_integrity_warning(tmp_path):
     db = WardriveDatabase(archive_root / "wardrive.sqlite")
     db.initialize_sync()
     db.ingest_upload_sync(SAMPLE, meta, f"incoming/2026-10-12/{upload_id}")
-    result = db.restore_archive_sync(archive_root, verify=True)
+    result = db.restore_archive_sync(archive_root)
     assert result["failed"] == 1
+    assert db.get_upload_sync(upload_id)["integrity_status"] == "payload_missing"
+    assert db.check_archive_sync(archive_root)["missing"] == 1
     assert db.get_upload_sync(upload_id)["integrity_status"] == "payload_missing"
 
 

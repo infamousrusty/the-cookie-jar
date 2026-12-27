@@ -72,14 +72,15 @@ def short_directory() -> Path:
 
 
 def make_config(tmp_path: Path, *, max_archive_bytes: int | None = None, **ingest: Any) -> Any:
-    """A configuration for tests: loopback, any free port, TLS not required.
+    """A configuration for tests: loopback, any free port, TLS not required, and no room
+    kept free on the disk, which is not the receiver's own here.
 
     Built directly from the dataclasses, so a test can set a value the file
     loader would refuse (a tiny payload cap, port 0).
     """
     settings: dict[str, Any] = {"host": "127.0.0.1", "port": 0, "require_https": False}
     settings.update(ingest)
-    storage = StorageConfig(data_dir=tmp_path / "data")
+    storage = StorageConfig(data_dir=tmp_path / "data", min_free_bytes=0)
     if max_archive_bytes is not None:
         storage = replace(storage, max_archive_bytes=max_archive_bytes)
     return ServiceConfig(

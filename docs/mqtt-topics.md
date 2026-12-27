@@ -135,8 +135,10 @@ is not answering) and publishes them when they change.
   "observations": 123456,        // observations indexed from them
   "nodes": 2,                    // registered upload nodes
   "archive_bytes": 524288000,
-  "archive_used_percent": 24.4,  // of the configured archive limit, at most 100
-  "quarantined": 3,              // uploads set aside because they could not be indexed
+  "archive_used_percent": 24.4,  // "Storage used": the archive and its index, of what
+                                 // they may take together, at most 100
+  "quarantined": 3,              // uploads set aside: they could not be indexed, or were
+                                 // a second copy. An index that was replaced is not one
   "integrity_warnings": 0,
   "accepted_since_start": 7,     // resets to 0 when the receiver restarts
   "retention_problem": 0         // 1: the last retention run left something
@@ -152,9 +154,8 @@ keeps that history to figures that say nothing about a person.
 
 If the receiver stops answering (one late answer does not count, the bridge asks
 again ten seconds later), answers with something the bridge does not recognise, or has
-no counters because a newer release wrote its index
-([`STO-05`](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/README.md#data-from-a-newer-release)), `receiver/status` goes
-`offline` and the entities show as unavailable. The last numbers stay retained on the
+[no index](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/README.md#when-nothing-can-be-stored) to count in, `receiver/status`
+goes `offline` and the entities show as unavailable. The last numbers stay retained on the
 broker but are never shown as current. Both topics sit inside the node's own subtree, so the per-node
 broker rules already cover them and no ACL change is needed.
 

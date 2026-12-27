@@ -26,7 +26,7 @@ Home-Assistant-independent and importable with no network or event loop:
 | `device_lines.py` | The lines that a Biscuit prints: which hold an observation, and what it says |
 | `fields.py` | The names under which sources give an address, a name, a position or a cell |
 | `cells.py` | The cells of mobile networks in a WiGLE export |
-| `database.py` | SQLite schema, normalisation, migrations, queries, backup/restore |
+| `database.py` | SQLite schema, normalisation, migrations, queries, making the index agree with the archive |
 | `security.py` | Hashed per-node token registry, token generation, rolling-hour quotas, export privacy |
 | `classification.py` | Explainable, offline rule-based classification |
 | `enrichment.py` | Offline IEEE OUI / Bluetooth SIG lookups |
@@ -80,6 +80,9 @@ PYTHONPATH=receiver python -m wardrive_receiver add "Node North"   # prints the 
 PYTHONPATH=receiver python -m wardrive_receiver list
 PYTHONPATH=receiver python -m wardrive_receiver status              # includes the last retention run
 PYTHONPATH=receiver python -m wardrive_receiver purge               # run retention now
+PYTHONPATH=receiver python -m wardrive_receiver rebuild             # make the index anew from the archive
+PYTHONPATH=receiver python -m wardrive_receiver backup-begin        # write nothing, so that the files can be copied
+PYTHONPATH=receiver python -m wardrive_receiver backup-end          # take uploads again
 PYTHONPATH=receiver python -m wardrive_receiver diagnostics         # support diagnostics, for a bug report
 ```
 
@@ -93,13 +96,16 @@ In the add-on image it runs as an optional second service beside the bridge
 | `limits.py` | Per-peer lock-out and the receiver-wide request ceiling |
 | `receiver.py` | Credentials, quotas, check, archive, index, recovery at start and retention, on worker threads: one pool for what changes something, one for what only reads |
 | `archive.py` | The raw archive: staged, flushed, renamed into place; removal; quarantine |
+| `rebuild.py` | The index made anew from the archive, beside the one in use, and put in its place |
+| `hold.py` | Nothing is written while the files are copied for a backup |
+| `room.py` | How much of the disk is free, how much an upload needs, and what a full disk looks like |
 | `state.py` | Atomic, owner-only JSON state |
 | `admin.py` | Node administration over a Unix socket |
 | `data_api.py` | The data routes on the same socket: read, review, download, delete, re-index, the map |
 | `searches.py` | Saved searches for the data views, in an owner-only JSON file |
 | `first_seen.py` | Opt-in first-seen device events: the install's HMAC key, the bounded queue the bridge takes them from |
 | `lookups.py` | Administrator-added lookup lists: fixed hosts, SHA-256 pinned, bounded fetch, owner-only JSON file |
-| `errors.py` | The `AdminError` refusal shared by the socket's routes |
+| `errors.py` | Why the receiver takes nothing now (`Refusal`: status, code and when to come back), and `AdminError`, the refusal shared by the socket's routes |
 | `diagnostics.py` | The support diagnostics document: every value in it is named there |
 | `server.py` | TLS, the two listeners, certificate reload, the retention timer, shutdown |
 | `confine.py` | Before the upload port opens, the process gives up every socket but those to the network (a seccomp filter, on 64-bit x86 and Arm Linux) |
@@ -122,10 +128,10 @@ A request is refused as early and as cheaply as possible, in this order:
 | 1 | Arrived over TLS (directly, or vouched for by a configured proxy) | `403 https_required`, before any credential is read |
 | 2 | Peer not locked out: 20 failed attempts a minute, counted per IPv4 address or IPv6 /64 | `429 too_many_failed_attempts` + `Retry-After`. A correct token is refused too (S6) |
 | 3 | Bearer token matches a stored digest, compared in constant time | `401 unauthorized` |
-| 4 | The data was not written by a newer release ([below](#data-from-a-newer-release)); node's hourly budget has room; receiver-wide ceiling; a free upload slot | `503 data_from_newer_release`, `429 source_quota_exceeded`, `429 receiver_rate_limited`, `503 busy`, each with `Retry-After` |
+| 4 | The receiver can store something now ([below](#when-nothing-can-be-stored)); node's hourly budget has room; receiver-wide ceiling; a free upload slot | `503 data_from_newer_release`, `503 index_damaged`, `503 index_being_rebuilt`, `503 backup_running`, `507 not_enough_disk_space`, `429 source_quota_exceeded`, `429 receiver_rate_limited`, `503 busy`, each with `Retry-After` |
 | 5 | Budget spent and written to disk | `503 quota_state_unavailable` if the write fails (fail closed) |
 | 6 | `Idempotency-Key` syntax; no `Content-Encoding`; declared length; body streamed against the cap and a deadline | `400`, `415`, `413 payload_too_large`, `408 body_timeout` |
-| 7 | The whole file checked, in a worker thread ([limits](#limits-on-a-file)); archive quota; archive; index | `400 <parser code>`, `415`, `409 idempotency_key_reused`, `507 archive_quota_exceeded`, `500 storage_error` |
+| 7 | The whole file checked, in a worker thread ([limits](#limits-on-a-file)); room on the disk; the limit on what is held; archive; index | `400 <parser code>`, `415`, `409 idempotency_key_reused`, `507 not_enough_disk_space`, `507 archive_quota_exceeded`, `500 storage_error` |
 
 Success is `200` with `{"status": "accepted" | "duplicate", "upload_id",
 "records", "skipped", "format", "sha256"}`. `skipped` is how many lines of a recording
@@ -145,8 +151,8 @@ Properties worth knowing:
 - **A `5xx` means nothing was stored.** If indexing fails the archived upload is
   removed again, so a retry cannot duplicate it. An upload archived just before
   a crash is indexed at the next start, before the listener opens.
-- **The archive is not walked per upload (S2).** Its size is measured once at
-  start and kept as a running total.
+- **The archive is not walked per upload (S2).** Its size is measured at the start, and
+  again after a fault, and kept as a running total.
 - **A token rotated or revoked while a body is arriving stores nothing.** The
   credential is re-checked after the body, immediately before the upload is
   stored.
@@ -283,8 +289,17 @@ warning.
 - **Oldest first, and a failure stops the run.** Retention does not step over
   an upload it could not delete; it reports the failure and tries again an
   hour later.
+- **In small steps.** A step deletes 250 observations and gives the lock back, so a large
+  deletion holds up an upload for a moment only. It also needs little room: on a disk that is
+  full, the steps get smaller, down to one observation. While many rows are deleted, the index is
+  not looked over in the background, because the write-ahead log grows as long as somebody reads.
+- **Without an index too.** If the index [cannot be used](#when-nothing-can-be-stored),
+  retention goes by when each upload in the archive says that it was received. The run says
+  `"complete": false`, because the rows are deleted when there is an index again. While the index is
+  being made anew, no run begins.
 - Each deletion writes an audit row (`retention_purge`) holding the upload id,
-  its hash and its record count, and nothing from the capture.
+  its hash and its record count, and nothing from the capture. For one without an index, the
+  row is written when there is one again.
 - An `Idempotency-Key` is remembered exactly as long as its upload. Once the
   upload is purged, the same key stores a new upload.
 
@@ -303,6 +318,10 @@ dealt with by kind:
 | A damaged entry: unreadable or oversized `metadata.json`, an id that does not match its directory, no payload or more than one, a stray file, a symbolic link | Moved to `archive/quarantine/`, with the reason |
 | An intact entry the indexer rejects | Moved to `archive/quarantine/` (`index_failed`) |
 | An entry that failed only because the disk or the database did | Left where it is, tried again at the next start |
+| A second copy of an upload that the index has | Moved to `archive/quarantine/` (`duplicate`) |
+
+An index that was [made anew](#making-the-index-anew) sets the old one aside there as well,
+as `index_replaced`.
 
 Quarantine moves and never deletes: the entry may be the only copy of an
 upload a node was told had been accepted. It is kept for `quarantine_days`
@@ -312,6 +331,103 @@ exist is therefore `retention_days` + `quarantine_days`. `status` shows how
 many entries are quarantined and their size. Quarantined bytes do not count
 against `max_archive_mib`. A symbolic link is moved as a link and never
 followed.
+
+### When nothing can be stored
+
+The receiver runs without an index too, so that it can say what is wrong and retention
+goes on. A node gets the code and is asked to come back. Nothing of its upload is read, except
+for `archive_quota_exceeded` and if the node did not say how large it is:
+
+| Code | When | Until | Finding |
+| --- | --- | --- | --- |
+| `507 not_enough_disk_space` | The upload would leave less than `min_free_mib` of the disk free, counted with 24 bytes for each of its own: the index of a file is about twelve times as large as the file, and is written twice | There is room again | `STO-04` |
+| `507 archive_quota_exceeded` | The archive and the index hold `max_archive_mib` together | Retention or somebody deletes uploads | `STO-04` |
+| `503 index_damaged` | SQLite found the index damaged: at the start, when all of it is read once in the background, or whenever something in it cannot be read | An administrator has it made anew | `STO-06` |
+| `503 index_being_rebuilt` | That is being done | It is done | |
+| `503 backup_running` | The app's files are being copied | The copy is done, or half an hour later | |
+| `503 data_from_newer_release` | [A newer release wrote the data](#data-from-a-newer-release) | The app is updated | `STO-05` |
+
+The admin socket answers what needs the index with the same codes. The nodes are shown all
+the same, and `status` and the diagnostics say which it is (`refusing_uploads`). For the two
+reasons that are about room, they say so from the first upload that was refused until one
+like the largest of these would fit. For the disk that takes 256 MiB more than the reserve,
+because what is free goes up and down by itself.
+
+**A full disk** can keep the index from being opened at all, because SQLite needs small files
+beside it. The receiver then deletes what is past its period, tries again, and after that
+once a minute. Once the index is open, these files stay, so a disk that fills up later stops
+uploads only. The reserve is 2 GiB, because the Supervisor makes no backup and installs no
+update with less than 2 GB.
+
+**A damaged index is not repaired in place** and not touched any more. If it was the disk that
+could not be read, and not what is on it that makes no sense, it is also tried again once a
+minute. How the receiver deals with all of this, and why, is in
+[ADR-0041](../docs/architecture/decisions/0041-a-full-disk-a-damaged-index-and-a-backup.md).
+
+### Making the index anew
+
+**Make the index anew** on the app's Dashboard page, `rebuild` on the command line and
+`POST /v1/data/rebuild` with `{"confirm": "rebuild"}` do the same: every upload in the archive is
+indexed into a new file beside the old one, while uploads are refused and nothing can be
+looked at. That takes about as long as storing all of them did, and about twelve times the size
+of the archive on the disk; if that would not leave the reserve, it is refused (`507`). Some
+files take more, up to 17 times their size for a recording and 30 times for a table with two
+columns. If the reserve is reached on the way, the new index is given up and the old one stays.
+
+What is due by its period is deleted before that. Retention waits meanwhile, and goes on right
+after it. What had begun is finished first, such as the deletion of a large upload.
+
+What people did is in no upload: review states, notes, what was taken off the map, and the
+audit trail. It is taken over from the old index as far as that can be read. An observation is
+known again by its upload, its address and its line, whatever its number and its place among the
+others are now, and the audit trail names it by its new number. What is missing is counted
+against what the old index says it had, because a damaged page can look like a page with fewer
+rows. `GET /v1/data/rebuild` says how far it is, and then what came of it:
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `none`, `running`, `done` or `failed` (with `error`) |
+| `needed_bytes`, `free_bytes` | How much of the disk has to be free to begin, with the reserve, and how much is |
+| `uploads`, `done` | While it runs: how many there are, and how many are indexed |
+| `finished_at` | When it was done or failed |
+| `uploads`, `failed` | Afterwards: how many are in the new index, and how many could not be indexed; those are in the quarantine |
+| `unreadable` | Uploads whose file the disk could not read. They stay in the archive, the log names them, and each start tries them again |
+| `annotations`, `audit_rows` | Observations whose review was taken over, and entries of the audit trail |
+| `not_taken_over` | Reviews whose observation is not there any more, and entries of the audit trail that are known to be lost |
+| `observations_unread` | Observations that could not be read, so nobody can say whether somebody had written on them |
+| `parts_unread` | Tables of the old index of which nobody can say how much is missing |
+| `uploads_lost` | Uploads that the old index had, that were not due, and that are not in the new one |
+
+The new index takes the place of the old one when it is whole and on the disk, and not
+before: if anything fails, the old one stays as it was. A power cut in the middle of the
+exchange is finished at the next start. The old index is kept in the quarantine for
+`quarantine_days`. **It holds observations too, also of uploads that somebody deletes in that
+time**, and it is in the app's backups. The entry in the audit trail is `index_rebuilt`.
+
+`POST /v1/data/reindex` is the smaller tool: it makes a sound index agree with the archive.
+
+### Backups
+
+The app is backed up while it runs. The Supervisor runs `backup-begin` in it before it copies
+the files and `backup-end` after that (`backup_pre` and `backup_post` in `addon/config.yaml`).
+In between the receiver writes nothing, so the index in the backup is whole, and the archive
+and the list of nodes are of the same moment. An upload that is being stored is finished
+first, for up to a minute. Reading goes on, and everything that would change something gets
+`503 backup_running`, an export that was still being made too, because its line in the audit
+trail cannot be written. A backup that begins while the receiver starts waits for it, for up to
+a minute as well.
+
+Both commands succeed whatever happens, because the Supervisor gives up the backup of the app
+if one does not. If nobody says that the backup is done, uploads are taken again after half an
+hour. If something was still being written after the minute, the log says so: the index in
+that backup may have to be made anew. The same is true if the receiver is started again while
+the files are being copied, because it does not know of the backup then.
+
+After a restore the receiver starts as always. Uploads that were received since the backup are
+gone, with the tokens of nodes that were added since.
+
+**Copying `/data/receiver` in another way** while the receiver runs needs the same two commands
+around it.
 
 ### Data from a newer release
 
@@ -356,9 +472,9 @@ on the assumption that it will be published.
 | --- | --- |
 | `versions` | Python, aiohttp, SQLite, the index schema, the processor type |
 | `listener` | Port, whether TLS is configured, request limits, how many proxies are trusted, and the *kind* of bind address (`loopback`, `all_interfaces`, `one_address`, `named_host`) |
-| `storage` | The archive limit and the two retention periods |
+| `storage` | The limit on what is held, the reserve on the disk and the two retention periods |
 | `events` | Whether first-seen events are on, and the per-upload cap |
-| `process` | Uptime, uploads accepted and replayed since start, archive size |
+| `process` | Uptime, uploads accepted and replayed since start, archive size, how much of the disk is free, and why uploads are refused, if they are |
 | `nodes` | How many are registered and how many may upload |
 | `newer_data` | For the index, the nodes, the saved searches and the lookup lists: the version found if a newer release wrote it, otherwise 0 |
 | `retention` | The last run: when, its cut-off, whether it finished, what it removed |
@@ -398,7 +514,8 @@ owner-only and has no other authentication; the bridge is its only client.
 | Route | Does |
 | --- | --- |
 | `GET stats`, `GET health` | Totals and counts; `PRAGMA quick_check`, the schema version and each migration |
-| `POST reindex` | Recovery as at start (an archived upload missing from the index is indexed, a damaged one quarantined), then the archive size measured again; audited |
+| `POST reindex` | Recovery as at start (an archived upload missing from the index is indexed, a damaged one quarantined), then the archive size measured again; audited. Afterwards every file is compared with the digest that it arrived with, in the background |
+| `GET rebuild`, `POST rebuild` | [The index made anew](#making-the-index-anew): body `{"confirm": "rebuild"}`, answered `202` at once; how far it is, and what came of it; audited |
 | `GET uploads`, `GET uploads/<id>` | Upload rows (never the archive path) |
 | `POST uploads/<id>/original` | The archived payload, as it arrived; the audit row (`upload_downloaded`) is written first and the download refused (500 `audit_not_written`) if it cannot be; 410 `archive_missing` when the index names a file that is gone |
 | `DELETE uploads/<id>` | Body `{"confirm": "<id>"}`. Archive first, then the index rows, under the same lock as an upload; if the archive cannot be removed nothing is deleted (500 `archive_not_removed`); audited with the hash and record count |
@@ -426,8 +543,8 @@ owner-only and has no other authentication; the bridge is its only client.
   lock and sees the index as it was before that upload
   ([ADR-0040](../docs/architecture/decisions/0040-reading-the-index-takes-no-lock.md)).
   A change, such as a note, waits while finished rows are stored, and so does an export,
-  an original or the diagnostics, for their entry in the audit trail. A deletion, a
-  change to a lookup list and `POST reindex` wait until the upload is done.
+  an original or the diagnostics, for their entry in the audit trail. A deletion, for the
+  removal of the file, a change to a lookup list and `POST reindex` wait until the upload is done.
 - **Database errors** are answered 500 `index_error`; the log names the error
   class only.
 
@@ -448,7 +565,8 @@ body_timeout = 120            # seconds, 5 to 900
 
 [storage]
 data_dir = "/data/receiver"
-max_archive_mib = 2048        # 64 to 102400
+max_archive_mib = 8192        # 64 to 102400; the archive and its index together
+min_free_mib = 2048           # 0 to 102400; left free on the disk
 retention_days = 14           # 1 to 365; uploads older than this are deleted
 quarantine_days = 14          # 1 to 365; unreadable archives are deleted after this
 
@@ -501,7 +619,9 @@ read.
   observations of new uploads. To have a file that is there already read anew, delete the
   upload and send it again.
 - Retention frees space inside the database file for reuse but does not shrink
-  the file.
+  the file. [Making the index anew](#making-the-index-anew) does.
+- The numbers of observations are others after the index was made anew. A page of the app that
+  was open meanwhile has to be loaded again.
 - SQLite can leave a copy of a single entry, such as an address or a network name, in the
   unused part of a page of the index file. It has no time or position beside it, and goes
   when that page is used again.
@@ -511,10 +631,10 @@ read.
 - A purge that keeps failing on the same upload holds up the uploads behind
   it. It is visible in `status` and the log, and in Home Assistant as the
   "Retention problem" entity (`../docs/mqtt-topics.md`), which is what an
-  alert should be built on. Let it cover "unavailable" too: while
+  alert should be built on. Let it cover "unavailable" too: without an index there are no
+  counters, so the entity has nothing to say, and while
   [a newer release's index](#data-from-a-newer-release) is there nothing is
-  deleted, and the entity has nothing to say. The service raises no alert of its
-  own.
+  deleted. The service raises no alert of its own.
 
 ## Still to come
 
