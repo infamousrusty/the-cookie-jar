@@ -76,11 +76,12 @@ class _Binding:
 class Dispatcher:
     """Resolve, gate and route capability requests to device sessions."""
 
-    __slots__ = ("_bindings", "_registry")
+    __slots__ = ("_bindings", "_registry", "_sent")
 
     def __init__(self, registry: Registry) -> None:
         self._registry = registry
         self._bindings: dict[str, _Binding] = {}
+        self._sent: dict[str, int] = {}
 
     def bind(self, device_id: str, session: Session, offered: frozenset[str]) -> None:
         """Attach a live session and the capability set the device offers."""
@@ -88,6 +89,18 @@ class Dispatcher:
 
     def unbind(self, device_id: str) -> None:
         self._bindings.pop(device_id, None)
+
+    def session(self, device_id: str) -> Session | None:
+        """The live session of a device; ``None`` when there is none."""
+        binding = self._bindings.get(device_id)
+        return None if binding is None else binding.session
+
+    def sent(self, device_id: str) -> int:
+        """How many commands went to a device, a stop included.
+
+        Whoever started a scan sees by it that somebody else has used the device since.
+        """
+        return self._sent.get(device_id, 0)
 
     @property
     def bound(self) -> tuple[str, ...]:
@@ -131,6 +144,8 @@ class Dispatcher:
         if capability in TRANSPORT_REFUSED.get(device.endpoint.transport, frozenset()):
             raise CommandError("capability_unavailable_on_transport")
         self._gate(capability, source, confirm, interlocks)
+        # Before it is written: one that did not arrive for certain counts as well.
+        self._sent[device_id] = self.sent(device_id) + 1
         await binding.session.send(capability, dict(args))
 
     async def stop(self, device_id: str) -> None:
@@ -138,4 +153,5 @@ class Dispatcher:
         binding = self._bindings.get(device_id)
         if binding is None:
             raise CommandError("device_not_ready")
+        self._sent[device_id] = self.sent(device_id) + 1
         await binding.session.stop()

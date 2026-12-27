@@ -666,6 +666,23 @@ class HaDevices:
             raise HaDevicesError(BAD_RESPONSE)
         return sum(isinstance(e, dict) and e.get("source") != "ignore" for e in entries)
 
+    async def serial_ports(self) -> object:
+        """Home Assistant's list of serial ports, for ``ports.read_ports``.
+
+        ``None`` when it has no such list (before 2026.5). Before 2026.9 the list does
+        not say who uses a port, and the question for that is refused.
+        """
+        message: dict[str, object] = {"type": "usb/list_serial_ports"}
+        for asked in ({**message, "include_usage": True}, message):
+            try:
+                return await self._request(asked)
+            except HaDevicesError as err:
+                if err.code == INTEGRATION_MISSING:
+                    return None
+                if err.code != COMMAND_REFUSED or asked is message:
+                    raise
+        return None  # pragma: no cover - the second question returns or raises
+
     async def notify(self, notification_id: str, title: str, message: str) -> None:
         """Show a notification in Home Assistant, in place of one with this id."""
         await self._action(

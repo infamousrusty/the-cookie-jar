@@ -187,6 +187,8 @@ class FakeHomeAssistant:
                 answer = {"type": "result", "success": True, "result": devices}
             elif all(d["device_id"] != message["device_id"] for d in self.not_taken_over):
                 answer = NOT_FOUND
+        elif domain == "usb":
+            answer = answer or UNKNOWN_COMMAND
         elif domain != self.integration:
             answer = UNKNOWN_COMMAND
         if callable(answer):
@@ -2053,3 +2055,47 @@ def test_the_setting_is_off_by_default_and_must_be_a_boolean(tmp_path, monkeypat
     path.write_text('[homeassistant]\ndevices = "yes"\n', encoding="utf-8")
     with pytest.raises(ValueError, match=r"homeassistant\.devices"):
         load(str(path))
+
+
+# -- the list of serial ports -------------------------------------------------
+
+
+def _ports_answer(message):
+    if "include_usage" in message:
+        return {"type": "result", "success": False, "error": {"code": "invalid_format"}}
+    return {"type": "result", "success": True, "result": [{"device": "/dev/ttyACM0"}]}
+
+
+@pytest.mark.parametrize(
+    ("answer", "asked"),
+    [
+        ({"type": "result", "success": True, "result": [{"device": "/dev/ttyACM0"}]}, 1),
+        (_ports_answer, 2),  # before 2026.9
+    ],
+)
+def test_the_ports_are_asked_for_in_the_way_this_home_assistant_knows(answer, asked):
+    async def scenario(fake, client, _server):
+        fake.answers["usb/list_serial_ports"] = answer
+        assert await client.serial_ports() == [{"device": "/dev/ttyACM0"}]
+        questions = [m for m in fake.received if m["type"] == "usb/list_serial_ports"]
+        assert ["include_usage" in m for m in questions] == [True, False][:asked]
+
+    run(scenario)
+
+
+def test_one_without_a_list_of_ports_has_none():
+    async def scenario(fake, client, _server):
+        fake.answers["usb/list_serial_ports"] = UNKNOWN_COMMAND
+        assert await client.serial_ports() is None
+
+    run(scenario)
+
+
+def test_a_list_that_is_refused_twice_is_an_error():
+    async def scenario(fake, client, _server):
+        refused = {"type": "result", "success": False, "error": {"code": "unknown_error"}}
+        fake.answers["usb/list_serial_ports"] = refused
+        with pytest.raises(HaDevicesError):
+            await client.serial_ports()
+
+    run(scenario)

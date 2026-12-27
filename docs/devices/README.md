@@ -9,6 +9,9 @@ The adapters for GhostESP, the nRF52840, Evil-M5 and the project's own sniffer
 firmware are written and tested against stand-ins. None can be chosen in the app yet:
 that comes with the change that runs all devices on the platform layer.
 
+**[Commands](commands.md)** lists what is sent to each board, how the app finds out which
+firmware is on a port, and how several devices share one scan.
+
 ## Comparison
 
 | Section | Board or firmware | What it adds | Machine-readable over serial | Needs a contract change | Verdict |
@@ -37,7 +40,7 @@ still be imported.
 ## What every serial board shares
 
 - **Host access.** One entry on the allow-list: the serial device the operator
-  picks, through an app option of the type `device(subsystem=tty)?`. The
+  picks, through an app option that is a list of `device(subsystem=tty)`. The
   Supervisor then gives the app that device and no other. `uart: true` is not
   used: it would grant every serial port on the host, including a Zigbee or
   Z-Wave stick. No board here needs `usb`, `udev`, `host_network` or a

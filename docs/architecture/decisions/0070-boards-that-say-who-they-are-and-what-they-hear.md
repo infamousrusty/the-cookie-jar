@@ -81,6 +81,17 @@ what is received, and the same session serves both. One thing is different: a ra
 hands over the messages that it kept as soon as it has said who it is, and only once.
 So its frames from then on are kept, 256 at most, and read when the device is ready.
 
+**Finding out.** Before a device is added, all adapters look at one port together. The
+app listens first, then sends each different question once, and accepts an answer that
+exactly one adapter recognises. Two that claim the same board are both wrong. The
+operator starts this for one port at a time; ports are never searched on their own.
+
+**Several devices.** What to listen for is chosen for a group, and shared out: first what
+the fewest devices can hear, each time to where it costs the fewest turns. The division
+is computed once, before the start, and is the same for the same choice, so that a
+person can see and predict it. A command from elsewhere ends a device's part in the group.
+The [list of commands](../../devices/commands.md) shows both.
+
 ### Why not the others
 
 - **More optional fields** would make every new radio change what all kinds look

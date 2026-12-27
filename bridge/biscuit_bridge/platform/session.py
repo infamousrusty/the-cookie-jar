@@ -274,6 +274,11 @@ class Session:
     def health(self) -> SessionHealth:
         return self._health.health(self._mono())
 
+    @property
+    def links(self) -> int:
+        """Grows when the device was away: it has forgotten what it was told."""
+        return self._links
+
     # -- running -------------------------------------------------------------
 
     async def run(self) -> None:

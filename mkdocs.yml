@@ -62,6 +62,7 @@ nav:
   - Platform contracts: contracts/README.md
   - Devices:
       - Overview and order: devices/README.md
+      - Commands and grouped scans: devices/commands.md
       - ESP32 Marauder (DEV-01 design): devices/marauder.md
       - GhostESP (DEV-02): devices/ghostesp.md
       - Bruce (DEV-03 design): devices/bruce.md

@@ -27,7 +27,7 @@ Pure: no I/O, no clock, no state.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from itertools import chain, combinations
 
@@ -143,8 +143,6 @@ SCANS: tuple[Scan, ...] = (
     Scan("flockwardrive", ("flock",)),
     Scan("flocksig", ("flocksig",), "require_oui=true,band=both,full_sweep=false"),
 )
-_SEVERAL = tuple(scan for scan in SCANS if len(scan.hears) > 1)
-_SINGLE = {scan.hears[0]: scan for scan in SCANS if len(scan.hears) == 1}
 _UNMARKED = {(scan.key, scan.args.removeprefix("type=")): scan for scan in SCANS if scan.unmarked}
 
 
@@ -160,20 +158,23 @@ def looked_for(key: str, scan_type: str, device_type: str) -> str:
     return scan.hears[0]
 
 
-def turns(topics: Iterable[str]) -> tuple[Scan, ...]:
+def turns(topics: Iterable[str], menu: Sequence[Scan] = SCANS) -> tuple[Scan, ...]:
     """The fewest scans that hear all of ``topics``, in the order to run them.
 
-    Raises ``ValueError`` when there is no topic, or one that is not known.
+    ``menu`` is what the device can run: a Biscuit's scans, unless it is another board.
+    Raises ``ValueError`` when there is no topic, or one that nothing on the menu hears.
     """
     wanted = frozenset(topics)
-    if not wanted or not wanted <= TOPIC_IDS:
+    if not wanted or not wanted <= {topic for scan in menu for topic in scan.hears}:
         raise ValueError("unknown topic" if wanted else "no topic")
+    several = [scan for scan in menu if len(scan.hears) > 1]
+    single = {scan.hears[0]: scan for scan in menu if len(scan.hears) == 1}
     plans = []
-    for some in chain.from_iterable(combinations(_SEVERAL, n) for n in range(len(_SEVERAL) + 1)):
+    for some in chain.from_iterable(combinations(several, n) for n in range(len(several) + 1)):
         heard = {topic for scan in some for topic in scan.hears}
         left = wanted - heard
-        if left <= _SINGLE.keys():
-            plans.append((*some, *(_SINGLE[topic] for topic in left)))
+        if left <= single.keys():
+            plans.append((*some, *(single[topic] for topic in left)))
     # Of two equally short plans, the one that hears less besides what was asked.
     best = min(plans, key=lambda plan: (len(plan), sum(len(scan.hears) for scan in plan)))
-    return tuple(sorted(best, key=SCANS.index))
+    return tuple(sorted(best, key=menu.index))

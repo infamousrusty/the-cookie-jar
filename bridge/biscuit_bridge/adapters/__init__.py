@@ -21,6 +21,7 @@ from types import MappingProxyType
 
 from ..platform.adapter import Adapter
 from .biscuit import ADAPTER_NAME, BiscuitAdapter
+from .bruce import BruceAdapter
 from .evil_m5 import EvilM5Adapter
 from .ghostesp import GhostEspAdapter
 from .marauder import MarauderAdapter
@@ -33,10 +34,28 @@ MANAGED: Mapping[str, Callable[[], Adapter]] = MappingProxyType(
     }
 )
 
+# In the order in which a board is asked who it is (``platform/finder.py``). The first
+# question of the sniffer's is a word that puts it to sleep, so it comes last. Bruce is
+# only recognised.
+RECOGNISED: Mapping[str, Callable[[], Adapter]] = MappingProxyType(
+    {
+        adapter.name: adapter
+        for adapter in (
+            GhostEspAdapter,
+            MarauderAdapter,
+            EvilM5Adapter,
+            BruceAdapter,
+            Sniffer802154Adapter,
+        )
+    }
+)
+
 __all__ = [
     "ADAPTER_NAME",
     "MANAGED",
+    "RECOGNISED",
     "BiscuitAdapter",
+    "BruceAdapter",
     "EvilM5Adapter",
     "GhostEspAdapter",
     "MarauderAdapter",

@@ -154,3 +154,42 @@ class EvilM5(Board):
             f"------Wifi-Info----\nSSID: {ssid or 'N/A'}\nChannel: {channel}\nSecurity: WPA/WPA2\n"
             f"Signal: {rssi} dBm\nMAC: {bssid}\n-------------------"
         )
+
+
+class Marauder(Board):
+    """ESP32 Marauder, as far as it is asked who it is. Repeats each line with a ``#``."""
+
+    def __init__(self, *, version: str = "v1.22.0", answers: bool = True) -> None:
+        super().__init__()
+        self.version = version
+        self.answers = answers  # False: before v1.17.0
+
+    def restart(self) -> None:
+        super().restart()
+        self.print("\n\n--------------------------------\n")
+        self.print("         ESP32 Marauder      \n")
+        self.print(f"            {self.version}\n")
+        self.print("       By: justcallmekoko\n")
+        self.print("--------------------------------\n\n")
+        self.print("> ", end="")
+
+    def command(self, line: str) -> None:
+        self.print("#" + line)
+        word, *rest = line.split()
+        if word == "protocolinfo" and self.answers and rest[:1] == ["--machine"]:
+            self.print(
+                f'@MARAUDER:{{"protocol":1,"tx":"{rest[1]}","command":"protocolinfo",'
+                f'"status":"success","code":"OK","firmware":"{self.version}","capabilities":[]}}'
+            )
+        self.print("> ", end="")
+
+
+class Bruce(Board):
+    """Bruce 1.17: one command that says who it is, and an error for what it does not know."""
+
+    def command(self, line: str) -> None:
+        if line == "info":
+            self.print("Bruce v1.17\n0a1b2c3\nSDK: v5.5.1\nMAC addr: 02:00:00:00:00:01")
+            self.print("Wifi: not connected\nDevice: M5Stack Cardputer")
+        else:
+            self.print(f"ERROR: Command not found: {line}")
