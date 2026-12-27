@@ -72,6 +72,7 @@ CAPABILITIES: tuple[CapabilitySpec, ...] = (
     _cap("ble.scan", _P, "Scan for Bluetooth Low Energy devices", "type"),
     _cap("bt.classic.scan", _P, "Scan for Bluetooth Classic (BR/EDR) devices", "type"),
     _cap("remoteid.scan", _P, "Scan for drone Remote ID broadcasts"),
+    _cap("ieee802154.scan", _P, "Listen for Zigbee and Thread devices", "channel"),
     _cap("gnss.read", _P, "Read the device's GNSS fix"),
     _cap("net.port.scan", _A, "Scan ports on a declared-owned host", "target", "ports"),
     _cap("wifi.attack.deauth", _I, "Transmit Wi-Fi deauthentication frames", "target"),

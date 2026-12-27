@@ -76,6 +76,7 @@ class SerialTransport:
         "_closed",
         "_detail",
         "_lines",
+        "_links",
         "_locator",
         "_max_backoff",
         "_open",
@@ -112,6 +113,7 @@ class SerialTransport:
         self._closed = False
         self._open = False
         self._detail = ""
+        self._links = 0
 
     @staticmethod
     def _pyserial_opener(locator: str, baud: int, read_timeout: float) -> PortOpener:
@@ -154,6 +156,7 @@ class SerialTransport:
         self._port = port
         self._lines.reset()
         self._open = True
+        self._links += 1
         self._detail = ""
         return port
 
@@ -210,4 +213,4 @@ class SerialTransport:
                 yield line
 
     def health(self) -> TransportHealth:
-        return TransportHealth(open=self._open, detail=self._detail)
+        return TransportHealth(open=self._open, detail=self._detail, links=self._links)

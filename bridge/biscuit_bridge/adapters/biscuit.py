@@ -107,6 +107,13 @@ class BiscuitAdapter:
                 payload = {"command": "run", "key": "sniffbt_all"}
         else:
             payload = {"command": "run", "key": _CAP_TO_KEY[capability], "args": _args_to_str(args)}
+        return self._frame(payload)
+
+    def encode_stop(self) -> bytes:
+        return self._frame({"command": "run", "key": "stopscan"})
+
+    @staticmethod
+    def _frame(payload: dict[str, str]) -> bytes:
         try:
             planned = commands.plan(payload)
         except commands.CommandError as exc:

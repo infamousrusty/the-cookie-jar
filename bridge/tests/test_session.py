@@ -9,15 +9,21 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import suppress
 
 import pytest
 
 from biscuit_bridge.platform import ids
-from biscuit_bridge.platform.adapter import DecodeContext
+from biscuit_bridge.platform.adapter import DecodeContext, FirmwareInfo, Step
 from biscuit_bridge.platform.bus import EventBus
 from biscuit_bridge.platform.envelope import Envelope
+from biscuit_bridge.platform.errors import CommandError
 from biscuit_bridge.platform.session import (
+    ASK_AGAIN_S,
+    DECODE_LOST_PER_WINDOW,
+    IDENTIFY_TIMEOUT_S,
     HealthBudget,
+    Phase,
     Session,
     SessionHealth,
     TokenBucket,
@@ -143,6 +149,9 @@ class FakeAdapter:
         self._raise_on = raise_on
         self.contexts: list[DecodeContext] = []
 
+    def identify_request(self) -> bytes | None:
+        return None
+
     def encode(self, capability: str, args: Mapping[str, str]) -> bytes:
         return f"{capability} {dict(args)}".encode()
 
@@ -169,8 +178,7 @@ def _session(transport: FakeTransport, adapter: FakeAdapter, bus: EventBus, **kw
         adapter=adapter,
         transport=transport,
         bus=bus,
-        mono_clock=lambda: 0.0,
-        **kw,
+        **{"mono_clock": lambda: 0.0, **kw},
     )
 
 
@@ -264,3 +272,369 @@ def test_send_is_serialised_to_one_in_flight() -> None:
     asyncio.run(main())
     assert transport.max_concurrent_writes == 1
     assert len(transport.writes) == 3
+
+
+# -- which firmware, stopping, and commands in steps -------------------------
+
+
+class KnowingAdapter(FakeAdapter):
+    """Asks, probes, stops and has steps."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.broken = False
+        self.steps: list[Step] = []
+        self.resets = 0
+
+    def identify_request(self) -> bytes | None:
+        return b"who"
+
+    def parse_identity(self, lines: Sequence[str]) -> FirmwareInfo | None:
+        if self.broken:
+            raise ValueError("boom")
+        return FirmwareInfo("fakefw", "Fake", "1.0") if "me" in lines else None
+
+    def probe_request(self) -> bytes | None:
+        return b"what"
+
+    def verified_capabilities(self, fw: FirmwareInfo, probe: Sequence[str]) -> frozenset[str]:
+        return frozenset({"ble.scan"}) if "this" in probe else frozenset()
+
+    def encode_stop(self) -> bytes:
+        return b"stop"
+
+    def due(self, now: float, ctx: DecodeContext) -> Step:
+        return self.steps.pop(0) if self.steps else Step()
+
+    def reset(self) -> None:
+        self.resets += 1
+
+
+class LiveTransport(FakeTransport):
+    """Lines when the test says so."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.said: asyncio.Queue[str] = asyncio.Queue()
+        self.links = 1
+        self.away = False
+
+    async def write_line(self, data: bytes, timeout: float) -> None:
+        if self.away:
+            raise ConnectionError
+        await super().write_line(data, timeout)
+
+    async def lines(self) -> AsyncIterator[str]:
+        while True:
+            yield await self.said.get()
+
+    def health(self) -> TransportHealth:
+        return TransportHealth(open=True, links=self.links)
+
+    @property
+    def sent(self) -> list[bytes]:
+        return [data for data, _ in self.writes]
+
+
+def _live(check, adapter: FakeAdapter | None = None, **kw) -> None:
+    async def main() -> None:
+        transport = LiveTransport()
+        bus = EventBus()
+        sink = bus.subscribe("test", maxsize=1000)
+        session = _session(transport, adapter or KnowingAdapter(), bus, tick=0.001, **kw)
+        running = asyncio.create_task(session.run())
+        try:
+            await asyncio.wait_for(check(session, transport, sink.queue), 10)
+        finally:
+            running.cancel()
+            with suppress(asyncio.CancelledError):
+                await running
+        assert transport.closed == 1
+
+    asyncio.run(main())
+
+
+async def _until(seen) -> None:
+    while not seen():
+        await asyncio.sleep(0.001)
+
+
+async def _to_ready(session: Session, transport: LiveTransport) -> None:
+    await _until(lambda: transport.sent[-1:] == [b"who"])
+    transport.said.put_nowait("me")
+    await _until(lambda: transport.sent[-1:] == [b"what"])
+    transport.said.put_nowait("this")
+    await _until(lambda: session.phase is Phase.READY)
+
+
+def test_a_device_is_asked_probed_and_stopped_before_it_is_ready() -> None:
+    async def check(session, transport, events) -> None:
+        with pytest.raises(CommandError) as refused:
+            await session.send("ble.scan", {})
+        assert refused.value.code == "device_not_ready"
+        await _to_ready(session, transport)
+        assert transport.sent == [b"who", b"what", b"stop"]
+        # Nothing of what it said until then is an observation.
+        assert events.qsize() == 1
+        assert events.get_nowait().payload == {
+            "session": "ready",
+            "firmware": "Fake",
+            "version": "1.0",
+            "board": None,
+            "capabilities": ["ble.scan"],
+        }
+        await session.send("ble.scan", {})
+        with pytest.raises(CommandError) as refused:
+            await session.send("wifi.scan.ap", {})
+        assert refused.value.code == "not_offered"
+
+    _live(check)
+
+
+def test_a_fault_while_the_firmware_is_read_is_contained() -> None:
+    adapter = KnowingAdapter()
+
+    async def check(session, transport, events) -> None:
+        adapter.broken = True
+        transport.said.put_nowait("me")
+        await _until(lambda: session.stats.decode_errors == 1)
+        adapter.broken = False
+        await _to_ready(session, transport)
+
+    _live(check, adapter)
+
+
+def test_a_new_link_starts_from_the_beginning() -> None:
+    adapter = KnowingAdapter()
+
+    async def check(session, transport, events) -> None:
+        await _to_ready(session, transport)
+        transport.links += 1
+        await _until(lambda: session.phase is Phase.ASKING)
+        assert adapter.resets == 1
+        assert (session.info, session.offered) == (None, frozenset())
+        await _to_ready(session, transport)
+
+    _live(check, adapter)
+
+
+def test_steps_are_written_and_published() -> None:
+    adapter = KnowingAdapter()
+
+    async def check(session, transport, events) -> None:
+        await _to_ready(session, transport)
+        (event,) = FakeAdapter().decode("late", session._context())
+        adapter.steps.append(Step(writes=[b"one", b"two"], events=[event]))
+        await _until(lambda: transport.sent[-2:] == [b"one", b"two"])
+        assert events.get_nowait().payload["session"] == "ready"
+        assert events.get_nowait().payload == {"line": "late"}
+
+    _live(check, adapter)
+
+
+def test_a_write_that_fails_does_not_end_the_session() -> None:
+    adapter = KnowingAdapter()
+
+    async def check(session, transport, events) -> None:
+        await _to_ready(session, transport)
+        transport.away = True
+        adapter.steps.append(Step(writes=[b"lost"]))
+        await _until(lambda: not adapter.steps)
+        transport.away = False
+        adapter.steps.append(Step(writes=[b"again"]))
+        await _until(lambda: transport.sent[-1] == b"again")
+
+    _live(check, adapter)
+
+
+def test_a_step_never_follows_a_stop_that_came_first() -> None:
+    """It would start again what was just stopped."""
+
+    class Hopping(KnowingAdapter):
+        running = True
+
+        def encode_stop(self) -> bytes:
+            self.running = False
+            return b"stop"
+
+        def due(self, now: float, ctx: DecodeContext) -> Step:
+            return Step(writes=[b"sleep", b"receive"]) if self.running else Step()
+
+    adapter = Hopping()
+
+    async def check(session, transport, events) -> None:
+        await _to_ready(session, transport)
+        for _ in range(50):
+            adapter.running = True
+            await asyncio.sleep(0.002)
+            await session.stop()
+            await asyncio.sleep(0.002)
+            assert transport.sent[-1] == b"stop"
+
+    _live(check, adapter)
+
+
+def test_a_lost_session_reads_and_sends_nothing_but_a_stop() -> None:
+    adapter = KnowingAdapter()
+
+    async def check(session, transport, events) -> None:
+        await _to_ready(session, transport)
+        for _ in range(DECODE_LOST_PER_WINDOW):
+            session._health.record_error(0.0)
+        dropped = session.stats.lines_dropped
+        transport.said.put_nowait("line")
+        await _until(lambda: session.stats.lines_dropped == dropped + 1)
+        with pytest.raises(CommandError) as refused:
+            await session.send("ble.scan", {})
+        assert refused.value.code == "device_not_ready"
+        await session.stop()
+        assert transport.sent[-1] == b"stop"
+
+    _live(check, adapter)
+
+
+def test_a_firmware_without_a_stop_says_so() -> None:
+    session = _session(FakeTransport([]), FakeAdapter(), EventBus())
+    with pytest.raises(CommandError) as refused:
+        asyncio.run(session.stop())
+    assert refused.value.code == "not_offered"
+
+
+# -- binary frames -----------------------------------------------------------
+
+
+class RadioAdapter:
+    """Frames in, frames out: two bytes of identity, then readings."""
+
+    name = "radio"
+
+    def identify_request(self) -> bytes | None:
+        return b"\x01"
+
+    def parse_identity(self, received: Sequence[bytes]) -> FirmwareInfo | None:
+        return FirmwareInfo("radio", "Radio", "2") if b"\x81\x02" in received else None
+
+    def declared_capabilities(self, fw: FirmwareInfo) -> frozenset[str]:
+        return frozenset({"ble.scan"})
+
+    def probe_request(self) -> bytes | None:
+        return None
+
+    def verified_capabilities(self, fw: FirmwareInfo, probe: Sequence[bytes]) -> frozenset[str]:
+        return self.declared_capabilities(fw)
+
+    def encode(self, capability: str, args: Mapping[str, str]) -> bytes:
+        return b"\x02\n\x00"
+
+    def decode(self, received: bytes, ctx: DecodeContext) -> Sequence[Envelope]:
+        return FakeAdapter().decode(received.hex(), ctx)
+
+
+class RadioTransport:
+    name = "serial"
+
+    def __init__(self) -> None:
+        self.sent: list[bytes] = []
+        self.said: asyncio.Queue[bytes] = asyncio.Queue()
+
+    async def open(self) -> None: ...
+
+    async def close(self) -> None: ...
+
+    async def write_frame(self, data: bytes, timeout: float) -> None:
+        self.sent.append(data)
+
+    async def frames(self) -> AsyncIterator[bytes]:
+        while True:
+            yield await self.said.get()
+
+    def health(self) -> TransportHealth:
+        return TransportHealth(open=True, links=1)
+
+
+def test_a_radio_that_speaks_in_frames_has_the_same_session() -> None:
+    async def main() -> None:
+        transport = RadioTransport()
+        bus = EventBus()
+        events = bus.subscribe("test", maxsize=10).queue
+        session = _session(transport, RadioAdapter(), bus, tick=0.001)
+        running = asyncio.create_task(session.run())
+        await _until(lambda: transport.sent == [b"\x01"])
+        transport.said.put_nowait(b"\x81\x02")
+        await _until(lambda: session.phase is Phase.READY)
+        await session.send("ble.scan", {})
+        # Bytes that would end a line are nothing special here.
+        assert transport.sent == [b"\x01", b"\x02\n\x00"]
+        transport.said.put_nowait(b"\x0a\xff")
+        await _until(lambda: events.qsize() == 2)
+        assert events.get_nowait().payload["firmware"] == "Radio"
+        assert events.get_nowait().payload == {"line": "0aff"}
+        running.cancel()
+        with suppress(asyncio.CancelledError):
+            await running
+
+    asyncio.run(asyncio.wait_for(main(), 10))
+
+
+def test_what_a_radio_hands_over_before_it_is_ready_is_kept() -> None:
+    class Slow(RadioAdapter):
+        """Is asked what it can do, and pushes a message before it answers."""
+
+        def probe_request(self) -> bytes | None:
+            return b"\x03"
+
+        def verified_capabilities(self, fw: FirmwareInfo, probe: Sequence[bytes]) -> frozenset[str]:
+            return self.declared_capabilities(fw) if b"\x83" in probe else frozenset()
+
+    async def main() -> None:
+        transport = RadioTransport()
+        bus = EventBus()
+        events = bus.subscribe("test", maxsize=10).queue
+        session = _session(transport, Slow(), bus, tick=0.001)
+        running = asyncio.create_task(session.run())
+        await _until(lambda: transport.sent == [b"\x01"])
+        for frame in (b"\xee", b"\x81\x02", b"\x10", b"\x83", b"\x11"):
+            transport.said.put_nowait(frame)
+        await _until(lambda: events.qsize() == 4)
+        assert events.get_nowait().payload["session"] == "ready"
+        # In order, after "ready", and without what came before it said who it is.
+        assert [events.get_nowait().payload["line"] for _ in range(3)] == ["10", "83", "11"]
+        running.cancel()
+        with suppress(asyncio.CancelledError):
+            await running
+
+    asyncio.run(asyncio.wait_for(main(), 10))
+
+
+@pytest.mark.parametrize("speaks", [False, True])
+def test_only_a_silent_device_is_asked_again(speaks) -> None:
+    clock = [0.0]
+
+    async def asked_three_times(session, transport, already: int) -> None:
+        for asked in range(already + 1, already + 4):
+            await _until(lambda asked=asked: len(transport.sent) == asked)
+            if speaks and asked == 1:
+                transport.said.put_nowait("another firmware")
+                await _until(lambda: session.stats.lines_seen == 1)
+            clock[0] += IDENTIFY_TIMEOUT_S
+        await _until(lambda: session.phase is Phase.UNKNOWN_DEVICE)
+
+    async def check(session, transport, events) -> None:
+        await asked_three_times(session, transport, 0)
+        clock[0] += ASK_AGAIN_S
+        if speaks:
+            # It is something else, and is left alone.
+            await asyncio.sleep(0.05)
+            assert session.phase is Phase.UNKNOWN_DEVICE
+        else:
+            await asked_three_times(session, transport, 3)
+            clock[0] += ASK_AGAIN_S
+            await _until(lambda: len(transport.sent) == 7)
+            transport.said.put_nowait("me")
+            await _until(lambda: session.phase is Phase.PROBING)
+        assert set(transport.sent) == {b"who"}
+        # Said once, however often it was asked.
+        assert events.get_nowait().payload == {"session": "unknown_device"}
+        assert events.empty()
+
+    _live(check, mono_clock=lambda: clock[0])

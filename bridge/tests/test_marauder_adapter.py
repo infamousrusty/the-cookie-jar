@@ -174,3 +174,7 @@ def test_decode_banner_without_version(adapter) -> None:
 def test_decode_scan_output_is_dropped_not_fabricated(adapter, line) -> None:
     # No observation is invented from unconfirmed scan-line formats.
     assert adapter.decode(line, _ctx()) == []
+
+
+def test_a_stop_is_one_fixed_command(adapter) -> None:
+    assert adapter.encode_stop() == b"stopscan\n"

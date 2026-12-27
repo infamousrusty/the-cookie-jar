@@ -86,7 +86,7 @@ def test_open_is_idempotent_then_close(tmp_path) -> None:
     asyncio.run(t.open())  # second open is a no-op (opener has only one port)
     asyncio.run(t.close())
     assert port.closed is True
-    assert t.health() == TransportHealth(open=False, detail=DOWN_CLOSED)
+    assert t.health() == TransportHealth(open=False, detail=DOWN_CLOSED, links=1)
 
 
 def test_open_after_close_raises() -> None:

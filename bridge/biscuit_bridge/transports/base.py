@@ -27,10 +27,13 @@ class TransportHealth:
 
     ``open`` is whether the link is currently usable; ``detail`` is a short,
     non-sensitive reason when it is not (never a device address or payload).
+    ``links`` counts how often the link was made: when it grows, the device was
+    away in between, and whatever it was doing it may no longer do.
     """
 
     open: bool
     detail: str = ""
+    links: int = 0
 
 
 @runtime_checkable
@@ -53,6 +56,37 @@ class Transport(Protocol):
 
     def lines(self) -> AsyncIterator[str]:
         """Yield received lines as they arrive, one framed line at a time."""
+        ...
+
+    def health(self) -> TransportHealth:
+        """The current link health."""
+        ...
+
+
+@runtime_checkable
+class FrameTransport(Protocol):
+    """Move whole binary frames, for firmwares that do not speak in lines (ADR-0070).
+
+    What marks the beginning and the length of a frame on the link is the
+    transport's business: ``data`` is what is inside, in both directions.
+    """
+
+    name: str
+
+    async def open(self) -> None:
+        """Open the link. Idempotent; raises on an unusable link."""
+        ...
+
+    async def close(self) -> None:
+        """Close the link and release its resources. Idempotent."""
+        ...
+
+    async def write_frame(self, data: bytes, timeout: float) -> None:
+        """Write one frame, bounded by ``timeout`` seconds."""
+        ...
+
+    def frames(self) -> AsyncIterator[bytes]:
+        """Yield received frames as they arrive, whole ones only."""
         ...
 
     def health(self) -> TransportHealth:

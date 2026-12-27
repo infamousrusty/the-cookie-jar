@@ -132,3 +132,10 @@ class Dispatcher:
             raise CommandError("capability_unavailable_on_transport")
         self._gate(capability, source, confirm, interlocks)
         await binding.session.send(capability, dict(args))
+
+    async def stop(self, device_id: str) -> None:
+        """End whatever the device is doing. Asks for nothing: a stop is always allowed."""
+        binding = self._bindings.get(device_id)
+        if binding is None:
+            raise CommandError("device_not_ready")
+        await binding.session.stop()

@@ -6,14 +6,16 @@ and the platform contracts: no I/O, no clock reads (time arrives in
 bytes; adapters give them meaning.
 
 The protocol is marked provisional in PR-01 and frozen once two adapters
-exist (after PR-05). Methods are additive with defaults thereafter.
+exist (after PR-05). Methods are additive with defaults thereafter. What only
+some firmwares need is a protocol of its own beside it (:class:`StoppableAdapter`,
+:class:`SteppedAdapter`): an adapter that lacks it keeps to the contract.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Protocol, runtime_checkable
+from typing import ClassVar, Protocol, TypeVar, runtime_checkable
 
 from .envelope import Envelope
 
@@ -43,9 +45,15 @@ class DecodeContext:
     firmware: str | None = None
 
 
-@runtime_checkable
-class Adapter(Protocol):
-    """Translate one firmware family to and from the platform contracts."""
+Received_contra = TypeVar("Received_contra", str, bytes, contravariant=True)
+
+
+class Translator(Protocol[Received_contra]):
+    """Translate one firmware family to and from the platform contracts.
+
+    ``Received_contra`` is what the device sends one of at a time: a line of text or
+    a binary frame.
+    """
 
     name: ClassVar[str]
 
@@ -56,7 +64,7 @@ class Adapter(Protocol):
         """
         ...
 
-    def parse_identity(self, lines: Sequence[str]) -> FirmwareInfo | None:
+    def parse_identity(self, received: Sequence[Received_contra], /) -> FirmwareInfo | None:
         """Parse an identity response into :class:`FirmwareInfo`, or ``None``."""
         ...
 
@@ -68,7 +76,9 @@ class Adapter(Protocol):
         """Optional read-only probe to confirm declared capabilities."""
         ...
 
-    def verified_capabilities(self, fw: FirmwareInfo, probe: Sequence[str]) -> frozenset[str]:
+    def verified_capabilities(
+        self, fw: FirmwareInfo, probe: Sequence[Received_contra], /
+    ) -> frozenset[str]:
         """Capability ids confirmed present from a probe response."""
         ...
 
@@ -80,6 +90,54 @@ class Adapter(Protocol):
         """
         ...
 
-    def decode(self, line: str, ctx: DecodeContext) -> Sequence[Envelope]:
-        """Decode one received line into zero or more envelopes."""
+    def decode(self, received: Received_contra, /, ctx: DecodeContext) -> Sequence[Envelope]:
+        """Decode one received line or frame into zero or more envelopes."""
+        ...
+
+
+@runtime_checkable
+class Adapter(Translator[str], Protocol):
+    """For a firmware that speaks in lines of text, over a ``Transport``."""
+
+
+@runtime_checkable
+class FrameAdapter(Translator[bytes], Protocol):
+    """For a firmware that speaks in binary frames, over a ``FrameTransport``."""
+
+
+@runtime_checkable
+class StoppableAdapter(Protocol):
+    """An adapter whose firmware can be told to end what it is doing."""
+
+    def encode_stop(self) -> bytes:
+        """What ends a running scan; empty when nothing of ours is running."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    """What an adapter wants done: lines to write, in order, and events to publish."""
+
+    writes: Sequence[bytes] = ()
+    events: Sequence[Envelope] = ()
+
+
+@runtime_checkable
+class SteppedAdapter(Protocol):
+    """An adapter whose commands take more than one line to the device.
+
+    Some firmwares need a conversation: ask for a scan, ask whether it is done,
+    then ask for each result. Others hear one channel at a time and have to be
+    moved along. Such an adapter remembers where it is, so one instance belongs
+    to one session. It still has no clock and does no I/O: the session asks it
+    several times a second whether there is something to do, and says what time
+    it is.
+    """
+
+    def due(self, now: float, ctx: DecodeContext) -> Step:
+        """What to do now. ``now`` is monotonic, in seconds."""
+        ...
+
+    def reset(self) -> None:
+        """The device was away. Whatever it was doing for us, it no longer does."""
         ...

@@ -47,3 +47,4 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0037 | [Restore the link the operator wanted, and nothing else](0037-restore-the-link-the-operator-wanted-and-nothing-else.md) | accepted | 2026-12-26 |
 | 0038 | [The integration keeps the link to a Biscuit](0038-the-integration-keeps-the-link.md) | accepted | 2026-12-26 |
 | 0047 | [Stop what was started before letting go of a Biscuit](0047-stop-what-was-started-before-letting-go.md) | accepted | 2026-12-28 |
+| 0070 | [Boards say who they are, and each kind of radio has its own record](0070-boards-that-say-who-they-are-and-what-they-hear.md) | proposed | 2026-12-27 |

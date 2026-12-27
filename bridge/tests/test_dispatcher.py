@@ -20,9 +20,13 @@ from biscuit_bridge.platform.registry import Device, Endpoint, Registry
 class FakeSession:
     def __init__(self) -> None:
         self.sent: list[tuple[str, Mapping[str, str]]] = []
+        self.stops = 0
 
     async def send(self, capability: str, args: Mapping[str, str]) -> None:
         self.sent.append((capability, args))
+
+    async def stop(self) -> None:
+        self.stops += 1
 
 
 def _device(transport: str = "serial", *, enabled: bool = True) -> Device:
@@ -196,3 +200,28 @@ def test_bind_unbind_and_bound(tmp_path) -> None:
     with pytest.raises(CommandError) as ei:
         _dispatch(disp, dev.device_id, "ble.scan")
     assert ei.value.code == "device_not_ready"
+
+
+# -- stopping ----------------------------------------------------------------
+
+
+def test_a_stop_needs_no_capability_and_no_interlock(tmp_path) -> None:
+    """Whatever runs on a device, ending it is never refused."""
+    dev = _device()
+    session = FakeSession()
+    disp = Dispatcher(_registry(tmp_path, dev))
+    disp.bind(dev.device_id, session, frozenset())
+    asyncio.run(disp.stop(dev.device_id))
+    assert session.stops == 1
+
+
+def test_a_stop_needs_only_a_session(tmp_path) -> None:
+    dev = _device(enabled=False)
+    session = FakeSession()
+    disp = Dispatcher(_registry(tmp_path, dev))
+    with pytest.raises(CommandError) as ei:
+        asyncio.run(disp.stop(dev.device_id))
+    assert ei.value.code == "device_not_ready"
+    disp.bind(dev.device_id, session, frozenset())
+    asyncio.run(disp.stop(dev.device_id))
+    assert session.stops == 1

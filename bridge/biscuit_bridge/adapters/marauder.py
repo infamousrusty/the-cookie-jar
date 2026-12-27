@@ -128,6 +128,9 @@ class MarauderAdapter:
             raise CommandError("bad_value", f"unknown ble.scan type {bt_type!r}")
         return f"sniffbt -t {bt_type}"
 
+    def encode_stop(self) -> bytes:
+        return f"stopscan{_LINE_TERMINATOR}".encode()
+
     @staticmethod
     def _reject_unexpected_args(args: Mapping[str, str], *, allowed: tuple[str, ...]) -> None:
         for name in args:

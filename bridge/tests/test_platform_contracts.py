@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from biscuit_bridge.platform import (
@@ -21,7 +23,10 @@ from biscuit_bridge.platform import (
     new_ulid,
 )
 from biscuit_bridge.platform.capabilities import CAPABILITY_ID_RE
+from biscuit_bridge.platform.details import DETAILS
+from biscuit_bridge.platform.details.ieee802154 import Ieee802154Detail
 from biscuit_bridge.platform.errors import ERROR_CODES
+from biscuit_bridge.platform.observation import KINDS
 
 # --- ids ---------------------------------------------------------------------
 
@@ -220,3 +225,60 @@ def test_raw_must_not_leak_pseudonymised_id() -> None:
         _obs(id="AABBCC", id_mode="hashed", raw="device AABBCC seen")
     # raw mode may legitimately contain the raw id
     assert _obs(id="AABBCC", id_mode="raw", raw="device AABBCC seen").raw
+
+
+# --- what only one kind has --------------------------------------------------
+
+
+def _frame(**overrides) -> Ieee802154Detail:
+    base = {"scope": "global", "frame_type": "data", "pan_id": "1A62", "link_quality": 200}
+    return Ieee802154Detail(**{**base, **overrides})
+
+
+def test_a_kind_with_a_record_of_its_own_always_has_it() -> None:
+    seen = _obs(kind="ieee802154", id="1A62/0001", detail=_frame()).to_dict()
+    assert seen["detail"] == {
+        "scope": "global",
+        "frame_type": "data",
+        "pan_id": "1A62",
+        "link_quality": 200,
+        "secured": False,
+    }
+    assert _obs().to_dict()["detail"] is None
+    with pytest.raises(CommandError):
+        _obs(kind="ieee802154")
+    with pytest.raises(CommandError):
+        _obs(kind="wifi_ap", detail=_frame())
+    with pytest.raises(CommandError):
+        _obs(kind="ieee802154", detail=_frame().to_dict())
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"scope": "local"},
+        {"frame_type": "multipurpose"},
+        {"pan_id": "1a62"},
+        {"pan_id": "1A62\n"},
+        {"pan_id": 0x1A62},
+        {"scope": "network", "pan_id": None},
+        {"link_quality": 256},
+        {"link_quality": -1},
+        {"link_quality": True},
+        {"secured": 1},
+    ],
+)
+def test_bad_802154_records_rejected(overrides: dict) -> None:
+    with pytest.raises(CommandError):
+        _frame(**overrides)
+
+
+@pytest.mark.parametrize("kind", sorted(DETAILS))
+def test_the_published_schema_of_a_record_has_its_fields(kind: str) -> None:
+    record = DETAILS[kind]
+    schema = record.schema()
+    names = [field.name for field in dataclasses.fields(record)]
+    assert record.kind == kind
+    assert kind in KINDS
+    assert list(schema["properties"]) == schema["required"] == names
+    assert schema["additionalProperties"] is False

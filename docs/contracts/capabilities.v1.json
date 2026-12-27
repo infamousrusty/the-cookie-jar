@@ -29,6 +29,14 @@
       "params": []
     },
     {
+      "class": "passive",
+      "description": "Listen for Zigbee and Thread devices",
+      "id": "ieee802154.scan",
+      "params": [
+        "channel"
+      ]
+    },
+    {
       "class": "active",
       "description": "Scan ports on a declared-owned host",
       "id": "net.port.scan",
