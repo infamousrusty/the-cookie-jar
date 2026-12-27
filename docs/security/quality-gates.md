@@ -85,9 +85,10 @@ node:
   what this gate did until the lock existed.
 - **Dev / CI toolchain — advisory (non-blocking).** `requirements-dev.txt` and
   `requirements-docs.txt` are scanned and reported, but do not block, because
-  their findings are speculative transitive resolutions of pinned tools
-  (Semgrep, MkDocs) that never execute in production and are kept current by
-  weekly Dependabot (now with a 7-day cooldown). Toolchain findings are still
+  they hold the pinned tools (Semgrep, MkDocs) and everything those need, at
+  the exact versions CI installs with `--require-hashes`, none of which
+  executes in production; they are kept current by weekly Dependabot (with a
+  7-day cooldown). Toolchain findings are still
   visible in the job log and triaged; they are not silently dropped.
 
 The Dependency Review Action adds a third, PR-diff gate on top of this.

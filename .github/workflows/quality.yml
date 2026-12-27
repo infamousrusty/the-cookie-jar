@@ -50,16 +50,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install the locked tools (PyYAML, zizmor)
+        # The whole hashed lock: a single tool cannot be installed with
+        # --require-hashes without its dependencies locked beside it.
+        run: |
+          pip install --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r requirements-dev.txt
+
       - name: Shell syntax of every workflow run block (bash -n)
         # Independent of shellcheck: the shell's own parser over each `run:`
         # block. Catches the stray-`esac` class before a rarely-run, highly
         # privileged workflow (release, promotion) meets it at run time.
-        run: |
-          pip install "$(grep -E '^PyYAML==' requirements-dev.txt | awk '{print $1}')"
-          python scripts/check_workflow_shell.py
-
-      - name: Install zizmor
-        run: pip install "$(grep -E '^zizmor==' requirements-dev.txt | awk '{print $1}')"
+        run: python scripts/check_workflow_shell.py
 
       - name: zizmor (Actions security audit)
         env:
@@ -79,8 +80,9 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install yamllint
-        run: pip install "$(grep -E '^yamllint==' requirements-dev.txt | awk '{print $1}')"
+      - name: Install the locked tools (yamllint)
+        run: |
+          pip install --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r requirements-dev.txt
       - name: yamllint
         run: yamllint --strict .
 

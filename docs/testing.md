@@ -105,7 +105,7 @@ retained as regression cases.
 ## Running locally
 
 ```bash
-pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt
+pip install --require-hashes -r requirements-dev.txt
 pytest --cov                 # bridge unit tests + coverage gate
 pytest receiver/tests --cov=wardrive_receiver --cov-fail-under=83
 pytest bridge/tests/test_core_sync.py   # core-sync only

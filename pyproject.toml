@@ -6,7 +6,7 @@
 # distribution. Runtime dependencies live in bridge/requirements.txt; the
 # Home Assistant custom integration declares its own requirements in
 # custom_components/the_cookie_jar/manifest.json. Developer/CI tool versions are
-# pinned in requirements-dev.txt.
+# pinned in requirements-dev.in.
 
 # ---------------------------------------------------------------------------
 # Ruff — linter + formatter (replaces flake8/isort/black for this repo).

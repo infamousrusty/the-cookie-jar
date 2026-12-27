@@ -1,0 +1,28 @@
+# Developer / CI tooling: the versions chosen by hand. Bump deliberately
+# (Dependabot proposes updates; review before merging).
+#
+# This file is the input. requirements-dev.txt beside it is the lock compiled
+# from it, with every package, direct or not, at one version and a SHA-256 for
+# every file. CI and contributors install the lock, never this file:
+#
+#   pip install --require-hashes -r requirements-dev.txt
+#
+# Regenerate the lock with scripts/lock_tools.sh after any change here or in
+# the two range files below, never by hand.
+#
+# The bridge's and the receiver's runtime dependencies are part of the lock so
+# that mypy and the tests can import both packages. Their version ranges stay
+# in their own files.
+-r bridge/requirements.txt
+-r receiver/requirements.txt
+
+ruff==0.17.7           # linter + formatter
+mypy==2.4.1            # static type analysis
+bandit[toml]==1.9.4    # Python security (SAST)
+pytest==9.2.0          # unit test runner
+pytest-cov==7.1.0      # coverage plug-in
+hypothesis==6.173.3    # property-based fuzzing of the parser
+yamllint==1.38.0       # YAML style/validation
+PyYAML==6.0.4          # workflow parsing for scripts/check_workflow_shell.py
+zizmor==1.33.1         # GitHub Actions security auditing
+semgrep==1.189.0       # pattern-based SAST
