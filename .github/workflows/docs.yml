@@ -91,11 +91,14 @@ jobs:
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           # Accepted statuses, timeout and retry policy live in lychee.toml so
-          # a local run behaves exactly like this one. The only addition is the
-          # exclusion from the step above, which is empty outside a release.
+          # a local run behaves exactly like this one, but for two additions.
+          # A link to this repository's main is looked up in the checkout: what
+          # a release brings is not on main before that release is promoted.
+          # And the exclusion from the step above, empty outside a release.
           args: >-
             --config lychee.toml
             --no-progress
+            --remap '^https://github\.com/${{ github.repository }}/(?:blob|tree)/main/(.*)$ file://${{ github.workspace }}/$1'
             ${{ steps.pending.outputs.args }}
             './**/*.md'
           token: ${{ github.token }}

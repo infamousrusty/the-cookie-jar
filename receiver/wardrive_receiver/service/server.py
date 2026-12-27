@@ -8,11 +8,13 @@ import os
 import signal
 import ssl
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 from aiohttp import web
 
 from .admin import build_admin_app
+from .confine import network_sockets_only
 from .ingest import build_ingest_app
 from .receiver import Receiver
 from .settings import ConfigError, ServiceConfig
@@ -72,10 +74,15 @@ def prepare_socket_path(path: Path) -> None:
 
 
 class Service:
-    """The receiver and its two listeners, started and stopped together."""
+    """The receiver and its two listeners, started and stopped together.
 
-    def __init__(self, config: ServiceConfig) -> None:
+    ``confine``: called between the two. What it takes from this process is taken for
+    good, so only a process that is nothing but the receiver passes one.
+    """
+
+    def __init__(self, config: ServiceConfig, confine: Callable[[], bool] | None = None) -> None:
         self.config = config
+        self._confine = confine
         self.receiver = Receiver(config)
         self._ingest_runner: web.AppRunner | None = None
         self._admin_runner: web.AppRunner | None = None
@@ -106,6 +113,14 @@ class Service:
         await self._admin_runner.setup()
         await web.UnixSite(self._admin_runner, str(self.config.admin.socket)).start()
         os.chmod(self.config.admin.socket, 0o600)
+        if self._confine is not None:
+            if self._confine():
+                _LOGGER.info("from here on the receiver can open sockets to the network only")
+            else:
+                _LOGGER.warning(
+                    "this system does not keep the receiver from opening other sockets than "
+                    "those to the network"
+                )
 
         self._ingest_runner = web.AppRunner(
             build_ingest_app(self.receiver, ingest),
@@ -233,7 +248,7 @@ class Service:
 
 async def run(config: ServiceConfig) -> None:
     """Serve until SIGTERM or SIGINT."""
-    service = Service(config)
+    service = Service(config, confine=network_sockets_only)
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGTERM, signal.SIGINT):

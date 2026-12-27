@@ -156,7 +156,9 @@ kernel:
   the profile allows Bluetooth and no other service.
 - The upload receiver, once you switch it on, has rules of its own. Of the app's
   files it reaches its own settings and archive: not the options, not the key for
-  hashed addresses and not the token for Home Assistant.
+  hashed addresses and not the token for Home Assistant. Once it runs it can open no
+  socket but to the network, so it reaches no other program on the host through a Unix
+  socket, the system bus included.
 
 What is left:
 
@@ -165,9 +167,9 @@ What is left:
   Overview page and in Home Assistant's notifications (`HOST-01`). Running it
   there is not recommended. Home Assistant OS enforces it.
 - The rule for the system bus is enforced by that bus and not by the kernel, and the
-  bus of Home Assistant OS is built without it. There, whoever takes over the app, or
-  its receiver, can ask other services of the host for what the host allows its root
-  user.
+  bus of Home Assistant OS is built without it. There, whoever takes over the app can
+  ask other services of the host for what the host allows its root user. The upload
+  receiver cannot: it has given up the sockets that reach the bus.
 - The upload receiver can read all of `/ssl`, where its certificate is, and so the
   keys of the bridge and of other apps in there. It can also connect to other
   hosts.

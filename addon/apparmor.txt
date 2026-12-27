@@ -130,7 +130,9 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
     # interface reaches it through. A host's name is looked up over UDP, and the C
     # library opens an IPv6 socket for that even where nothing else uses IPv6. A
     # rule here cannot tell listening from connecting, nor, on most kernels, one
-    # Unix socket from another: what is left open is in docs/security.md.
+    # Unix socket from another. So the receiver gives up Unix sockets by itself
+    # before its port opens (wardrive_receiver/service/confine.py). What is left
+    # open is in docs/security.md.
     network inet stream,
     network inet dgram,
     network inet6 stream,

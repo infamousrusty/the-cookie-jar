@@ -8,7 +8,10 @@ aiohttp, with no async plug-in.
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import platform
 import shutil
+import sys
 import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -40,11 +43,23 @@ __all__ = [
     "STREAM_UPLOAD",
     "bearer",
     "cleanup",
+    "kernel_filters_system_calls",
     "make_config",
     "run",
     "short_directory",
     "with_ingest",
 ]
+
+
+def kernel_filters_system_calls() -> bool:
+    """Whether the kernel under this machine has seccomp filters, asked without setting
+    one. An emulated CPU (QEMU's user mode) has none."""
+    number = {"x86_64": 317, "aarch64": 277}.get(platform.machine())
+    if sys.platform != "linux" or number is None:
+        return False
+    get_action_avail, allow = ctypes.c_long(2), ctypes.c_uint32(0x7FFF0000)
+    libc = ctypes.CDLL(None)
+    return libc.syscall(ctypes.c_long(number), get_action_avail, 0, ctypes.byref(allow)) == 0
 
 
 def run(coroutine: Awaitable[Any]) -> Any:

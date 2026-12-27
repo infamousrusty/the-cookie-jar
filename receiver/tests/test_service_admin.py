@@ -30,6 +30,7 @@ from service_helpers import (  # noqa: E402
     INGEST_PATH,
     bearer,
     cleanup,
+    kernel_filters_system_calls,
     make_config,
     run,
     short_directory,
@@ -500,8 +501,18 @@ def test_serve_refuses_a_bad_configuration(tmp_path, capsys, monkeypatch):
     assert code == 2 and "not found" in err
 
 
-def test_serve_reports_unusable_state_and_a_taken_port_without_a_traceback(tmp_path, capsys):
+def test_serve_reports_unusable_state_and_a_taken_port_without_a_traceback(
+    tmp_path, capsys, monkeypatch, caplog
+):
+    caplog.set_level("INFO", logger="wardrive_receiver.service.server")
     root = short_directory()
+    # Called for good, so not in this process; and before the port, which is taken here.
+    confined: list[bool] = []
+    monkeypatch.setattr(
+        server_module,
+        "network_sockets_only",
+        lambda: confined.append((root / "run" / "admin.sock").exists()) or False,
+    )
     try:
         data = tmp_path / "data"
         data.mkdir()
@@ -521,6 +532,10 @@ def test_serve_reports_unusable_state_and_a_taken_port_without_a_traceback(tmp_p
             code, _, err = _cli(capsys, "serve", "--config", str(config))
             assert code == 1 and err.startswith("error: cannot start:")
             assert "Traceback" not in err
+            assert confined == [True]
+            # It was told that the kernel does not see to it, and says so.
+            assert "does not keep the receiver from opening other sockets" in caplog.text
+            assert "from here on" not in caplog.text
 
             (data / "sources.json").write_text("{ torn")
             code, _, err = _cli(capsys, "serve", "--config", str(config))
@@ -587,11 +602,16 @@ def test_service_process_starts_serves_and_stops_cleanly_on_sigterm(tmp_path):
 
         status, result = run(upload())
         assert status == 200 and result["records"] == 2
+        if filters := kernel_filters_system_calls():
+            # Each of its threads, those of the worker pool included (2: a filter).
+            for thread in Path(f"/proc/{process.pid}/task").iterdir():
+                assert "\nNoNewPrivs:\t1\nSeccomp:\t2\n" in (thread / "status").read_text()
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=30) == 0
         log = process.stderr.read()
         assert "shutting down" in log and token not in log
         assert "TLS not required" in log and "require_https is off" in log
+        assert ("from here on the receiver can open sockets to the network only" in log) is filters
         assert not sock.exists()
     finally:
         if process.poll() is None:

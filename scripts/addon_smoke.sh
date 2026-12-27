@@ -96,6 +96,7 @@ work="$(mktemp -d)"
 # way this does. Loaded further down; empty options until then.
 profile="smoke$$_the_cookie_jar"
 confined=()
+emulated="" # set where the image is for another CPU than this machine's
 # Home Assistant installs made with Supervisor 2026.12 or later start apps
 # without these four of Docker's default capabilities; earlier ones keep them.
 # The app has to do without.
@@ -160,6 +161,7 @@ confine() {
     # Emulated, every program is the emulator to the kernel, whose rules go by
     # the program's name.
     [ "${GITHUB_ACTIONS:-}" != "true" ] || fail "${platform} has to be tested on a machine of its own"
+    emulated=yes
     echo "note  the app runs without its AppArmor profile: ${platform} is emulated here"
   elif [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" != "Y" ] ||
     ! command -v apparmor_parser >/dev/null; then
@@ -716,6 +718,17 @@ for family, kind in (
   refused_so_far="$(refusals | wc -l)"
 fi
 pass "the receiver has neither the Supervisor's token nor anything else in its environment"
+# It says so only after it has tried to open one and was refused.
+docker logs "${app}" >"${work}/receiver.log" 2>&1
+if [ -n "${emulated}" ]; then
+  grep -q -F "does not keep the receiver from opening other sockets" "${work}/receiver.log" ||
+    fail "the receiver does not say that this machine cannot hold it to its sockets"
+  echo "note  the receiver runs without its limit on sockets: an emulated CPU has no such filter"
+else
+  grep -q -F "from here on the receiver can open sockets to the network only" "${work}/receiver.log" ||
+    fail "the receiver does not give up the sockets that it does not need"
+  pass "the receiver can open sockets to the network only"
+fi
 
 # The bridge reads the receiver's counters and publishes them for Home
 # Assistant: through the same per-node broker rules as everything else, so
