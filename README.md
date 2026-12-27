@@ -1,6 +1,7 @@
 # The Cookie Jar
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/infamousrusty/the-cookie-jar/badge)](https://scorecard.dev/viewer/?uri=github.com/infamousrusty/the-cookie-jar)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18881/badge)](https://www.bestpractices.dev/projects/18881)
 
 See, scan with and look after your **Biscuits** from Home Assistant: what they
 hear over Bluetooth and Wi-Fi, live and on a map, one of them or a fleet. It is
