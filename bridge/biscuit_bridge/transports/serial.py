@@ -27,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Protocol
 
 from ..stream import LineAssembler
 from .base import TransportHealth
@@ -63,6 +63,31 @@ class SerialPort(Protocol):
 
 
 PortOpener = Callable[[], SerialPort]
+
+
+class _Prompt:
+    """A pyserial port that hands over what has come, as soon as something has.
+
+    pyserial's own ``read(size)`` waits for all of ``size`` or for the time limit, so a
+    short answer would always come a whole time limit late.
+    """
+
+    __slots__ = ("_port",)
+
+    def __init__(self, port: _serial.Serial) -> None:
+        self._port = port
+
+    def read(self, size: int) -> bytes:
+        first = bytes(self._port.read(1))
+        if not first or (more := min(self._port.in_waiting, size - 1)) < 1:
+            return first
+        return first + bytes(self._port.read(more))
+
+    def write(self, data: bytes) -> int:
+        return int(self._port.write(data) or 0)
+
+    def close(self) -> None:
+        self._port.close()
 
 
 class TransportClosed(RuntimeError):
@@ -121,10 +146,7 @@ class SerialTransport:
             if _serial is None:
                 raise TransportClosed("pyserial is not installed; install requirements.txt")
             # exclusive=True -> TIOCEXCL: refuse a second opener on this host.
-            return cast(
-                "SerialPort",
-                _serial.Serial(locator, baud, timeout=read_timeout, exclusive=True),
-            )
+            return _Prompt(_serial.Serial(locator, baud, timeout=read_timeout, exclusive=True))
 
         return _open
 

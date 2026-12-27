@@ -1,13 +1,17 @@
 """Serial transport tests (ADR-0026, workplan PR-05).
 
 A fake port drives the framing, link health, reconnection and write paths with
-no hardware and no pyserial, so the logic is covered deterministically.
+no hardware and no pyserial, so the logic is covered deterministically. One test at the end
+uses pyserial on a pseudo terminal, for what only the real one does.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 import time
+import tty
 from collections.abc import Sequence
 
 import pytest
@@ -252,3 +256,29 @@ def test_default_opener_passes_exclusive_and_args(monkeypatch) -> None:
         "timeout": 2.0,
         "exclusive": True,
     }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo terminal")
+def test_a_short_answer_from_a_real_port_comes_at_once() -> None:
+    # pyserial waits for a full buffer or for its time limit, here a minute.
+    ours, theirs = os.openpty()
+    tty.setraw(theirs)
+
+    async def main() -> list[str]:
+        transport = SerialTransport(os.ttyname(theirs), read_timeout=60)
+        await transport.open()
+        try:
+            os.write(ours, b"hello\r\nand more\r\n")
+            lines = transport.lines()
+            got = [await asyncio.wait_for(anext(lines), 5) for _ in range(2)]
+            await transport.write_line(b"who\n", 5)
+            assert os.read(ours, 16) == b"who\n"
+            return got
+        finally:
+            await transport.close()
+
+    try:
+        assert asyncio.run(main()) == ["hello", "and more"]
+    finally:
+        os.close(ours)
+        os.close(theirs)
