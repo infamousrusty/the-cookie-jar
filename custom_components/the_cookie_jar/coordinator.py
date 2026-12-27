@@ -390,12 +390,11 @@ class BiscuitConnection:
             return
         scanner = devices[0].scanner
         self.connection_source = _scanner_label(scanner)
-        # A local HCI adapter identifies as hciN; anything else reaching us is a
-        # remote scanner (an ESPHome Bluetooth Proxy). Reported as best-effort.
-        src = (getattr(scanner, "source", "") or "").lower()
-        if src.startswith("hci"):
+        # By its class and not its ``source``: that is the address of an adapter of
+        # this host as well as of an ESPHome Bluetooth Proxy.
+        if isinstance(scanner, bluetooth.HaScanner):
             self.connection_path = "local"
-        elif src:
+        elif isinstance(scanner, bluetooth.BaseHaRemoteScanner):
             self.connection_path = "proxy"
         else:
             self.connection_path = "unknown"
