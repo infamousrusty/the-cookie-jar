@@ -134,7 +134,7 @@ Then:
 | Entity ids, names, areas, labels and history | Actions are called `the_cookie_jar.…` instead of `biscuit_recon.…`: change them in automations, scripts and dashboard buttons |
 | Options, the accepted terms, the audit log and the key for hashed addresses | The Biscuit's device is a new one in Home Assistant: choose it again where an automation names the device rather than an entity |
 | | `sniff_pmkid_d` and `sniff_pmkid_dl` send deauthentication frames and are attacks now: they need attacks enabled, accepted terms and `confirm` with the same key, and are refused over MQTT. See [the command catalogue](command-catalogue.md) |
-| | The state of "Last BT observation" and "Last Wi-Fi AP" is the time now, not the device or the network: an automation that used it reads [the attribute](../custom_components/the_cookie_jar/README.md#what-was-heard-last) |
+| | The state of "Last BT observation" and "Last Wi-Fi AP" is the time now, not the device or the network: an automation that used it reads [the attribute](https://github.com/infamousrusty/the-cookie-jar/blob/main/custom_components/the_cookie_jar/README.md#what-was-heard-last) |
 
 Until step 4 is done, Home Assistant may show the Biscuit under **Discovered** as
 Biscuit Recon again. Leave that card alone. **Ignore** would keep the old

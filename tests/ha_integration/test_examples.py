@@ -46,8 +46,6 @@ HELPERS = ("input_select", "input_number", "script", "automation")
 # An entity id or a pattern of them, wherever it stands: also in a template.
 ENTITY = re.compile(rf"\b(?:sensor|binary_sensor|button|event|{'|'.join(HELPERS)})\.[a-z0-9_*]+")
 
-pytestmark = pytest.mark.usefixtures("mock_bluetooth")
-
 
 @pytest.fixture
 def hass_config() -> dict:
@@ -62,7 +60,7 @@ def expected_lingering_timers() -> bool:
 
 
 @pytest.fixture(autouse=True)
-async def _installed(hass, link, mqtt_mock, caplog):
+async def _installed(hass, mock_bluetooth, link, mqtt_mock, caplog):
     """The examples, two nodes and one Biscuit, in one Home Assistant."""
     config = deepcopy(EXAMPLE)  # which Home Assistant brings up to date in place
     packages = config.pop("homeassistant")["packages"]

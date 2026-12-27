@@ -446,7 +446,7 @@ pass "node is online (TLS verified, client certificate + password accepted, ACL 
 pass "s6-overlay is PID 1"
 
 discovery="$(as_ha mosquitto_sub -t "homeassistant/+/biscuit_${node}/+/config" -v -W 5 2>/dev/null || true)"
-grep -q "^homeassistant/sensor/biscuit_${node}/bt/config " <<<"${discovery}" ||
+grep -q "^homeassistant/sensor/biscuit_${node}/scan/config " <<<"${discovery}" ||
   fail "no Home Assistant discovery message for the node"
 if grep -q "/receiver_" <<<"${discovery}"; then
   fail "upload receiver entities are announced although the receiver is off"
