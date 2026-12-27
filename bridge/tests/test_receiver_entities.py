@@ -620,12 +620,14 @@ def test_with_a_receiver_its_entities_are_announced_with_the_bridges_own():
         for topic, payload, qos, retain in sent
         if "/receiver_" in topic
     }
-    # Each says which program announced it, and in which version.
+    # Each says which program announced it, in which version, and which id it asks for.
     origin = {
         "name": "The Cookie Jar",
         "sw_version": __version__,
         "support_url": "https://github.com/infamousrusty/the-cookie-jar",
     }
+    for config, _qos, _retain in announced.values():
+        assert config.pop("default_entity_id").endswith(config["unique_id"].replace("-", "_"))
     assert announced == {
         topic: ({**config, "origin": origin}, 1, True) for topic, config in expected.items()
     }
@@ -633,17 +635,21 @@ def test_with_a_receiver_its_entities_are_announced_with_the_bridges_own():
         json.loads(payload)["origin"] == origin
         and json.loads(payload)["device"]["sw_version"] == __version__
         for topic, payload, _, _ in sent
-        if topic.endswith("/config")
+        if payload
     )
-    # The bridge's own six are still there, and nothing is cleared.
-    assert len(sent) == 6 + len(expected)
-    assert all(payload for _, payload, _, _ in sent)
+    # The bridge's own six are still there, and nothing of the receiver's is cleared.
+    assert len([payload for _, payload, _, _ in sent if payload]) == 6 + len(expected)
+    assert not [topic for topic, payload, _, _ in sent if not payload and "/receiver" in topic]
 
 
 def test_without_a_receiver_its_entities_and_topics_are_withdrawn():
     publisher, sent = _publisher(receiver=False)
     publisher._publish_discovery()
-    cleared = [(topic, qos, retain) for topic, payload, qos, retain in sent if payload == ""]
+    cleared = [
+        (topic, qos, retain)
+        for topic, payload, qos, retain in sent
+        if payload == "" and "/receiver" in topic
+    ]
     assert cleared == [
         (topic, 1, True)
         for topic in (
@@ -653,9 +659,8 @@ def test_without_a_receiver_its_entities_and_topics_are_withdrawn():
             "biscuit/node-01/receiver/status",
         )
     ]
-    # Only the receiver's topics are cleared; the bridge's six are announced.
+    # The bridge's six are announced.
     assert len([payload for _, payload, _, _ in sent if payload]) == 6
-    assert all("/receiver" in topic for topic, _, _ in cleared)
 
 
 # -- the runner ---------------------------------------------------------------

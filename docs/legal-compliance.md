@@ -42,7 +42,7 @@ scoped engagement.
 | Principle | How the project supports it |
 |---|---|
 | **Data minimisation** | `mac_mode` for the addresses of Bluetooth devices and Wi-Fi clients: `raw` / `hashed` / `truncated` (`bridge/biscuit_bridge/identity.py`). Access points keep their address and network name. RSSI floor to drop far-field noise; option to drop randomised MACs; GPS can be disabled per node. |
-| **Storage limitation** | Uploads are deleted after `receiver_retention_days` (14 by default) while the receiver runs. In Home Assistant, the example configuration sets `recorder.purge_keep_days`, excludes the last-Bluetooth and last-access-point sensors from history and purges them every night; an install without it keeps what the recorder's own default says. See the table below. |
+| **Storage limitation** | Uploads are deleted after `receiver_retention_days` (14 by default) while the receiver runs. No entity puts what a scan heard into Home Assistant's history, except the opt-in "New device seen" events: the two "last" sensors are off by default and have a time as their state (`tests/ha_integration/test_history.py` reads the database after a scan). The example configuration (`homeassistant/configuration.yaml`) sets `recorder.purge_keep_days`, leaves those times out as well and purges them every night; `tests/ha_integration/test_examples.py` compares its patterns with the entities of a real Home Assistant. An install without it keeps the times as long as the recorder's own default says. See the table below. |
 | **Security** | TLS to your own broker, per-node credentials and ACLs, access through Home Assistant's own sign-in — see `security.md`. |
 | **Pseudonymisation** | Keyed BLAKE2b hashing; rotate the key to break linkability across periods. |
 | **Purpose limitation** | Topic/entity schema surfaces only observation metadata, not payload content. |
@@ -64,7 +64,7 @@ around it.
 | The Biscuits you added: name, address, serial number, firmware version, region of the terms | Home Assistant's configuration folder | Until the entry is removed. Home Assistant keeps the address in its registries for 30 days more | Users of Home Assistant (name, address, serial number); administrators, the rest | Remove the entry |
 | Observations over MQTT (`observation/…`): Bluetooth devices and Wi-Fi clients as `mac_mode` says, access points with their address and network name as heard | Not kept by the broker: delivered once | None there; every subscriber keeps what it wants | Whoever may read the node's topics | Nothing to delete at the broker |
 | State over MQTT (`devices`, `connected`, `scan`, `telemetry`, counters of the receiver): Biscuits in range with name and address | Broker, as retained messages | Until replaced | Whoever may read the node's topics | An empty retained message to the topic |
-| "Last observation" and other sensors, the opt-in "New device seen" events, and the actions that were run, with their arguments | Home Assistant's recorder database | `recorder.purge_keep_days` (Home Assistant's default is 10 days) | Users of Home Assistant who can see the entity | `recorder.purge_entities`, or by age |
+| Link, scan state, counts and other sensors; when a Bluetooth device and an access point were last heard, if somebody switched those sensors on; the opt-in "New device seen" events; and the actions that were run, with their arguments. Up to 1.0.0-alpha.9 also what was last heard: see [below](#history-from-before-100-alpha10) | Home Assistant's recorder database | `recorder.purge_keep_days` (Home Assistant's default is 10 days) | Users of Home Assistant who can see the entity | `recorder.purge_entities`, or by age |
 | Original uploads: whole wardrive files with addresses, network names, positions and times | `/data/receiver/archive` in the app | `receiver_retention_days`, 14 by default, 1 to 365. One that could not be read is set aside for 14 more days. **Only while the receiver runs**: when it is switched off, or cannot start, nothing is deleted | Administrators, in the app; every download is audited | By age, or one upload under **Data**, which also needs the receiver to run: delete what you do not want to keep before you switch it off. The database copy is overwritten |
 | The index of those uploads, with reviews and notes | `/data/receiver/wardrive.sqlite3` | As long as the upload it came from | Administrators, in the app | With the upload |
 | Saved searches, whose text can be an address or a network name, and added lookup lists | `saved_searches.json` and `lookup_lists.json` in `/data/receiver` | Until deleted | Administrators, in the app | In the app |
@@ -76,7 +76,38 @@ around it.
 | Settings of the app, with the broker's address and account; its password is in `options.json` | `/data/options.json`, `/data/bridge.toml`, `/data/receiver.toml` | Until changed | Administrators of Home Assistant | With the app |
 | Keys for the pseudonyms | `/data/mac_hash.key`, or the option `mac_hash_key`; `/data/receiver` for first-seen events; the integration's configuration entry | Until deleted or changed | Whoever can read those folders | Delete the file or change `mac_hash_key`; for the integration, remove the Biscuit and add it again. Earlier pseudonyms can then no longer be linked to new ones |
 
-**Backups.** A full backup of Home Assistant contains the app's `/data` and the
+### History from before 1.0.0-alpha.10
+
+The sensors "Last BT observation" and "Last Wi-Fi AP" had the last device's
+identifier or the last network's name as their state, and name, address and signal
+as attributes, so Home Assistant's recorder kept each of them. The Biscuit's own words
+about an error, which can name a network or a device, were an attribute of its sensor
+"Connectivity", and with the example package also of "Biscuit last command result".
+That history goes by age (10 days, unless `recorder.purge_keep_days` says otherwise).
+
+To clear it at once, first restart Home Assistant and take over every Biscuit: until
+then the old integration goes on writing it. Then run this action under **Developer
+tools → Actions**, with the ids that your entities have:
+
+```yaml
+action: recorder.purge_entities
+data:
+  keep_days: 0
+  entity_id:
+    - binary_sensor.connectivity          # of every Biscuit
+    - sensor.biscuit_last_command_result  # of the example package
+  entity_globs:
+    - sensor.*last_bt_observation*
+    - sensor.*last_wi_fi_ap*
+```
+
+Backups from before keep what they have. So does one from the first seven days after
+the update: for so long Home Assistant keeps the last value of an entity that is gone,
+here the two that the app had over MQTT, in `.storage/core.restore_state`.
+
+### Backups
+
+A full backup of Home Assistant contains the app's `/data` and the
 configuration folder, and the recorder database unless its history is left out.
 So it holds everything above that is on disk, for as long as the backup is kept.
 Deleting an upload does not take it out of a backup. Uninstalling the app deletes

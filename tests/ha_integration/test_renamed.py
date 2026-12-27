@@ -417,11 +417,25 @@ async def test_a_device_that_was_switched_off_stays_off(hass, link, old_integrat
     await hass.async_block_till_done()
     (device,) = dr.async_entries_for_config_entry(devices, result["result"].entry_id)
     assert device.disabled_by is dr.DeviceEntryDisabler.USER
-    # Switched on again, everything on it works.
+    # Switched on again, everything on it works, but for a sensor that the old one here
+    # did not have and that a new install has switched off.
     devices.async_update_device(device.id, disabled_by=None)
     await hass.async_block_till_done()
     ours = er.async_entries_for_config_entry(er.async_get(hass), result["result"].entry_id)
-    assert ours and not [entity.entity_id for entity in ours if entity.disabled_by]
+    assert len(ours) == 10
+    assert [e.unique_id for e in ours if e.disabled_by] == [f"{ADDRESS}_bt"]
+
+
+async def test_a_last_sensor_stays_switched_on_and_keeps_its_id(hass, link, old_integration):
+    """Up to 1.0.0-alpha.9 every install had them on, with an id that Home Assistant made."""
+    er.async_get(hass).async_get_or_create(
+        "sensor", LEGACY_DOMAIN, f"{ADDRESS}_ap", suggested_object_id="last_wi_fi_ap"
+    )
+    await load(hass, old_entry(hass))
+    await hass.config_entries.flow.async_configure(await open_take_over(hass), {})
+    await hass.async_block_till_done()
+    assert entity_id(hass, DOMAIN, "ap") == "sensor.last_wi_fi_ap"
+    assert hass.states.get("sensor.last_wi_fi_ap").attributes["device_class"] == "timestamp"
 
 
 async def discover(hass, domain, address=ADDRESS):

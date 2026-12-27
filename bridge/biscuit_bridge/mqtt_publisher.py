@@ -59,11 +59,12 @@ from .preflight import (
     resolve_within,
     static_target,
 )
-from .sighting import Sighting, telemetry
+from .sighting import ACCESS_POINT, BLUETOOTH, Sighting, telemetry
 
 log = logging.getLogger("biscuit_bridge.mqtt")
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_NOT_IN_ENTITY_ID = re.compile(r"[^a-z0-9]+")
 # Who announces an entity: Home Assistant names it in its log and diagnostics.
 _ORIGIN = {
     "name": "The Cookie Jar",
@@ -176,6 +177,17 @@ def slugify(value: str) -> str:
     """Make an attacker-controlled string safe for use in a topic/id segment."""
     value = _SLUG_RE.sub("_", value.strip())
     return value[:64] or "unknown"
+
+
+def default_entity_id(component: str, unique_id: str) -> str:
+    """The entity id that an entity starts with in Home Assistant.
+
+    Left to itself Home Assistant makes one from the names of the device and the
+    entity. The node's name is the operator's to choose, so no example could say
+    what the id is. An entity that Home Assistant already has keeps the id it has;
+    one that was withdrawn in between comes back with this one.
+    """
+    return f"{component}.{_NOT_IN_ENTITY_ID.sub('_', unique_id.lower())}"
 
 
 def describe_connect_error(error: OSError) -> str:
@@ -731,8 +743,14 @@ class MqttPublisher:
             self._announce(topic, config)
 
     def _announce(self, topic: str, config: Mapping[str, Any]) -> None:
-        """One entity's discovery message, with which program and version sent it."""
-        self._publish(topic, json.dumps({**config, "origin": _ORIGIN}), qos=1, retain=True)
+        """One entity's discovery message: its id, and which program and version sent it."""
+        component = topic.removeprefix(f"{self.cfg.node.discovery_prefix}/").split("/")[0]
+        payload = {
+            **config,
+            "default_entity_id": default_entity_id(component, config["unique_id"]),
+            "origin": _ORIGIN,
+        }
+        self._publish(topic, json.dumps(payload), qos=1, retain=True)
 
     def _publish_discovery(self) -> None:
         """Announce entities to Home Assistant via MQTT discovery."""
@@ -746,33 +764,31 @@ class MqttPublisher:
         }
         dp = self.cfg.node.discovery_prefix
 
-        # Availability sensor: last BT observation as JSON attributes.
-        self._announce(
-            f"{dp}/sensor/biscuit_{node_slug}/bt/config",
-            {
-                "name": "Last BT observation",
-                "unique_id": f"biscuit_{node_slug}_bt",
-                "state_topic": f"{self.base}/observation/bt",
-                "value_template": "{{ value_json.id }}",
-                "json_attributes_topic": f"{self.base}/observation/bt",
-                "availability_topic": self.status_topic,
-                "device": device,
-            },
-        )
-
-        # Last Wi-Fi AP observation.
-        self._announce(
-            f"{dp}/sensor/biscuit_{node_slug}/ap/config",
-            {
-                "name": "Last Wi-Fi AP",
-                "unique_id": f"biscuit_{node_slug}_ap",
-                "state_topic": f"{self.base}/observation/ap",
-                "value_template": "{{ value_json.ssid | default('(hidden)') }}",
-                "json_attributes_topic": f"{self.base}/observation/ap",
-                "availability_topic": self.status_topic,
-                "device": device,
-            },
-        )
+        # When something was last heard, and nothing about it. Home Assistant's
+        # recorder keeps every state and every attribute of an entity, and over
+        # MQTT an attribute cannot be marked as not for keeping. What was heard is
+        # on the topic itself and in the app's live results.
+        for kind, key, name in (
+            (BLUETOOTH, "last_bt_observation", "Last BT observation"),
+            (ACCESS_POINT, "last_wi_fi_ap", "Last Wi-Fi AP"),
+        ):
+            # Up to 1.0.0-alpha.9 an entity of the same name showed what was heard.
+            # It goes, rather than change: while Home Assistant runs, an entity
+            # keeps the attributes it had, whatever is announced for it later.
+            self._publish(f"{dp}/sensor/biscuit_{node_slug}/{kind}/config", "", qos=1, retain=True)
+            self._announce(
+                f"{dp}/sensor/biscuit_{node_slug}/{key}/config",
+                {
+                    "name": name,
+                    "unique_id": f"biscuit_{node_slug}_{key}",
+                    "state_topic": f"{self.base}/observation/{kind}",
+                    "value_template": "{{ value_json.ts }}",
+                    "device_class": "timestamp",
+                    "enabled_by_default": False,
+                    "availability_topic": self.status_topic,
+                    "device": device,
+                },
+            )
 
         # How the broker connection is protected (tls-mutual / tls / local / plain).
         self._announce(

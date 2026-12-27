@@ -25,6 +25,7 @@ if not OLDEST:
         mock_integration,
         mock_platform,
     )
+    from pytest_homeassistant.components.recorder.common import async_wait_recording_done
 else:
     from pytest_homeassistant_custom_component.common import (
         MockConfigEntry,
@@ -37,6 +38,9 @@ else:
         mock_integration,
         mock_platform,
     )
+    from pytest_homeassistant_custom_component.components.recorder.common import (
+        async_wait_recording_done,
+    )
 
 __all__ = [
     "OLDEST",
@@ -46,6 +50,7 @@ __all__ = [
     "MockUser",
     "async_fire_mqtt_message",
     "async_fire_time_changed",
+    "async_wait_recording_done",
     "mock_config_flow",
     "mock_integration",
     "mock_platform",

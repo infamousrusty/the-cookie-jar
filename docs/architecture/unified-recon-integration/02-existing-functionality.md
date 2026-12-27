@@ -56,7 +56,7 @@ check the programme adds. "Gate" is the CI job that must stay green.
 | RP-03 | Three attack interlocks and audit, all paths | `test_attacks.py`, `tests/ha_integration/test_options_flow.py`, `test_websocket.py` [B0] | Interlock matrix test across dispatcher entry points (UI, MQTT, HA WS) | ci.yml, home-assistant.yml |
 | RP-04 | Attack commands refused over MQTT on every profile | `test_broker_profiles.py`, `addon_smoke.sh` | Per-device command topics (PR-10) included in the same refusal test | ci.yml, home-assistant.yml |
 | RP-05 | MQTT topic tree and retained restatement | `test_mqtt_broker.py`, `docs/mqtt-topics.md` | Topic contract snapshot test: legacy topics byte-identical; new topics additive | ci.yml |
-| RP-06 | Existing HA entity unique ids and names (bridge discovery) | `tests/ha_integration/test_mqtt_discovery.py` | Frozen unique-id list fixture; a changed id fails | home-assistant.yml |
+| RP-06 | Existing HA entity unique ids and names (bridge discovery) | `bridge/tests/test_discovery.py`, `tests/ha_integration/test_mqtt_discovery.py` | Frozen unique-id list fixture; a changed id fails | home-assistant.yml |
 | RP-07 | Integration entities, buttons, services | `tests/ha_integration/test_setup.py`, `test_buttons.py`, `test_service_guards.py` | None needed (integration untouched) except core-sync | home-assistant.yml |
 | RP-08 | Vendored core byte-identical | `test_core_sync.py` | Platform package stays bridge-only (not vendored) | ci.yml |
 | RP-09 | Upload ingest trust boundary | `receiver/tests/test_service_ingest.py`, `test_core_hardening.py` | Live-batch route is admin-socket only; test that ingest port rejects `/v1/live/*` | ci.yml |

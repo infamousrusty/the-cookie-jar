@@ -54,9 +54,9 @@ with and without the app, and what to change in automations.
 
 - **Discovery:** a Biscuit in range of an adapter or an **active** proxy appears
   under Settings → Devices & Services → Discovered. Add it; it becomes a device with
-  Link / Scan state / Last BT / Last Wi-Fi AP sensors, a **Last seen** and
-  **Connection path** diagnostic, a **Connectivity** binary sensor, and
-  buttons to start a Bluetooth or Wi-Fi scan and to stop one.
+  Link and Scan state sensors, a **Last seen** and **Connection path** diagnostic, a
+  **Connectivity** binary sensor, and buttons to start a Bluetooth or Wi-Fi scan and
+  to stop one. Two more sensors are [off by default](#what-was-heard-last).
 - **Commands:** call the `the_cookie_jar.run_command` action with the target
   device and a catalogue `key` (e.g. `scan_all`, `sniffbt`), with optional
   `args` such as `type=airtag` or `channels=1,6,11`. For Bluetooth scans the
@@ -101,20 +101,48 @@ with the same floor.
 ## After adding a Biscuit
 
 A claimed Biscuit is connected and **idle**, and it reports nothing until it
-is told to scan. So right after set-up *Scan state* is `idle`, *Last BT
-observation* and *Last Wi-Fi AP* are `unknown`, and the diagnostics download
-has empty `counts`. That is the expected state, not a fault.
+is told to scan. So right after set-up *Scan state* is `idle` and the diagnostics
+download has empty `counts`. That is the expected state, not a fault.
 
 The device page has three buttons:
 
 | Button | Sends | Effect |
 | --- | --- | --- |
-| **Start Bluetooth scan** | `sniffbt_all` | *Scan state* becomes `sniffbt_all`; *Last BT observation* follows the stream |
-| **Start Wi-Fi scan** | `scan_all` | *Scan state* becomes `scan_all`; *Last Wi-Fi AP* follows the stream |
+| **Start Bluetooth scan** | `sniffbt_all` | *Scan state* becomes `sniffbt_all` and its count of Bluetooth devices rises |
+| **Start Wi-Fi scan** | `scan_all` | *Scan state* becomes `scan_all` and its counts of access points and clients rise |
 | **Stop scan** | stop | *Scan state* returns to `idle` |
 
 The counts are attributes of *Scan state*. A press on a Biscuit whose link has
 dropped reconnects first; one that cannot be reached fails and says why.
+
+What the scans hear is in The Cookie Jar app, under **Live results**.
+
+### What was heard last
+
+*Last BT observation* and *Last Wi-Fi AP* are off until you switch them on, on the
+Biscuit's device page. Their state is the time something was last heard. What it was
+(name, identifier or network address, signal) is in their attributes until the next
+one is heard, for everybody who can see the entity. Home Assistant's recorder keeps
+the time and leaves the attributes out, so by themselves neither the history nor a
+backup says what was heard. What reads the attributes can still keep them:
+
+- another integration that copies states elsewhere, such as InfluxDB;
+- an automation, in its trace, which Home Assistant writes to disk when it stops
+  (`trace:` with `stored_traces: 0` in the automation prevents that);
+- an action that is given one, such as a notification: the recorder keeps what an
+  action was called with.
+
+Up to 1.0.0-alpha.9 the state was the identifier or the network's name. A Biscuit from
+then keeps both sensors switched on, with their ids. A card or an automation that used
+the state reads the attribute instead, as the card "Heard last" does in the
+[example dashboard](../../homeassistant/dashboards/recon.yaml):
+
+```jinja
+{{ state_attr('sensor.biscuit_last_wi_fi_ap', 'ssid') }}
+```
+
+What the history has from before goes by age, or
+[at once with one action](../../docs/legal-compliance.md#history-from-before-100-alpha10).
 
 The buttons offer passive scans only and cannot run an attack
 ([ADR-0015](../../docs/architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md)).

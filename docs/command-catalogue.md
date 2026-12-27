@@ -101,9 +101,7 @@ length limits, so nothing an operator types can inject a second command.
    `attacks_enabled`, env `ATTACKS_ENABLED`). Default **off**.
 3. **Explicit per-invocation confirmation.** Even with the master switch on,
    every attack command must carry `"confirm": "<the exact catalogue key>"`.
-   Missing/wrong confirm → refused. The fleet package's `biscuit_attack_arm` flag
-   and fire script date from before attacks were refused over MQTT: the script
-   sends that way, so what it sends is refused.
+   Missing/wrong confirm → refused.
 4. **Audit log.** Every command that is not passive, and every capture, is written to
    the [audit log](audit-log.md) before it is sent, with who asked for it, and what
    came of it after. So is every refusal. An attack that cannot be written there is

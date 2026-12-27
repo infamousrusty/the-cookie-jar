@@ -45,19 +45,19 @@ class BiscuitButtonDescription(ButtonEntityDescription):
 BUTTONS: tuple[BiscuitButtonDescription, ...] = (
     BiscuitButtonDescription(
         key="scan_bt",
-        name="Start Bluetooth scan",
+        translation_key="scan_bt",
         icon="mdi:bluetooth-audio",
         command_key="sniffbt_all",
     ),
     BiscuitButtonDescription(
         key="scan_wifi",
-        name="Start Wi-Fi scan",
+        translation_key="scan_wifi",
         icon="mdi:access-point",
         command_key="scan_all",
     ),
     BiscuitButtonDescription(
         key="stop_scan",
-        name="Stop scan",
+        translation_key="stop_scan",
         icon="mdi:stop-circle-outline",
         command_key=None,
     ),
@@ -111,6 +111,7 @@ class BiscuitButton(ButtonEntity):
     and one that cannot be reached fails with the reason shown to the user.
     """
 
+    _attr_has_entity_name = True
     entity_description: BiscuitButtonDescription
 
     def __init__(
