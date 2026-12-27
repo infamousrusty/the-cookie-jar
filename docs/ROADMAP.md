@@ -143,8 +143,9 @@ pull request changes these before then.
 ### Hardware-in-the-loop (HIL) validation
 
 End-to-end validation against real Biscuit hardware and a live Home Assistant
-instance is **deferred**; the owner validates devices independently for now, so
-automated HIL is not a near-term dependency. When picked up it should cover:
+instance is **deferred**; the owner validates devices independently for now, with
+[the list for a real Biscuit](testing-hardware.md) and its record, so automated
+HIL is not a near-term dependency. When picked up it should cover:
 
 - a real BLE run against a Biscuit over both paths (local adapter **and**
   ESPHome Bluetooth Proxy, proxy-only);

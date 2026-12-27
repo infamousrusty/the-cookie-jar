@@ -54,6 +54,14 @@ Home Assistant without apps (Container).
 it is the only way back. Then update the app, restart Home Assistant when it asks,
 and press **Take over your Biscuit**. Entity ids, history and options stay.
 
+### Which Home Assistant
+
+The current release and the nine before it are supported: 2026.3 or later, today.
+Every change is tested on the oldest of them and on the current one, and the beta
+of the next one is tried before it is released. **Use 2026.12.2 or later**: it is
+[a critical security update](https://www.home-assistant.io/blog/2026/12/11/critical-security-update-in-home-assistant-2026-12-2/)
+of Home Assistant itself.
+
 ## One product, two halves
 
 Home Assistant keeps its Bluetooth proxies to itself: only an integration can

@@ -55,6 +55,7 @@ nav:
   - Legal & compliance: legal-compliance.md
   - Legal interlock: legal-interlock.md
   - Testing: testing.md
+  - Testing with a real Biscuit: testing-hardware.md
   - Platform contracts: contracts/README.md
   - Devices:
       - Overview and order: devices/README.md
