@@ -50,7 +50,7 @@ from . import __version__, receiver_entities, supervisor
 from .access import IpNetwork
 from .commands import CommandError
 from .config import BridgeConfig
-from .parser import APObservation, BTObservation, STAObservation, Telemetry
+from .parser import Telemetry
 from .preflight import (
     BrokerNotUsable,
     Finding,
@@ -59,6 +59,7 @@ from .preflight import (
     resolve_within,
     static_target,
 )
+from .sighting import Sighting, telemetry
 
 log = logging.getLogger("biscuit_bridge.mqtt")
 
@@ -638,54 +639,10 @@ class MqttPublisher:
             mqtt.MQTT_ERR_SUCCESS
         )
 
-    def publish_observation(self, obs: BTObservation, display_id: str) -> None:
-        topic = f"{self.base}/observation/bt"
-        self._publish(
-            topic,
-            json.dumps(
-                {
-                    "id": display_id,
-                    "name": obs.name,
-                    "rssi": obs.rssi,
-                    "type": obs.dev_type,
-                    "ts": obs.observed_at,
-                }
-            ),
-            qos=0,
-        )
-
-    def publish_ap(self, obs: APObservation) -> None:
-        self._publish(
-            f"{self.base}/observation/ap",
-            json.dumps(
-                {
-                    "ssid": obs.ssid,
-                    "bssid": obs.bssid,
-                    "channel": obs.channel,
-                    "band": obs.band,
-                    "rssi": obs.rssi,
-                    "security": obs.security,
-                    "ts": obs.observed_at,
-                }
-            ),
-            qos=0,
-        )
-
-    def publish_sta(self, obs: STAObservation, display_id: str) -> None:
-        self._publish(
-            f"{self.base}/observation/sta",
-            json.dumps(
-                {
-                    "id": display_id,
-                    "bssid": obs.bssid,
-                    "channel": obs.channel,
-                    "band": obs.band,
-                    "rssi": obs.rssi,
-                    "ts": obs.observed_at,
-                }
-            ),
-            qos=0,
-        )
+    def publish_sighting(self, seen: Sighting) -> None:
+        """One observation, on the topic of its kind."""
+        payload = json.dumps({**seen.published(), "ts": seen.at})
+        self._publish(f"{self.base}/observation/{seen.kind}", payload, qos=0)
 
     def publish_devices(self, devices: list) -> None:
         """Retained list of Biscuit devices discovered in range."""
@@ -704,7 +661,8 @@ class MqttPublisher:
         self._publish(f"{self.base}/scan", state, qos=1, retain=True)
 
     def publish_telemetry(self, tel: Telemetry) -> None:
-        self._publish(f"{self.base}/telemetry", json.dumps(tel.raw), qos=0, retain=True)
+        if known := telemetry(tel):
+            self._publish(f"{self.base}/telemetry", json.dumps(known), qos=0, retain=True)
 
     def publish_command_result(self, result: dict) -> None:
         self._publish(f"{self.cmd_topic}/result", json.dumps(result), qos=1)

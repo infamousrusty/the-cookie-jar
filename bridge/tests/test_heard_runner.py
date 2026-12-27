@@ -23,6 +23,7 @@ from biscuit_bridge.identity import MacMode
 from biscuit_bridge.mqtt_publisher import MqttPublisher
 from biscuit_bridge.runner import FROM_INTERFACE, LINK_LOST, OVER_MQTT, Runner
 from biscuit_bridge.scan_state import ELSEWHERE
+from biscuit_bridge.sighting import Sighting
 
 FIXED = "00:11:22:33:44:55"
 RANDOM = "02:11:22:33:44:55"  # locally administered
@@ -68,8 +69,13 @@ def test_the_signal_floor_holds_for_the_list_as_for_the_counts(cfg):
     runner = Runner(cfg, StubPublisher())
     runner._on_line(f"DATA:BT:Far,{FIXED},-81,BLE")
     runner._on_line(f"DATA:STA:{FIXED},-81")
+    runner._on_line(f"DATA:AP:Far,{FIXED},36,-81,[OPEN]")
+    runner._on_line(f"DATA:BEACON:Far,{FIXED},36,-81,[OPEN]")
     assert heard(runner) == []
-    assert runner.counts == {"bt": 0, "ap": 0, "sta": 0}
+    assert runner.counts == NOBODY
+    runner.min_rssi = -81  # as a command sets it
+    runner._on_line(f"DATA:AP:Far,{FIXED},36,-81,[OPEN]")
+    assert (len(heard(runner)), runner.counts["ap"]) == (1, 1)
 
 
 def test_randomised_addresses_are_left_out_when_the_operator_says_so(cfg):
@@ -88,10 +94,10 @@ class StationPublisher(StubPublisher):
     """Keeps what goes out about Wi-Fi stations."""
 
     def __init__(self) -> None:
-        self.stations: list[tuple] = []
+        self.stations: list[Sighting] = []
 
-    def publish_sta(self, *args) -> None:
-        self.stations.append(args)
+    def publish_sighting(self, seen) -> None:
+        self.stations.append(seen)
 
 
 def test_a_station_is_published_under_the_id_the_list_shows(cfg):
@@ -99,9 +105,9 @@ def test_a_station_is_published_under_the_id_the_list_shows(cfg):
     runner = Runner(cfg, publisher)
     runner._on_line(f"DATA:STA:{FIXED},{RANDOM},36,2")
     [item] = heard(runner)
-    [(obs, display_id)] = publisher.stations
-    assert display_id == item["id"] != FIXED
-    assert (obs.bssid, obs.channel, obs.rssi) == (RANDOM, 36, 2)
+    [seen] = publisher.stations
+    assert seen.id == item["id"] != FIXED
+    assert (seen.network, seen.channel, seen.rssi) == (RANDOM, 36, 2)
     assert (item["network"], item["channel"], item["rssi"]) == (RANDOM, 36, 2)
 
 
@@ -231,8 +237,8 @@ def test_a_beacon_is_listed_and_counted_but_not_published(cfg):
         runner._on_line(f"DATA:BEACON:Net,{FIXED},36,-50,[WPA2_PSK]")
     assert publisher.sent == []
     runner._on_line(f"DATA:AP:Net,{FIXED},36,-55,[WPA2_PSK]")
-    [(name, obs)] = publisher.sent
-    assert (name, obs.bssid, obs.rssi) == ("publish_ap", FIXED, -55)
+    [(name, seen)] = publisher.sent
+    assert (name, seen.kind, seen.id, seen.rssi) == ("publish_sighting", "ap", FIXED, -55)
     [item] = heard(runner)  # one network, however it was heard
     assert (item["kind"], item["seen"], runner.counts["ap"]) == ("ap", 4, 4)
 
@@ -249,9 +255,9 @@ def test_a_tracker_and_an_ibeacon_are_bluetooth_devices_like_any_other(cfg, reco
     runner = Runner(cfg, publisher)
     runner._on_line("DATA:" + record)
     [item] = heard(runner)
-    [(name, _obs, display_id)] = publisher.sent
+    [(name, seen)] = publisher.sent
     assert (item["kind"], item["detail"], runner.counts["bt"]) == ("bt", detail, 1)
-    assert (name, display_id) == ("publish_observation", item["id"])
+    assert (name, seen.kind, seen.id) == ("publish_sighting", "bt", item["id"])
     assert item["id"] != FIXED
 
 

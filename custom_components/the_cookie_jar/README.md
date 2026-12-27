@@ -94,10 +94,9 @@ is first set up and kept in the config entry; it is never shown, logged or put
 in diagnostics. Removing a Biscuit and adding it again creates a new key, so
 pseudonyms from before no longer match (that is how to rotate it).
 
-The **RSSI floor** leaves out what is heard more weakly: Bluetooth devices, Wi-Fi
-clients, probe requests, disconnect frames and detections, but not access points.
-It is new for Wi-Fi clients, so their count can be lower than before with the same
-floor.
+The **RSSI floor** leaves out what is heard more weakly, whatever it is. That is new
+for Wi-Fi clients and for access points, so their counts can be lower than before
+with the same floor.
 
 ## After adding a Biscuit
 

@@ -55,9 +55,10 @@ import aiohttp
 
 from . import __version__, handshake
 from .catalogue import INDEX, STOP_COMMANDS
-from .heard import FINDS, FOUND, KINDS, MAX_ASKS, PLACES
+from .heard import FINDS, MAX_ASKS, PLACES
 from .scan_state import IDLE, NOTHING_TOLD
 from .scans import TOPIC_IDS
+from .sighting import FOUND, KINDS
 
 log = logging.getLogger("biscuit_bridge.ha_devices")
 

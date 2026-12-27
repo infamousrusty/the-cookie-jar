@@ -39,21 +39,15 @@ from .catalogue import INDEX, STOP_COMMANDS
 from .commands import CommandError, catalogue_entry, normalised, plan
 from .config import BridgeConfig
 from .heard import EXPIRE_EVERY_SECONDS, HeardTable
-from .identity import device_words, is_locally_administered, pseudonymise
+from .identity import device_words
 from .loops import Loops, being_cancelled
 from .mqtt_publisher import NOT_AN_OBJECT, MqttPublisher
 from .parser import (
     BISCUIT_ERROR,
     BISCUIT_REFUSED,
-    APObservation,
-    BTObservation,
-    Detection,
-    DisconnectObservation,
     ErrorFrame,
     FrameCounts,
-    ProbeObservation,
     RspFrame,
-    STAObservation,
     StatusFrame,
     Telemetry,
     TimeRequest,
@@ -63,6 +57,7 @@ from .parser import (
 from .preflight import Finding
 from .receiver_entities import ReceiverMonitor, StatusSource
 from .scan_state import ELSEWHERE, ScanState
+from .sighting import OBSERVATIONS, Observation, Policy, sighting
 from .stream import TIME_SYNC_MIN_INTERVAL, MinInterval
 
 log = logging.getLogger("biscuit_bridge.runner")
@@ -668,7 +663,7 @@ class Runner:
     def _note_refusal(self, answer: RspFrame) -> None:
         """The Biscuit has answered a command; what matters is when it rejects one."""
         if answer.refusal is None:
-            log.debug("RSP %s=%s", answer.command, answer.result)
+            log.debug("the Biscuit answered a command")
             return
         self._biscuit_says(BISCUIT_REFUSED, answer.refusal)
         log.warning("the Biscuit refused a command")
@@ -733,19 +728,8 @@ class Runner:
 
     def _on_line(self, line: str) -> None:
         result = parse_line(line)
-        if isinstance(result, BTObservation):
-            self._handle_bt(result)
-        elif isinstance(result, APObservation):
-            self.counts["ap"] += 1
-            self.heard.access_point(result)
-            # Not each beacon: a network sends about ten a second, and every one
-            # would be a new state for Home Assistant to keep.
-            if not result.beacon:
-                self.pub.publish_ap(result)
-        elif isinstance(result, STAObservation):
-            self._handle_station(result)
-        elif isinstance(result, ProbeObservation | DisconnectObservation | Detection):
-            self._handle_live_only(result)
+        if isinstance(result, OBSERVATIONS):
+            self._note(result)
         elif isinstance(result, FrameCounts):
             self.heard.count_frames(result)
         elif isinstance(result, Telemetry):
@@ -753,14 +737,16 @@ class Runner:
         elif isinstance(result, RspFrame):
             self._note_refusal(result)
         elif isinstance(result, StatusFrame):
-            log.debug("STATUS %s %s", result.code, result.text)
+            log.debug("the Biscuit reported its status")
         elif isinstance(result, ErrorFrame):
             self._biscuit_says(BISCUIT_ERROR, result.error)
             log.warning("the Biscuit reported an error")
         elif isinstance(result, TimeRequest):
             self._answer_time_request()
         elif isinstance(result, Unknown):
-            log.debug("unparsed (%s): %r", result.reason, result.line[:80])
+            # Not the line: it can name a network or a device. The capture tool
+            # shows lines, with what they name replaced.
+            log.debug("a line of %d characters was not read (%s)", len(line), result.reason)
 
     def _answer_time_request(self) -> None:
         """Reply to TIME:REQUEST: on the loop, at most once per interval.
@@ -776,55 +762,30 @@ class Runner:
         future = asyncio.run_coroutine_threadsafe(ble.send_time_sync(), loop)
         future.add_done_callback(_log_time_sync_failure)
 
-    def _handle_bt(self, obs: BTObservation) -> None:
-        if obs.rssi < self.min_rssi:
+    def _note(self, obs: Observation) -> None:
+        """An observation, to wherever it may go: what may be known of it decides ``sighting``."""
+        seen = sighting(obs, self._policy())
+        if seen is None:
             return
-        if self._drops(obs.mac):
-            return
-        display_id = self._shown_id(obs.mac)
-        self.counts["bt"] += 1
-        self.heard.bluetooth(obs, display_id, looked_for=self.scan.looked_for(obs.dev_type))
-        self.pub.publish_observation(obs, display_id)
-
-    def _handle_station(self, obs: STAObservation) -> None:
-        if obs.rssi is not None and obs.rssi < self.min_rssi:
-            return
-        self.counts["sta"] += 1
-        # A phone or laptop: its address leaves here only as the operator's
-        # privacy mode shows it, and not at all when they chose to drop it.
-        if obs.mac is None or self._drops(obs.mac):
-            return
-        display_id = self._shown_id(obs.mac)
-        self.heard.station(obs, display_id)
-        self.pub.publish_sta(obs, display_id)
-
-    def _handle_live_only(self, obs: ProbeObservation | DisconnectObservation | Detection) -> None:
-        """What the live list shows and nothing else gets: not counted, not published."""
-        if obs.rssi is not None and obs.rssi < self.min_rssi:
-            return
-        if isinstance(obs, ProbeObservation):
-            if not self._drops(obs.mac):
-                self.heard.probe(obs, self._shown_id(obs.mac))
-        elif isinstance(obs, DisconnectObservation):
-            # A phone that leaves its network says so under its own address.
-            # What claims to come from the network itself is always kept.
-            if obs.source != obs.bssid and self._drops(obs.source):
-                return
-            self.heard.disconnect(obs, obs.shown_id(self._shown_id))
-        else:
-            # Kept even when ``drop_randomised`` is on: that option is about
-            # people's devices, and to leave out what was searched for because
-            # of the kind of address it uses would read as "nothing here".
-            self.heard.detection(obs, obs.shown_id(self._shown_id))
+        if not seen.live_only:
+            self.counts[seen.kind] += 1
+        self.heard.note(seen, looked_for=self.scan.looked_for(seen.detail))
+        # Not each beacon: a network sends about ten a second, and every one
+        # would be a new state for Home Assistant to keep.
+        if seen.id and not (seen.live_only or seen.beacon):
+            self.pub.publish_sighting(seen)
 
     # -- helpers ---------------------------------------------------------
 
-    def _drops(self, mac: str) -> bool:
-        """Whether the operator chose not to keep this address (``drop_randomised``)."""
-        return self.cfg.privacy.drop_randomised and is_locally_administered(mac)
-
-    def _shown_id(self, mac: str) -> str:
-        return pseudonymise(mac, self.cfg.privacy.mac_mode, self.cfg.privacy.mac_hash_key)
+    def _policy(self) -> Policy:
+        privacy = self.cfg.privacy
+        return Policy(
+            mac_mode=privacy.mac_mode,
+            mac_hash_key=privacy.mac_hash_key,
+            min_rssi=self.min_rssi,
+            drop_randomised=privacy.drop_randomised,
+            ref_key=self.heard.ref_key,
+        )
 
     def _set_scan_state(self, state: str, kind: str = "") -> None:
         self.scan.written(state, kind)

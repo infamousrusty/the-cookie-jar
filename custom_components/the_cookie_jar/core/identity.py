@@ -39,9 +39,12 @@ GENERATED_KEY_BYTES = 32
 # An address in a text, with separators or without.
 _ADDRESS_IN_TEXT = re.compile(
     r"(?<![0-9A-Fa-f])"
-    r"(?:[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5,}|[0-9A-Fa-f]{12})"
+    r"(?:[0-9A-Fa-f]{2}(?:[ :._-][0-9A-Fa-f]{2}){5,}"
+    r"|[0-9A-Fa-f]{4}(?:[ :._-][0-9A-Fa-f]{4}){2}"
+    r"|[0-9A-Fa-f]{12})"
     r"(?![0-9A-Fa-f])"
 )
+_ADDRESS = "(address)"
 _MAX_WORDS = 64
 
 
@@ -112,6 +115,22 @@ def pseudonymise(mac: str, mode: MacMode, key: bytes) -> str:
     raise ValueError(f"unknown MacMode: {mode!r}")
 
 
+def without_addresses(text: str, own: str = "") -> str:
+    """``text`` with every address in it replaced, whatever separates its digits.
+
+    ``own`` is the address of the device that says it. That one is found also where
+    other hexadecimal digits stand right beside it, which hides any other, and so are
+    its last octets, two or more: many devices are called after those, and beside the
+    vendor's part, which truncated mode shows, they would be most of it or all.
+    """
+    digits = own.replace(":", "").upper()
+    said = "".join(ch for ch in text.upper() if ch in "0123456789ABCDEF")
+    for end in (digits[start:] for start in (0, 2, 4, 6, 8)):  # the most of it first
+        if end and end in said:
+            text = re.sub(r"[\W_]*".join(end), _ADDRESS, text, flags=re.IGNORECASE)
+    return _ADDRESS_IN_TEXT.sub(_ADDRESS, text)
+
+
 def device_words(text: str) -> str:
     """What a device says went wrong, for an administrator to read.
 
@@ -121,4 +140,4 @@ def device_words(text: str) -> str:
     entity, a broker or a log.
     """
     printable = "".join(ch for ch in text if ch.isprintable())
-    return _ADDRESS_IN_TEXT.sub("(address)", printable).strip()[:_MAX_WORDS]
+    return without_addresses(printable).strip()[:_MAX_WORDS]

@@ -308,7 +308,7 @@ update moves an install to plain MQTT.
 | `integration` | What the app does with its Home Assistant integration: `install` (default), `leave` or `remove`. See [The Home Assistant integration](#the-home-assistant-integration) |
 | `mac_mode` | `raw` / `hashed` (default) / `truncated` data-minimisation mode for the addresses of Bluetooth devices and Wi-Fi clients. Access points always keep theirs |
 | `mac_hash_key` | Optional. See below. Masked in the UI |
-| `min_rssi` | RSSI floor (dBm) |
+| `min_rssi` | RSSI floor (dBm). What was heard more weakly is neither shown, counted nor published |
 | `drop_randomised` | Drop randomised (locally administered) MAC addresses. For a Biscuit on this app's own Bluetooth or cable; the integration has no such option |
 | `ble_discover_interval` | Seconds between device re-scans |
 | `legal_region` | Terms variant for this node: `uk_eu`, `us` or `international` (default). A country code or locale is accepted |

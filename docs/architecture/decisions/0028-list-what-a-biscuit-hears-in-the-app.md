@@ -65,8 +65,10 @@ BSSID, as in the integration's "Last access point" and the MQTT topic. A Wi-Fi
 client's entry also names the BSSID it was last heard with, so the list says who
 was on which network: under the pseudonym, for the same 30 minutes, in memory
 only.
-Sightings weaker than `min_rssi` are left out where they are left out of the
-counts. The options are those of whatever holds the connection: the integration
+Sightings weaker than `min_rssi` are left out, access points among them, and are
+not counted (since 1.0.0-alpha.10; before, the floor did not hold for access
+points). One function applies these options for the list, for MQTT and for the
+entities (`bridge/biscuit_bridge/sighting.py`). The options are those of whatever holds the connection: the integration
 entry's for a Biscuit behind Home Assistant, the app's for its own Bluetooth or
 cable. `drop_randomised`, which leaves out randomised addresses, exists only in
 the app.

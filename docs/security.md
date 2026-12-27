@@ -142,6 +142,9 @@ with its own risks in section 4.
   `mac_mode` says. A flood of made-up devices replaces entries and cannot grow the
   list, and names are reduced to short printable text at the source
   (`bridge/biscuit_bridge/heard.py`, ADR-0028).
+- **One place decides what may leave of what a scan hears**
+  (`bridge/biscuit_bridge/sighting.py`): see the
+  [table below](#what-leaves-of-what-a-scan-hears).
 - **The app is confined by the kernel** — `addon/apparmor.txt`. No process may
   write to a program, a library or the integration's files in the image; write
   anywhere but the app's data and temporary folders; use a raw socket; mount;
@@ -215,6 +218,45 @@ with its own risks in section 4.
   Section 4 says what remains.
 - **Authenticated, integrity-checked OTA** for ESPHome nodes (native OTA with
   password), unlike the stock firmware's unsigned OTA.
+
+### What leaves of what a scan hears
+
+The live list, MQTT and the entities take a record that `sighting.py` has made, and
+nothing else ([ADR-0028](architecture/decisions/0028-list-what-a-biscuit-hears-in-the-app.md)).
+It
+
+- leaves out what is weaker than `min_rssi`, whatever it is;
+- leaves out people's devices with a randomised address when `drop_randomised` is on;
+- calls a device what `mac_mode` makes of its address, and takes an address out of
+  the name that the device gives itself, unless the mode is `raw`: a whole one, and
+  the last two octets or more of its own, which many devices are called after;
+- has no field that is not listed there. The same goes for what a Biscuit reports of
+  its own state.
+
+A test works this table out from the code. The columns `raw`, `hashed` and
+`truncated` say what stands for the device in each mode.
+
+| What a Biscuit hears | `raw` | `hashed` | `truncated` | Live results | MQTT | Entity |
+|---|---|---|---|---|---|---|
+| A Bluetooth device | its address | a pseudonym | the vendor's part | yes | yes | yes |
+| A tracker | its address | a pseudonym | the vendor's part | yes | yes | yes |
+| An iBeacon | its address | a pseudonym | the vendor's part | yes | yes | yes |
+| A Wi-Fi client on a network | its address | a pseudonym | the vendor's part | yes | yes | no |
+| A Wi-Fi client asking for a network | its address | a pseudonym | the vendor's part | yes | no | no |
+| An access point | its address | its address | its address | yes | yes | yes |
+| One of an access point's beacons | its address | its address | its address | yes | no | yes |
+| A network telling a device to leave | its address | its address | its address | yes | no | no |
+| A device leaving a network | its address | a pseudonym | the vendor's part | yes | no | no |
+| A Pineapple, which is an access point | its address | its address | its address | yes | no | no |
+| A Pwnagotchi | its address | a pseudonym | the vendor's part | yes | no | no |
+| A Flock camera | its address | a pseudonym | the vendor's part | yes | no | no |
+| Meta glasses | its address | a pseudonym | the vendor's part | yes | no | no |
+| A nyanBOX badge | its address | a pseudonym | the vendor's part | yes | no | no |
+| Another Biscuit | its address | a pseudonym | the vendor's part | yes | no | no |
+
+An access point is shown by its address in every mode, and so is the network that a
+client was heard with. A name is what the device announces: it can still say whose it
+is. The app's own log says that a line could not be read, and never what was in it.
 
 ## 4. Residual risks & mitigations
 

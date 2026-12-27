@@ -12,12 +12,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from hearing import hear
 
 import biscuit_bridge.webui_app as webui_app
-from biscuit_bridge.heard import FINDS, KINDS, HeardTable
+from biscuit_bridge.heard import FINDS, HeardTable
 from biscuit_bridge.parser import parse_line
 from biscuit_bridge.scan_rota import INTERNAL, NOT_TAKEN, RESTARTED, TAKEN_OVER
 from biscuit_bridge.scans import TOPICS, looked_for, turns
+from biscuit_bridge.sighting import KINDS
 
 _STATIC = Path(webui_app.__file__).parent / "static"
 _NODE = shutil.which("node")
@@ -61,14 +63,7 @@ def _entry(line: str, times: int = 1, looked_for: str = "") -> dict:
     table = HeardTable()
     record = parse_line(line)
     for _ in range(times):
-        if line.startswith("DATA:DEAUTH:"):
-            table.disconnect(record, record.shown_id(str))
-        elif line.startswith("DATA:PROBE:"):
-            table.probe(record, record.mac)
-        elif line.startswith(("DATA:FINDMY:", "DATA:IBEACON:", "DATA:BT:")):
-            table.bluetooth(record, record.mac, looked_for=looked_for)
-        else:
-            table.detection(record, record.mac)
+        hear(table, record, looked_for=looked_for)
     [item] = table.snapshot(1)["items"]
     return item
 

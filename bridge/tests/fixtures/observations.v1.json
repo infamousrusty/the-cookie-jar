@@ -1,0 +1,49 @@
+{
+  "device": "02:00:00:00:00:0A",
+  "network": "66:55:44:33:22:11",
+  "records": {
+    "bluetooth": "DATA:BT:NAME,02:00:00:00:00:0A,-60,BLE",
+    "tracker": "DATA:FINDMY:02:00:00:00:00:0A,-60,DULT,1",
+    "ibeacon": "DATA:IBEACON:02:00:00:00:00:0A,-60,00000000-0000-4000-8000-0000000000FF,1,2,-59,1",
+    "client": "DATA:STA:02:00:00:00:00:0A,66:55:44:33:22:11,36,-60",
+    "probe": "DATA:PROBE:02:00:00:00:00:0A,Example,6,-60",
+    "access_point": "DATA:AP:Example,66:55:44:33:22:11,36,-60,[WPA2_PSK]",
+    "beacon": "DATA:BEACON:Example,66:55:44:33:22:11,36,-60,[WPA2_PSK]",
+    "disconnect": "DATA:DEAUTH:66:55:44:33:22:11,02:00:00:00:00:0A,66:55:44:33:22:11,6,-60,deauth",
+    "leaving": "DATA:DEAUTH:02:00:00:00:00:0A,66:55:44:33:22:11,66:55:44:33:22:11,6,-60,disassoc",
+    "pineapple": "DATA:PINE:Example,66:55:44:33:22:11,6,-60,open network",
+    "pwnagotchi": "DATA:PWN:NAME,02:00:00:00:00:0A,6,-60,pwnagotchi,3",
+    "flock": "DATA:FLOCK:02:00:00:00:00:0A,NAME,-60,TN1,name,BLE",
+    "meta": "DATA:META:02:00:00:00:00:0A,NAME,-60,0x01AB,company",
+    "nyanbox": "DATA:NYANBOX:02:00:00:00:00:0A,NAME,-60,4,1.2,Novice,1,0",
+    "biscuit": "DATA:BISCUIT:02:00:00:00:00:0A,NAME,-60,MODEL,Mini"
+  },
+  "titles": {
+    "bluetooth": "A Bluetooth device",
+    "tracker": "A tracker",
+    "ibeacon": "An iBeacon",
+    "client": "A Wi-Fi client on a network",
+    "probe": "A Wi-Fi client asking for a network",
+    "access_point": "An access point",
+    "beacon": "One of an access point's beacons",
+    "disconnect": "A network telling a device to leave",
+    "leaving": "A device leaving a network",
+    "pineapple": "A Pineapple, which is an access point",
+    "pwnagotchi": "A Pwnagotchi",
+    "flock": "A Flock camera",
+    "meta": "Meta glasses",
+    "nyanbox": "A nyanBOX badge",
+    "biscuit": "Another Biscuit"
+  },
+  "entities": ["bluetooth", "tracker", "ibeacon", "access_point", "beacon"],
+  "telemetry": [
+    "v",
+    "c5Connected",
+    "c5State",
+    "wroomHeap",
+    "c5Heap",
+    "wroomCpuMhz",
+    "c5CpuMhz",
+    "temperatureC"
+  ]
+}
