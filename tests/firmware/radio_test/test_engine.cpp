@@ -1,6 +1,6 @@
 // Tests of the radio test engine on a simulated radio and clock.
 //
-// Built and run by bridge/tests/test_radio_test_engine.py, with the address
+// Built and run by tests/firmware/test_radio_test_engine.py, with the address
 // and undefined behaviour sanitizers on.
 //
 // SPDX-License-Identifier: Apache-2.0
