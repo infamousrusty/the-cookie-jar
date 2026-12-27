@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://the-cookie-jar/contracts/sdr/audit-event.v1.schema.json",
+  "$ref": "#/$defs/AuditEvent",
+  "$defs": {
+    "AuditEvent": {
+      "title": "AuditEvent",
+      "description": "Who did what to what, and how it ended. Never what was heard.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "audit_id": {
+          "type": "string",
+          "pattern": "^(?:a_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "actor": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^(?:[a-z][a-z_]*(\\.[a-z_]+)+)$(?!\\n)"
+        },
+        "object_id": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "outcome": {
+          "$ref": "#/$defs/Outcome"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 45,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        }
+      },
+      "required": [
+        "v",
+        "audit_id",
+        "at",
+        "actor",
+        "action",
+        "outcome"
+      ],
+      "additionalProperties": false
+    },
+    "Outcome": {
+      "title": "Outcome",
+      "description": "How an audited action ended.",
+      "enum": [
+        "done",
+        "failed",
+        "refused"
+      ]
+    }
+  }
+}

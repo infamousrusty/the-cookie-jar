@@ -1,0 +1,106 @@
+"""What the code of the platform must not contain or import."""
+
+from __future__ import annotations
+
+import ast
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+from biscuit_bridge.platform import errors as app_errors
+from biscuit_bridge.platform import ids as app_ids
+from cookie_jar_sdr.contracts import IdKind, errors, new_id
+
+REPO = Path(__file__).resolve().parents[2]
+PACKAGE = REPO / "sdr" / "cookie_jar_sdr"
+SOURCES = sorted(PACKAGE.rglob("*.py"))
+
+#: What each part may import of the others. A new part needs a row here, and with
+#: it a decision about what it may know.
+MAY_IMPORT: dict[str, set[str]] = {
+    "contracts": set(),
+    "hardware": {"contracts"},
+}
+#: Third-party libraries, by part.
+LIBRARIES: dict[str, set[str]] = {
+    "contracts": {"msgspec"},
+    "hardware": set(),
+}
+
+
+def _part(path: Path) -> str:
+    inside = path.relative_to(PACKAGE).parts
+    return inside[0] if len(inside) > 1 else ""
+
+
+def _imports(path: Path) -> tuple[set[str], set[str]]:
+    """The parts of the platform and the top-level packages that a file imports."""
+    package = ("cookie_jar_sdr", *path.relative_to(PACKAGE).parts[:-1])
+    parts, outside = set(), set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = package[: len(package) - node.level + 1] if node.level else ()
+            module = ".".join([*base, *([node.module] if node.module else [])])
+            names = [module, *(f"{module}.{alias.name}" for alias in node.names)]
+        else:
+            continue
+        for name in names:
+            top, _, rest = name.partition(".")
+            if top != "cookie_jar_sdr":
+                outside.add(top)
+            elif rest:
+                parts.add(rest.split(".")[0])
+    return parts, outside
+
+
+def _known_parts() -> set[str]:
+    return {_part(path) for path in SOURCES} - {""}
+
+
+def test_every_part_has_its_row():
+    assert _known_parts() == set(MAY_IMPORT) == set(LIBRARIES)
+
+
+@pytest.mark.parametrize("path", SOURCES, ids=lambda p: p.relative_to(PACKAGE).as_posix())
+def test_a_part_imports_only_what_it_may(path):
+    part = _part(path)
+    parts, outside = _imports(path)
+    known = _known_parts()
+    assert (parts & known) - {part} <= MAY_IMPORT.get(part, set())
+    third_party = outside - sys.stdlib_module_names
+    assert third_party <= LIBRARIES.get(part, set())
+
+
+def test_the_import_reader_sees_a_forbidden_import(tmp_path, monkeypatch):
+    """The test above is only worth something if it can fail."""
+    monkeypatch.setitem(globals(), "PACKAGE", tmp_path)
+    (tmp_path / "contracts").mkdir()
+    probe = tmp_path / "contracts" / "probe.py"
+    probe.write_text("from ..hardware import esp32\nfrom biscuit_bridge import x\n", "utf-8")
+    parts, outside = _imports(probe)
+    assert "hardware" in parts
+    assert outside == {"biscuit_bridge"}
+
+
+#: Words by which the known radio libraries transmit.
+TRANSMIT = re.compile(
+    r"SOAPY_SDR_TX|writeStream|activate_tx|start_tx|set_tx|hackrf_start_tx|transmit\(|bladerf_sync_tx",
+    re.IGNORECASE,
+)
+
+
+def test_no_code_can_transmit():
+    assert TRANSMIT.search("dev.writeStream(tx, samples)")
+    found = [path.name for path in SOURCES if TRANSMIT.search(path.read_text(encoding="utf-8"))]
+    assert found == []
+
+
+def test_formats_shared_with_the_app_are_the_same():
+    """The platform imports nothing from the app, so only this notices a change."""
+    assert app_ids.DEVICE_ID_RE.fullmatch(new_id(IdKind.DEVICE))
+    assert app_ids.ULID_RE.fullmatch(new_id(IdKind.EVENT).removeprefix(IdKind.EVENT.value))
+    assert all(app_errors.is_error_code(code) for code in errors.ERROR_CODES)

@@ -61,6 +61,18 @@ updates:
     open-pull-requests-limit: 5
     labels: ["dependencies", "python"]
 
+  # SDR platform runtime dependencies.
+  - package-ecosystem: pip
+    directory: "/sdr"
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "python"]
+
   # The app image's hashed lock (addon/requirements.in -> requirements.txt,
   # a pip-compile pair), so the pins do not go stale: one grouped pull request
   # moves them, with their hashes. The lock is compiled from the two range

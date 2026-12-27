@@ -1,0 +1,7 @@
+# Runtime dependencies of the SDR platform. Each process installs only what it
+# needs; the images, and with them a lock file with hashes, come with the
+# processes. So far there are formats only, and they need one library.
+#
+# msgspec is the parser of everything that crosses a boundary. The floor is the
+# version that the tests ran with.
+msgspec>=0.23.0,<0.24

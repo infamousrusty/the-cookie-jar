@@ -46,3 +46,5 @@ test, and a small one of our own follows if that proves useful.
 - Design: [SDR](../../ingest/sdr.md)
 - Builds on [0006](0006-unified-add-on-platform.md) and
   [0023](0023-live-observation-data-model.md)
+- Amended by [0050](0050-build-the-software-radio-platform-beside-the-app.md): the
+  separate part is a platform of the project's own

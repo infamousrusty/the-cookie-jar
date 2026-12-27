@@ -44,3 +44,9 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0034 | [One product: the app installs its Home Assistant integration](0034-one-product-the-app-installs-its-integration.md) | accepted | 2026-12-25 |
 | 0035 | [Listen for several things in turns, run by the app](0035-listen-for-several-things-in-turns.md) | accepted | 2026-12-25 |
 | 0036 | [Decide by class who may use a command](0036-decide-by-class-who-may-use-a-command.md) | accepted | 2026-12-26 |
+| 0050 | [Build the software radio platform beside the app](0050-build-the-software-radio-platform-beside-the-app.md) | proposed | 2026-12-27 |
+| 0051 | [Split the software radio platform into processes that meet at Unix sockets](0051-split-the-software-radio-platform-into-processes.md) | proposed | 2026-12-27 |
+| 0052 | [Define the records of the radio platform once, as classes](0052-define-the-records-of-the-radio-platform-once.md) | proposed | 2026-12-27 |
+| 0053 | [Make the radio platform receive-only by construction](0053-receive-only-by-construction.md) | proposed | 2026-12-27 |
+| 0054 | [Lease a radio to one holder at a time, and let a person come first](0054-lease-a-radio-to-one-holder-at-a-time.md) | proposed | 2026-12-27 |
+| 0055 | [Stream spectrum and audio as binary frames over WebSocket](0055-stream-spectrum-and-audio-as-binary-frames.md) | proposed | 2026-12-27 |

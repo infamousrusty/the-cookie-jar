@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://the-cookie-jar/contracts/sdr/band-plan.v1.schema.json",
+  "$ref": "#/$defs/BandPlan",
+  "$defs": {
+    "BandPlan": {
+      "title": "BandPlan",
+      "description": "Who uses which band, for one region, with the source it was taken from.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "plan_id": {
+          "type": "string",
+          "pattern": "^(?:bp_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "region": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "licence": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BandEntry"
+          },
+          "maxItems": 2000
+        },
+        "changed_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "v",
+        "plan_id",
+        "name",
+        "region",
+        "source",
+        "licence",
+        "entries",
+        "changed_at"
+      ],
+      "additionalProperties": false
+    },
+    "BandEntry": {
+      "title": "BandEntry",
+      "description": "One band: from ``low_hz`` up to, not including, ``high_hz``.",
+      "type": "object",
+      "properties": {
+        "low_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "high_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "service": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiveMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "bandwidth_hz": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reception": {
+          "$ref": "#/$defs/Reception",
+          "default": "unsettled"
+        }
+      },
+      "required": [
+        "low_hz",
+        "high_hz",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "ReceiveMode": {
+      "title": "ReceiveMode",
+      "description": "How a channel is made audible. Digital modes are decoders, not modes.",
+      "enum": [
+        "am",
+        "cw",
+        "lsb",
+        "nfm",
+        "usb",
+        "wfm"
+      ]
+    },
+    "Reception": {
+      "title": "Reception",
+      "description": "What is known about whether a member of the public may listen.\n\nThe values describe the note in a band plan. They are not legal advice, and\n``unsettled`` is the start value.",
+      "enum": [
+        "general",
+        "private",
+        "unsettled"
+      ]
+    }
+  }
+}

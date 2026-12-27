@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://the-cookie-jar/contracts/sdr/signal-event.v1.schema.json",
+  "$ref": "#/$defs/SignalEvent",
+  "$defs": {
+    "SignalEvent": {
+      "title": "SignalEvent",
+      "description": "A signal, from its first to its last moment. It says nothing of its content.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^(?:e_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "started_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "frequency_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "bandwidth_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "peak_dbfs": {
+          "type": "number",
+          "minimum": -200,
+          "maximum": 20
+        },
+        "mean_dbfs": {
+          "type": "number",
+          "minimum": -200,
+          "maximum": 20
+        },
+        "noise_dbfs": {
+          "type": "number",
+          "minimum": -200,
+          "maximum": 20
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:j_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "recording_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:r_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "simulated": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "device_id",
+        "started_at",
+        "frequency_hz",
+        "bandwidth_hz",
+        "peak_dbfs",
+        "mean_dbfs",
+        "noise_dbfs"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
