@@ -202,9 +202,10 @@ def test_unreadable_state_is_an_error_not_an_empty_state(tmp_path):
     path.write_bytes(b"\xff\xfe{")
     with pytest.raises(StateError, match="not valid JSON"):
         read_json(path)
-    path.write_text('{"half":')
-    with pytest.raises(StateError, match="not valid JSON"):
-        read_json(path)
+    for text in ('{"half":', "9" * 5000, "[" * 100_000):
+        path.write_text(text)
+        with pytest.raises(StateError, match="not valid JSON"):
+            read_json(path)
     with pytest.raises(StateError, match="cannot read"):
         read_json(tmp_path)  # a directory
 

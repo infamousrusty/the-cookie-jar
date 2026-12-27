@@ -100,5 +100,5 @@ def read_json(path: Path) -> Any | None:
         raise StateError(f"cannot read {path.name}: {err.strerror or err}") from err
     try:
         return json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+    except (ValueError, RecursionError) as err:
         raise StateError(f"{path.name} is not valid JSON; move it aside to start afresh") from err

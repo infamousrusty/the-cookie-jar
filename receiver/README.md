@@ -22,7 +22,10 @@ Home-Assistant-independent and importable with no network or event loop:
 
 | Module | Responsibility |
 | --- | --- |
-| `parser.py` | Strict, resource-bounded parsing of CSV / JSON / Biscuit DATA streams |
+| `parser.py` | Strict, resource-bounded parsing of CSV / JSON / recordings of a Biscuit's lines |
+| `device_lines.py` | The lines that a Biscuit prints: which hold an observation, and what it says |
+| `fields.py` | The names under which sources give an address, a name, a position or a cell |
+| `cells.py` | The cells of mobile networks in a WiGLE export |
 | `database.py` | SQLite schema, normalisation, migrations, queries, backup/restore |
 | `security.py` | Hashed per-node token registry, token generation, rolling-hour quotas, export privacy |
 | `classification.py` | Explainable, offline rule-based classification |
@@ -38,7 +41,7 @@ Review findings fixed in this layer:
 - **S1** — `parser.py` limits what one file may ask for (`ParserLimits`,
   [below](#limits-on-a-file)). `parse_upload` reads a file to its end and says
   whether anything is wrong with it. `database.ingest_upload_sync` then makes a row of
-  one record after the other. The records of a CSV file or a `DATA:` stream never all
+  one record after the other. The records of a CSV file or a recording never all
   exist at once; those of a JSON file do.
 - **S2** (the device half) — telling whether a device has been seen before
   used to read every device in the index on each upload. It is now one probe
@@ -105,9 +108,8 @@ In the add-on image it runs as an optional second service beside the bridge
 ### Upload endpoint
 
 `POST /api/biscuit_wardrive/v1/ingest` with `Authorization: Bearer <token>`.
-The body is one capture: WiGLE CSV, Biscuit observations JSON, or a Biscuit
-`DATA:` stream. `GET` on the same path is an authenticated reachability check
-that spends none of the node's budget.
+The body is one capture ([what it may be](#what-a-file-may-be)). `GET` on the same path
+is an authenticated reachability check that spends none of the node's budget.
 
 The path is the one the imported integration served. The response bodies below
 are this implementation's; the upstream handlers were not available to copy, so
@@ -126,7 +128,9 @@ A request is refused as early and as cheaply as possible, in this order:
 | 7 | The whole file checked, in a worker thread ([limits](#limits-on-a-file)); archive quota; archive; index | `400 <parser code>`, `415`, `409 idempotency_key_reused`, `507 archive_quota_exceeded`, `500 storage_error` |
 
 Success is `200` with `{"status": "accepted" | "duplicate", "upload_id",
-"records", "format", "sha256"}`.
+"records", "skipped", "format", "sha256"}`. `skipped` is how many lines of a recording
+held no observation, and 0 for the other formats and for a duplicate of an upload that was
+stored before there was a count.
 
 Properties worth knowing:
 
@@ -152,6 +156,64 @@ Properties worth knowing:
   ids and counts; a guessing run logs one line per lock-out, not one per
   attempt. There is no access log.
 
+### What a file may be
+
+| Format | Known by |
+| --- | --- |
+| `csv` | A first line that names a column known here, such as `MAC`, `SSID` or `CurrentLatitude`, or WiGLE's own line before it (`WigleWifi-…`) |
+| `biscuit_stream` | A record, `DATA:…`, at the start of a line, with at most 100 lines before it that a Biscuit does not say of itself |
+| `json` | `{` or `[` at the start: a `biscuit-observations` file, a list of records, an object with such a list, or one record |
+
+A file sent as `application/json` is read as JSON and as nothing else. With any other
+`Content-Type`, or none, the file says which it is, so a recording or a JSON document that
+is sent as `text/csv` is read as what it is. Only a file that does not say it goes by its
+type.
+
+**A file has to say who was heard, or where.** That is an address, a name, a cell or a
+position, in one of its columns or in one of its records. Another table or document, such
+as an error page that a node saved in place of its capture, is refused with
+`400 no_supported_records`. A table with these columns and no rows is a drive that heard
+nobody, and is stored, as is a JSON document whose list of records is empty.
+
+**A recording may hold everything that the Biscuit printed**, such as its answers, its
+errors, its telemetry, a line that was cut off, or a kind of record that a later firmware
+brings. Such a line has no observation, takes nothing from the others, and is counted in
+`skipped`. A recording without any observation is refused, and the code says what was
+wrong with the first line that could have had one. The records and their fields are in
+[the protocol](../docs/biscuit-ble-protocol.md). Kept are `AP`, `BEACON`, `BT`, `FLOCK`,
+`FLOCKSIG`, `META`, `NODEAP` and `NODEBT`. `STA`, `PROBE` and `DEAUTH` are about people's
+devices rather than networks and beacons, and are left out on purpose; `PWN`, `PINE`,
+`NYANBOX`, `BISCUIT`, `FINDMY` and `IBEACON` are not read here yet, only by the app itself.
+A device whose signal is outside −120 to 20 dBm is kept without the signal: 127 is how
+Bluetooth says that it is not known.
+
+What a value is read as:
+
+- **Names.** A comma in a name does not shift the fields behind it, although a Biscuit
+  quotes nothing. In a table without quotation marks the time says where the name ends, if
+  there is one behind it in WiGLE's form (`2026-10-12 13:47:21`). A network's name is any 32
+  bytes: what is no text in one becomes `�`, and so does half of a character that JSON writes
+  in two (`\ud83c`), as a name has that was cut inside an emoji.
+- **Times** are read as seconds, milliseconds or smaller parts since 1970, as ISO 8601,
+  and in the forms that CSV exports have. A time before 1990 or after 2099 is that of a
+  clock that was never set. That, a time in a form that is not known here
+  (`26/12/2026 10:15`), and a text of more than 64 characters are no time: the next column
+  with one counts, or the observation has none.
+- **Mobile networks.** WiGLE writes a cell as `<MCC and MNC>_<area>_<cell>` in the column
+  for the address. The index has the parts, each in its own column, and no manufacturer. A
+  number larger than a network can send is a phone's way of saying that it does not know,
+  and is left out. The key of a CDMA cell has other parts and stays whole.
+- **An event**, `{"type": "DATA:AP", "data": …}`, is the record in it. The time and the
+  position that stand beside the record belong to it.
+- **`NaN`, `Infinity`** and numbers too large to hold, such as `1e999`, are read as no
+  value.
+- **The name of a radio or a category**, also one of your own rules, is kept in capital
+  letters from A to Z, digits, `_`, `+` and `-`, at most 40 of them. Accents are dropped,
+  and anything else becomes `_`. The list of signatures shows a rule's category as it is
+  kept.
+
+The original record is kept with each observation, so that what was not read is there.
+
 ### Limits on a file
 
 A file of a few kilobytes can ask for a great deal of memory once it is taken apart,
@@ -165,14 +227,15 @@ so its size is not the only limit:
 | Cells of a table, its names included, or values of a JSON document, where a list counts as two and an object as four | 2,000,000 | `400 too_many_cells` |
 | The names of a table's columns, counted once for each row, because each row is kept with them | 64 Mi characters | `400 column_names_too_long` |
 | One record of a table, on however many lines it is | 65,536 characters | `400 csv_record_too_long` |
-| One line of a `DATA:` stream | 65,536 characters | `400 stream_line_too_long_<line>` |
+| One line of a recording | 65,536 characters | `400 stream_line_too_long_<line>` |
+| Lines of a recording, with or without an observation | 500,000 | `400 too_many_lines` |
 | Nesting of a JSON document | 64 levels | `400 json_nesting_too_deep` |
 
 A WiGLE export has 14 columns, so a drive reaches the size or the number of records
 before anything else. Split a longer one, for example with one file for each day. What an
 earlier release accepted under wider limits stays: when the index is made anew from the
-archive, the limits of that time apply (250,000 records, and none on columns, cells or
-names).
+archive, the limits of that time apply (250,000 records, and none on columns, cells, names or
+lines).
 
 Of the services in one record, the first 64 are named. The `drive` and `includes` of a
 `biscuit-observations` file are kept in `metadata.json` and shown with the upload if each
@@ -433,8 +496,10 @@ read.
   aiohttp 3.14.4 or newer (`requirements.txt`, and a test pins it). There is no
   cap on the number of simultaneous connections; for exposure to the internet,
   put a reverse proxy in front.
-- An upload with a valid format and no records is accepted and stored (a drive
-  that saw nothing is a legitimate export).
+- An upload that says nothing about who or where, and was accepted by an earlier release,
+  stays like any other. What a release reads better than the one before shows in the
+  observations of new uploads. To have a file that is there already read anew, delete the
+  upload and send it again.
 - Retention frees space inside the database file for reuse but does not shrink
   the file.
 - SQLite can leave a copy of a single entry, such as an address or a network name, in the

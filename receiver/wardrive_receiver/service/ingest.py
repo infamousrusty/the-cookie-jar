@@ -247,6 +247,7 @@ async def _admitted(request: web.Request, source: Source, token: str) -> web.Res
             "status": result.status,
             "upload_id": result.upload_id,
             "records": result.records,
+            "skipped": result.skipped,
             "format": result.payload_format,
             "sha256": result.sha256,
         }

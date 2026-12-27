@@ -24,8 +24,9 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 import wardrive_receiver
-from wardrive_receiver.database import MAX_NEW_DEVICES, WardriveDatabase, _Fields, _fold, _key
+from wardrive_receiver.database import MAX_NEW_DEVICES, WardriveDatabase
 from wardrive_receiver.enrichment import OfflineRegistry, get_default_registry
+from wardrive_receiver.fields import Fields, fold, fold_any
 from wardrive_receiver.parser import extract_records, parse_upload
 from wardrive_receiver.service.archive import ArchiveStore
 from wardrive_receiver.service.first_seen import FirstSeenEvents
@@ -243,15 +244,15 @@ def test_a_name_is_found_however_it_is_written(row, asked):
         if value is not None and str(value).strip():
             expected = value
             break
-    assert _Fields(row).pick(*asked) == expected
+    assert Fields(row).pick(*asked) == expected
 
 
 def test_the_names_that_an_upload_makes_up_are_not_all_remembered():
-    _fold.cache_clear()
+    fold.cache_clear()
     for number in range(3000):
-        assert _key(f"Column {number}") == f"column{number}"
-        assert _key(f"{number} " + "X" * 1000) == f"{number}" + "x" * 1000
-    kept = _fold.cache_info()
+        assert fold_any(f"Column {number}") == f"column{number}"
+        assert fold_any(f"{number} " + "X" * 1000) == f"{number}" + "x" * 1000
+    kept = fold.cache_info()
     assert kept.currsize == kept.maxsize == 1024 and kept.misses == 3000
 
 

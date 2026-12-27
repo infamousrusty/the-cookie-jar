@@ -7,7 +7,6 @@ an expendable, rebuildable index plus user annotations and an audit trail.
 from __future__ import annotations
 
 import asyncio
-import csv
 import dataclasses
 import hashlib
 import json
@@ -20,14 +19,29 @@ import zlib
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from functools import lru_cache, wraps
+from functools import wraps
 from operator import itemgetter
 from pathlib import Path
 from threading import RLock
 from typing import Any
 
+from .cells import TECHNOLOGIES, read_cell
 from .classification import classify, load_rules, normalise_rules
 from .enrichment import OfflineRegistry, get_default_registry
+from .fields import (
+    ADDRESS,
+    AREA,
+    BASE_STATION,
+    CELL_ID,
+    LATITUDE,
+    LONGITUDE,
+    NAME,
+    NR_CELL_ID,
+    TIME,
+    TRACKING_AREA,
+    Fields,
+    read_event,
+)
 from .map_layers import (
     DRIVE_CANDIDATES,
     DRIVE_MIN_SPAN_DEG,
@@ -42,8 +56,8 @@ from .map_layers import (
     grid_for,
     merge_cells,
 )
-from .models import CanonicalObservation
-from .parser import ARCHIVE_LIMITS, ARCHIVE_MAX_RECORDS, _stream_record, iter_records
+from .models import CanonicalObservation, as_label
+from .parser import ARCHIVE_LIMITS, ARCHIVE_MAX_RECORDS, iter_records
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -183,44 +197,6 @@ def _utc_iso(value: Any) -> str:
         return _now()
 
 
-_LONGEST_NAME_KEPT = 64
-
-
-@lru_cache(maxsize=1024)
-def _fold(name: str) -> str:
-    """A column's name as names are compared: no case, no separators.
-
-    Remembered, because the same names come again with every record.
-    """
-    return re.sub(r"[^a-z0-9]", "", name.lower())
-
-
-def _key(name: str) -> str:
-    """The same for a name that an upload chose.
-
-    One longer than any in this file is not remembered: what is stays small, whatever
-    an upload holds.
-    """
-    return _fold(name) if len(name) <= _LONGEST_NAME_KEPT else _fold.__wrapped__(name)
-
-
-class _Fields:
-    """What a source record says, by folded name. Of two names that are one, the later counts."""
-
-    __slots__ = ("_said",)
-
-    def __init__(self, row: dict[str, Any]) -> None:
-        self._said = {_key(name): value for name, value in row.items()}
-
-    def pick(self, *aliases: str) -> Any:
-        """What the first of these names says that says anything."""
-        for alias in aliases:
-            value = self._said.get(_fold(alias))
-            if value is not None and str(value).strip() != "":
-                return value
-        return None
-
-
 def _float(value: Any) -> float | None:
     if value is None or str(value).strip() == "":
         return None
@@ -259,29 +235,59 @@ def _hex_int(value: Any) -> int | None:
         return None
 
 
+# A time outside these years is a clock that was never set, or no time at all.
+_FIRST_YEAR, _END_YEAR = 1990, 2100
+_FIRST_SECOND = datetime(_FIRST_YEAR, 1, 1, tzinfo=UTC).timestamp()
+_END_SECOND = datetime(_END_YEAR, 1, 1, tzinfo=UTC).timestamp()
+_LONGEST_TIME = 64  # characters
+
+
 def _timestamp(value: Any) -> str | None:
-    """Normalise ISO, common CSV dates, and Biscuit Unix epoch timestamps."""
-    if value is None or str(value).strip() == "":
+    """A time as the index holds it: ISO 8601, so that text sorts as time does.
+
+    Read are seconds, milliseconds and smaller parts since 1970, ISO 8601 with or without
+    separators, and the forms that CSV exports have. One with an offset is stored in UTC.
+    What cannot be read is no time: it stays in the source record only.
+    """
+    raw = str(value).strip() if value is not None else ""
+    if not raw or len(raw) > _LONGEST_TIME:
         return None
-    raw = str(value).strip()
-    try:
-        numeric = float(raw)
-        if numeric > 0:
-            return datetime.fromtimestamp(numeric, UTC).isoformat()
-    except (ValueError, TypeError, OverflowError, OSError):
-        pass
-    try:
-        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        # Times are compared as text, so one with an offset is stored in UTC.
-        # The first and last hours of the calendar have no UTC form.
-        return (parsed.astimezone(UTC) if parsed.tzinfo else parsed).isoformat()
-    except (ValueError, OverflowError):
-        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y/%m/%d %H:%M:%S"):
-            try:
-                return datetime.strptime(raw, fmt).isoformat()
-            except ValueError:
-                continue
-    return raw[:100]
+    parsed = None
+    if (seconds := _float(raw)) is not None:
+        while seconds > 1e11:  # after the year 5100 as seconds, 1973 as milliseconds
+            seconds /= 1000
+        if _FIRST_SECOND <= seconds < _END_SECOND:
+            parsed = datetime.fromtimestamp(seconds, UTC)
+    if parsed is None:
+        parsed = _calendar_time(raw)
+    if parsed is None or not _FIRST_YEAR <= parsed.year < _END_YEAR:
+        return None
+    return parsed.isoformat()
+
+
+def _calendar_time(raw: str) -> datetime | None:
+    raw = re.sub(r"\s*(?:Z|UTC|GMT)$", "+00:00", raw, flags=re.IGNORECASE)
+    # Python takes the ninth digit of a row of them for what stands between date and time.
+    if not raw.isdecimal() or len(raw) == 8:
+        try:
+            parsed = datetime.fromisoformat(raw)
+            # The first and last hours of the calendar have no UTC form.
+            return parsed.astimezone(UTC) if parsed.tzinfo else parsed
+        except (ValueError, OverflowError):
+            pass
+    elif len(raw) != 14:
+        return None
+    for form in (
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M:%S.%f",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y%m%d%H%M%S",
+    ):
+        try:
+            return datetime.strptime(raw, form)
+        except ValueError:
+            continue
+    return None
 
 
 def _clip(value: Any, length: int = 2048) -> str | None:
@@ -293,6 +299,14 @@ def _clip(value: Any, length: int = 2048) -> str | None:
         else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     )
     return text[:length]
+
+
+def _address(value: Any) -> str | None:
+    """An address as a device is asked for by it: short, and with nothing that does not show."""
+    text = _clip(value)
+    if text is None or (text := text.strip()[:64]).isprintable():
+        return text
+    return "".join(char if char.isprintable() else "\ufffd" for char in text)
 
 
 RADIO_ALIASES = {
@@ -311,10 +325,7 @@ RADIO_ALIASES = {
     "BLUETOOTH": "BLUETOOTH",
     "BLUETOOTH CLASSIC": "BLUETOOTH",
     "CLASSIC BLUETOOTH": "BLUETOOTH",
-    "LTE": "CELLULAR",
-    "GSM": "CELLULAR",
-    "NR": "CELLULAR",
-    "5G": "CELLULAR",
+    **dict.fromkeys(TECHNOLOGIES, "CELLULAR"),
     "CELL": "CELLULAR",
     "CELLULAR": "CELLULAR",
     "ZIGBEE": "ZIGBEE",
@@ -334,6 +345,7 @@ RADIO_ALIASES = {
     "ADS B": "ADS_B",
     "ADSB": "ADS_B",
     "1090 MHZ ADS-B": "ADS_B",
+    "NFC": "NFC",
     "UNKNOWN": "UNKNOWN",
     "NONE": "UNKNOWN",
     "": "UNKNOWN",
@@ -427,20 +439,23 @@ def _normalise_label(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value).strip()).upper().replace("_", " ")
 
 
-def _radio_type(fields: _Fields) -> str:
+_RADIO = (
+    "radioType",
+    "radioSource",
+    "radio",
+    "transport",
+    "bearer",
+    "networkTechnology",
+    "networkType",
+    "technology",
+    "protocol",
+)
+_KIND = ("Type", "recordType")
+
+
+def _radio_type(fields: Fields) -> str:
     """Resolve transport technology without mistaking target labels for radios."""
-    explicit = fields.pick(
-        "radioType",
-        "radio_type",
-        "radioSource",
-        "radio",
-        "transport",
-        "bearer",
-        "networkTechnology",
-        "networkType",
-        "technology",
-        "protocol",
-    )
+    explicit = fields.pick(*_RADIO)
     if explicit is not None:
         label = _normalise_label(explicit)
         if label in RADIO_ALIASES and RADIO_ALIASES[label] != "UNKNOWN":
@@ -448,12 +463,11 @@ def _radio_type(fields: _Fields) -> str:
         if label in CATEGORY_ALIASES and label not in {"UNKNOWN", "UNCLASSIFIED", "OTHER"}:
             return "UNKNOWN"
         if label not in {"UNKNOWN", "NONE", "UNCLASSIFIED", "OTHER", ""}:
-            cleaned = re.sub(r"[^A-Z0-9_+-]", "_", label).strip("_")
-            return (cleaned or "UNKNOWN")[:40]
+            return as_label(label, "UNKNOWN")
 
     frame_type = str(fields.pick("_record_type", "type") or "").upper()
     if frame_type in {"DATA:BT", "DATA:NODEBT"}:
-        return "BLE"
+        return "BLUETOOTH" if _normalise_label(fields.pick("Type")) == "CLASSIC" else "BLE"
     collection = _normalise_label(
         fields.pick("_source_collection", "sourceCollection", "collection")
     )
@@ -478,8 +492,7 @@ def _radio_type(fields: _Fields) -> str:
     if collection in collection_aliases:
         return collection_aliases[collection]
 
-    raw_type = fields.pick("Type", "recordType", "type")
-    label = _normalise_label(raw_type)
+    label = _normalise_label(fields.pick(*_KIND))
     if label in RADIO_ALIASES:
         return RADIO_ALIASES[label]
     if label in CATEGORY_ALIASES:
@@ -487,7 +500,13 @@ def _radio_type(fields: _Fields) -> str:
     return "UNKNOWN"
 
 
-def _detection_category(fields: _Fields) -> str:
+def _cell_technology(fields: Fields) -> str:
+    """What a mobile network's cell calls its technology, where it says which it is."""
+    labels = (_normalise_label(fields.pick(name)) for name in (*_RADIO, *_KIND))
+    return next((label for label in labels if label in TECHNOLOGIES), "")
+
+
+def _detection_category(fields: Fields) -> str:
     # Explicit classification fields take precedence over device names. Names are
     # then used only for conservative, well-known Biscuit signature labels; a match
     # is an index label, not proof that the physical device is that product.
@@ -521,7 +540,7 @@ def _detection_category(fields: _Fields) -> str:
         label = _normalise_label(value)
         if label in CATEGORY_ALIASES and CATEGORY_ALIASES[label] != "UNCLASSIFIED":
             return CATEGORY_ALIASES[label]
-    raw_type = _normalise_label(fields.pick("Type", "recordType", "type"))
+    raw_type = _normalise_label(fields.pick(*_KIND))
     if raw_type in CATEGORY_ALIASES:
         return CATEGORY_ALIASES[raw_type]
     # Also accept the explicit protocol tag used by Biscuit's documented stream.
@@ -575,41 +594,6 @@ def _detection_category(fields: _Fields) -> str:
     return "UNCLASSIFIED"
 
 
-def _expand_biscuit_event(fields: _Fields, source_row: int) -> dict[str, Any] | None:
-    """The record in an earlier JSON event wrapper such as {type: DATA:AP, data: ...}, if it is one."""
-    event_type = str(fields.pick("type", "frame", "eventType") or "").upper()
-    if not event_type.startswith("DATA:"):
-        return None
-    if fields.pick("MAC", "BSSID", "SSID", "Name") is not None:
-        return None
-    frame = event_type.split(":", 1)[1]
-    data = fields.pick("data", "fields", "payload")
-    if isinstance(data, dict):
-        expanded = dict(data)
-        expanded.setdefault("_record_type", event_type)
-        expanded.setdefault(
-            "_source_collection",
-            {
-                "AP": "wifi",
-                "NODEAP": "wifi",
-                "BT": "bluetooth",
-                "NODEBT": "bluetooth",
-                "FLOCK": "flock",
-            }.get(frame, "unknown"),
-        )
-        expanded.setdefault("type", event_type)
-        return expanded
-    if isinstance(data, str) and frame in {"AP", "NODEAP", "BT", "NODEBT", "FLOCK"}:
-        try:
-            cells = next(csv.reader([data], strict=True))
-            expanded = _stream_record(frame, cells, source_row, strict_protocol=False)
-            expanded["_event_wrapper"] = True
-            return expanded
-        except (ValueError, csv.Error, StopIteration):
-            return None
-    return None
-
-
 def normalise_record(
     row: dict[str, Any],
     upload_id: str,
@@ -619,34 +603,25 @@ def normalise_record(
 ) -> dict[str, Any]:
     """Map a supported source row into the canonical observation model."""
     raw_json = json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str)
-    fields = _Fields(row)
-    if (expanded := _expand_biscuit_event(fields, source_row)) is not None:
-        row, fields = expanded, _Fields(expanded)
-    mac = fields.pick(
-        "MAC",
-        "BSSID",
-        "macAddress",
-        "address",
-        "deviceAddress",
-        "bluetoothAddress",
-        "btAddress",
-    )
-    ssid = fields.pick(
-        "SSID",
-        "name",
-        "Name",
-        "localName",
-        "deviceName",
-        "advertisedName",
-        "bluetoothName",
-        "serviceName",
-    )
+    fields = Fields(row)
+    if (expanded := read_event(fields)) is not None:
+        row, fields = expanded, Fields(expanded)
+    mac = fields.pick(*ADDRESS)
+    ssid = fields.pick(*NAME)
     radio_text = _radio_type(fields)
     base_category = _detection_category(fields)
     registry = registry or get_default_registry()
     classification = classify(row, radio_text, base_category, rules)
     category = classification.category
-    vendor = registry.lookup_vendor(mac)
+    # The key of a mobile network's cell stands where an address does, and is not one.
+    is_cell = radio_text == "CELLULAR"
+    vendor = registry.lookup_vendor(None if is_cell else mac)
+    cell = read_cell(_cell_technology(fields), mac) if is_cell else {}
+
+    def of_cell(column: str, *aliases: str) -> Any:
+        value = fields.pick(*aliases)
+        return cell.get(column) if value is None else value
+
     company_raw = fields.pick(
         "companyId",
         "company_id",
@@ -667,22 +642,8 @@ def normalise_record(
             "service_uuids",
         )
     )
-    lat = _float(
-        fields.pick(
-            "CurrentLatitude", "Latitude", "lat", "gpsLatitude", "gps_lat", "latitudeDegrees"
-        )
-    )
-    lon = _float(
-        fields.pick(
-            "CurrentLongitude",
-            "Longitude",
-            "lon",
-            "lng",
-            "gpsLongitude",
-            "gps_lon",
-            "longitudeDegrees",
-        )
-    )
+    lat = _float(fields.pick(*LATITUDE))
+    lon = _float(fields.pick(*LONGITUDE))
     if lat is not None and not -90 <= lat <= 90:
         lat = None
     if lon is not None and not -180 <= lon <= 180:
@@ -697,11 +658,7 @@ def normalise_record(
     record = CanonicalObservation(
         upload_id=upload_id,
         source_row=source_row,
-        timestamp=_timestamp(
-            fields.pick(
-                "FirstSeen", "LastSeen", "timestamp", "time", "observedAt", "createdAt", "date"
-            )
-        ),
+        timestamp=next(filter(None, map(_timestamp, fields.each(*TIME))), None),
         radio_type=radio_text,
         detection_category=category,
         technology=classification.technology,
@@ -717,29 +674,25 @@ def normalise_record(
         bluetooth_company_id=company_id,
         bluetooth_company_name=company_name,
         service_uuid_names=service_names,
-        mcc=_clip(fields.pick("MCC", "mcc", "mobileCountryCode"), 8),
-        mnc=_clip(fields.pick("MNC", "mnc", "mobileNetworkCode"), 8),
-        lac=_clip(fields.pick("LAC", "lac", "locationAreaCode"), 32),
-        tac=_clip(fields.pick("TAC", "tac", "trackingAreaCode"), 32),
-        cell_id=_clip(fields.pick("CellID", "cellId", "cell_id", "CID", "cid", "eci"), 64),
-        enodeb_id=_clip(fields.pick("eNodeB", "enodeb", "enodebId", "eNBID"), 32),
-        nci=_clip(fields.pick("NCI", "nci", "nrCellIdentity"), 64),
+        mcc=_clip(of_cell("mcc", "MCC", "mobileCountryCode"), 8),
+        mnc=_clip(of_cell("mnc", "MNC", "mobileNetworkCode"), 8),
+        lac=_clip(of_cell("lac", *AREA), 32),
+        tac=_clip(of_cell("tac", *TRACKING_AREA), 32),
+        cell_id=_clip(of_cell("cell_id", *CELL_ID), 64),
+        enodeb_id=_clip(fields.pick(*BASE_STATION), 32),
+        nci=_clip(of_cell("nci", *NR_CELL_ID), 64),
         pci=_int(fields.pick("PCI", "pci", "physicalCellId")),
         band=_clip(fields.pick("Band", "band", "frequencyBand", "lteBand", "nrBand"), 32),
         network_generation=_clip(
-            fields.pick(
-                "NetworkGeneration",
-                "networkGeneration",
-                "radioTechnology",
-                "generation",
-                "RAT",
+            of_cell(
+                "network_generation", "networkGeneration", "radioTechnology", "generation", "RAT"
             ),
             32,
         ),
         rsrp=_float(fields.pick("RSRP", "rsrp", "rsrpDbm")),
         rsrq=_float(fields.pick("RSRQ", "rsrq", "rsrqDb")),
         sinr=_float(fields.pick("SINR", "sinr", "snr")),
-        mac=_clip(mac, 200),
+        mac=_address(mac),
         ssid=_clip(ssid, 512),
         auth_mode=_clip(
             fields.pick("AuthMode", "authMode", "security", "Security", "authentication"), 200
@@ -814,7 +767,7 @@ def normalise_record(
         ),
         address_type=_clip(fields.pick("addressType", "macType", "bleAddressType"), 100),
         source_collection=_clip(source_collection, 80),
-        node_mac=_clip(fields.pick("NodeMAC", "nodeMac", "node_mac"), 200),
+        node_mac=_address(fields.pick("NodeMAC", "nodeMac", "node_mac")),
         serial=_clip(fields.pick("Serial", "serial", "deviceSerial"), 200),
         method=_clip(
             fields.pick("Method", "method", "detectionMethodCode", "detectionMethod"), 100

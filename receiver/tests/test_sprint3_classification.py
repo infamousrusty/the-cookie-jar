@@ -82,7 +82,7 @@ def test_cellular_fields_are_preserved_as_strings_and_numeric_metrics():
 
 
 def test_custom_rule_loader_classifies_and_reports_rule_id(tmp_path: Path):
-    from wardrive_receiver.classification import classify, load_rules
+    from wardrive_receiver.classification import classify, load_rules, normalise_rules
 
     rule_path = tmp_path / "classification_rules.json"
     rule_path.write_text(
@@ -103,8 +103,21 @@ def test_custom_rule_loader_classifies_and_reports_rule_id(tmp_path: Path):
         encoding="utf-8",
     )
     rules = load_rules(rule_path)
+    for text in ("9" * 5000, "[" * 100_000):
+        rule_path.write_text(text, encoding="utf-8")
+        assert load_rules(rule_path) == []
     result = classify({"Name": "field-watch"}, "BLUETOOTH", "UNCLASSIFIED", rules)
     assert result.category == "CUSTOM_BEACON"
+    # A category is stored in the form in which a filter can ask for it.
+    for written, stored in (
+        ("My beacon, v2", "MY_BEACON__V2"),
+        ("  \u76d1 ", "UNCLASSIFIED"),
+        ("Überwachung", "UBERWACHUNG"),
+    ):
+        named = normalise_rules({"schema_version": 1, "rules": [{**rules[0], "category": written}]})
+        assert named[0]["category"] == stored
+        found = classify({"Name": "field-watch"}, "BLUETOOTH", "UNCLASSIFIED", named)
+        assert found.category == stored
     assert result.confidence == 0.83
     assert result.rule_id == "custom.watch-beacon"
 

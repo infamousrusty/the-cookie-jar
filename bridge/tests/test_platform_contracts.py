@@ -22,7 +22,7 @@ from biscuit_bridge.platform import (
     new_device_id,
     new_ulid,
 )
-from biscuit_bridge.platform.capabilities import CAPABILITY_ID_RE
+from biscuit_bridge.platform.capabilities import CAPABILITY_ID_RE, _cap
 from biscuit_bridge.platform.details import DETAILS
 from biscuit_bridge.platform.details.ieee802154 import Ieee802154Detail
 from biscuit_bridge.platform.errors import ERROR_CODES
@@ -45,6 +45,15 @@ def test_device_id_format_and_entropy() -> None:
 )
 def test_bad_device_ids_rejected(value: str) -> None:
     assert not is_device_id(value)
+
+
+@pytest.mark.parametrize("more", ["\n", " ", "\r\n", "\x00", "A"])
+def test_a_name_with_something_behind_it_is_another(more: str) -> None:
+    assert not is_device_id(new_device_id() + more)
+    assert not is_ulid(new_ulid() + more)
+    assert not is_error_code("bad_value" + more)
+    with pytest.raises(ValueError):
+        _cap("wifi.scan" + more, CapabilityClass.PASSIVE, "")
 
 
 def test_ulid_is_monotonic_and_sortable() -> None:
@@ -87,7 +96,7 @@ def test_capability_ids_well_formed_and_unique() -> None:
     ids_seen = [c.id for c in CAPABILITIES]
     assert len(ids_seen) == len(set(ids_seen))
     for cid in ids_seen:
-        assert CAPABILITY_ID_RE.match(cid), cid
+        assert CAPABILITY_ID_RE.fullmatch(cid), cid
         assert is_capability_id(cid)
 
 

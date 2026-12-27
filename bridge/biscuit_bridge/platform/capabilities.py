@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
-CAPABILITY_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:\.[a-z0-9]+)+$")
+CAPABILITY_ID_RE = re.compile(r"[a-z][a-z0-9]*(?:\.[a-z0-9]+)+")
 
 
 class CapabilityClass(StrEnum):
@@ -50,7 +50,7 @@ class CapabilitySpec:
 
 
 def _cap(id: str, cls: CapabilityClass, description: str, *params: str) -> CapabilitySpec:
-    if CAPABILITY_ID_RE.match(id) is None:
+    if CAPABILITY_ID_RE.fullmatch(id) is None:
         raise ValueError(f"malformed capability id: {id!r}")
     return CapabilitySpec(id=id, cls=cls, params=tuple(params), description=description)
 

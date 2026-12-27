@@ -37,7 +37,7 @@ from urllib.parse import urlencode
 from ..database import DB_SCHEMA_VERSION, NewerIndexError, WardriveDatabase
 from ..exports import serialise_export
 from ..lookup_lists import public_lookup_list
-from ..parser import DEFAULT_LIMITS, ParserLimits, PayloadError, parse_upload
+from ..parser import DEFAULT_LIMITS, SKIPPED_LINES, ParserLimits, PayloadError, parse_upload
 from ..security import (
     DEFAULT_SOURCE_QUOTA_PER_HOUR,
     STORE_VERSION,
@@ -115,6 +115,7 @@ class AcceptResult:
     records: int
     payload_format: str
     sha256: str
+    skipped: int  # lines of a recording without an observation
 
 
 @dataclass(frozen=True, slots=True)
@@ -540,6 +541,7 @@ class Receiver:
                     int(existing["record_count"]),
                     str(existing["format"]),
                     sha256,
+                    int(existing["source_metadata"].get(SKIPPED_LINES, 0)),
                 )
 
         # The whole payload is checked here, before any of it is kept (review finding S1).
@@ -557,7 +559,8 @@ class Receiver:
             "submission_id": upload_id,
             "received_at": received_at.isoformat(),
             "format": parsed.format,
-            "content_type": (content_type or "")[:200],
+            # A header can hold bytes that are no text.
+            "content_type": (content_type or "").encode("ascii", "replace").decode()[:200],
             "payload_sha256": sha256,
             "payload_bytes": len(payload),
             "source_id": source.source_id,
@@ -612,6 +615,7 @@ class Receiver:
             indexed if isinstance(indexed, int) else indexed[0],
             parsed.format,
             sha256,
+            parsed.source_metadata.get(SKIPPED_LINES, 0),
         )
 
     # -- retention -----------------------------------------------------------

@@ -1,0 +1,680 @@
+{
+  "version": 1,
+  "about": [
+    "What the lines of a Biscuit say, for all that read them: the bridge as they arrive, the platform's adapter behind it, and the receiver in a recording.",
+    "\"reads\" is what is read in a line, and null where nothing can be. \"not_in\" names one that does not read a line that the other does: the receiver keeps nothing about people's devices and about the Biscuit itself, and some kinds of record it does not know, and over Bluetooth no record of a mesh node has been seen. \"in_receiver\" is what the receiver reads where that is something else: it keeps a line that lacks its signal or its type, which says who was near all the same.",
+    "Every address is made up."
+  ],
+  "lines": [
+    {
+      "name": "access point",
+      "line": "DATA:AP:Home,02:00:00:00:00:01,6,-50,WPA2",
+      "reads": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "Home",
+        "channel": 6,
+        "rssi": -50,
+        "security": "WPA2"
+      }
+    },
+    {
+      "name": "security in brackets",
+      "line": "DATA:AP:Home,02:00:00:00:00:01,6,-50,[WPA2-PSK]",
+      "reads": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "Home",
+        "channel": 6,
+        "rssi": -50,
+        "security": "[WPA2-PSK]"
+      }
+    },
+    {
+      "name": "hidden network",
+      "line": "DATA:AP:,02:00:00:00:00:01,36,-50,OPEN",
+      "reads": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "",
+        "channel": 36,
+        "rssi": -50,
+        "security": "OPEN"
+      }
+    },
+    {
+      "name": "comma in a network's name",
+      "line": "DATA:AP:Home, sweet home,02:00:00:00:00:01,6,-50,WPA2",
+      "reads": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "Home, sweet home",
+        "channel": 6,
+        "rssi": -50,
+        "security": "WPA2"
+      }
+    },
+    {
+      "name": "network named like a record",
+      "line": "DATA:AP:x,02:00:00:00:00:02,1,-1,OPEN,02:00:00:00:00:01,6,-50,WPA2",
+      "reads": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "x,02:00:00:00:00:02,1,-1,OPEN",
+        "channel": 6,
+        "rssi": -50,
+        "security": "WPA2"
+      }
+    },
+    {
+      "name": "quotation mark in a network's name",
+      "line": "DATA:AP:\"Home,02:00:00:00:00:01,6,-50,WPA2",
+      "reads": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "\"Home",
+        "channel": 6,
+        "rssi": -50,
+        "security": "WPA2"
+      }
+    },
+    {
+      "name": "address in small letters",
+      "line": "DATA:AP:Home,0a:bc:de:00:00:01,6,-50,WPA2",
+      "reads": {
+        "kind": "ap",
+        "address": "0A:BC:DE:00:00:01",
+        "name": "Home",
+        "channel": 6,
+        "rssi": -50,
+        "security": "WPA2"
+      }
+    },
+    {
+      "name": "channel that is on no list",
+      "line": "DATA:AP:Home,02:00:00:00:00:01,93,-50,WPA2",
+      "reads": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "Home",
+        "channel": 93,
+        "rssi": -50,
+        "security": "WPA2"
+      }
+    },
+    {
+      "name": "channel of the 5.9 GHz band",
+      "line": "DATA:AP:Home,02:00:00:00:00:01,181,-50,WPA2",
+      "reads": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "Home",
+        "channel": 181,
+        "rssi": -50,
+        "security": "WPA2"
+      }
+    },
+    {
+      "name": "right beside the antenna",
+      "line": "DATA:AP:Home,02:00:00:00:00:01,6,5,WPA2",
+      "reads": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "Home",
+        "channel": 6,
+        "rssi": 5,
+        "security": "WPA2"
+      }
+    },
+    {
+      "name": "beacon",
+      "line": "DATA:BEACON:Home,02:00:00:00:00:01,6,-50,WPA2",
+      "reads": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "Home",
+        "channel": 6,
+        "rssi": -50,
+        "security": "WPA2"
+      }
+    },
+    {
+      "name": "access point that a node heard",
+      "line": "DATA:NODEAP:Lab,02:00:00:00:00:01,6,-42,[WPA2_PSK],02:00:00:00:00:0E",
+      "reads": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "Lab",
+        "channel": 6,
+        "rssi": -42,
+        "security": "[WPA2_PSK]",
+        "node": "02:00:00:00:00:0E"
+      },
+      "not_in": "bridge"
+    },
+    {
+      "name": "signal that no receiver has",
+      "line": "DATA:AP:Home,02:00:00:00:00:01,6,-125,WPA2",
+      "reads": null,
+      "in_receiver": {
+        "kind": "ap",
+        "address": "02:00:00:00:00:01",
+        "name": "Home",
+        "channel": 6,
+        "rssi": null,
+        "security": "WPA2"
+      }
+    },
+    {
+      "name": "signal that is more than one octet",
+      "line": "DATA:AP:Home,02:00:00:00:00:01,6,-200,WPA2",
+      "reads": null
+    },
+    {
+      "name": "channel that does not fit",
+      "line": "DATA:AP:Home,02:00:00:00:00:01,256,-50,WPA2",
+      "reads": null
+    },
+    {
+      "name": "channel that is no number",
+      "line": "DATA:AP:Home,02:00:00:00:00:01,six,-50,WPA2",
+      "reads": null
+    },
+    {
+      "name": "address that is none",
+      "line": "DATA:AP:Home,02:00:00:00:00,6,-50,WPA2",
+      "reads": null
+    },
+    {
+      "name": "line that was cut off",
+      "line": "DATA:AP:Home,02:00:00:00:00:01,6",
+      "reads": null
+    },
+    {
+      "name": "node without an address",
+      "line": "DATA:NODEAP:Lab,02:00:00:00:00:01,6,-42,[WPA2_PSK],node",
+      "reads": null
+    },
+    {
+      "name": "Bluetooth device",
+      "line": "DATA:BT:Watch,02:00:00:00:00:01,-70,BLE",
+      "reads": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "Watch",
+        "rssi": -70,
+        "type": "BLE",
+        "payload": null
+      }
+    },
+    {
+      "name": "Bluetooth device with data",
+      "line": "DATA:BT:Watch,02:00:00:00:00:01,-70,BLE,0201061AFF",
+      "reads": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "Watch",
+        "rssi": -70,
+        "type": "BLE",
+        "payload": "0201061AFF"
+      }
+    },
+    {
+      "name": "Bluetooth device with data and a hint",
+      "line": "DATA:BT:Watch,02:00:00:00:00:01,-70,BLE,0201061AFF,SF=0A",
+      "reads": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "Watch",
+        "rssi": -70,
+        "type": "BLE",
+        "payload": "0201061AFF",
+        "hint": 10
+      }
+    },
+    {
+      "name": "Bluetooth device with a hint alone",
+      "line": "DATA:BT:Watch,02:00:00:00:00:01,-70,BLE,SF=0A",
+      "reads": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "Watch",
+        "rssi": -70,
+        "type": "BLE",
+        "payload": null,
+        "hint": 10
+      }
+    },
+    {
+      "name": "hint that cannot be read",
+      "line": "DATA:BT:Watch,02:00:00:00:00:01,-70,BLE,SF=zz",
+      "reads": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "Watch",
+        "rssi": -70,
+        "type": "BLE",
+        "payload": null
+      }
+    },
+    {
+      "name": "Bluetooth device without a name",
+      "line": "DATA:BT:,02:00:00:00:00:01,-70,CLASSIC",
+      "reads": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "",
+        "rssi": -70,
+        "type": "CLASSIC",
+        "payload": null
+      }
+    },
+    {
+      "name": "Bluetooth device named like a record",
+      "line": "DATA:BT:x,02:00:00:00:00:02,-1,BLE,y,02:00:00:00:00:01,-70,BLE",
+      "reads": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "x,02:00:00:00:00:02,-1,BLE,y",
+        "rssi": -70,
+        "type": "BLE",
+        "payload": null
+      }
+    },
+    {
+      "name": "Bluetooth device that a node heard",
+      "line": "DATA:NODEBT:Tile,02:00:00:00:00:01,-70,BLE,02:00:00:00:00:0E,SF=10",
+      "reads": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "Tile",
+        "rssi": -70,
+        "type": "BLE",
+        "payload": null,
+        "node": "02:00:00:00:00:0E",
+        "hint": 16
+      },
+      "not_in": "bridge"
+    },
+    {
+      "name": "one named like a record, that a node heard",
+      "line": "DATA:NODEBT:x,02:00:00:00:00:02,-1,BLE,02:00:00:00:00:01,-70,BLE,02:00:00:00:00:0E",
+      "reads": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "x,02:00:00:00:00:02,-1,BLE",
+        "rssi": -70,
+        "type": "BLE",
+        "payload": null,
+        "node": "02:00:00:00:00:0E"
+      },
+      "not_in": "bridge"
+    },
+    {
+      "name": "Bluetooth device of no type",
+      "line": "DATA:BT:Watch,02:00:00:00:00:01,-70,",
+      "reads": null,
+      "in_receiver": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "Watch",
+        "rssi": -70,
+        "type": "",
+        "payload": null
+      }
+    },
+    {
+      "name": "Bluetooth device whose signal is not known",
+      "line": "DATA:BT:Watch,02:00:00:00:00:01,127,BLE",
+      "reads": null,
+      "in_receiver": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "Watch",
+        "rssi": null,
+        "type": "BLE",
+        "payload": null
+      }
+    },
+    {
+      "name": "Bluetooth device without a signal",
+      "line": "DATA:BT:Watch,02:00:00:00:00:01,,BLE",
+      "reads": null
+    },
+    {
+      "name": "node that is not named",
+      "line": "DATA:NODEBT:Tile,02:00:00:00:00:01,-70,BLE",
+      "reads": null
+    },
+    {
+      "name": "Flock camera",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,Cam,-60,SN1,NAME",
+      "reads": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "Cam",
+        "rssi": -60,
+        "detail": "NAME"
+      }
+    },
+    {
+      "name": "Flock camera and the radio it was heard on",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,Cam,-60,SN1,NAME,BLE",
+      "reads": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "Cam",
+        "rssi": -60,
+        "detail": "NAME"
+      }
+    },
+    {
+      "name": "Flock camera with commas in its name",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,Cam, north, 2,-60,SN1,NAME,WIFI",
+      "reads": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "Cam, north, 2",
+        "rssi": -60,
+        "detail": "NAME"
+      }
+    },
+    {
+      "name": "Flock camera on a radio that is not known",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,Cam,-60,SN1,NAME,LORA",
+      "reads": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "Cam",
+        "rssi": -60,
+        "detail": "NAME"
+      }
+    },
+    {
+      "name": "Flock camera with a number that could be a signal",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,Cam,-60,12,NAME,BLE",
+      "reads": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "Cam",
+        "rssi": -60,
+        "detail": "NAME"
+      }
+    },
+    {
+      "name": "Flock camera without a name",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,,-60,SN1,NAME",
+      "reads": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "SN1",
+        "rssi": -60,
+        "detail": "NAME"
+      },
+      "in_receiver": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "",
+        "rssi": -60,
+        "detail": "NAME"
+      }
+    },
+    {
+      "name": "Flock camera right beside the antenna",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,Cam,3,SN1,NAME",
+      "reads": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "Cam",
+        "rssi": 3,
+        "detail": "NAME"
+      }
+    },
+    {
+      "name": "Flock camera with a number in its name and no radio",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,Cam, north, 2,-60,SN1,NAME",
+      "reads": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "Cam, north, 2",
+        "rssi": -60,
+        "detail": "NAME"
+      }
+    },
+    {
+      "name": "the same and the radio left empty",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,Cam,-60,12,NAME,",
+      "reads": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "Cam",
+        "rssi": -60,
+        "detail": "NAME"
+      }
+    },
+    {
+      "name": "the same with a serial number of zero",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,Cam,-60,0,NAME,",
+      "reads": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "Cam",
+        "rssi": -60,
+        "detail": "NAME"
+      }
+    },
+    {
+      "name": "the same on a radio that is not known",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,Cam,-60,12,NAME,LORA",
+      "reads": {
+        "kind": "flock",
+        "address": "02:00:00:00:00:01",
+        "name": "Cam",
+        "rssi": -60,
+        "detail": "NAME"
+      }
+    },
+    {
+      "name": "mark of a Flock camera",
+      "line": "DATA:FLOCKSIG:02:00:00:00:00:01,-60,6,WIE4,FY1",
+      "reads": {
+        "kind": "flock_mark",
+        "address": "02:00:00:00:00:01",
+        "name": "",
+        "rssi": -60,
+        "detail": "WIE4",
+        "channel": 6
+      }
+    },
+    {
+      "name": "mark of a Flock camera on no channel",
+      "line": "DATA:FLOCKSIG:02:00:00:00:00:01,-60,,WIE4,FY1",
+      "reads": {
+        "kind": "flock_mark",
+        "address": "02:00:00:00:00:01",
+        "name": "",
+        "rssi": -60,
+        "detail": "WIE4"
+      }
+    },
+    {
+      "name": "smart glasses",
+      "line": "DATA:META:02:00:00:00:00:01,Glasses, black,-60,0x01AB,COMPANY",
+      "reads": {
+        "kind": "meta",
+        "address": "02:00:00:00:00:01",
+        "name": "Glasses, black",
+        "rssi": -60,
+        "detail": "COMPANY"
+      }
+    },
+    {
+      "name": "Flock camera without a signal",
+      "line": "DATA:FLOCK:02:00:00:00:00:01,Cam,near,SN1,NAME",
+      "reads": null
+    },
+    {
+      "name": "mark that was cut off",
+      "line": "DATA:FLOCKSIG:02:00:00:00:00:01,-60,6",
+      "reads": null
+    },
+    {
+      "name": "somebody's device",
+      "line": "DATA:STA:02:00:00:00:00:01,02:00:00:00:00:02,6,-50",
+      "reads": {
+        "kind": "other"
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "network that somebody's device asks for",
+      "line": "DATA:PROBE:02:00:00:00:00:01,Home,6,-50",
+      "reads": {
+        "kind": "other"
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "frame that ends a connection",
+      "line": "DATA:DEAUTH:02:00:00:00:00:01,02:00:00:00:00:02,02:00:00:00:00:01,6,-50,deauth",
+      "reads": {
+        "kind": "other"
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "Pwnagotchi",
+      "line": "DATA:PWN:x,02:00:00:00:00:01,6,-50,pwnagotchi,3",
+      "reads": {
+        "kind": "pwnagotchi",
+        "address": "02:00:00:00:00:01",
+        "name": "x",
+        "rssi": -50,
+        "detail": "3",
+        "channel": 6
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "Pineapple",
+      "line": "DATA:PINE:x,02:00:00:00:00:01,6,-50,oui",
+      "reads": {
+        "kind": "pineapple",
+        "address": "02:00:00:00:00:01",
+        "name": "x",
+        "rssi": -50,
+        "detail": "oui",
+        "channel": 6
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "nyanBOX",
+      "line": "DATA:NYANBOX:02:00:00:00:00:01,x,-50,1,1.0,1,1,0",
+      "reads": {
+        "kind": "nyanbox",
+        "address": "02:00:00:00:00:01",
+        "name": "x",
+        "rssi": -50,
+        "detail": "level 1, 1, 1.0"
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "another Biscuit",
+      "line": "DATA:BISCUIT:02:00:00:00:00:01,x,-50,MODEL,Pro",
+      "reads": {
+        "kind": "biscuit",
+        "address": "02:00:00:00:00:01",
+        "name": "x",
+        "rssi": -50,
+        "detail": "Pro"
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "tracker",
+      "line": "DATA:FINDMY:02:00:00:00:00:01,-50,AIRTAG,1",
+      "reads": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "",
+        "rssi": -50,
+        "type": "AIRTAG",
+        "payload": null
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "iBeacon",
+      "line": "DATA:IBEACON:02:00:00:00:00:01,-50,00000000-0000-0000-0000-000000000001,1,2,-59,3",
+      "reads": {
+        "kind": "bt",
+        "address": "02:00:00:00:00:01",
+        "name": "",
+        "rssi": -50,
+        "type": "IBEACON",
+        "payload": null
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "counts",
+      "line": "DATA:STATS:1,2,3,4,5,-90,-30",
+      "reads": {
+        "kind": "other"
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "answer",
+      "line": "RSP:stopscan:OK",
+      "reads": {
+        "kind": "other"
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "status",
+      "line": "STATUS:1:Ready",
+      "reads": {
+        "kind": "other"
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "error",
+      "line": "ERROR:Busy",
+      "reads": {
+        "kind": "other"
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "question for the time",
+      "line": "TIME:REQUEST:",
+      "reads": {
+        "kind": "other"
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "telemetry",
+      "line": "{\"v\":1,\"c5Connected\":true}",
+      "reads": {
+        "kind": "other"
+      },
+      "not_in": "receiver"
+    },
+    {
+      "name": "record that is not known here",
+      "line": "DATA:MYSTERY:02:00:00:00:00:01,-50",
+      "reads": null
+    },
+    {
+      "name": "text",
+      "line": "Guru Meditation Error",
+      "reads": null
+    }
+  ]
+}

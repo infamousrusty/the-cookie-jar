@@ -2,8 +2,12 @@
 
 import hashlib
 import json
+import time
+from datetime import datetime
 
+import hypothesis
 import pytest
+from hypothesis import strategies as st
 
 from wardrive_receiver.database import WardriveDatabase, _timestamp, normalise_record
 
@@ -52,14 +56,53 @@ def test_index_filters_and_annotations(tmp_path):
         ("2026-12-24T23:30:00.25+01:00", "2026-12-24T22:30:00.250000+00:00"),
         ("2026-12-24T15:30:00Z", "2026-12-24T15:30:00+00:00"),
         ("2026-12-24 15:30:00", "2026-12-24T15:30:00"),
-        # No such moment in UTC: kept as it came, and the upload is not refused.
-        ("0001-01-01T00:00:00+14:00", "0001-01-01T00:00:00+14:00"),
-        ("9999-12-31T23:59:59-05:00", "9999-12-31T23:59:59-05:00"),
         ("1797609600", "2026-12-18T16:00:00+00:00"),
+        (1797609600.5, "2026-12-18T16:00:00.500000+00:00"),
+        # Milliseconds, microseconds and nanoseconds.
+        ("1797609600500", "2026-12-18T16:00:00.500000+00:00"),
+        (1797609600500000, "2026-12-18T16:00:00.500000+00:00"),
+        ("1797609600500000000", "2026-12-18T16:00:00.500000+00:00"),
+        ("20261218", "2026-12-18T00:00:00"),
+        (20261218, "2026-12-18T00:00:00"),
+        ("20261218T160000Z", "2026-12-18T16:00:00+00:00"),
+        ("2026-12-18 6:00:00", "2026-12-18T06:00:00"),
+        ("2026/12/18 16:00:00", "2026-12-18T16:00:00"),
+        # The first and the last moment that a clock can mean.
+        ("631152000", "1990-01-01T00:00:00+00:00"),
+        ("2099-12-31 23:59:59", "2099-12-31T23:59:59"),
     ],
 )
-def test_a_time_with_an_offset_is_stored_in_utc(given, stored):
+def test_a_time_is_stored_in_one_form(given, stored):
     assert _timestamp(given) == stored
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        *("", "  ", "yesterday", "12:30", "2026", "20261399", "nan", "1e400", "-1797609600"),
+        # A clock that was never set.
+        *("0", 0, "12", "1970-01-01 00:00:12", "631151999", "1989-12-31T23:59:59Z"),
+        *("4102444800", "2100-01-01 00:00:00", "2099-12-31T23:30:00-01:00"),
+        # No such moment in UTC.
+        *("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-05:00"),
+        *(None, True, [], {}),
+    ],
+)
+def test_what_is_no_time_is_stored_as_none(given):
+    assert _timestamp(given) is None
+
+
+def test_a_long_text_where_a_time_should_be_takes_no_time():
+    before = time.monotonic()
+    assert _timestamp("a" + " " * 20_000 + "b") is None
+    assert time.monotonic() - before < 1
+
+
+@hypothesis.given(st.integers() | st.floats() | st.text(max_size=30) | st.datetimes().map(str))
+def test_every_stored_time_is_one_that_a_clock_can_mean(value):
+    stored = _timestamp(value)
+    if stored is not None:
+        assert 1990 <= datetime.fromisoformat(stored).year < 2100
 
 
 def test_times_stored_with_an_offset_by_an_older_version_are_converted_once(tmp_path):

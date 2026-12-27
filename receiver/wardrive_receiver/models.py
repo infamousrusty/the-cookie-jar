@@ -2,8 +2,23 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
 from typing import Any
+from unicodedata import normalize
+
+# The name of a radio, a technology or a category, as the index holds it and as a filter
+# asks for it. The bridge has the same rule (``biscuit_bridge/receiver_data.py``).
+LABEL = re.compile(r"[A-Z0-9_+-]{1,40}")
+# A label is made of the first characters of a text: one can stand for eighteen others.
+_LONGEST_READ = 1024
+
+
+def as_label(text: str, otherwise: str) -> str:
+    """A name from an upload or a list of rules, in the form that ``LABEL`` allows."""
+    text = normalize("NFKD", text.strip()[:_LONGEST_READ])
+    text = re.sub(r"[\u0300-\u036f]", "", text)  # letters without accents
+    return re.sub(r"[^A-Z0-9_+-]", "_", text.strip().upper()).strip("_")[:40] or otherwise
 
 
 @dataclass(frozen=True, slots=True)

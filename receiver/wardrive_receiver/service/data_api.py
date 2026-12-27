@@ -33,6 +33,7 @@ from aiohttp import web
 
 from ..database import ALLOWED_REVIEW_STATES
 from ..map_layers import MAX_ZOOM, MIN_ZOOM, Area
+from ..models import LABEL
 from .lookups import valid_id as valid_lookup_id
 from .receiver import EXPORT_PROFILES, AdminError, Receiver
 from .searches import MAX_SAVED_SEARCHES, SavedSearches
@@ -53,8 +54,6 @@ ACTOR_HEADER = "X-Cookie-Jar-Actor"
 # Home Assistant user ids are 32 lower-case hex digits (uuid4().hex).
 _ACTOR = re.compile(r"[0-9a-f]{32}")
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
-# Technology / radio type / detection category labels as the index stores them.
-_LABEL = re.compile(r"[A-Z0-9_]{1,40}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 MAX_QUERY_LENGTH = 100
@@ -215,7 +214,7 @@ def parse_label(params: dict[str, str], key: str, *, extra: frozenset[str] = fro
     value = params.get(key, "")
     if value in ("", "all"):
         return ""
-    if value in extra or _LABEL.fullmatch(value):
+    if value in extra or LABEL.fullmatch(value):
         return value
     raise AdminError(400, f"invalid_{key}")
 
@@ -296,10 +295,11 @@ def _map_answer(data: dict[str, Any]) -> web.Response:
     )
 
 
-async def _json_body(request: web.Request, allowed: frozenset[str]) -> dict[str, Any]:
+async def json_body(request: web.Request, allowed: frozenset[str]) -> dict[str, Any]:
+    """The JSON object a request has, with no other fields than ``allowed``."""
     try:
         data = json.loads(await request.read() or b"{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):  # no text, no JSON, a number of very many digits
         raise AdminError(400, "invalid_json") from None
     if not isinstance(data, dict):
         raise AdminError(400, "invalid_json")
@@ -388,7 +388,7 @@ async def download_original(request: web.Request) -> web.StreamResponse:
 async def delete_upload(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     upload_id = _upload_id(request)
-    data = await _json_body(request, frozenset({"confirm"}))
+    data = await json_body(request, frozenset({"confirm"}))
     # The operator types or confirms the id: a stray request for the wrong
     # upload, or a replayed one, deletes nothing.
     if data.get("confirm") != upload_id:
@@ -527,7 +527,7 @@ def clean_note(value: object) -> str:
 async def update_observation(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     observation_id = _observation_id(request)
-    data = await _json_body(request, frozenset({"note", "review_status", "map_excluded"}))
+    data = await json_body(request, frozenset({"note", "review_status", "map_excluded"}))
     if set(data) != {"note", "review_status", "map_excluded"}:
         raise AdminError(400, "missing_field")
     review = data["review_status"]
@@ -686,7 +686,7 @@ async def list_searches(request: web.Request) -> web.Response:
 
 async def create_search(request: web.Request) -> web.Response:
     receiver = _receiver(request)
-    name, filters = _search_body(await _json_body(request, frozenset({"name", "filters"})))
+    name, filters = _search_body(await json_body(request, frozenset({"name", "filters"})))
     item = await receiver.change(_searches(request).save_sync, name=name, filters=filters)
     return _no_store(item, status=201)
 
@@ -694,7 +694,7 @@ async def create_search(request: web.Request) -> web.Response:
 async def update_search(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     search_id = _search_id(request)
-    name, filters = _search_body(await _json_body(request, frozenset({"name", "filters"})))
+    name, filters = _search_body(await json_body(request, frozenset({"name", "filters"})))
     item = await receiver.change(
         _searches(request).save_sync, name=name, filters=filters, search_id=search_id
     )
@@ -728,7 +728,7 @@ async def export_observations(request: web.Request) -> web.Response:
     (``"confirm": "evidence"``) and is audited as an evidence export.
     """
     receiver = _receiver(request)
-    data = await _json_body(request, _EXPORT_FIELDS)
+    data = await json_body(request, _EXPORT_FIELDS)
     fmt = data.get("format")
     if fmt not in EXPORT_FORMATS:
         raise AdminError(400, "invalid_format")
@@ -790,7 +790,7 @@ async def list_lookups(request: web.Request) -> web.Response:
 async def add_lookup(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     fields = frozenset({"name", "kind", "url", "expected_sha256"})
-    data = await _json_body(request, fields)
+    data = await json_body(request, fields)
     if set(data) != fields:
         raise AdminError(400, "missing_field")
     item = await receiver.add_lookup_list(
@@ -802,7 +802,7 @@ async def add_lookup(request: web.Request) -> web.Response:
 async def update_lookup(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     list_id = _lookup_id(request)
-    data = await _json_body(request, frozenset({"expected_sha256"}))
+    data = await json_body(request, frozenset({"expected_sha256"}))
     if "expected_sha256" not in data:
         raise AdminError(400, "missing_field")
     item = await receiver.update_lookup_list(
@@ -814,7 +814,7 @@ async def update_lookup(request: web.Request) -> web.Response:
 async def remove_lookup(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     list_id = _lookup_id(request)
-    data = await _json_body(request, frozenset({"confirm"}))
+    data = await json_body(request, frozenset({"confirm"}))
     if data.get("confirm") != list_id:
         raise AdminError(400, "confirmation_required")
     await receiver.remove_lookup_list(list_id, actor=_actor(request))

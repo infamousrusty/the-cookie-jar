@@ -4,7 +4,7 @@ Supported input families:
 * WiGLE CSV exports (including the Biscuit/WiGLE metadata preamble)
 * Biscuit ``biscuit-observations`` JSON export v1
 * Generic JSON arrays/envelopes used by earlier integration versions
-* Biscuit live ``DATA:AP/BT/FLOCK/FLOCKSIG`` text streams, including NODE/SF variants
+* A recording of the lines that a Biscuit prints (``device_lines.py``)
 """
 
 from __future__ import annotations
@@ -17,7 +17,11 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import partial
 from itertools import chain, repeat
+from math import isfinite
 from typing import Any
+
+from .device_lines import ABOUT_ITSELF, TELEMETRY, NoObservation, read_line
+from .fields import NAME, TIME, fold, fold_any, names_who_or_where, says_who_or_where
 
 
 class PayloadError(ValueError):
@@ -34,6 +38,7 @@ MAX_RECORDS = 100_000
 MAX_COLUMNS = 256
 MAX_CELLS = 2_000_000
 MAX_LINE_BYTES = 65_536
+MAX_LINES = 500_000
 MAX_JSON_DEPTH = 64
 MAX_REPEATED_NAMES = 64 * 1024 * 1024
 
@@ -49,6 +54,7 @@ class ParserLimits:
     lines it is.
     ``max_repeated_names`` is for a CSV file. Each record is kept with the names of its
     columns, which the file has only once: so many characters may that make together.
+    ``max_lines`` is for a recording, in which a line need not be a record.
     """
 
     max_records: int = MAX_RECORDS
@@ -57,6 +63,7 @@ class ParserLimits:
     max_columns: int = MAX_COLUMNS
     max_cells: int = MAX_CELLS
     max_repeated_names: int = MAX_REPEATED_NAMES
+    max_lines: int = MAX_LINES
 
 
 DEFAULT_LIMITS = ParserLimits()
@@ -71,6 +78,7 @@ ARCHIVE_LIMITS = ParserLimits(
     max_columns=_NO_LIMIT,
     max_cells=_NO_LIMIT,
     max_repeated_names=2**63,
+    max_lines=_NO_LIMIT,
 )
 
 # What gives a JSON document its shape. A string is taken whole, so that nothing in it
@@ -112,6 +120,23 @@ def _check_json_shape(text: str, limits: ParserLimits) -> None:
                 raise PayloadError("too_many_columns")
 
 
+# A character above U+FFFF is written as two halves. A name that was cut between them ends
+# in one, which is no character and cannot be stored: it is replaced, and the rest is kept.
+_SURROGATE = re.compile(r"\\u[dD][89a-fA-F]")
+_HALF = r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}"
+_HALVES = re.compile(
+    # As much as is in order at once: a piece for each escape would take a great deal.
+    rf"(?:[^\\]++|\\u[dD][89abAB][0-9a-fA-F]{{2}}\\u[dD][c-fC-F][0-9a-fA-F]{{2}}|(?!{_HALF})\\.)++"
+    rf"|({_HALF})",
+    re.DOTALL,
+)
+
+
+def _number(text: str) -> float | None:
+    """A number of a document. One that is too large to hold has no value."""
+    return number if isfinite(number := float(text)) else None
+
+
 JSON_TYPES = {"application/json", "text/json"}
 CSV_TYPES = {"text/csv", "application/csv", "application/vnd.ms-excel"}
 SNIFF_TYPES = {
@@ -150,54 +175,96 @@ BISCUIT_COLLECTIONS = {
     "thread",
     "matter",
 }
-MAC_RE = re.compile(r"^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
-# A line as ``str.splitlines`` cuts it, which would make a list of all of them.
-_LINE_ENDS = "\n\r\v\f\x1c-\x1e\x85\u2028\u2029"
-_LINE = re.compile(f"([^{_LINE_ENDS}]*)(?:\r\n|[{_LINE_ENDS}]|$)")
 
 
-def _lines(text: str) -> Iterator[str]:
-    return (match[1] for match in _LINE.finditer(text))
+# How much of a file says what it is, less what a Biscuit says of itself.
+_OPENING_LINES = 100
 
 
 def detect_format(payload: bytes, content_type: str | None) -> str:
-    """Detect JSON, CSV, or a Biscuit DATA stream.
+    """Whether a file is JSON, CSV, or a recording of a Biscuit's lines.
 
-    Explicit JSON/CSV media types take precedence. Unknown app media types are
-    accepted only when the bytes have a recognisable textual structure.
+    A JSON type is taken at its word. Any other is not where the file says something else:
+    as a table, a recording or a document would be one that says nothing. A type that is
+    not known here is only refused when the bytes have no structure that is.
     """
     if not payload or payload.isspace():
         raise PayloadError("empty_payload")
     media_type = (content_type or "").split(";", 1)[0].strip().lower()
     if media_type in JSON_TYPES or media_type.endswith("+json"):
         return "json"
-    if media_type in CSV_TYPES:
-        return "csv"
     if media_type.startswith("multipart/"):
         raise PayloadError("multipart_not_supported_by_single_payload_parser")
-    try:
-        text = payload.decode("utf-8-sig", errors="strict").lstrip()
-    except UnicodeDecodeError as err:
-        if media_type in SNIFF_TYPES:
-            raise PayloadError("invalid_text_encoding") from err
-        raise PayloadError("unsupported_content_type") from err
 
-    if text.startswith(("{", "[")):
-        return "json"
-
-    def nonempty() -> Iterator[str]:
-        return filter(None, map(str.strip, _lines(text)))
-
-    first_line = next(nonempty(), "")
-    if first_line and all(line.startswith(("DATA:", "STATUS:", "RSP:")) for line in nonempty()):
-        if any(line.startswith("DATA:") for line in nonempty()):
+    first = ""
+    others = 0
+    is_of_a_device = False
+    for line in _openings(payload):
+        if line.startswith("DATA:"):
             return "biscuit_stream"
-        raise PayloadError("no_supported_records")
-    if "," in first_line or "\t" in first_line or ";" in first_line:
+        if line.startswith(ABOUT_ITSELF):
+            is_of_a_device = True
+        elif not line.startswith(TELEMETRY):
+            if not first and _is_csv_header(line):
+                return "csv"
+            others += 1
+        first = first or line
+        if others == _OPENING_LINES:
+            break
+    if not first:
+        raise PayloadError("empty_payload")
+    if is_of_a_device and not others:
+        return "biscuit_stream"
+    if first.startswith(("{", "[")):
+        return "json"
+    if media_type in CSV_TYPES:
+        return "csv"
+    if not _is_text(payload):
+        raise PayloadError(
+            "invalid_text_encoding" if media_type in SNIFF_TYPES else "unsupported_content_type"
+        )
+    if not first.startswith(ABOUT_ITSELF) and any(mark in first for mark in ",\t;"):
         return "csv"
     if media_type not in SNIFF_TYPES:
         raise PayloadError("unsupported_content_type")
     raise PayloadError("unable_to_detect_payload_format")
+
+
+def _openings(payload: bytes) -> Iterator[str]:
+    """How each line with something in it begins."""
+    text = _open_recording(payload)
+    is_known = False
+    while part := text.readline(MAX_LINE_BYTES):
+        ends = part.endswith(("\n", "\r"))
+        if not is_known and (part := part.strip()):
+            is_known = True
+            yield part
+            if not ends and part.startswith(("{", "[")):
+                return  # a document on one line, which can be the whole file
+        if ends:
+            is_known = False
+
+
+def _is_text(payload: bytes) -> bool:
+    try:
+        payload.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _is_csv_header(line: str) -> bool:
+    cells = line.split(",")
+    return _is_wigle_preamble(cells) or _names_columns(cells)
+
+
+def _names_columns(cells: list[str]) -> bool:
+    return names_who_or_where(cells) or not _CSV_COLUMNS.isdisjoint(map(fold_any, cells))
+
+
+def _is_wigle_preamble(cells: list[str]) -> bool:
+    """Whether this is WiGLE's own line about the app and the device."""
+    return cells[0].strip().lower().startswith("wiglewifi-")
 
 
 def parse_payload(
@@ -238,7 +305,9 @@ def parse_upload(
 ) -> ParsedUpload:
     """Detect the format and check the whole payload (review finding S1).
 
-    A JSON body is loaded once, for its records and for the metadata of its
+    A file is refused when nothing in it says who was heard or where. This is asked of an
+    upload that arrives and not in ``iter_records``, which also reads what was accepted
+    before. A JSON body is loaded once, for its records and for the metadata of its
     envelope. CPU-bound: call it from a worker thread, never from an event loop.
     """
     limits = limits or DEFAULT_LIMITS
@@ -246,13 +315,43 @@ def parse_upload(
     if fmt == "json":
         value = _load_json(payload, limits)
         records = _json_records(value, limits)
-        return ParsedUpload(fmt, len(records), records, _source_metadata_from_json(value))
+        metadata = _source_metadata_from_json(value)
+        if records and not any(map(says_who_or_where, records)):
+            raise PayloadError("no_supported_records")
+        return ParsedUpload(fmt, len(records), records, metadata)
+    metadata = {}
     if fmt == "csv":
+        headers, _, rows = _csv_table(payload, limits)
         # Whether a row is good does not need the record that is made of it.
-        count = sum(1 for _ in _csv_table(payload, limits)[2])
+        count = sum(1 for _ in rows)
+        if not names_who_or_where(headers):
+            raise PayloadError("no_supported_records")
     else:
-        count = sum(1 for _ in iter_records(payload, fmt, limits))
-    return ParsedUpload(fmt, count, _Reread(partial(iter_records, payload, fmt, limits)), {})
+        count, skipped = _count_stream(payload, limits)
+        if skipped:
+            metadata[SKIPPED_LINES] = skipped
+    records_again = _Reread(partial(iter_records, payload, fmt, limits))
+    return ParsedUpload(fmt, count, records_again, metadata)
+
+
+# How many lines of a recording hold no observation, among what is known of its source.
+SKIPPED_LINES = "skipped_lines"
+
+
+def _count_stream(payload: bytes, limits: ParserLimits) -> tuple[int, int]:
+    """How many lines of a recording hold an observation, and how many do not."""
+    count = skipped = 0
+    why = "no_supported_records"
+    for found in _stream_lines(payload, limits):
+        if isinstance(found, dict):
+            count += 1
+            continue
+        skipped += 1
+        if why == "no_supported_records":
+            why = str(found)
+    if not count:
+        raise PayloadError(why)
+    return count, skipped
 
 
 def iter_records(
@@ -285,6 +384,20 @@ def _open_text(payload: bytes) -> io.TextIOWrapper:
     return io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8-sig", newline="")
 
 
+def _open_recording(payload: bytes) -> io.TextIOWrapper:
+    """The same for what a Biscuit printed, as the bridge reads it (``stream.py``).
+
+    A network's name is any 32 bytes. What is no text in one is replaced, and a carriage
+    return ends a line only where nothing else does.
+    """
+    return io.TextIOWrapper(
+        io.BytesIO(payload),
+        encoding="utf-8-sig",
+        errors="replace",
+        newline="\n" if b"\n" in payload else "\r",
+    )
+
+
 def _enforce_record_cap(count: int, limits: ParserLimits) -> None:
     if count > limits.max_records:
         raise PayloadError("too_many_records")
@@ -297,8 +410,11 @@ def _load_json(payload: bytes, limits: ParserLimits) -> Any:
     except UnicodeDecodeError as err:
         raise PayloadError("invalid_json") from err
     _check_json_shape(text, limits)
+    if _SURROGATE.search(text):
+        text = _HALVES.sub(lambda match: r"\ufffd" if match[1] else match[0], text)
     try:
-        return json.loads(text)
+        # NaN and Infinity are no JSON. Python reads them, and would write them again.
+        return json.loads(text, parse_constant=lambda _: None, parse_float=_number)
     except (ValueError, RecursionError) as err:  # also a number of very many digits
         raise PayloadError("invalid_json") from err
 
@@ -366,10 +482,9 @@ def extract_source_metadata(payload: bytes, payload_format: str) -> dict[str, An
     if payload_format != "json":
         return {}
     try:
-        value = json.loads(payload.decode("utf-8-sig", errors="strict"))
-    except (ValueError, RecursionError):
+        return _source_metadata_from_json(_load_json(payload, ARCHIVE_LIMITS))
+    except PayloadError:
         return {}
-    return _source_metadata_from_json(value)
 
 
 # What an envelope says about itself is kept beside the payload, and in the index once
@@ -487,11 +602,10 @@ def _csv_table(payload: bytes, limits: ParserLimits) -> tuple[list[str], int, It
     if header is None:
         raise PayloadError("csv_header_missing")
     number = 2
-    if header[0].strip().lower().startswith("wiglewifi-"):
-        # WiGLE's own line about the app and the device comes before the names.
+    if _is_wigle_preamble(header):  # it comes before the names
         second = next(rows, None)
         if second is not None:
-            if {re.sub(r"[^a-z0-9]", "", cell.lower()) for cell in second} & _CSV_COLUMNS:
+            if _names_columns(second):
                 header, number = second, 3
             else:
                 rows = chain([second], rows)
@@ -521,10 +635,42 @@ def _capped(
             yield row
 
 
+# The way in which WiGLE's CSV, and all that follow it, write one.
+_A_TIME = re.compile(r"\s*\d{4}-\d\d-\d\d[ T]\d\d:\d\d")
+
+
+def _columns(headers: list[str], aliases: Iterable[str]) -> list[int]:
+    """Where the columns stand that have one of these names."""
+    wanted = set(map(fold, aliases))
+    return [at for at, header in enumerate(headers) if fold_any(header) in wanted]
+
+
+def _with_its_name_whole(
+    row: list[str], columns: int, names: list[int], times: list[int]
+) -> list[str]:
+    """A row that is too long, as it is without the commas in the name.
+
+    Some programs write a name with commas in it without quotation marks. Every cell behind
+    it stands further on then, and a position would be read as something else. The times
+    show by how much. A row whose times are in their place has cells too many at its end.
+    """
+    behind = [at for at in times if names and at > names[0]]
+    if not behind:
+        return row
+    for commas in range(len(row) - columns, 0, -1):
+        if all(_A_TIME.match(row[at + commas]) for at in behind):
+            end = names[0] + commas + 1
+            return [*row[: names[0]], ",".join(row[names[0] : end]), *row[end:]]
+    return row
+
+
 def _csv_records(payload: bytes, limits: ParserLimits) -> Iterator[dict[str, Any]]:
     """One record for each row. A row that ends early has nothing in the rest."""
     headers, first, rows = _csv_table(payload, limits)
+    names, times = _columns(headers, NAME), _columns(headers, TIME)
     for number, row in enumerate(rows, start=first):
+        if len(row) > len(headers):
+            row = _with_its_name_whole(row, len(headers), names, times)
         record: dict[str, Any] = {
             header: cell
             for header, cell in zip(headers, chain(row, repeat("")), strict=False)
@@ -538,207 +684,33 @@ def _csv_records(payload: bytes, limits: ParserLimits) -> Iterator[dict[str, Any
 
 
 def _stream_records(payload: bytes, limits: ParserLimits) -> Iterator[dict[str, Any]]:
-    """Read the line-oriented Biscuit DATA notification stream.
+    """The observations in a recording of a Biscuit's lines, less the lines without one."""
+    return (record for record in _stream_lines(payload, limits) if isinstance(record, dict))
 
-    STATUS/RSP records are transport control messages; DATA:STATS is telemetry,
-    not a device observation, and is excluded. DATA:FLOCKSIG is retained as its
-    own category and is never merged with conventional DATA:FLOCK sightings.
+
+def _stream_lines(payload: bytes, limits: ParserLimits) -> Iterator[dict[str, Any] | NoObservation]:
+    """For each line in which there is something, its observation or why it has none.
+
+    A recording is what a Biscuit printed, so its answers, errors and telemetry are in it,
+    and a line may be cut off. None of that takes anything from the others.
     """
-    try:
-        text = payload.decode("utf-8-sig", errors="strict")
-    except UnicodeDecodeError as err:
-        raise PayloadError("invalid_stream_encoding") from err
-    count = 0
-    for line_number, line in enumerate(_lines(text), start=1):
+    text = _open_recording(payload)
+    count = number = 0
+    while line := text.readline(limits.max_line_bytes + 2):  # with the end of the line
+        number += 1
+        if number > limits.max_lines:
+            raise PayloadError("too_many_lines")
+        line = line.rstrip("\r\n")
         if len(line) > limits.max_line_bytes:
-            raise PayloadError(f"stream_line_too_long_{line_number}")
-        line = line.strip()
-        if not line or line.startswith(("STATUS:", "RSP:")):
+            raise PayloadError(f"stream_line_too_long_{number}")
+        if not (line := line.strip()):
             continue
-        if not line.startswith("DATA:"):
-            raise PayloadError(f"invalid_stream_line_{line_number}")
         try:
-            _, frame, body = line.split(":", 2)
-        except ValueError as err:
-            raise PayloadError(f"invalid_stream_frame_{line_number}") from err
-        frame = frame.upper()
-        if frame == "STATS":
-            # The raw upload is retained in the archive; statistics are not observations.
+            record = read_line(line)
+        except NoObservation as none:
+            yield none
             continue
-        if frame not in {"AP", "NODEAP", "BT", "NODEBT", "FLOCK", "FLOCKSIG"}:
-            raise PayloadError(f"unsupported_biscuit_frame_{frame.lower()}")
-        try:
-            fields = next(csv.reader([body], strict=True))
-        except (csv.Error, StopIteration) as err:
-            raise PayloadError(f"invalid_stream_fields_{line_number}") from err
         count += 1
         _enforce_record_cap(count, limits)
-        yield _stream_record(frame, fields, line_number)
-    if not count:
-        raise PayloadError("no_supported_records")
-
-
-def _stream_record(
-    frame: str, fields: list[str], line_number: int, *, strict_protocol: bool = True
-) -> dict[str, Any]:
-    """Validate and map one Biscuit frame while retaining its original field values."""
-    fields = [field.strip() for field in fields]
-    if frame in {"AP", "NODEAP"}:
-        expected_fields = 5 if frame == "AP" else 6
-        if len(fields) != expected_fields:
-            raise PayloadError(f"invalid_{frame.lower()}_field_count")
-        ssid, bssid, channel_text, rssi_text = fields[:4]
-        if not MAC_RE.fullmatch(bssid):
-            raise PayloadError("invalid_bssid")
-        try:
-            channel, rssi = int(channel_text), int(rssi_text)
-        except ValueError as err:
-            raise PayloadError("invalid_ap_numeric_field") from err
-        valid_channels = (
-            set(range(1, 15))
-            | set(range(36, 65, 4))
-            | set(range(100, 145, 4))
-            | set(range(149, 178, 4))
-        )
-        if channel not in valid_channels:
-            raise PayloadError("invalid_wifi_channel")
-        if not -128 <= rssi <= 127:
-            raise PayloadError("invalid_rssi")
-        security = fields[4]
-        if not re.fullmatch(r"\[[^\[\]\r\n,]+\]", security):
-            raise PayloadError("invalid_wifi_security")
-        node_mac = fields[5] if frame == "NODEAP" else None
-        if frame == "NODEAP" and not MAC_RE.fullmatch(node_mac or ""):
-            raise PayloadError("invalid_node_mac")
-        return {
-            "type": "DATA:" + frame,
-            "Type": "WIFI",
-            "SSID": ssid,
-            "BSSID": bssid,
-            "Channel": channel,
-            "RSSI": rssi,
-            "Security": security,
-            "NodeMAC": node_mac,
-            "_record_type": "DATA:" + frame,
-            "_source_collection": "wifi",
-            "_source_format": "biscuit_stream",
-            "_source_row_number": line_number,
-        }
-
-    if frame in {"BT", "NODEBT"}:
-        if frame == "BT" and not 4 <= len(fields) <= 6:
-            raise PayloadError("invalid_bt_field_count")
-        if frame == "NODEBT" and len(fields) not in {5, 6}:
-            raise PayloadError("invalid_nodebt_field_count")
-        name, mac, rssi_text, bt_type = fields[:4]
-        if not MAC_RE.fullmatch(mac):
-            raise PayloadError("invalid_bluetooth_mac")
-        try:
-            rssi = int(rssi_text)
-        except ValueError as err:
-            raise PayloadError("invalid_bluetooth_rssi") from err
-        if not -128 <= rssi <= 127:
-            raise PayloadError("invalid_rssi")
-        payload_data = None
-        node_mac = None
-        sf = None
-        optional = fields[4:]
-        if frame == "NODEBT":
-            node_mac = optional.pop(0)
-            if not MAC_RE.fullmatch(node_mac):
-                raise PayloadError("invalid_node_mac")
-        for value in optional:
-            if value.upper().startswith("SF="):
-                sf = value.split("=", 1)[1]
-                sf_pattern = r"[0-9A-Fa-f]{2}" if strict_protocol else r"[0-9A-Fa-f]{1,4}"
-                if not re.fullmatch(sf_pattern, sf):
-                    raise PayloadError("invalid_sf_flags")
-            elif frame == "NODEBT":
-                raise PayloadError("invalid_nodebt_optional_field")
-            elif value and payload_data is None:
-                payload_data = value
-        row = {
-            "type": "DATA:" + frame,
-            "Type": bt_type or "BLE",
-            "Name": name,
-            "MAC": mac,
-            "RSSI": rssi,
-            "Payload": payload_data,
-            "NodeMAC": node_mac,
-            "SF": sf,
-            "_record_type": "DATA:" + frame,
-            "_source_collection": "bluetooth",
-            "_source_format": "biscuit_stream",
-            "_source_row_number": line_number,
-        }
-        return row
-
-    # DATA:FLOCKSIG: MAC,RSSI,Channel,SignatureCode,SignatureProfile.
-    # This opt-in fingerprint stream remains distinct from legacy DATA:FLOCK hits.
-    if frame == "FLOCKSIG":
-        if len(fields) != 5:
-            raise PayloadError("invalid_flocksig_field_count")
-        mac, rssi_text, channel_text, signature_code, signature_profile = fields
-        if not MAC_RE.fullmatch(mac):
-            raise PayloadError("invalid_flocksig_mac")
-        try:
-            rssi, channel = int(rssi_text), int(channel_text)
-        except ValueError as err:
-            raise PayloadError("invalid_flocksig_numeric_field") from err
-        valid_channels = (
-            set(range(1, 15))
-            | set(range(36, 65, 4))
-            | set(range(100, 145, 4))
-            | set(range(149, 178, 4))
-        )
-        if not -128 <= rssi <= 127:
-            raise PayloadError("invalid_rssi")
-        if channel not in valid_channels:
-            raise PayloadError("invalid_wifi_channel")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", signature_code):
-            raise PayloadError("invalid_flocksig_signature_code")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", signature_profile):
-            raise PayloadError("invalid_flocksig_signature_profile")
-        return {
-            "type": "DATA:FLOCKSIG",
-            "Type": "FLOCK_SIGNATURE",
-            "detectionCategory": "FLOCK_SIGNATURE",
-            "MAC": mac,
-            "RSSI": rssi,
-            "Channel": channel,
-            "Radio": "WIFI",
-            "SignatureCode": signature_code,
-            "SignatureProfile": signature_profile,
-            "_record_type": "DATA:FLOCKSIG",
-            "_source_collection": "flocksig",
-            "_source_format": "biscuit_stream",
-            "_source_row_number": line_number,
-        }
-
-    # DATA:FLOCK: MAC,Name,RSSI,Serial,Method[,Radio]
-    if len(fields) not in {5, 6}:
-        raise PayloadError("invalid_flock_field_count")
-    mac, name, rssi_text, serial, method = fields[:5]
-    if not MAC_RE.fullmatch(mac):
-        raise PayloadError("invalid_flock_mac")
-    try:
-        rssi = int(rssi_text)
-    except ValueError as err:
-        raise PayloadError("invalid_flock_rssi") from err
-    if not -128 <= rssi <= 127:
-        raise PayloadError("invalid_rssi")
-    radio = fields[5] if len(fields) == 6 else None
-    return {
-        "type": "DATA:FLOCK",
-        "Type": "FLOCK",
-        "MAC": mac,
-        "Name": name,
-        "RSSI": rssi,
-        "Serial": serial,
-        "Method": method,
-        "Radio": radio,
-        "_record_type": "DATA:FLOCK",
-        "_source_collection": "flock",
-        "_source_format": "biscuit_stream",
-        "_source_row_number": line_number,
-    }
+        record["_source_row_number"] = number
+        yield record

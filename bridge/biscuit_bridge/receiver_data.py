@@ -56,7 +56,8 @@ _MAX_RAW_FIELDS = 200
 _MAX_RAW_KEY = 128
 
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
-_LABEL = re.compile(r"[A-Z0-9_]{1,40}")
+# As ``wardrive_receiver/models.py`` has it.
+_LABEL = re.compile(r"[A-Z0-9_+-]{1,40}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ACTOR = re.compile(r"[0-9a-f]{32}")
 _SEARCH_ID = re.compile(r"[0-9a-f]{32}")

@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .models import as_label
+
 _LOGGER = logging.getLogger(__name__)
 MAX_RULE_FILE_BYTES = 1024 * 1024
 
@@ -41,7 +43,7 @@ def load_rules(path: Path | None = None) -> list[dict[str, Any]]:
             _LOGGER.warning("Skipping oversized classification rules file: %s", rules_path.name)
             return []
         payload = json.loads(rules_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as err:
+    except (OSError, ValueError, RecursionError) as err:
         _LOGGER.warning("Unable to load classification rules file %s: %s", rules_path.name, err)
         return []
     return normalise_rules(payload)
@@ -71,7 +73,8 @@ def normalise_rules(payload: Any) -> list[dict[str, Any]]:
             for match in matches
         )
         if valid:
-            rules.append(item)
+            # As it is stored and asked for, so that the list of rules shows no other name.
+            rules.append({**item, "category": as_label(category, "UNCLASSIFIED")})
     return rules
 
 
@@ -124,7 +127,7 @@ def classify(
             except (TypeError, ValueError):
                 confidence = 0.5
             return Classification(
-                tech, str(rule["category"]).upper(), confidence, str(rule["id"]), tuple(evidence)
+                tech, rule["category"], confidence, str(rule["id"]), tuple(evidence)
             )
     # Conservative technology-level fallback. It categorises the observation type,
     # not a physical make/model or threat identity.

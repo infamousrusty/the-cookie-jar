@@ -36,13 +36,17 @@ TYPES = {"csv": "text/csv", "json": "application/json", "biscuit_stream": "text/
 FRAME = "DATA:AP:MyNet,02:00:00:00:00:01,36,-40,[WPA2-PSK]\n"
 
 
+def _columns(count: int) -> list[str]:
+    return ["MAC", *(f"Column{n}" for n in range(1, count))]
+
+
 def _table(columns: int, rows: int) -> bytes:
-    lines = [",".join(f"Column{n}" for n in range(columns))]
+    lines = [",".join(_columns(columns))]
     return "\n".join(lines + [",".join("x" * columns)] * rows).encode()
 
 
 def _objects(columns: int, rows: int) -> bytes:
-    return json.dumps([{f"Column{n}": 1 for n in range(columns)}] * rows).encode()
+    return json.dumps([dict.fromkeys(_columns(columns), 1)] * rows).encode()
 
 
 # -- each limit, at it and one above -------------------------------------------------
@@ -59,53 +63,61 @@ AT_MOST = [
         FRAME.encode() * 4,
     ),
     ("too_many_columns", {"max_columns": 5}, "csv", _table(5, 2), _table(6, 2)),
-    ("too_many_columns", {"max_columns": 5}, "csv", b"a,b\n1,2,3,4,5", b"a,b\n1,2,3,4,5,6"),
+    ("too_many_columns", {"max_columns": 5}, "csv", b"a,mac\n1,2,3,4,5", b"a,mac\n1,2,3,4,5,6"),
     ("too_many_columns", {"max_columns": 5}, "json", _objects(5, 2), _objects(6, 2)),
     # The names of the columns are cells too.
     ("too_many_cells", {"max_cells": 12}, "csv", _table(3, 3), _table(3, 4)),
     # A row that ends early is kept with all the names, too.
-    ("too_many_cells", {"max_cells": 9}, "csv", b"a,b,c\n1\n1", b"a,b,c\n1\n1\n1"),
+    ("too_many_cells", {"max_cells": 9}, "csv", b"a,b,mac\n1\n1", b"a,b,mac\n1\n1\n1"),
     # One list is two, three objects are twelve, and there are five commas.
     ("too_many_cells", {"max_cells": 19}, "json", _objects(2, 3), _objects(3, 3)),
-    ("too_many_cells", {"max_cells": 8}, "json", b'[{"a": []}]', b'[{"a": [1, 2]}]'),
-    ("too_many_cells", {"max_cells": 11}, "json", b'[{"a": {}},1]', b'[{"a": {}},1,2]'),
+    ("too_many_cells", {"max_cells": 8}, "json", b'[{"mac": []}]', b'[{"mac": [1, 2]}]'),
+    ("too_many_cells", {"max_cells": 11}, "json", b'[{"mac": {}},1]', b'[{"mac": {}},1,2]'),
     # Any object, not only a record.
     (
         "too_many_columns",
         {"max_columns": 2},
         "json",
-        b'[{"a": [{"b": 1, "c": 2}, {"d": 3}], "e": [1, 2, 3]}]',
-        b'[{"a": [{"b": 1, "c": 2, "d": 3}]}]',
+        b'[{"mac": [{"b": 1, "c": 2}, {"d": 3}], "e": [1, 2, 3]}]',
+        b'[{"mac": [{"b": 1, "c": 2, "d": 3}]}]',
     ),
     # Four characters of names, three times.
     (
         "column_names_too_long",
         {"max_repeated_names": 12},
         "csv",
-        b"a,bcd\n1,2\n1\n1,2",
-        b"a,bcd\n1,2\n1\n1,2\n1,2",
+        b"a,mac\n1,2\n1\n1,2",
+        b"a,mac\n1,2\n1\n1,2\n1,2",
     ),
     (
         "csv_record_too_long",
         {"max_line_bytes": 20},
         "csv",
-        b"a,b\n" + b"x" * 17 + b",1\n1,2",
-        b"a,b\n" + b"x" * 18 + b",1\n1,2",
+        b"a,mac\n" + b"x" * 17 + b",1\n1,2",
+        b"a,mac\n" + b"x" * 18 + b",1\n1,2",
+    ),
+    # Each line of a recording counts, and one without an observation is not refused.
+    (
+        "too_many_lines",
+        {"max_lines": 4},
+        "biscuit_stream",
+        FRAME.encode() + b"\nERROR:x\nx",
+        FRAME.encode() + b"\nERROR:x\n\nx",
     ),
     # A record on many short lines is still one record.
     (
         "csv_record_too_long",
         {"max_line_bytes": 20},
         "csv",
-        b'a,b\n"' + b"x\n" * 7 + b'",12\n1,2',
-        b'a,b\n"' + b"x\n" * 7 + b'",123\n1,2',
+        b'a,mac\n"' + b"x\n" * 7 + b'",12\n1,2',
+        b'a,mac\n"' + b"x\n" * 7 + b'",123\n1,2',
     ),
     (
         "json_nesting_too_deep",
         {"max_json_depth": 4},
         "json",
-        b'[{"a": [[1]]}]',
-        b'[{"a": [[[1]]]}]',
+        b'[{"mac": [[1]]}]',
+        b'[{"mac": [[[1]]]}]',
     ),
 ]
 
@@ -200,12 +212,29 @@ def test_a_small_file_cannot_ask_for_much(name):
     assert _most_memory(read) < 2 * len(payload) + 4 * 1024 * 1024
 
 
+def test_a_character_that_was_cut_does_not_cost_the_rest():
+    """One half among millions of other escapes."""
+    rest = rb"\n" * 2_000_000
+    halves = {b"": 0, rb"\ud83d": 1, rb"\ud83d\ude00": 0}
+    for half, replaced in halves.items():
+        payload = b'[{"mac":"x","ssid":"' + half + rest + b'"}]'
+        found = []
+        most = _most_memory(
+            lambda payload=payload, found=found: found.append(
+                parse_upload(payload, "application/json")
+            )
+        )
+        assert most < 5 * len(payload)
+        ((record,),) = (parsed.records for parsed in found)
+        assert record["ssid"].count("\ufffd") == replaced
+
+
 def test_an_envelope_in_an_envelope_is_looked_into_once():
     """However deep it is. Twice at each level would be for ever."""
     for name in ("data", "a"):
         depth = DEFAULT_LIMITS.max_json_depth - 1
         empty = b'{"%s":' % name.encode() * depth + b"{}" + b"}" * depth
-        assert parse_upload(empty, "application/json").count == 1
+        assert len(extract_records(empty, "json")) == 1
         full = empty.replace(b"{}", b'{"items":[{"MAC":"x"},{"MAC":"y"}]}')
         limits = ParserLimits(max_json_depth=100)
         assert parse_upload(full, "application/json", limits).count == 2
@@ -221,7 +250,7 @@ def test_the_name_of_a_collection_is_not_repeated_whole():
 def test_a_record_of_a_biscuit_export_may_have_as_many_fields_as_any():
     most = DEFAULT_LIMITS.max_columns
     for fields, fits in ((most, True), (most + 1, False)):
-        record = {f"f{n}": 1 for n in range(fields)}
+        record = {"mac": "x", **{f"f{n}": 1 for n in range(1, fields)}}
         body = {"format": "biscuit-observations", "version": 1, "wifi": [record]}
         payload = json.dumps(body).encode()
         if fits:
@@ -254,17 +283,8 @@ def test_what_an_export_says_about_itself_is_kept_up_to_a_length():
     }
 
 
-def test_the_lines_of_a_text_are_those_that_python_finds():
-    marks = "\n\r\v\f\x1c\x1d\x1e\x1f\x85\u2028\u2029\t é"
-    for text in ("", "a", *(f"a{x}{y}b{x}" for x in marks for y in marks)):
-        found = list(parser._lines(text))
-        # A last line without an end, and nothing in it, may be there or not.
-        assert [line for line in found if line] == [line for line in text.splitlines() if line]
-        assert found[: len(text.splitlines())] == text.splitlines()
-
-
 def test_rows_with_nothing_in_them_are_left_out_and_cost_nothing():
-    payload = b"a,b\n" + (b"," * 250 + b"\n") * 20_000 + b"1,2\n"
+    payload = b"a,mac\n" + (b"," * 250 + b"\n") * 20_000 + b"1,2\n"
     assert _most_memory(lambda: parse_upload(payload, "text/csv")) < 1024 * 1024
     assert parse_upload(payload, "text/csv").count == 1
 
@@ -309,6 +329,8 @@ def _as_before(text: str) -> list[dict[str, object]] | None:
     named = [name.casefold() for name in head if name]
     if "\x00" in "".join(head) or len(set(named)) < len(named):
         return None
+    if not {"mac", "ssid", "name"} & set(named):
+        return None  # no column says who was heard
     records = []
     for number, row in enumerate(rows[1:], start=2):
         record: dict[str, object] = {}
@@ -431,8 +453,8 @@ def test_the_archive_is_read_under_the_limits_of_the_time_before():
         "too_many_records": ("csv", _table(1, DEFAULT_LIMITS.max_records + 1)),
         "too_many_columns": ("csv", _table(DEFAULT_LIMITS.max_columns + 1, 2)),
         "too_many_cells": ("csv", _table(250, DEFAULT_LIMITS.max_cells // 250)),
-        "column_names_too_long": ("csv", b"a" * 65_000 + b"\n" + b"1\n" * 1100),
-        "csv_record_too_long": ("csv", b"a,b\n" + b"x" * 40_000 + b"," + b"y" * 40_000),
+        "column_names_too_long": ("csv", b"mac," + b"a" * 65_000 + b"\n" + b"1\n" * 1100),
+        "csv_record_too_long": ("csv", b"a,mac\n" + b"x" * 40_000 + b"," + b"y" * 40_000),
     }
     for error, (fmt, payload) in wide.items():
         with pytest.raises(PayloadError, match=error):

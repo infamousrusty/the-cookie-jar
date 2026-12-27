@@ -447,13 +447,12 @@ def test_a_new_list_is_checked_before_anything_is_fetched(tmp_path, fields, stat
     _with_receiver(tmp_path, body, upload=b"")
 
 
-def test_a_document_that_is_not_a_list_of_its_kind_is_refused(tmp_path):
-    fake = FakeWeb({RULES_URL: b"<html>not json</html>", OUI_URL: RULES})
+@pytest.mark.parametrize("document", [b"<html>not json</html>", b"9" * 5000, b"[" * 100_000])
+def test_a_document_that_is_not_a_list_of_its_kind_is_refused(tmp_path, document):
+    fake = FakeWeb({RULES_URL: document, OUI_URL: RULES})
 
     async def body(client, _receiver, _fake):
-        await _refused(
-            await _add(client, pin=_sha(b"<html>not json</html>")), 422, "invalid_lookup_payload"
-        )
+        await _refused(await _add(client, pin=_sha(document)), 422, "invalid_lookup_payload")
         # A rules document is not an OUI list.
         await _refused(
             await _add(client, kind="ieee_oui", url=OUI_URL, pin=_sha(RULES)),

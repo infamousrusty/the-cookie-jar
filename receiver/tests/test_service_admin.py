@@ -200,7 +200,8 @@ def test_invalid_requests_are_refused_and_change_nothing(tmp_path, method, paylo
 def test_malformed_and_oversized_bodies_are_refused(tmp_path):
     async def body(client, receiver):
         headers = {"Content-Type": "application/json"}
-        for raw in (b"{", b"[]", b'"name"', b"\xff\xfe"):
+        too_long, too_deep = b'{"quota_per_hour": ' + b"9" * 5000 + b"}", b"[" * 15_000
+        for raw in (b"{", b"[]", b'"name"', b"\xff\xfe", too_long, too_deep):
             response = await client.post("/v1/sources", data=raw, headers=headers)
             assert response.status == 400 and (await response.json()) == {"error": "invalid_json"}
         huge = json.dumps({"name": "n", "pad": "x" * 20_000}).encode()

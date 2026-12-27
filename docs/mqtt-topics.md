@@ -46,7 +46,7 @@ in `truncated` mode it is the OUI only. See `legal-compliance.md`.
   "ssid": "ExampleNet",
   "bssid": "AA:BB:CC:00:11:22",
   "channel": 149,
-  "band": "5GHz",                 // derived: 5GHz (ch 32–177) else 2.4GHz
+  "band": "5GHz",                 // derived: 5GHz (ch 32–196) else 2.4GHz
   "rssi": -43,
   "security": "[WPA2_WPA3_PSK]",
   "ts": "2026-12-13T07:00:00.000+00:00"

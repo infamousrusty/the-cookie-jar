@@ -15,6 +15,7 @@ import json
 import re
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import urlencode
 
 from aiohttp.test_utils import TestClient, TestServer
 from service_helpers import (
@@ -31,8 +32,8 @@ from biscuit_bridge import receiver_admin, receiver_data
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEADER, WRITE_HEADER
 from biscuit_bridge.receiver_admin import ReceiverAdmin
 from biscuit_bridge.webui import build_app
-from wardrive_receiver import lookup_lists, map_layers
-from wardrive_receiver.database import ALLOWED_REVIEW_STATES
+from wardrive_receiver import lookup_lists, map_layers, models
+from wardrive_receiver.database import ALLOWED_REVIEW_STATES, RADIO_ALIASES
 from wardrive_receiver.service import archive, data_api, lookups, searches
 from wardrive_receiver.service import receiver as receiver_module
 from wardrive_receiver.service.server import Service
@@ -42,6 +43,7 @@ WRITE = {WRITE_HEADER: "1"}
 ADMIN = {REMOTE_USER_GROUPS_HEADER: "system-users,system-admin"}
 ACTOR = "5f1e" * 8
 SERVICE_SOURCES = Path(data_api.__file__).resolve().parent
+PAGE_SOURCES = Path(receiver_data.__file__).resolve().parent / "webui_app" / "static"
 
 
 class StubRunner:
@@ -277,7 +279,7 @@ def test_the_largest_view_the_receiver_can_send_still_arrives(tmp_path):
         view = await _get(ui, f"/app/api/data/map/view?{area}&zoom=12")
         assert len(view["items"]) == view["in_view"] == receiver_data.MAX_MAP_POINTS
         assert view["items"][0]["ssid"] == wide * 64
-        assert view["items"][0]["timestamp"] == wide * 40
+        assert view["items"][0]["timestamp"] is None  # what is no time is not kept as one
 
     _with_ui(tmp_path, body)
 
@@ -369,6 +371,80 @@ def test_export_lookup_lists_and_signatures_work_end_to_end(tmp_path, monkeypatc
     _with_ui(tmp_path, body)
 
 
+def test_every_radio_that_is_stored_can_be_asked_for(tmp_path):
+    """The labels come from the uploads, and the page offers those that there are."""
+
+    async def body(ui, service):
+        records = [
+            {"MAC": f"02:00:00:00:00:{number:02X}", "radio": radio, "lat": 54.5, "lon": -1.1}
+            for number, radio in enumerate(("Sub-GHz", "NB-IoT+", "Zigbee 3.0", "WCDMA"))
+        ]
+        issued = await ReceiverAdmin(str(service.config.admin.socket)).add("South gate")
+        async with ui.session.post(
+            f"http://127.0.0.1:{service.ingest_port}{INGEST_PATH}",
+            json=records,
+            headers=bearer(issued["token"]),
+        ) as response:
+            assert response.status == 200
+        labels = (await _get(ui, "/app/api/data/stats"))["radio_types"]
+        assert {"SUB-GHZ", "NB-IOT+", "ZIGBEE_3_0", "CELLULAR"} < set(labels)
+        for label, count in labels.items():
+            asked = urlencode({"radio_type": label})
+            assert (await _get(ui, f"/app/api/data/observations?{asked}"))["total"] == count
+            asked = urlencode({"technology": label})
+            assert (await _get(ui, f"/app/api/data/devices?{asked}"))["total"] == count
+        async with ui.post(
+            "/app/api/data/searches",
+            json={"name": "One radio", "filters": {"radio_type": "NB-IOT+"}},
+            headers={**WRITE, **ADMIN},
+        ) as resp:
+            assert resp.status == 201, await resp.text()
+
+    _with_ui(tmp_path, body)
+
+
+def _of_the_page(source: str, name: str) -> str:
+    """A constant list or table in one of the page's scripts, as it is written there."""
+    text = (PAGE_SOURCES / source).read_text(encoding="utf-8")
+    found = re.search(rf"^const {name} = ([\[{{].*?[\]}}]);$", text, re.MULTILINE | re.DOTALL)
+    assert found, f"{name} is not in {source} any more: update this test"
+    return found[1]
+
+
+def _texts(written: str) -> list[str]:
+    return re.findall(r'"([^"]*)"', written)
+
+
+def _first_of_each(written: str) -> list[str]:
+    return re.findall(r'\[\s*"([^"]*)",', written)
+
+
+def _keys(written: str) -> list[str]:
+    return re.findall(r"(?:^\{?|,)\s*([A-Za-z_]+):", written, re.MULTILINE)
+
+
+def test_the_lists_in_the_page_are_the_receivers():
+    paged = {"page", "page_size"}
+    observations = _texts(_of_the_page("data.js", "OBSERVATION_FILTERS"))
+    assert set(observations) == data_api._FILTERS_OBSERVATIONS - {"page_size"}
+    devices = _texts(_of_the_page("data.js", "DEVICE_FILTERS"))
+    assert set(devices) == data_api._FILTERS_DEVICES - {"page_size"}
+    named = _keys(_of_the_page("data.js", "FILTER_NAMES"))
+    assert set(named) == (data_api._FILTERS_OBSERVATIONS | data_api._FILTERS_DEVICES) - paged
+    states = _first_of_each(_of_the_page("data.js", "REVIEW_STATES"))
+    assert set(states) == ALLOWED_REVIEW_STATES
+    decimals = _first_of_each(_of_the_page("data.js", "DECIMALS"))
+    assert sorted(map(int, decimals)) == list(data_api.SHARE_SAFE_DECIMALS)
+    kinds = _first_of_each(_of_the_page("settings.js", "KINDS"))
+    assert set(kinds) == lookup_lists.LOOKUP_KINDS
+    operators = _keys(_of_the_page("settings.js", "OPERATORS"))
+    assert set(operators) == receiver_data.RULE_OPERATORS
+    radios = _keys(_of_the_page("mapview.js", "TECH_NAMES"))
+    assert set(radios) <= set(RADIO_ALIASES.values())
+    for written in (observations, devices, named, states, decimals, kinds, operators, radios):
+        assert written and len(set(written)) == len(written)
+
+
 def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
     for name in (
         "MAX_QUERY_LENGTH",
@@ -416,7 +492,7 @@ def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
     assert receiver_admin.ACTOR_HEADER == data_api.ACTOR_HEADER
     assert receiver_data._ACTOR.pattern == data_api._ACTOR.pattern
     assert receiver_data._UPLOAD_ID.pattern == data_api._UPLOAD_ID.pattern
-    assert receiver_data._LABEL.pattern == data_api._LABEL.pattern
+    assert receiver_data._LABEL.pattern == models.LABEL.pattern
     # A note the UI lets through fits the admin socket's body limit.
     from wardrive_receiver.service import admin
 

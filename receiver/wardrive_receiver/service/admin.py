@@ -13,7 +13,6 @@ creates or rotates them. They are never stored and cannot be read back.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import sqlite3
@@ -26,7 +25,7 @@ from ..security import (
     MAX_SOURCE_NAME_LENGTH,
     MAX_SOURCE_QUOTA_PER_HOUR,
 )
-from .data_api import RECEIVER, add_data_routes
+from .data_api import RECEIVER, add_data_routes, json_body
 from .receiver import AdminError, Receiver
 from .state import StateError
 
@@ -38,18 +37,6 @@ _MAX_BODY_BYTES = 16 * 1024
 
 def _fail(status: int, code: str) -> web.Response:
     return web.json_response({"error": code}, status=status)
-
-
-async def _body(request: web.Request, allowed: set[str]) -> dict[str, Any]:
-    try:
-        data = json.loads(await request.read() or b"{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise AdminError(400, "invalid_json") from None
-    if not isinstance(data, dict):
-        raise AdminError(400, "invalid_json")
-    if set(data) - allowed:
-        raise AdminError(400, "unknown_field")
-    return data
 
 
 def _name(data: dict[str, Any]) -> str:
@@ -123,7 +110,7 @@ async def list_sources(request: web.Request) -> web.Response:
 
 
 async def add_source(request: web.Request) -> web.Response:
-    data = await _body(request, {"name", "quota_per_hour"})
+    data = await json_body(request, frozenset({"name", "quota_per_hour"}))
     quota = _quota(data, None)
     source_id, token = await request.app[RECEIVER].add_source(
         _name(data), DEFAULT_SOURCE_QUOTA_PER_HOUR if quota is None else quota
@@ -139,7 +126,7 @@ async def rotate_source(request: web.Request) -> web.Response:
 
 async def update_source(request: web.Request) -> web.Response:
     source_id = _source_id(request)
-    data = await _body(request, {"quota_per_hour", "enabled"})
+    data = await json_body(request, frozenset({"quota_per_hour", "enabled"}))
     quota = _quota(data, None)
     enabled = data.get("enabled")
     if enabled is not None and not isinstance(enabled, bool):

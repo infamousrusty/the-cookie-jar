@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import re
 
-CODE_RE = re.compile(r"^[a-z_]{1,48}$")
+CODE_RE = re.compile(r"[a-z_]{1,48}")
 
 
 def is_error_code(value: str) -> bool:
     """True if ``value`` matches the frozen error-code grammar."""
-    return isinstance(value, str) and CODE_RE.match(value) is not None
+    return isinstance(value, str) and CODE_RE.fullmatch(value) is not None
 
 
 # The closed set of platform error codes. Grouped only for reading; order does

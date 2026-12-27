@@ -138,7 +138,7 @@ def _parse(kind: str, payload: bytes, expected_sha256: str) -> tuple[str, list[d
         digest = verify_document(payload, expected_sha256)
         try:
             document = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
             raise ValueError("invalid_lookup_payload") from None
         return digest, normalise_lookup_payload(kind, document)
     except ValueError as err:
