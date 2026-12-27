@@ -296,6 +296,8 @@ def test_state_is_published_again_in_full_when_the_broker_comes_back(broker, tmp
             await asyncio.to_thread(_eventually, lambda: publisher.is_connected)
             runner._set_scan_state("wifi")
             assert runner.state_snapshot()["mqtt_connected"] is True
+            # What the broker has not acknowledged when it goes is sent again, and counts below.
+            await asyncio.to_thread(_eventually, lambda: _queued(publisher) == 0)
 
             await asyncio.to_thread(broker.stop)
             await asyncio.to_thread(_eventually, lambda: not publisher.is_connected)
