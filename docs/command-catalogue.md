@@ -7,11 +7,9 @@ reference and were read from the published firmware. The machine-readable source
 of truth is `bridge/biscuit_bridge/catalogue.py`.
 
 Commands are sent over the documented BLE grammar `CMD:<command>:<params>`
-(see `biscuit-ble-protocol.md`). Attack entries are refused over MQTT
-(`attack_not_accepted_over_mqtt`; ADR-0014, rule 7). They run through the Home
-Assistant integration, with its action `the_cookie_jar.run_command` or from the
-app's interface for a Biscuit the integration reaches, and from the interface of
-a standalone bridge. Over MQTT, run any other entry with:
+(see `biscuit-ble-protocol.md`). They run from the app's interface, or through the
+Home Assistant integration with its action `the_cookie_jar.run_command`. Those that
+are [for everyone](#who-may-use-a-command) are taken over MQTT as well:
 
 ```json
 {"command":"run","key":"<catalogue key>","args":"<optional params>"}
@@ -33,24 +31,41 @@ starts by itself.
 **The interlocks cover those 26 commands only.** The other 38 run when someone
 with access asks for them:
 
-- **11 of them transmit**, although the catalogue does not class them as attacks:
+- **11 of them transmit** (class *active*), although they are not attacks:
   five network scanners (`scan_ping`, `scan_arp`, `scan_ports`, `scan_ssh`,
   `scan_telnet`) and six wardriving modes (`wardrive`, `wardrive5g`, `btwardrive`,
   `flockwardrive`, `btflockwardrive`, `wardriveall`).
-- **7 manage the Biscuit** or end an attack, and are written to the audit log:
+- **7 manage the Biscuit** or end an attack (class *managing*):
   `fw_updateall`, `bond_clearall`, `portal_list`, `portal_stop`,
   `portal_clearcreds`, `portal_delete` and `karma_stop`. With `fw_updateall` the
   Biscuit sends firmware to its nodes, so that one transmits too.
-- The other 20 listen, or stop a scan. The Bluetooth scans among them also send
-  the ordinary request for more details to the devices they hear, as a phone does
-  (read from the firmware). Those that capture handshakes or packets are written to
-  the audit log as well: `sniff_pmkid`, `sniff_pmkid_channels` and `packetmonitor`.
+- The other 20 listen, or stop a scan (class *passive*). The Bluetooth scans among
+  them also send the ordinary request for more details to the devices they hear, as
+  a phone does (read from the firmware). Three capture handshakes or packets:
+  `sniff_pmkid`, `sniff_pmkid_channels` and `packetmonitor`.
 
-Who has access is decided elsewhere: in the app by Home Assistant's ingress,
-through the integration by who can sign in to Home Assistant, and over MQTT by
-the broker ([security](security.md)). The attack commands cannot be armed on the
-app's own Bluetooth path yet, because the app has no step that records the
-acceptance of the terms; through the Home Assistant integration they can.
+The attack commands cannot be armed on the app's own Bluetooth path yet, because
+the app has no step that records the acceptance of the terms; through the Home
+Assistant integration they can.
+
+## Who may use a command
+
+Each command has a class, and the class decides
+([ADR-0036](architecture/decisions/0036-decide-by-class-who-may-use-a-command.md)).
+
+- **For everyone** who can sign in to Home Assistant, and over MQTT: the commands
+  that listen and capture nothing, and every stop (`stopscan`, `stopscan_f`,
+  `portal_stop`, `karma_stop`).
+- **For administrators**, on the app's page and with the integration's action: the
+  captures, the network scanners and wardriving, everything that manages the Biscuit, and,
+  with their three interlocks, the attacks. An automation counts as an
+  administrator, because only an administrator can write one. Over MQTT these are
+  refused with `not_accepted_over_mqtt`, an attack with
+  `attack_not_accepted_over_mqtt`.
+
+To offer one of them to somebody else, make a helper button in Home Assistant and
+an automation that reacts to it. A script does not do it: it runs as the person
+who started it.
 
 ## Argument syntax and validation
 
@@ -89,10 +104,10 @@ length limits, so nothing an operator types can inject a second command.
    Missing/wrong confirm → refused. The fleet package's `biscuit_attack_arm` flag
    and fire script date from before attacks were refused over MQTT: the script
    sends that way, so what it sends is refused.
-4. **Audit log.** Every attack, capture or managing command is written to an
-   append-only audit log (`attacks.audit_log`, default
-   `/config/biscuit-audit.log`) and to the add-on log before it is sent, and so
-   is a refusal by the bridge's command loop or by the integration.
+4. **Audit log.** Every command that is not passive, and every capture, is written to
+   the [audit log](audit-log.md) before it is sent, with who asked for it, and what
+   came of it after. So is every refusal. An attack that cannot be written there is
+   not sent.
 
 These are defence in depth: the master switch, the per-invocation confirm, and
 the audit log are independent. The bridge emits only the commands in this
@@ -100,14 +115,15 @@ catalogue; it never automates attacks or fires them from a trigger.
 
 ## Categories
 
-Legend: **gated** = attack (master switch + confirm + audit); *audit* = logged;
-`active` = transmits/probes; `capture` = captures credential/handshake material.
+Legend: **gated** = attack (terms, master switch, confirm); *managing* and
+`active` = the classes of that name; `capture` = captures credential or handshake
+material. All of these are written to the audit log.
 
 ### Bulk Firmware
 
 | key | command | notes |
 |---|---|---|
-| `fw_updateall` | `updateall` | *audit* — updates all nodes |
+| `fw_updateall` | `updateall` | *managing* — updates all nodes |
 
 ### Wi-Fi Scanning (default surface)
 
@@ -123,7 +139,7 @@ frames. Neither records a handshake, so they are no longer marked `capture`.
 
 ### Device management
 
-`bond_clearall` (`bondclearall`, *audit*) — clears every phone bond stored on
+`bond_clearall` (`bondclearall`, *managing*) — clears every phone bond stored on
 the Biscuit, then disconnects.
 
 ### Wi-Fi Scanners (active)
@@ -244,20 +260,20 @@ broadcast to all provided stations.
 `mac=XX:XX:XX:XX:XX:XX` (looks the payload up in the last-scan list), or
 `target=N` (legacy last-scan index). At least one is required.
 
-### Evil Portal — GATED (offensive) / *audit* (management)
+### Evil Portal — GATED (offensive) / *managing* (management)
 
 | key | CMD | notes |
 |---|---|---|
-| `portal_list` | `portallist` | *audit* |
+| `portal_list` | `portallist` | *managing* |
 | `portal_start` | `portalstart ssid=…,bssid=…,channel=N,file=X.html,deauth=true/false` | **gated** |
-| `portal_stop` | `portalstop` | *audit* (always allowed to halt) |
+| `portal_stop` | `portalstop` | *managing* (always allowed to halt) |
 | `portal_creds` | `portalcreds` | **gated**, `capture` — captured credentials |
-| `portal_clearcreds` | `portalclearcreds` | *audit* |
+| `portal_clearcreds` | `portalclearcreds` | *managing* |
 | `portal_remote` | `portalremote ssid=X,password=X` | **gated** |
 | `portal_download` | `portaldownload ssid=X,password=X,file=X.html` | **gated** |
-| `portal_delete` | `portaldelete file=X.html` | *audit* |
+| `portal_delete` | `portaldelete file=X.html` | *managing* |
 | `karma_start` | `karmastart ssid=X,file=X.html,channel=N` | **gated** |
-| `karma_stop` | `karmastop` | *audit* (always allowed to halt) |
+| `karma_stop` | `karmastop` | *managing* (always allowed to halt) |
 
 ## Not yet exposed: firmware update (OTA)
 
@@ -269,7 +285,7 @@ and a multi-stage install/verify/reconnect state machine with its own
 `OTA:STATUS:` progress stream. Exposing it safely needs a dedicated
 credential-handling path and progress UI, tracked as its own roadmap item rather
 than forced through the `run_command` argument model. `fw_updateall`
-(`updateall`, *audit*) remains for the node-wide update trigger.
+(`updateall`, *managing*) remains for the node-wide update trigger.
 
 ## Response prefixes
 

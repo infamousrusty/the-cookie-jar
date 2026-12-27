@@ -3,7 +3,8 @@ run_command:
   description: >-
     Run a documented Biscuit command by catalogue key. Attack commands require
     the integration's "attacks_enabled" option AND an explicit confirm matching
-    the command key; every attack/sensitive command is written to the audit log.
+    the command key. Commands that transmit, capture, manage the Biscuit or
+    attack need an administrator and are written to the audit log.
   fields:
     device_id:
       name: Device

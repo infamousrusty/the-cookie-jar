@@ -33,8 +33,8 @@ with its own risks in section 4.
 | Boundary | Control |
 |---|---|
 | Node ↔ broker, `tls` profile | MQTT over **TLS 1.2+**, per-node username + **mutual TLS** (client cert), per-node **ACL** limiting each node to `biscuit/<its id>/#` |
-| App ↔ the host's own broker, `homeassistant` profile | **No transport protection.** Plain MQTT that cannot leave the host: the broker is the one the Supervisor's service registry names, registered by an allow-listed app, at an address checked to be inside `172.30.32.0/23` on every attempt. Identity is the Supervisor's shared service account unless the operator gives the app its own. The Mosquitto app applies no access list: every login can read and write every topic. Attack-class commands are not accepted across this boundary (nor over MQTT on any profile) |
-| App ↔ the operator's own broker, plain MQTT (`mqtt_plain_text`) | **No transport protection, and it can cross the local network.** Only by an explicit, hidden opt-in. Every address the broker resolves to must be on this host or a local network (RFC 1918, link-local, IPv6 unique-local), checked and pinned before every attempt; an internet address is refused. Identity is the node's own login, sent in clear. Attack-class commands are not accepted across this boundary |
+| App ↔ the host's own broker, `homeassistant` profile | **No transport protection.** Plain MQTT that cannot leave the host: the broker is the one the Supervisor's service registry names, registered by an allow-listed app, at an address checked to be inside `172.30.32.0/23` on every attempt. Identity is the Supervisor's shared service account unless the operator gives the app its own. The Mosquitto app applies no access list: every login can read and write every topic. Only the commands for everyone are accepted across this boundary, as over MQTT on any profile (section 3) |
+| App ↔ the operator's own broker, plain MQTT (`mqtt_plain_text`) | **No transport protection, and it can cross the local network.** Only by an explicit, hidden opt-in. Every address the broker resolves to must be on this host or a local network (RFC 1918, link-local, IPv6 unique-local), checked and pinned before every attempt; an internet address is refused. Identity is the node's own login, sent in clear. Only the commands for everyone are accepted across this boundary |
 | App ↔ Supervisor | The app's own token, used for one read (`GET /services/mqtt`) and, once, to show the app in the sidebar (`POST /addons/self/options`). No Supervisor API role |
 | App ↔ Home Assistant's API | The same token, which Home Assistant gives an administrator's rights (`homeassistant_api`). The app uses a fixed set of calls: the Biscuits, the version of its integration, how many Biscuits are set up in it, its notifications, and the restart an administrator presses for |
 | App ↔ Home Assistant's configuration folder | Mapped for writing, because the Supervisor maps it whole or not at all. An **AppArmor profile** closes it to every process in the container except the installer, which reaches three paths in it: the integration's own folder, the app's `.the_cookie_jar`, and `custom_components` itself to put the integration in. It cannot read `secrets.yaml` or `.storage` |
@@ -68,17 +68,27 @@ with its own risks in section 4.
   Together with `homeassistant` it is `MQTT-12`, not a silent choice.
 - **The service password stays in memory** — never written to `/data`, never
   put in the environment, never logged.
-- **Attack commands are not accepted over MQTT, on any profile** — the
+- **Who asked for what is on record** — every command that is more than listening
+  leaves a line in the [audit log](audit-log.md) before it is sent and one with what
+  came of it, and a refusal one, with the way in and, where it is known, the user's
+  id. A scan that is repeated is counted. An attack that cannot be put on record is
+  not sent, and nothing else waits for the disk (`bridge/biscuit_bridge/audit.py`).
+- **What a command may do decides who may send it** — every catalogue command
+  has a class: passive, active, managing or attack. The passive ones that capture
+  nothing, and every stop, are for everyone. The rest needs an administrator: the
+  app's page, or the integration's action, which looks up who called it. The
+  class is in the shared core, and an entry without one does not load
+  ([ADR-0036](architecture/decisions/0036-decide-by-class-who-may-use-a-command.md)).
+- **Over MQTT, on any profile, only what is for everyone is accepted** — the
   bridge cannot check what a broker lets other clients publish, and on the
   Mosquitto app anything that can log in can publish to the node's command
   topic, on its TLS listener as on its plain one: the app answers every login
   as a superuser, so an access list added through its `customize` option is
   never consulted (measured on the app's own image, smoke test section 7). A
   confirmation token in a command therefore proves nothing about its sender.
-  Such commands are refused and audited (`attack_not_accepted_over_mqtt`)
-  and stay available from the app's own interface, which ingress
-  authenticates (`bridge/biscuit_bridge/runner.py`; the owner's decision of
-  2026-12-15).
+  Everything else is refused and audited (`attack_not_accepted_over_mqtt`,
+  `not_accepted_over_mqtt`) and stays available from the app's own interface,
+  which ingress authenticates (`bridge/biscuit_bridge/runner.py`).
 - **The tier is visible** — a warning in the log at every start, the Overview
   page, the retained topic `biscuit/<node>/connection` and a diagnostic
   entity and the support diagnostics say `tls-mutual`, `tls`, `local` or
@@ -232,7 +242,7 @@ host's internal network, and at each minor release of this project.
 |---|---|---|
 | Traffic between the app and the broker can be read and altered by another app on the host that can spoof ARP | Plain MQTT on the network every app shares | Installations created on a current Supervisor drop `NET_RAW` for apps; Home Assistant Core's own broker connection has the same exposure; this app's connection cannot leave the host |
 | The app holds an account that can read and write every topic on the broker | The Supervisor's service account is shared by all apps and unrestricted. A login of the app's own (`mqtt_password`) is no narrower: the Mosquitto app treats every login as a superuser and does not apply an access list | A login of its own still separates the app's credential from the one every app receives, so it can be changed or withdrawn on its own; the bridge parses radio input defensively; the app's AppArmor profile |
-| Any broker client can read observations and send this node commands, including a device on the local network holding any Home Assistant user's credentials | The Mosquitto app applies no access list (every login is a superuser), and publishes its plain listener on the host | The addresses of Bluetooth devices and Wi-Fi clients are hashed by default, those of access points are not; attack-class commands are refused over MQTT on every profile; the command allow-list; the plain ports can be taken off the local network in the Mosquitto app's Network settings (other apps on the host are unaffected). Scanning commands are still accepted from any client |
+| Any broker client can read observations and send this node commands, including a device on the local network holding any Home Assistant user's credentials | The Mosquitto app applies no access list (every login is a superuser), and publishes its plain listener on the host | The addresses of Bluetooth devices and Wi-Fi clients are hashed by default, those of access points are not; only commands that listen and capture nothing, and stops, are accepted over MQTT on every profile; the plain ports can be taken off the local network in the Mosquitto app's Network settings (other apps on the host are unaffected). Those are still accepted from any client, and so are the ones that choose which Biscuit the app is connected to |
 | Another app registers itself as the MQTT service | The first registration wins | Provider allow-list and the internal-address check |
 
 ### Plain MQTT to the operator's own broker (`mqtt_plain_text`)
@@ -243,7 +253,7 @@ above.
 | Risk | Why it exists | What limits it |
 |---|---|---|
 | The broker password, every observation and every command can be read by anything on the local network | No TLS, by the operator's choice | Off unless set, hidden, and warned of at every start and wherever the tier is shown; confined to this host and local networks (never an internet address); in observations, the addresses of Bluetooth devices and Wi-Fi clients are hashed by default, those of access points are not |
-| Anything on the local network can alter traffic, impersonate the broker or send the node scanning commands | No broker authentication without TLS | Attack-class commands are refused over MQTT; the command allow-list; the address check stops the name being pointed off the network, though not at another device on it |
+| Anything on the local network can alter traffic, impersonate the broker, or start and stop the scans that only listen | No broker authentication without TLS | Nothing that transmits, captures, manages the Biscuit or attacks is accepted over MQTT; the address check stops the name being pointed off the network, though not at another device on it |
 | A broker name that later resolves somewhere else | DNS is not authenticated | Resolved and checked before every attempt, and the bridge connects to the checked address only |
 
 Not possible on the Mosquitto app as shipped: holding a login to its own

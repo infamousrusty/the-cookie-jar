@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
+from on_record import on_record
 from test_capture_in_app import until
-from test_websocket import REGION, accept_terms, add_entry, audit_lines, device_id
+from test_websocket import REGION, accept_terms, add_entry, device_id
 
 from biscuit_bridge.ha_devices import HEARD_LIMIT, HaDevicesError
 from biscuit_bridge.scan_rota import (
@@ -27,9 +29,9 @@ from biscuit_bridge.scan_rota import (
     ScanRota,
 )
 from biscuit_bridge.scans import SCANS, TOPIC_IDS
-from custom_components import the_cookie_jar
 from custom_components.the_cookie_jar.const import DOMAIN, OPT_ATTACKS_ENABLED, OPT_REGION
-from custom_components.the_cookie_jar.core.catalogue import INDEX
+from custom_components.the_cookie_jar.core import audit
+from custom_components.the_cookie_jar.core.catalogue import ATTACK, INDEX, MANAGING
 from custom_components.the_cookie_jar.legal_store import AcceptanceLedger
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
@@ -50,8 +52,12 @@ async def test_every_scan_the_app_starts_is_run_and_named_back(hass, link, app_c
         assert await line.told() == named
         assert scan.args in link.client.writes[-1].decode()
     assert len(link.client.writes) == len(SCANS)
-    # Not one of them is an attack or records a handshake.
-    assert audit_lines(hass) == []
+    # Not one of them is an attack or records a handshake. On record are the
+    # wardriving scans, because they transmit (ADR-0036).
+    assert [line["command"] for line in on_record(hass) if line["event"] == "sent"] == [
+        scan.key for scan in SCANS if INDEX[scan.key].active
+    ]
+    assert not any(INDEX[scan.key].attack or INDEX[scan.key].capture for scan in SCANS)
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -361,9 +367,12 @@ async def test_an_attack_on_a_biscuit_that_is_not_loaded_is_on_record(
                 {"device_id": device, "key": key, "confirm": key},
                 blocking=True,
             )
-        [noted] = audit_lines(hass)
-        assert (noted["command"], noted["attack"], noted["ok"]) == (key, True, False)
-        assert noted["ble"] == ("(not sent)" if open_interlocks else "(refused)")
+        [noted] = on_record(hass)
+        assert (noted["event"], noted["command"], noted["detail"]) == (
+            ("failed", key, "not_loaded")
+            if open_interlocks
+            else ("refused", key, "terms_not_accepted")
+        )
 
         assert await hass.config_entries.async_setup(entry.entry_id)
         if open_interlocks:
@@ -378,40 +387,35 @@ async def test_an_attack_on_a_biscuit_that_is_not_loaded_is_on_record(
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_a_stop_that_is_checked_while_the_biscuit_is_loaded_anew_is_carried_out(
-    hass, link, app_client, monkeypatch
-):
-    """``run_command`` reads the accepted terms from a file first."""
-    entry = await add_entry(hass)
-    device = device_id(hass, entry)
-    rota = ScanRota(retry_seconds=0.01)
+@pytest.mark.parametrize("key", ["stopscan", "portal_stop", "karma_stop", "scan_all"])
+async def test_only_an_attack_waits_for_the_terms_to_be_read(hass, link, monkeypatch, key):
+    """They are in a file, and a disk can hang. A stop goes out at once, whatever hangs."""
+    entry = await add_entry(hass, options={OPT_ATTACKS_ENABLED: True, OPT_REGION: REGION})
+    device, attack = device_id(hass, entry), "atk_rickroll"
     reading, read = threading.Event(), threading.Event()
 
     def slowly(*_args) -> bool:
         reading.set()
         return read.wait(5)
 
+    def start(key: str) -> asyncio.Task:
+        data = {"device_id": device, "key": key, "confirm": key}
+        action = hass.services.async_call(DOMAIN, "run_command", data, blocking=True)
+        return hass.async_create_task(action)
+
+    monkeypatch.setattr(AcceptanceLedger, "is_accepted", slowly)
     try:
-        await rota.start("it", HomeAssistantLine(app_client, device), ["networks", "trackers"], 0.3)
-        monkeypatch.setattr(AcceptanceLedger, "is_accepted", slowly)
-        stop = hass.async_create_task(
-            hass.services.async_call(
-                DOMAIN, "run_command", {"device_id": device, "key": "stopscan"}, blocking=True
-            )
-        )
+        waiting = start(attack)
         await until(reading.is_set)
-        monkeypatch.undo()
-        before = link.client
-        assert await hass.config_entries.async_reload(entry.entry_id)
+        await start(key)
+        assert not waiting.done() and not read.is_set()
+        assert link.client.writes == [f"CMD:{INDEX[key].command}:".encode()]
         read.set()
-        await stop
-        assert link.client is not before
-        await until(lambda: rota.status("it")["ended"])
-        assert rota.status("it")["ended"] == TAKEN_OVER
-        assert link.client.writes == [b"CMD:stopscan:"]
+        with nullcontext() if key == "scan_all" else pytest.raises(HomeAssistantError):
+            await waiting
+        assert len(link.client.writes) == (2 if key == "scan_all" else 1)
     finally:
         read.set()
-        await rota.aclose()
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -426,14 +430,14 @@ async def test_an_attack_does_not_outlive_the_options_it_was_checked_against(
     waiting, go_on = threading.Event(), threading.Event()
     owner, name = {
         "terms": (AcceptanceLedger, "is_accepted"),
-        "record": (the_cookie_jar, "_append_audit_line"),
+        "record": (audit, "_append"),
     }[held]
     does = getattr(owner, name)
 
-    def slowly(*args):
+    def slowly(*args, **kwargs):
         waiting.set()
         assert go_on.wait(5)
-        return does(*args)
+        return does(*args, **kwargs)
 
     monkeypatch.setattr(owner, name, slowly)
     key = "atk_rickroll"
@@ -456,29 +460,29 @@ async def test_an_attack_does_not_outlive_the_options_it_was_checked_against(
         with pytest.raises(HomeAssistantError, match="loaded anew"):
             await attack
         assert [client.writes for client in link.clients] == [[], []]
-        *_, last = audit_lines(hass)
-        assert (last["ble"], last["ok"], last["detail"]) == ("(not sent)", False, "loaded anew")
+        *_, last = on_record(hass)
+        assert (last["event"], last["detail"]) == ("failed", "loaded_anew")
     finally:
         go_on.set()
         await hass.async_block_till_done()
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_an_attack_that_is_on_record_as_not_sent_is_not_sent(hass, link, monkeypatch):
-    """The Biscuit is being loaded while that is written."""
+async def test_an_attack_on_a_biscuit_that_is_loaded_meanwhile_is_not_sent(hass, link, monkeypatch):
+    """Its options were read before that, and the terms are being read."""
     await accept_terms(hass)
     entry = await add_entry(hass, options={OPT_ATTACKS_ENABLED: True, OPT_REGION: REGION})
     device, key = device_id(hass, entry), "atk_rickroll"
     assert await hass.config_entries.async_unload(entry.entry_id)
     waiting, go_on = threading.Event(), threading.Event()
-    append = the_cookie_jar._append_audit_line
+    is_accepted = AcceptanceLedger.is_accepted
 
-    def slowly(*args) -> None:
+    def slowly(*args, **kwargs) -> bool:
         waiting.set()
         assert go_on.wait(5)
-        append(*args)
+        return is_accepted(*args, **kwargs)
 
-    monkeypatch.setattr(the_cookie_jar, "_append_audit_line", slowly)
+    monkeypatch.setattr(AcceptanceLedger, "is_accepted", slowly)
     try:
         call = {"device_id": device, "key": key, "confirm": key}
         attack = hass.async_create_task(
@@ -490,7 +494,7 @@ async def test_an_attack_that_is_on_record_as_not_sent_is_not_sent(hass, link, m
         with pytest.raises(HomeAssistantError, match="loaded anew"):
             await attack
         assert link.client.writes == []
-        assert [(line["ble"], line["ok"]) for line in audit_lines(hass)] == [("(not sent)", False)]
+        assert [(r["event"], r["detail"]) for r in on_record(hass)] == [("failed", "loaded_anew")]
     finally:
         go_on.set()
         assert await hass.config_entries.async_unload(entry.entry_id)
@@ -565,7 +569,7 @@ async def test_a_turn_is_checked_and_noted_as_the_same_scan_started_by_hand(
     """There is one way in. No scan offered is audited, so for this test one is."""
     entry = await add_entry(hass)
     device = device_id(hass, entry)
-    monkeypatch.setitem(INDEX, "scan_ap", replace(INDEX["scan_ap"], audit=True))
+    monkeypatch.setitem(INDEX, "scan_ap", replace(INDEX["scan_ap"], kind=MANAGING))
     rota = ScanRota(retry_seconds=0.01)
     try:
         await hass.services.async_call(
@@ -573,15 +577,20 @@ async def test_a_turn_is_checked_and_noted_as_the_same_scan_started_by_hand(
         )
         line = HomeAssistantLine(app_client, device)
         await rota.start("it", line, ["networks", "trackers"], 0.03)
-        by_hand, by_turn = ({**entry, "ts": ""} for entry in audit_lines(hass))
-        assert by_turn == by_hand
-        assert (by_turn["command"], by_turn["ok"]) == ("scan_ap", True)
+        noted = [(each["event"], each["command"], each["frame"]) for each in on_record(hass)]
+        assert (
+            noted == [("attempt", "scan_ap", "CMD:scanap:"), ("sent", "scan_ap", "CMD:scanap:")] * 2
+        )
+        assert [each["source"] for each in on_record(hass)] == ["action"] * 2 + ["proxied"] * 2
         # And what the checks refuse is refused: the turn does not go out.
-        monkeypatch.setitem(INDEX, "scan_ap", replace(INDEX["scan_ap"], attack=True))
+        monkeypatch.setitem(INDEX, "scan_ap", replace(INDEX["scan_ap"], kind=ATTACK))
         before = link.client.writes.count(b"CMD:scanap:")
         await until(lambda: rota.status("it")["refused"])
         assert link.client.writes.count(b"CMD:scanap:") == before
-        assert (audit_lines(hass)[-1]["ok"], audit_lines(hass)[-1]["attack"]) == (False, True)
+        assert (on_record(hass)[-1]["event"], on_record(hass)[-1]["class"]) == (
+            "refused",
+            "attack",
+        )
     finally:
         await rota.aclose()
         assert await hass.config_entries.async_unload(entry.entry_id)

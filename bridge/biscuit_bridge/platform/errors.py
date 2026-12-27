@@ -45,6 +45,8 @@ ERROR_CODES: frozenset[str] = frozenset(
         "attacks_disabled",
         "attack_requires_confirm",
         "attack_not_accepted_over_mqtt",
+        "not_accepted_over_mqtt",
+        "audit_unavailable",
         "capability_unavailable_on_transport",
         "not_attested",
         # Argument / value validation — spellings preserved from commands.py

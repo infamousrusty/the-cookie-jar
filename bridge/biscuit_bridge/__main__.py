@@ -167,6 +167,8 @@ def main(argv=None) -> int:
         level=getattr(logging, args.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    # At DEBUG it writes every command out, and there can be a password in one.
+    logging.getLogger("bleak").setLevel(max(logging.INFO, logging.getLogger().level))
 
     # A configuration the bridge cannot run with is the operator's to fix: say
     # what is wrong on one line and stop. A traceback buries the one useful

@@ -10,7 +10,7 @@
 | Entities | Bridge discovery unique ids; integration entity ids | Unchanged (snapshot test) |
 | Integration API | Services `run_command`, `stop_scan`, `start_bt_scan` [B0]; WS `biscuit_recon/devices`, `biscuit_recon/command` [B0] | Unchanged |
 | App browser API | `/app/api/*` | Additive routes. The legacy page's `/api/state` and `/api/command` were removed in 1.0.0-alpha.8 (separate roadmap item) |
-| Audit log format | JSON lines | Additive fields only |
+| Audit log format | JSON lines, version 2 ([the audit log](../../audit-log.md)) | Additive fields only |
 | UI behaviour | Overview, Devices [B0], data views [B0] | Additive sections |
 
 ## 2. Potentially breaking changes in the programme

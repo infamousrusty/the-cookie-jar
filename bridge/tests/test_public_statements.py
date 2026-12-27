@@ -14,29 +14,29 @@ from pathlib import Path
 import pytest
 
 from biscuit_bridge import heard
-from biscuit_bridge.catalogue import INDEX
+from biscuit_bridge.catalogue import ACTIVE, INDEX, MANAGING
 
 ROOT = Path(__file__).resolve().parents[2]
 SECTION = "What the commands can do"
 ANCHOR = "command-catalogue.md#what-the-commands-can-do"
 
 ATTACKS = {key for key, spec in INDEX.items() if spec.attack}
-TRANSMIT = {key for key, spec in INDEX.items() if spec.active and not spec.attack}
-MANAGE = {key for key, spec in INDEX.items() if spec.audit and not spec.attack} - TRANSMIT
+TRANSMIT = {key for key, spec in INDEX.items() if spec.kind is ACTIVE}
+MANAGE = {key for key, spec in INDEX.items() if spec.kind is MANAGING}
 LISTEN = set(INDEX) - ATTACKS - TRANSMIT - MANAGE
 
 
-def _section() -> str:
+def _section(name: str = SECTION) -> str:
     text = (ROOT / "docs/command-catalogue.md").read_text(encoding="utf-8")
-    _, _, rest = text.partition(f"\n## {SECTION}\n")
-    assert rest, f"docs/command-catalogue.md has no section {SECTION!r}"
+    _, _, rest = text.partition(f"\n## {name}\n")
+    assert rest, f"docs/command-catalogue.md has no section {name!r}"
     return " ".join(rest.split("\n## ")[0].split())
 
 
 def _bullets() -> list[str]:
     """What the section says about the commands the interlocks leave out."""
     found = re.findall(
-        r"- (?:\*\*|The other ).*?(?= - \*\*| - The other | Who has access)", _section()
+        r"- (?:\*\*|The other ).*?(?= - \*\*| - The other | The attack commands cannot)", _section()
     )
     assert len(found) == 3, "the section has one list of three: transmit, manage, listen"
     return found
@@ -67,7 +67,12 @@ def test_every_command_the_interlocks_leave_out_is_named():
     transmit, manage, listen = _bullets()
     assert _named(transmit) == TRANSMIT
     assert _named(manage) == MANAGE
-    assert _named(listen) == {key for key in LISTEN if INDEX[key].audited}
+    assert _named(listen) == {key for key in LISTEN if INDEX[key].capture}
+
+
+def test_the_stops_that_are_for_everyone_are_named():
+    everyone = _section("Who may use a command").partition(" - **For administrators**")[0]
+    assert _named(everyone) == {key for key, spec in INDEX.items() if spec.stops}
 
 
 @pytest.mark.parametrize(

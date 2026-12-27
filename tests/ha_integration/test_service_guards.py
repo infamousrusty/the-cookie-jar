@@ -4,9 +4,7 @@ missing one of its three interlocks."""
 
 from __future__ import annotations
 
-import json
 from contextlib import nullcontext
-from pathlib import Path
 
 import attr
 import pytest
@@ -14,9 +12,9 @@ from fakes import ADDRESS
 from harness import OLDEST, MockConfigEntry
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
+from on_record import on_record
 
 from custom_components.the_cookie_jar.const import (
-    AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
     DOMAIN,
     OPT_ATTACKS_ENABLED,
@@ -101,7 +99,7 @@ async def test_a_key_outside_the_catalogue_is_refused_and_nothing_is_sent(hass, 
         )
     assert link.client.writes == []
     # Not a catalogued command, so there is no command to audit.
-    assert not Path(hass.config.path(AUDIT_LOG_FILENAME)).exists()
+    assert on_record(hass) == []
 
 
 # These record handshakes, and send deauthentication frames to get them.
@@ -119,14 +117,13 @@ async def accept_terms(hass) -> None:
     )
 
 
-async def run_and_read_audit(hass, entry, key, confirm, refusal=None) -> dict:
-    """Run it with the action, and return the one audit record this leaves."""
+async def run_and_read_audit(hass, entry, key, confirm, refusal=None) -> list[dict]:
+    """Run it with the action, and return the audit records this leaves."""
     data = {"device_id": biscuit_device(hass, entry), "key": key, "confirm": confirm}
     expected = pytest.raises(HomeAssistantError, match=refusal) if refusal else nullcontext()
     with expected:
         await hass.services.async_call(DOMAIN, "run_command", data, blocking=True)
-    [line] = Path(hass.config.path(AUDIT_LOG_FILENAME)).read_text().splitlines()
-    return json.loads(line)
+    return on_record(hass)
 
 
 @pytest.mark.parametrize("key", DEAUTH_CAPTURES)
@@ -143,23 +140,23 @@ async def test_a_capture_that_deauthenticates_is_refused_without_all_three_inter
 ):
     if accepted:
         await accept_terms(hass)
-    record = await run_and_read_audit(
+    [record] = await run_and_read_audit(
         hass, entry, key, key if confirmed else "", refusal=f"command refused: {reason}"
     )
     assert link.client.writes == []
     assert entry.runtime_data.scan.known is False
-    assert (record["command"], record["ble"], record["detail"]) == (key, "(refused)", reason)
-    assert (record["attack"], record["ok"]) == (True, False)
+    assert (record["event"], record["command"], record["detail"]) == ("refused", key, reason)
+    assert (record["class"], record["frame"]) == ("attack", "")
 
 
 @pytest.mark.parametrize("options", [SWITCHED_ON])
 async def test_a_refused_attack_is_audited_however_its_key_was_written(hass, link, entry):
     """``plan`` reads it without the spaces round it, and so must what records a refusal."""
-    record = await run_and_read_audit(
+    [record] = await run_and_read_audit(
         hass, entry, "  sniff_pmkid_d ", "", refusal="command refused: terms_not_accepted"
     )
     assert link.client.writes == []
-    assert (record["command"].strip(), record["attack"]) == ("sniff_pmkid_d", True)
+    assert (record["event"], record["command"]) == ("refused", "sniff_pmkid_d")
 
 
 @pytest.mark.parametrize("key", DEAUTH_CAPTURES)
@@ -168,6 +165,9 @@ async def test_a_capture_that_deauthenticates_runs_with_all_three_and_is_audited
     hass, link, entry, key
 ):
     await accept_terms(hass)
-    record = await run_and_read_audit(hass, entry, key, key)
+    records = await run_and_read_audit(hass, entry, key, key)
     assert link.client.writes == [DEAUTH_CAPTURES[key]]
-    assert (record["command"], record["attack"], record["ok"]) == (key, True, True)
+    assert [(record["event"], record["command"]) for record in records] == [
+        ("attempt", key),
+        ("sent", key),
+    ]

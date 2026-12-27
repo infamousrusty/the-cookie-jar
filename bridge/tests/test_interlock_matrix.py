@@ -7,7 +7,8 @@ commands of the catalogue through the real doors (the interface's route, a
 message on the command topic) and compare what is answered, what the Biscuit is
 sent and what the audit log says with two tables that were written by hand:
 
-* ``fixtures/interlock_matrix.v1.json``: what becomes of a command in each state;
+* ``fixtures/interlock_matrix.v1.json``: which commands are for everyone, and
+  what becomes of the others in each state and through each door;
 * ``fixtures/biscuit_frames.v1.json``: whether a command is an attack, whether it
   is audited, and the frame it makes.
 
@@ -21,11 +22,13 @@ import asyncio
 import itertools
 import json
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from on_record import on_record
 
 pytest.importorskip("aiohttp")
 from aiohttp.test_utils import TestClient, TestServer
@@ -33,6 +36,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from biscuit_bridge import legal
 from biscuit_bridge.acceptance import AcceptanceLedger
 from biscuit_bridge.access import WRITE_HEADER
+from biscuit_bridge.commands import CONN_COMMANDS, DEVICE_COMMANDS, LOCAL_COMMANDS
 from biscuit_bridge.config import BridgeConfig
 from biscuit_bridge.ha_devices import HaDevicesError
 from biscuit_bridge.mqtt_publisher import MqttPublisher
@@ -46,13 +50,15 @@ BY_STATE = {
     (row["terms"], row["switch"], row["confirmation"]): row["answer"]
     for row in MATRIX["attacks"]["by_state"]
 }
+FOR_EVERYONE = MATRIX["other_commands"]["for_everyone"]
+OF_THE_REST = MATRIX["other_commands"]["the_rest"]
 CONFIRMATIONS = ("none", "another's", "its own")
 SENT = "sent"
 
 
 def _expected(door: str, key: str, state: tuple[bool, bool, str]) -> str:
     if ENTRIES[key]["class"] != "attack":
-        return MATRIX["other_commands"]
+        return SENT if key in FOR_EVERYONE else OF_THE_REST.get(door, SENT)
     return MATRIX["attacks"]["never"].get(door) or BY_STATE[state]
 
 
@@ -65,18 +71,25 @@ def _confirmation(kind: str, key: str) -> str:
 class Outcome:
     answer: str  # SENT, or why it was refused
     frames: tuple[str, ...]  # what the Biscuit was sent
-    # In the audit log: command, attack, ok, the frame, detail.
-    records: tuple[tuple[str, bool, bool, str, str], ...]
+    # In the audit log: event, command, class, source, the frame, detail.
+    records: tuple[tuple[str, ...], ...]
 
 
-def _outcome(key: str, answer: str) -> Outcome:
-    """What the answer has to come with."""
-    entry, frame = ENTRIES[key], ENTRIES[key]["cases"][0]["frame"]
-    attack = entry["class"] == "attack"
+def _outcome(door: str, key: str, answer: str, *, again: bool = False) -> Outcome:
+    """What the answer has to come with.
+
+    ``again``: just after the same command. Of an active scan that is only counted.
+    """
+    entry, case = ENTRIES[key], ENTRIES[key]["cases"][0]
+    source = "mqtt" if door == "mqtt" else "interface"
+    frames, records = (), (("refused", key, entry["class"], source, "", answer),)
     if answer == SENT:
-        record = (key, attack, True, frame, "sent")
-        return Outcome(SENT, (frame,), (record,) if entry["audited"] else ())
-    return Outcome(answer, (), ((key, attack, False, "(refused)", answer),))
+        about = (key, entry["class"], source, case.get("shown", case["frame"]), "")
+        frames = (case["frame"],)
+        records = (("attempt", *about), ("sent", *about)) if entry["audited"] else ()
+    if again and entry["class"] == "active":
+        records = ()
+    return Outcome(answer, frames, records)
 
 
 class Door(MqttPublisher):
@@ -124,7 +137,6 @@ class Bench:
         cfg.attacks.enabled = switch
         cfg.attacks.audit_log = str(tmp_path / "audit.jsonl")
         cfg.legal.acceptance_log = str(tmp_path / "acceptance.jsonl")
-        self._log = Path(cfg.attacks.audit_log)
         self.pub = Door(cfg)
         self.runner = Runner(cfg, self.pub)
         self.biscuit = Biscuit(self.records)
@@ -146,9 +158,7 @@ class Bench:
         )
 
     def records(self) -> list[dict]:
-        if not self._log.exists():
-            return []
-        return [json.loads(line) for line in self._log.read_text(encoding="utf-8").splitlines()]
+        return on_record(self.runner)
 
     async def __aenter__(self) -> Bench:
         self.runner._ble = self.biscuit  # type: ignore[assignment]
@@ -193,7 +203,7 @@ class Bench:
             answer,
             tuple(self.biscuit.sent[frames:]),
             tuple(
-                (r["command"], r["attack"], r["ok"], r["ble"], r["detail"])
+                tuple(r[n] for n in ("event", "command", "class", "source", "frame", "detail"))
                 for r in self.records()[records:]
             ),
         )
@@ -223,7 +233,39 @@ def test_every_command_in_every_state(tmp_path, door, terms, switch):
 
     for (key, kind), outcome in asyncio.run(go()).items():
         expected = _expected(door, key, (terms, switch, kind))
-        assert outcome == _outcome(key, expected), f"{key}, confirmation: {kind}"
+        again = kind != CONFIRMATIONS[0]
+        assert outcome == _outcome(door, key, expected, again=again), f"{key}, {kind}"
+
+
+def test_the_commands_outside_the_catalogue_are_still_taken_over_mqtt(tmp_path, monkeypatch):
+    commands = MATRIX["outside_the_catalogue"]["over_mqtt"]
+    assert {c["command"] for c in commands} == DEVICE_COMMANDS | CONN_COMMANDS | LOCAL_COMMANDS
+    done = []
+
+    async def go() -> list[Outcome]:
+        async with Bench(tmp_path, terms=False, switch=False) as bench:
+
+            def stands_in(name: str) -> Callable[..., Awaitable[None]]:
+                async def did(*args) -> None:
+                    done.append((name, *args))
+                    bench.runner._reply({"command": name}, ok=True)
+
+                return did
+
+            for name in ("connect", "disconnect"):  # there is no Bluetooth here
+                monkeypatch.setattr(bench.runner, f"_{name}", stands_in(name))
+            search = stands_in("discover")
+            monkeypatch.setattr(
+                bench.runner, "_search_on_request", lambda: asyncio.ensure_future(search())
+            )
+            return [
+                await bench.through("mqtt", {k: v for k, v in command.items() if k != "frame"})
+                for command in commands
+            ]
+
+    outcomes = asyncio.run(go())
+    assert outcomes == [Outcome(SENT, tuple(c[k] for k in c if k == "frame"), ()) for c in commands]
+    assert done == [("discover",), ("connect", "02:00:00:00:00:02"), ("disconnect",)]
 
 
 def test_a_command_is_on_record_before_it_is_sent(tmp_path):
@@ -236,7 +278,8 @@ def test_a_command_is_on_record_before_it_is_sent(tmp_path):
                 await bench.through("interface", _run_command(key, key))
             return bench.biscuit
 
-    assert asyncio.run(go()).on_record == list(range(1, len(audited) + 1))
+    # The attempts so far, what came of those before, and this one.
+    assert asyncio.run(go()).on_record == list(range(1, 2 * len(audited), 2))
 
 
 def test_without_a_biscuit_nothing_is_sent_and_the_attempt_is_on_record(tmp_path):
@@ -248,8 +291,7 @@ def test_without_a_biscuit_nothing_is_sent_and_the_attempt_is_on_record(tmp_path
             }
 
     for key, outcome in asyncio.run(go()).items():
-        attack = ENTRIES[key]["class"] == "attack"
-        record = (key, attack, False, "(not sent)", "not_connected")
+        record = ("refused", key, ENTRIES[key]["class"], "interface", "", "not_connected")
         expected = (record,) if ENTRIES[key]["audited"] else ()
         assert outcome == Outcome("not_connected", (), expected), key
 
@@ -273,7 +315,7 @@ def test_how_a_command_is_written_makes_no_difference(tmp_path, door, state, wor
             return await bench.through(door, command)
 
     expected = _expected(door, "atk_rickroll", state)
-    assert asyncio.run(go()) == _outcome("atk_rickroll", expected)
+    assert asyncio.run(go()) == _outcome(door, "atk_rickroll", expected)
 
 
 # -- a Biscuit that Home Assistant reaches -------------------------------------
@@ -292,7 +334,9 @@ class HomeAssistant:
     async def gates(self, _device_id: str, _key: str) -> bool:
         return True
 
-    async def command(self, device_id: str, key: str, *, args: str, confirm: str) -> str:
+    async def command(
+        self, device_id: str, key: str, *, args: str, confirm: str, user: str | None
+    ) -> str:
         self.asked.append({"device": device_id, "key": key, "args": args, "confirm": confirm})
         if self._reason:
             raise HaDevicesError("command_refused", self._reason)

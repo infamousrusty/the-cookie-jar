@@ -232,7 +232,8 @@ mqtt_plain_text: true
 To EMQX on the same host the traffic stays inside the host and the app shows
 the tier `local`; to a broker on another machine it shows `plain`, and the
 password and every message cross your network in clear. A broker on an
-internet address is refused. Attack commands are never accepted over MQTT.
+internet address is refused. Over MQTT only the commands that listen and capture
+nothing, and every stop, are accepted.
 Binding the plain listener to `127.0.0.1` (section 2) takes this route away,
 since the app reaches EMQX from its own container. The
 [app's README](../../addon/README.md#plain-mqtt-to-your-own-broker-hidden-option-not-encrypted)

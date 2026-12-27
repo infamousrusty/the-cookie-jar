@@ -22,14 +22,17 @@ By default the region, node id and ledger path come from the loaded config
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import legal
+from . import audit, legal
 from .acceptance import AcceptanceLedger
 from .config import load as load_config
 from .legal import AcceptanceRecord
+
+log = logging.getLogger("biscuit_bridge.accept_terms")
 
 
 def _terms_path(variant: legal.TermsVariant) -> Path:
@@ -48,29 +51,11 @@ def _load_terms_text(variant: legal.TermsVariant) -> str:
     return _terms_path(variant).read_text(encoding="utf-8")
 
 
-def _audit_line(cfg, record_entry: dict) -> None:
-    """Mirror the acceptance into the audit log for cross-reference."""
-    import json
-
-    line = json.dumps(
-        {
-            "ts": record_entry["accepted_at"],
-            "node": cfg.node.node_id,
-            "event": "terms_accepted",
-            "region": record_entry["region"],
-            "terms_version": record_entry["terms_version"],
-            "terms_sha256": record_entry["terms_sha256"],
-            "accepted_by": record_entry["accepted_by"],
-            "record_hash": record_entry["record_hash"],
-        }
-    )
-    try:
-        path = Path(cfg.attacks.audit_log)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-    except OSError as exc:
-        print(f"warning: could not write audit log: {exc}", file=sys.stderr)
+def _audit_line(cfg, entry: dict) -> None:
+    """Name the acceptance in the audit log as well, for cross-reference."""
+    about = audit.terms_accepted(entry, node=cfg.node.node_id)
+    if not audit.AuditLog(cfg.attacks.audit_log, log).write(about):
+        print("warning: could not write the audit log", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:

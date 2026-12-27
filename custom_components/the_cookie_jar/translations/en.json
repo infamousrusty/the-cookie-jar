@@ -78,7 +78,7 @@
   "services": {
     "run_command": {
       "name": "Run Biscuit command",
-      "description": "Run a documented Biscuit command by catalogue key, with optional name=value arguments validated against that command's allowed parameters."
+      "description": "Run a documented Biscuit command by catalogue key, with optional name=value arguments. Commands that transmit, capture, manage the Biscuit or attack need an administrator."
     },
     "start_bt_scan": {
       "name": "Start Bluetooth scan",

@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from .. import __version__
+from .. import __version__, audit
 from ..access import (
     REMOTE_USER_GROUPS_HEADER,
     REMOTE_USER_ID_HEADER,
@@ -56,6 +56,7 @@ from ..access import (
     admin_refusal,
     write_refusal,
 )
+from ..audit import Caller
 from ..capture import CaptureError, CaptureService
 from ..capture.biscuit import SCANS, BiscuitCapture
 from ..capture.service import MAX_LINES, MAX_SECONDS
@@ -251,6 +252,11 @@ def _actor(request: web.Request) -> str | None:
     return request.headers.get(REMOTE_USER_ID_HEADER)
 
 
+def _caller(request: web.Request, source: str = audit.INTERFACE) -> Caller:
+    """Who asks, for the audit log of commands."""
+    return Caller(source, audit.user_id(_actor(request)))
+
+
 async def _json_object(
     request: web.Request, allowed: frozenset[str], limit: int = _MAX_BODY_BYTES
 ) -> dict[str, Any]:
@@ -392,7 +398,8 @@ def _catalogue() -> list[dict[str, Any]]:
             "key": s.key,
             "category": s.category,
             "summary": s.summary,
-            "attack": bool(s.attack),
+            "class": s.kind.value,
+            "attack": s.attack,
             "requires_args": bool(s.requires_args),
             "fixed_params": s.fixed_params,
             "params": [
@@ -411,10 +418,12 @@ def _catalogue() -> list[dict[str, Any]]:
     ]
 
 
-def _run_fields(runner: Runner, body: dict[str, Any], about: str = "") -> tuple[str, str, str]:
+def _run_fields(
+    runner: Runner, body: dict[str, Any], caller: Caller, **about: str
+) -> tuple[str, str, str]:
     """``(key, args, confirm)`` from a run request body, or a refusal.
 
-    An attack that is refused here gets no further, so it is put on record here,
+    A command that is refused here gets no further, so it is put on record here,
     with what ``about`` says of the Biscuit.
     """
     key = body.get("key")
@@ -430,7 +439,7 @@ def _run_fields(runner: Runner, body: dict[str, Any], about: str = "") -> tuple[
     elif not isinstance(confirm, str) or len(confirm) > _MAX_CONFIRM:
         wrong = "bad_request"
     if wrong:
-        runner.audit_refused(key, f"{wrong}; {about}" if about else wrong)
+        runner.note_from_interface(audit.REFUSED, key, caller, wrong, **about)
         raise ReceiverError(400, wrong)
     return key, args, confirm
 
@@ -490,17 +499,19 @@ _HA_STATUS = {
 }
 
 
-# With these the integration had the command, and has put an attack on record itself.
+# With these the integration had the command, and has put it on record itself.
 _ON_RECORD_IN_HA = frozenset({"command_refused", "biscuit_unreachable"})
 # With these it had not, and the app puts it on record. With any other, it may have.
-_NEVER_ARRIVED = {
-    "bad_request": "(refused)",
-    "integration_outdated": "(refused)",
-    "app_outdated": "(refused)",
-    "integration_missing": "(not sent)",
-    "ha_device_not_found": "(not sent)",
-    "ha_unauthorized": "(not sent)",
-}
+_NEVER_ARRIVED = frozenset(
+    {
+        "bad_request",
+        "integration_outdated",
+        "app_outdated",
+        "integration_missing",
+        "ha_device_not_found",
+        "ha_unauthorized",
+    }
+)
 
 
 # How long one of several scans may have its turn, in seconds. Shorter, and the
@@ -571,6 +582,12 @@ def _control_routes(
         """What was chosen for the Biscuit on this app's own Bluetooth, and not for another."""
         return rota.status(_LOCAL, runner.connected or runner.heard_from)
 
+    def note_lost(err: HaDevicesError, device_id: str, key: str, caller: Caller) -> None:
+        """Put on record a command that the integration may not have on its own."""
+        if err.code not in _ON_RECORD_IN_HA:
+            event = audit.REFUSED if err.code in _NEVER_ARRIVED else audit.FAILED
+            runner.note_from_interface(event, key, caller, err.code, node="", device=device_id)
+
     async def devices(request: web.Request) -> web.StreamResponse:
         if (refused := _not_admin(request)) is not None:
             return refused
@@ -634,10 +651,10 @@ def _control_routes(
             return answer({"error": "ha_not_enabled"}, 404)
         device_id = request.match_info["device_id"]
         target = _through_ha(device_id)
-        about = f"device_id={device_id}"
+        caller = _caller(request, audit.PROXIED)
         try:
             body = await _json_object(request, frozenset({"key", "args", "confirm"}))
-            key, args, confirm = _run_fields(runner, body, about)
+            key, args, confirm = _run_fields(runner, body, caller, node="", device=device_id)
         except ReceiverError as err:
             return answer({"error": err.code}, err.status)
         try:
@@ -647,12 +664,11 @@ def _control_routes(
                 # command was known to be an attack would run it.
                 if not await ha.gates(device_id, key):
                     raise HaDevicesError(INTEGRATION_OUTDATED)
-                sent = await ha.command(device_id, key, args=args, confirm=confirm)
-        except HaDevicesError as err:
-            if err.code not in _ON_RECORD_IN_HA:
-                runner.audit_refused(
-                    key, f"{err.code}; {about}", ble=_NEVER_ARRIVED.get(err.code, "(not confirmed)")
+                sent = await ha.command(
+                    device_id, key, args=args, confirm=confirm, user=caller.user
                 )
+        except HaDevicesError as err:
+            note_lost(err, device_id, key, caller)
             # Whether a Stop that did not arrive has ended the turns all the same.
             reply: dict[str, Any] = {"error": err.code, "rota": rota.status(target)}
             if err.reason and err.code == "command_refused":
@@ -673,7 +689,7 @@ def _control_routes(
         if not isinstance(command, str):
             return answer({"error": "bad_request"}, 400)
         if command == "run":
-            return await _local_run(runner, rota, body, answer)
+            return await _local_run(runner, rota, body, _caller(request), answer)
         if command in CONN_COMMANDS:
             return await _local_conn(runner, rota, command, body, answer)
         return answer({"error": "bad_request"}, 400)
@@ -773,12 +789,19 @@ def _control_routes(
         if ha is None:
             return answer({"error": "ha_not_enabled"}, 404)
         device_id = request.match_info["device_id"]
-        return await start_scan(request, _through_ha(device_id), HomeAssistantLine(ha, device_id))
+        caller = _caller(request, audit.PROXIED)
+
+        def lost(err: HaDevicesError, key: str) -> None:
+            note_lost(err, device_id, key, caller)
+
+        line = HomeAssistantLine(ha, device_id, user=caller.user, lost=lost)
+        return await start_scan(request, _through_ha(device_id), line)
 
     async def local_scan(request: web.Request) -> web.StreamResponse:
         if (refused := _not_admin(request)) is not None:
             return refused
-        return await start_scan(request, _LOCAL, LocalLine(runner), runner.connected)
+        line = LocalLine(runner, _caller(request))
+        return await start_scan(request, _LOCAL, line, runner.connected)
 
     return [
         web.get("/api/control/devices", devices),
@@ -821,13 +844,14 @@ async def _local_run(
     runner: Runner,
     rota: ScanRota,
     body: dict[str, Any],
+    caller: Caller,
     answer: Callable[..., web.Response],
 ) -> web.Response:
     """Run a catalogue command on this app's own Biscuit, through the planner."""
     if set(body) - {"command", "key", "args", "confirm"}:
         return answer({"error": "bad_request"}, 400)
     try:
-        key, args, confirm = _run_fields(runner, body)
+        key, args, confirm = _run_fields(runner, body, caller)
     except ReceiverError as err:
         return answer({"error": err.code}, err.status)
     payload = {"command": "run", "key": key, "args": args, "confirm": confirm}
@@ -844,10 +868,10 @@ async def _local_run(
     except CommandError as exc:
         token = str(exc)
         reason = token if _SAFE_REASON.fullmatch(token) else "refused"
-        runner.audit_refused(key, reason)
+        runner.note_from_interface(audit.REFUSED, key, caller, reason)
         return answer({"error": "command_refused", "reason": reason}, 422)
     async with rota.handover(_LOCAL):
-        await runner.submit_command(payload)
+        await runner.submit_command(payload, caller)
     return answer({"queued": key}, 202)
 
 
@@ -1115,7 +1139,6 @@ _CAPTURE_STATUS = {
     "nothing_selected": 400,
     "bad_selection": 400,
 }
-_USER_ID = re.compile(r"[0-9a-f]{32}")
 
 
 def _capture_routes(
@@ -1132,8 +1155,9 @@ def _capture_routes(
         return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
 
     def record(request: web.Request, event: str) -> None:
-        actor = (_actor(request) or "").replace("\r", "").replace("\n", "")
-        log.info("capture %s by user %s", event, actor if _USER_ID.fullmatch(actor) else "unknown")
+        # An id has no line break in it. CodeQL cannot see that, and does see this.
+        who = (audit.user_id(_actor(request)) or "unknown").replace("\r", "").replace("\n", "")
+        log.info("capture %s by user %s", event, who)
 
     def guarded(
         action: Callable[[CaptureService, web.Request], Awaitable[web.Response]],
@@ -1171,7 +1195,7 @@ def _capture_routes(
             return answer({"error": "bad_request"}, 400)
         if scan and scan not in SCANS:
             return answer({"error": "bad_request"}, 400)
-        source = BiscuitCapture(ha, device_id, scan=scan)
+        source = BiscuitCapture(ha, device_id, scan=scan, user=audit.user_id(_actor(request)))
         if scan:
             target = _through_ha(device_id)
             async with rota.handover(target):

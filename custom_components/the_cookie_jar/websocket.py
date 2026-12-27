@@ -38,7 +38,9 @@ Supervisor's Core proxy with the token issued to its container:
     and clearing a window is audited.
 
 Every command requires a Home Assistant administrator. Through the Supervisor's
-proxy the caller is the Supervisor's own user, which is one.
+proxy the caller is the Supervisor's own user, which is one. So the app says with
+a command and with a capture who asked for it on its page (``user``). That user
+has to be an administrator as well, and is the one on record.
 
 Refusals carry a fixed code and the shared core's own refusal token (a safe
 snake_case string such as ``terms_not_accepted``), never exception text, so the
@@ -55,7 +57,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.loader import async_get_loaded_integration
@@ -63,7 +65,8 @@ from homeassistant.loader import async_get_loaded_integration
 from .capture import DEFAULT_LINES, DEFAULT_SECONDS, FETCH_LIMIT, CaptureBusy
 from .const import CONF_ADDRESS, CONF_FIRMWARE, DOMAIN, OPT_ATTACKS_ENABLED
 from .coordinator import BiscuitConnection
-from .core import handshake
+from .core import audit, handshake
+from .core.audit import Caller
 from .core.scans import TOPIC_IDS
 from .entity import entry_for_device
 
@@ -85,9 +88,13 @@ ISSUE_APP = "app_version"
 _ABOUT = "https://github.com/infamousrusty/the-cookie-jar/blob/main/addon/README.md"
 
 _API = vol.All(int, vol.Range(min=1, max=9999))
+# The id of a user of this Home Assistant.
+_USER = vol.All(str, vol.Match(r"[0-9a-f]{32}\Z"))
 
 # Error codes (``code``) this module answers with.
 ERR_REFUSED = "command_refused"
+# Why, beside the core's own reasons.
+ADMIN_REQUIRED = "admin_required"
 ERR_UNREACHABLE = "unreachable"
 ERR_BUSY = "already_running"
 
@@ -107,7 +114,6 @@ _MAX_TEXT = 64
 # Bounds on what the app may send. The shared core validates again and is the
 # authority; these only keep an oversize message off the wire.
 _MAX_KEY = 64
-_MAX_ARGS = 480
 _MAX_CONFIRM = 64
 # Devices in one answer. An entry is at most about 800 bytes of JSON, so an
 # answer this long always fits in the 256 KiB the app accepts.
@@ -119,6 +125,42 @@ def _text(value: object) -> str:
     if not isinstance(value, str):
         return ""
     return _HARDWARE_ADDRESS.sub("", value).strip()[:_MAX_TEXT]
+
+
+def _caller(connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> Caller:
+    """Who asks. The app signs in as the Supervisor, a system user, and names the person.
+
+    Anybody else is who they signed in as, whatever they say.
+    """
+    user = connection.user
+    return Caller(audit.PROXIED, msg.get("user") if user.system_generated else user.id)
+
+
+async def _async_is_admin(hass: HomeAssistant, user_id: str) -> bool:
+    user = await hass.auth.async_get_user(user_id)
+    return user is not None and user.is_admin
+
+
+async def _async_note_capture(
+    hass: HomeAssistant,
+    caller: Caller,
+    entry: ConfigEntry,
+    what: str,
+    event: str,
+    detail: str,
+) -> None:
+    """Put on record what is done with a capture window, like the commands."""
+    from . import _async_audit
+
+    record = audit.record(
+        event,
+        f"capture.{what}",
+        "capture",
+        caller,
+        device=entry.data[CONF_ADDRESS],
+        detail=detail,
+    )
+    await _async_audit(hass, record)
 
 
 def _device_id(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
@@ -242,6 +284,8 @@ def _refusal(exc: HomeAssistantError) -> tuple[str, str]:
     which is safe to show. Anything else — a send failure above all — becomes a
     generic unreachable, never echoing the exception text.
     """
+    if isinstance(exc, Unauthorized):
+        return ERR_REFUSED, ADMIN_REQUIRED
     message = str(exc)
     if message.startswith(_REFUSED_PREFIX):
         token = message[len(_REFUSED_PREFIX) :]
@@ -254,8 +298,11 @@ def _refusal(exc: HomeAssistantError) -> tuple[str, str]:
         vol.Required("type"): TYPE_COMMAND,
         vol.Required("device_id"): vol.All(str, vol.Length(min=1, max=64)),
         vol.Required("key"): vol.All(str, vol.Length(min=1, max=_MAX_KEY)),
-        vol.Optional("args", default=""): vol.All(str, vol.Length(max=_MAX_ARGS)),
+        # How long they may be is decided with the rest of the command: Home Assistant
+        # quotes what does not fit here in its log, and there can be a password in it.
+        vol.Optional("args", default=""): str,
         vol.Optional("confirm", default=""): vol.All(str, vol.Length(max=_MAX_CONFIRM)),
+        vol.Optional("user"): _USER,
     }
 )
 @websocket_api.require_admin
@@ -273,11 +320,18 @@ async def ws_command(
     # accepted, the master switch on and a confirm that echoes the key, and
     # every attempt is audited. Imported here, not at module load, to avoid a
     # cycle with __init__.
-    from . import async_run_command
+    from . import async_check_caller, async_run_command
 
+    caller = _caller(connection, msg)
     try:
+        await async_check_caller(hass, entry, msg["key"], caller, connection.context(msg))
         await async_run_command(
-            hass, entry, msg["key"], args=msg["args"], confirm=msg["confirm"], by_app=True
+            hass,
+            entry,
+            msg["key"],
+            args=msg["args"],
+            confirm=msg["confirm"],
+            caller=caller,
         )
     except HomeAssistantError as exc:
         code, reason = _refusal(exc)
@@ -365,6 +419,7 @@ def _conn_for_capture(
         vol.Required("device_id"): vol.All(str, vol.Length(min=1, max=64)),
         vol.Optional("seconds", default=DEFAULT_SECONDS): vol.All(int, vol.Range(min=1)),
         vol.Optional("lines", default=DEFAULT_LINES): vol.All(int, vol.Range(min=1)),
+        vol.Optional("user"): _USER,
     }
 )
 @websocket_api.require_admin
@@ -376,20 +431,19 @@ async def ws_capture_start(
     if found is None:
         return
     entry, conn = found
-    from . import _async_audit
-
+    caller = _caller(connection, msg)
+    allowed = caller.user is None or await _async_is_admin(hass, caller.user)
     # On record before the window opens, like the commands.
-    requested = f"requested seconds={msg['seconds']} lines={msg['lines']}"
-    busy = conn.capture.running
-    await _async_audit(
-        hass,
-        entry,
-        command="capture.start",
-        ble="(capture)",
-        is_attack=False,
-        ok=not busy,
-        detail=f"already_running; {requested}" if busy else requested,
-    )
+    if not allowed:
+        event, detail = audit.REFUSED, ADMIN_REQUIRED
+    elif conn.capture.running:
+        event, detail = audit.REFUSED, ERR_BUSY
+    else:
+        event, detail = audit.DONE, f"seconds={msg['seconds']} lines={msg['lines']}"
+    await _async_note_capture(hass, caller, entry, "start", event, detail)
+    if not allowed:
+        connection.send_error(msg["id"], ERR_REFUSED, ADMIN_REQUIRED)
+        return
     if _entry_for_device(hass, msg["device_id"]) is not entry or entry.runtime_data is not conn:
         # Unloaded meanwhile: nothing would close a window opened on it now.
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "unknown_device")
@@ -438,16 +492,8 @@ async def ws_capture_fetch(
         return
     entry, conn = found
     if conn.capture.first_read():
-        from . import _async_audit
-
-        await _async_audit(
-            hass,
-            entry,
-            command="capture.read",
-            ble="(capture)",
-            is_attack=False,
-            ok=True,
-            detail="first read of this window",
+        await _async_note_capture(
+            hass, _caller(connection, msg), entry, "read", audit.DONE, "first read of this window"
         )
     connection.send_result(msg["id"], conn.capture.fetch(msg["since"], msg["limit"]))
 
@@ -468,18 +514,11 @@ async def ws_capture_stop(
         return
     entry, conn = found
     status = conn.capture.stop()
-    from . import _async_audit
-
-    await _async_audit(
-        hass,
-        entry,
-        command="capture.stop",
-        ble="(capture)",
-        is_attack=False,
-        ok=True,
-        detail=f"lines={status['lines']} bytes={status['bytes']} "
-        f"truncated={status['truncated']} reason={status['reason']}",
+    detail = (
+        f"lines={status['lines']} bytes={status['bytes']} "
+        f"truncated={status['truncated']} reason={status['reason']}"
     )
+    await _async_note_capture(hass, _caller(connection, msg), entry, "stop", audit.DONE, detail)
     connection.send_result(msg["id"], status)
 
 
@@ -500,17 +539,8 @@ async def ws_capture_clear(
     entry, conn = found
     ended = conn.capture.status()  # how a window nobody stopped came to its end
     status = conn.capture.clear()
-    from . import _async_audit
-
-    await _async_audit(
-        hass,
-        entry,
-        command="capture.clear",
-        ble="(capture)",
-        is_attack=False,
-        ok=True,
-        detail=f"dropped lines={ended['lines']} reason={ended['reason']}",
-    )
+    detail = f"dropped lines={ended['lines']} reason={ended['reason']}"
+    await _async_note_capture(hass, _caller(connection, msg), entry, "clear", audit.DONE, detail)
     connection.send_result(msg["id"], status)
 
 

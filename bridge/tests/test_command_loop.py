@@ -168,9 +168,9 @@ ATTACK = {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"}
         ("_reply", {"command": "ping"}, 1),
         ("_reply", {"command": "ping"}, 2),
         # Refused, and the refusal cannot be put on record.
-        ("_audit", ATTACK, 1),
+        ("_note_refused", ATTACK, 1),
         ("state_snapshot", {"command": "ping"}, 1),
-        ("_refused_over_mqtt", {"command": "ping"}, 1),
+        ("_refusal_over_mqtt", {"command": "ping"}, 1),
     ],
 )
 def test_a_fault_at_any_step_leaves_the_stop_behind_it_working(

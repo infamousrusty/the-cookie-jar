@@ -165,6 +165,10 @@ class Observer:
         with self._lock:
             return {topic for topic, _, _ in self.messages}
 
+    def announced(self) -> set[str]:
+        """The discovery topics that hold an entity. An empty message takes one away."""
+        return {topic for topic in self.topics() if "/config" in topic and self.latest(topic)}
+
     def all(self, topic: str) -> list[str]:
         with self._lock:
             return [payload for seen, payload, _ in self.messages if seen == topic]
@@ -245,7 +249,7 @@ def test_the_bridge_starts_without_a_broker_and_joins_it_when_it_appears(broker,
         try:
             _eventually(lambda: observer.latest(publisher.status_topic) == "online")
             _eventually(
-                lambda: sum("/config" in topic for topic in observer.topics()) == 6,
+                lambda: len(observer.announced()) == 6,
                 message="the six discovery configurations",
             )
             time.sleep(0.3)
@@ -296,11 +300,13 @@ def test_state_is_published_again_in_full_when_the_broker_comes_back(broker, tmp
             await asyncio.to_thread(_eventually, lambda: publisher.is_connected)
             runner._set_scan_state("wifi")
             assert runner.state_snapshot()["mqtt_connected"] is True
+            # What the broker has not acknowledged when it goes is sent again, and counts below.
+            await asyncio.to_thread(_eventually, lambda: _queued(publisher) == 0)
 
             await asyncio.to_thread(broker.stop)
             await asyncio.to_thread(_eventually, lambda: not publisher.is_connected)
             assert runner.state_snapshot()["mqtt_connected"] is False
-            assert "connection lost" in caplog.text
+            await asyncio.to_thread(_eventually, lambda: "connection lost" in caplog.text)
             # The node carries on while the broker is away, and its state moves.
             runner.connected = "AA:BB:CC:DD:EE:FF"
             runner._set_scan_state("bt")
@@ -1060,6 +1066,47 @@ def test_what_is_not_a_command_is_refused_and_the_next_one_is_taken(
     assert len(lines) == 1 and reason in lines[0]
     # Neither the log nor the answer repeats what was sent.
     assert "xxxx" not in caplog.text and "[[[[" not in caplog.text
+
+
+def test_the_command_topic_takes_what_is_for_everyone_and_nothing_else(broker, tmp_path):
+    # One of each class (ADR-0036), through a real broker. Every command there is, by
+    # every way in, is in test_interlock_matrix.py.
+    broker.start()
+    cfg = _config(broker.port, tmp_path)
+    cfg.attacks.enabled = True
+    cfg.attacks.audit_log = str(tmp_path / "audit.jsonl")
+    cfg.legal.require_acceptance = False
+    publisher = MqttPublisher(cfg)
+    runner = Runner(cfg, publisher)
+    link = Link()
+    answers = f"{publisher.cmd_topic}/result"
+    refused = {
+        "sniff_pmkid": "not_accepted_over_mqtt",
+        "wardrive": "not_accepted_over_mqtt",
+        "portal_list": "not_accepted_over_mqtt",
+        "atk_rickroll": "attack_not_accepted_over_mqtt",
+    }
+
+    async def scenario():
+        running = asyncio.create_task(runner.run())
+        observer = await asyncio.to_thread(Observer, broker.port)
+        try:
+            await asyncio.to_thread(_takes_commands, observer, publisher)
+            runner._ble = link  # type: ignore[assignment]
+            for key in ["scan_all", *refused, "portal_stop"]:
+                message = json.dumps({"command": "run", "key": key, "confirm": key})
+                await asyncio.to_thread(observer.publish, publisher.cmd_topic, message)
+            await asyncio.to_thread(_eventually, lambda: len(observer.all(answers)) == 6)
+            return [json.loads(answer) for answer in observer.all(answers)]
+        finally:
+            runner.stop()
+            await running
+            await asyncio.to_thread(observer.close)
+
+    first, *between, last = asyncio.run(scenario())
+    assert first["ok"] is True and last["ok"] is True
+    assert [answer["error"] for answer in between] == list(refused.values())
+    assert link.sent == ["CMD:scanall:", "CMD:portalstop:"]
 
 
 def test_a_command_of_the_longest_kind_is_taken(broker, tmp_path):

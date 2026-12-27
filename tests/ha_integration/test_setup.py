@@ -24,6 +24,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_get_all_descriptions
 from homeassistant.util import dt as dt_util
+from on_record import on_record
 
 import custom_components.the_cookie_jar as integration
 from custom_components.the_cookie_jar.const import (
@@ -34,6 +35,7 @@ from custom_components.the_cookie_jar.const import (
     OPT_MAC_MODE,
     UPDATE_COOLDOWN_SECONDS,
 )
+from custom_components.the_cookie_jar.core import audit
 from custom_components.the_cookie_jar.core.catalogue import BT_SCAN_TYPES
 from custom_components.the_cookie_jar.diagnostics import async_get_config_entry_diagnostics
 
@@ -260,7 +262,7 @@ async def test_the_form_offers_every_bluetooth_scan_and_each_is_sent(hass, link,
         )
     assert link.client.writes == [f"CMD:sniffbt:type={kind}".encode() for kind in offered]
     # Passive, all of them: no interlock and no audit record.
-    assert not Path(hass.config.path(AUDIT_LOG_FILENAME)).exists()
+    assert on_record(hass) == []
 
 
 async def test_start_bt_scan_defaults_to_all(hass, link, entry):
@@ -282,43 +284,16 @@ async def test_start_bt_scan_rejects_undocumented_type(hass, link, entry):
     assert link.client.writes == []
 
 
-async def test_an_audited_command_is_on_disk_before_it_is_sent(hass, link, entry, monkeypatch):
-    order = []
-    real_append = integration._append_audit_line
-    real_write = link.client.write_gatt_char
-
-    def recording_append(path, line):
-        real_append(path, line)
-        order.append("audit")
-
-    async def recording_write(char, data, response=False):
-        order.append("send")
-        await real_write(char, data, response=response)
-
-    monkeypatch.setattr(integration, "_append_audit_line", recording_append)
-    monkeypatch.setattr(link.client, "write_gatt_char", recording_write)
-
-    await hass.services.async_call(
-        DOMAIN,
-        "run_command",
-        {"device_id": device_id(hass, entry), "key": "fw_updateall"},
-        blocking=True,
-    )
-    assert order == ["audit", "send"]
-    [line] = Path(hass.config.path(AUDIT_LOG_FILENAME)).read_text().splitlines()
-    assert json.loads(line)["ok"] is True
-
-
 async def test_a_refused_attack_is_audited_off_the_event_loop(hass, link, entry, monkeypatch):
     loop_thread = threading.get_ident()
     writer_threads = []
-    real = integration._append_audit_line
+    real = audit._append
 
-    def recording(path, line):
+    def recording(path, line, **how):
         writer_threads.append(threading.get_ident())
-        real(path, line)
+        real(path, line, **how)
 
-    monkeypatch.setattr(integration, "_append_audit_line", recording)
+    monkeypatch.setattr(audit, "_append", recording)
 
     with pytest.raises(HomeAssistantError, match="refused"):
         await hass.services.async_call(
@@ -328,10 +303,10 @@ async def test_a_refused_attack_is_audited_off_the_event_loop(hass, link, entry,
             blocking=True,
         )
 
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert writer_threads and loop_thread not in writer_threads
-    [line] = Path(hass.config.path(AUDIT_LOG_FILENAME)).read_text().splitlines()
-    record = json.loads(line)
-    assert (record["command"], record["ok"], record["attack"]) == ("atk_deauth_basic", False, True)
+    [record] = on_record(hass)
+    assert (record["event"], record["command"]) == ("refused", "atk_deauth_basic")
     assert link.client.writes == []  # nothing was sent
 
 
@@ -348,6 +323,8 @@ async def test_an_audit_write_failure_is_reported_not_raised(hass, link, entry, 
             {"device_id": device_id(hass, entry), "key": "atk_deauth_basic", "args": "ap=1"},
             blocking=True,
         )
+    with caplog.at_level(logging.ERROR, logger=integration.__name__):
+        await hass.async_block_till_done(wait_background_tasks=True)
     assert any("audit write failed" in r.message for r in caplog.records)
 
 

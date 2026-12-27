@@ -111,12 +111,15 @@ script:
           qos: 1
           payload: '{"command":"stop_scan"}'
 
-  # Run any catalogue command by key (scanning/observability/management).
+  # Run a catalogue command that only listens, by key. Over MQTT the bridge
+  # refuses the ones that transmit, capture, manage the Biscuit or attack
+  # (not_accepted_over_mqtt): start those from the app's page, or call the
+  # integration's action the_cookie_jar.run_command.
   biscuit_run_command:
     alias: Biscuit - run catalogue command
     fields:
-      key: {description: "catalogue key, e.g. scan_all", example: "scan_all"}
-      args: {description: "optional args string", example: "channels=1,6,11"}
+      key: {description: "catalogue key, e.g. scan_all", example: "sniffbt"}
+      args: {description: "optional args string, e.g. for sniffbt", example: "type=airtag"}
     sequence:
       - service: mqtt.publish
         data:
@@ -125,6 +128,8 @@ script:
           payload: >-
             {"command":"run","key":"{{ key }}"{% if args is defined and args %},"args":"{{ args }}"{% endif %}}
 
+  # Kept from before attacks were refused over MQTT: this script publishes there,
+  # so the bridge answers it with attack_not_accepted_over_mqtt.
   # Fire an ATTACK command. Requires the HA arm flag to be ON (explicit
   # confirmation). The flag is turned OFF immediately after, so it can never be
   # left armed. The bridge separately enforces its own master switch + confirm.

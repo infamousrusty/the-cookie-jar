@@ -529,10 +529,17 @@ class HaDevices:
         return [d for d in (_device(item) for item in raw[:_MAX_DEVICES]) if d is not None]
 
     async def command(
-        self, device_id: object, key: object, *, args: object = "", confirm: object = ""
+        self,
+        device_id: object,
+        key: object,
+        *,
+        args: object = "",
+        confirm: object = "",
+        user: str | None = None,
     ) -> str:
+        """Run a catalogue command. ``user``: the id of who asked for it, if anybody is known."""
         fields = validate_command(device_id, key, args, confirm)
-        result = await self._ask("command", **fields)
+        result = await self._ask("command", user, **fields)
         if not isinstance(result, dict) or result.get("sent") != fields["key"]:
             raise HaDevicesError(BAD_RESPONSE)
         return fields["key"]
@@ -577,9 +584,11 @@ class HaDevices:
                 raise HaDevicesError(INTEGRATION_OUTDATED) from None
             raise
 
-    async def capture_start(self, device_id: object, *, seconds: int, lines: int) -> None:
+    async def capture_start(
+        self, device_id: object, *, seconds: int, lines: int, user: str | None = None
+    ) -> None:
         """Open a window on the Biscuit's raw lines; the integration limits it again."""
-        await self._capture("start", device_id, seconds=seconds, lines=lines)
+        await self._capture("start", device_id, user, seconds=seconds, lines=lines)
 
     async def capture_fetch(self, device_id: object, since: int) -> CapturePage:
         answer = await self._capture("fetch", device_id, since=since, limit=CAPTURE_PAGE)
@@ -592,10 +601,12 @@ class HaDevices:
         """Have the integration drop the raw lines it holds."""
         await self._capture("clear", device_id)
 
-    async def _capture(self, verb: str, device_id: object, **fields: int) -> object:
+    async def _capture(
+        self, verb: str, device_id: object, user: str | None = None, **fields: int
+    ) -> object:
         if not isinstance(device_id, str) or not _DEVICE_ID.fullmatch(device_id):
             raise HaDevicesError(BAD_REQUEST, "device_id")
-        return await self._ask(f"capture/{verb}", device_id=device_id, **fields)
+        return await self._ask(f"capture/{verb}", user, device_id=device_id, **fields)
 
     async def loaded_version(self) -> str | None:
         """The version of the integration Home Assistant has loaded.
@@ -657,14 +668,16 @@ class HaDevices:
                 reader.cancel()
             await asyncio.gather(*readers, return_exceptions=True)
 
-    async def _ask(self, command: str, **fields: object) -> object:
+    async def _ask(self, command: str, user: str | None = None, /, **fields: object) -> object:
         """Send one of the integration's commands for a Biscuit, under its old name if need be.
 
         Nothing is run for a name Home Assistant does not know, nor for a Biscuit
         that the integration of that name does not have. So asking again cannot
         send a command twice. An integration that does not go together with this app
         is not asked, nor one that has not said yet whether it does. Except to stop
-        something: refusing that would be the worse mistake.
+        something: refusing that would be the worse mistake. For the same reason an
+        integration that is not known to go together with this app is not told who
+        asked: one that does not know the field refuses the whole message.
         """
         names: tuple[str, ...] = (INTEGRATION, LEGACY_INTEGRATION)
         judged_on = None
@@ -683,7 +696,8 @@ class HaDevices:
         for name in names:
             try:
                 message = {"type": f"{name}/{command}", **fields}
-                return await self._request(message, judged_on=judged_on)
+                named = user if name == INTEGRATION else None
+                return await self._request(message, judged_on=judged_on, user=named)
             except HaDevicesError as err:
                 if err.code == DEVICE_NOT_FOUND:
                     refusal = err
@@ -699,9 +713,12 @@ class HaDevices:
         *,
         timeout: float | None = None,
         judged_on: _Link | None = None,
+        user: str | None = None,
     ) -> object:
         """Ask one thing, and wait for its answer; others can be asked meanwhile."""
-        _link, answer = await self._exchange(message, timeout=timeout, judged_on=judged_on)
+        _link, answer = await self._exchange(
+            message, timeout=timeout, judged_on=judged_on, user=user
+        )
         return _result(answer, message["type"])
 
     async def _exchange(
@@ -710,12 +727,14 @@ class HaDevices:
         *,
         timeout: float | None = None,
         judged_on: _Link | None = None,
+        user: str | None = None,
     ) -> tuple[_Link, dict[str, Any]]:
         """The answer to one message, and the connection it came over.
 
         ``judged_on``: only while this connection is in use. When it is gone Home
         Assistant may have been restarted, and what is behind the next one has not
-        said its version.
+        said its version. ``user``: told to an integration that has, and that goes
+        together with this app.
         """
         link: _Link | None = None
         number = before = 0
@@ -726,6 +745,8 @@ class HaDevices:
                     if judged_on is not None and judged_on is not self._link:
                         raise HaDevicesError(UNAVAILABLE)
                     link = await self._connection()
+                    if user and link.fit in handshake.TOGETHER:
+                        message = {**message, "user": user}
                     # Home Assistant takes them in rising order only.
                     number = next(self._ids)
                     answered = link.waiting[number] = asyncio.get_running_loop().create_future()

@@ -252,10 +252,17 @@ def test_an_acceptance_is_mirrored_into_the_audit_log(tmp_path, ledger):
     entry = accept(ledger)
     append_audit_line(str(tmp_path), entry)
     [line] = (tmp_path / AUDIT_LOG_FILENAME).read_text(encoding="utf-8").splitlines()
-    assert json.loads(line) == {
+    record = json.loads(line)
+    nothing = dict.fromkeys(("node", "command", "class", "frame", "detail"), "")
+    assert record == {
+        **nothing,
+        "v": 2,
+        "id": record["id"],
         "ts": entry["accepted_at"],
-        "address": DEVICE,
+        "device": DEVICE,
         "event": "terms_accepted",
+        "source": "ha_integration",
+        "user": None,
         "region": "uk_eu",
         "terms_version": entry["terms_version"],
         "terms_sha256": entry["terms_sha256"],

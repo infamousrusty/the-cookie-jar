@@ -3,6 +3,7 @@ args_required
 attack_not_accepted_over_mqtt
 attack_requires_confirm
 attacks_disabled
+audit_unavailable
 bad_batch
 bad_envelope
 bad_observation
@@ -23,6 +24,7 @@ malformed_args
 missing_request_header
 neither_capability_nor_key
 newer_schema
+not_accepted_over_mqtt
 not_attested
 not_offered
 ok

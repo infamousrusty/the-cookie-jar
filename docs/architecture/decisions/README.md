@@ -43,3 +43,4 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0033 | [One interface that fits every screen, asked by each part of the page](0033-one-layout-for-every-screen.md) | accepted | 2026-12-25 |
 | 0034 | [One product: the app installs its Home Assistant integration](0034-one-product-the-app-installs-its-integration.md) | accepted | 2026-12-25 |
 | 0035 | [Listen for several things in turns, run by the app](0035-listen-for-several-things-in-turns.md) | accepted | 2026-12-25 |
+| 0036 | [Decide by class who may use a command](0036-decide-by-class-who-may-use-a-command.md) | accepted | 2026-12-26 |

@@ -43,19 +43,20 @@ def said(hass) -> ir.IssueEntry | None:
     return ir.async_get(hass).async_get_issue(DOMAIN, "app_version")
 
 
-async def test_one_release_works_with_itself(hass, entry, config_api, app_client):
+async def test_one_release_works_with_itself(hass, entry, config_api, app_client, hass_admin_user):
     """Every command the app has for a Biscuit, understood by the integration."""
     [biscuit] = await app_client.devices()
     assert (app_client.fit, said(hass)) == ("yes", None)
     device = device_id(hass, entry)
     assert (biscuit["device_id"], biscuit["scan_state"]) == (device, "idle")
-    assert await app_client.command(device, "scan_ap") == "scan_ap"
+    user = hass_admin_user.id  # the app says who asked
+    assert await app_client.command(device, "scan_ap", user=user) == "scan_ap"
     assert (await app_client.heard(device))["scan_state"] == "scan_ap"
     await app_client.heard_clear(device)
     with pytest.raises(HaDevicesError, match="command_refused"):
         await app_client.command(device, ATTACK, confirm=ATTACK)
     assert await app_client.command(device, "stopscan") == "stopscan"
-    await app_client.capture_start(device, seconds=10, lines=100)
+    await app_client.capture_start(device, seconds=10, lines=100, user=user)
     assert (await app_client.capture_fetch(device, 0)).finished is False
     await app_client.capture_stop(device)
     await app_client.capture_clear(device)

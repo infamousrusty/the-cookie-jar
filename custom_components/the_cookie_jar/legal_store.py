@@ -21,7 +21,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .const import ACCEPTANCE_LOG_FILENAME, AUDIT_LOG_FILENAME
-from .core import legal
+from .core import audit, legal
+from .core.audit import AuditLog
 from .core.legal import AcceptanceRecord
 
 _LOGGER = logging.getLogger(__name__)
@@ -32,30 +33,9 @@ class LedgerError(RuntimeError):
 
 
 def append_audit_line(config_dir: str, entry: dict) -> None:
-    """Mirror an acceptance into the audit log (the 'record it in the log' half).
-
-    The acceptance ledger is the permanent, immutable record; this cross-
-    references it in the same audit log that offensive commands are written to,
-    so a single log tells the whole story.
-    """
-    line = json.dumps(
-        {
-            "ts": entry["accepted_at"],
-            "address": entry["device_id"],
-            "event": "terms_accepted",
-            "region": entry["region"],
-            "terms_version": entry["terms_version"],
-            "terms_sha256": entry["terms_sha256"],
-            "accepted_by": entry["accepted_by"],
-            "record_hash": entry["record_hash"],
-        }
-    )
-    try:
-        with open(Path(config_dir) / AUDIT_LOG_FILENAME, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-    except OSError as exc:
-        _LOGGER.error("audit write failed: %s", exc)
-    _LOGGER.warning("AUDIT %s", line)
+    """Name an acceptance in the audit log as well (``audit.terms_accepted``)."""
+    record = audit.terms_accepted(entry, device=entry["device_id"])
+    AuditLog(Path(config_dir) / AUDIT_LOG_FILENAME, _LOGGER).write(record)
 
 
 # Terms text is vendored alongside this integration so it is self-contained.

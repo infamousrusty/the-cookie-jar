@@ -5,15 +5,21 @@ reference (supplied by the device owner) plus the BLE-confirmed core. Each entry
 records how a command is sent over the documented BLE grammar
 (``CMD:<command>:[params]``) and how this bridge must *handle* it.
 
-Handling flags drive the safety controls:
-  * ``attack``  — an offensive capability. MUST be master-enabled, requires an
+The class of an entry (``kind``) decides who may use it (ADR-0036); an entry
+without one does not load:
+  * ``PASSIVE``  — listens, or ends a scan. A Bluetooth scan sends scan requests
+    as well, as a phone does when it searches, and nothing else.
+  * ``ACTIVE``   — transmits or probes to do its work. Audit-logged.
+  * ``MANAGING`` — changes the Biscuit or what it has stored, or ends an attack.
+    Audit-logged.
+  * ``ATTACK``   — an offensive capability. MUST be master-enabled, requires an
     explicit per-invocation confirmation, and every invocation is audit-logged.
     These are OFF the default surface.
-  * ``audit``   — sensitive/management command: audit-logged (no confirm gate),
-    e.g. stopping an attack, deleting a portal, bulk firmware update.
+
+Two flags say what a command does, whatever its class:
   * ``capture`` — captures credential/handshake material (PMKID/EAPOL): audit-
-    logged. Carries data-protection / interception-law weight (see
-    docs/legal-compliance.md).
+    logged, and never for everyone. Carries data-protection / interception-law
+    weight (see docs/legal-compliance.md).
   * ``active``  — transmits/probes rather than passively listening.
 
 Argument syntax and validation
@@ -55,6 +61,18 @@ class ParamKind(Enum):
     INDEX = "index"  # a small non-negative list index (0..255)
 
 
+class CommandClass(Enum):
+    """What a command is, for the question who may use it (ADR-0036)."""
+
+    PASSIVE = "passive"
+    ACTIVE = "active"
+    MANAGING = "managing"
+    ATTACK = "attack"
+
+
+PASSIVE, ACTIVE, MANAGING, ATTACK = CommandClass
+
+
 @dataclass(frozen=True)
 class ParamSpec:
     """One parameter an operator may supply to a command.
@@ -83,6 +101,9 @@ BT_SCAN_TYPES: frozenset[str] = frozenset(
 WIFI_SCAN_MODES: dict[str, str] = {"ap": "scanap", "sta": "scansta", "all": "scanall"}
 # Bands accepted by the Flock IE-fingerprint scan (``flocksig``).
 FLOCKSIG_BANDS: frozenset[str] = frozenset({"2.4", "5", "both"})
+# Base command tokens that always halt activity — allowed without a confirm so an
+# operator can always stop, even with attacks disabled.
+STOP_COMMANDS = frozenset({"stopscan", "portalstop", "karmastop"})
 # The firmware caps a deauth/attack target list at 25 entries.
 MAX_TARGETS = 25
 
@@ -93,11 +114,10 @@ class CommandSpec:
     command: str  # base token sent as CMD:<command>:<params>
     category: str
     summary: str
+    kind: CommandClass  # who may use it (ADR-0036); no default on purpose
     fixed_params: str = ""  # immutable identity params (e.g. "type=deauth,mode=basic")
     params: tuple[ParamSpec, ...] = ()  # operator-settable params (allow-list)
     one_of: tuple[str, ...] = ()  # at least one of these params must be supplied
-    attack: bool = False  # master-enable + confirm + audit
-    audit: bool = False  # audit-logged (no confirm gate)
     active: bool = False  # transmits/probes (not passive)
     capture: bool = False  # captures credential/handshake material
 
@@ -107,16 +127,29 @@ class CommandSpec:
         return any(p.required for p in self.params)
 
     @property
-    def gated(self) -> bool:
-        return self.attack
+    def attack(self) -> bool:
+        """An offensive capability: behind the three interlocks (ADR-0005)."""
+        return self.kind is ATTACK
+
+    @property
+    def stops(self) -> bool:
+        """It ends what the Biscuit is doing. Nobody who may reach it is ever refused that."""
+        return self.command in STOP_COMMANDS
+
+    @property
+    def for_everyone(self) -> bool:
+        """Whether it needs no administrator, and may come over MQTT (ADR-0036)."""
+        return self.stops or (self.kind is PASSIVE and not self.capture)
 
     @property
     def audited(self) -> bool:
-        return self.attack or self.audit or self.capture
+        return self.kind is not PASSIVE or self.capture
 
 
-def _c(*a, **k) -> CommandSpec:
-    return CommandSpec(*a, **k)
+def _c(
+    key: str, command: str, category: str, summary: str, kind: CommandClass, **more
+) -> CommandSpec:
+    return CommandSpec(key, command, category, summary, kind, **more)
 
 
 def _p(name: str, kind: ParamKind, required: bool = False, allowed=None) -> ParamSpec:
@@ -130,22 +163,35 @@ def _p(name: str, kind: ParamKind, required: bool = False, allowed=None) -> Para
 
 CATALOGUE: list[CommandSpec] = [
     # -- Bulk Firmware ----------------------------------------------------
-    _c("fw_updateall", "updateall", "Bulk Firmware", "Update firmware on all nodes", audit=True),
+    _c(
+        "fw_updateall",
+        "updateall",
+        "Bulk Firmware",
+        "Update firmware on all nodes",
+        MANAGING,
+        active=True,
+    ),
     # -- Device management ------------------------------------------------
     # Clears every phone bond stored on the Biscuit, then disconnects. Logged.
-    _c("bond_clearall", "bondclearall", "Device management", "Reset saved phone bonds", audit=True),
+    _c(
+        "bond_clearall",
+        "bondclearall",
+        "Device management",
+        "Reset saved phone bonds",
+        MANAGING,
+    ),
     # -- Wi-Fi Scanning (default surface) --------------------------------
-    _c("scan_ap", "scanap", "Wi-Fi Scanning", "Wi-Fi AP scan (2.4/5 GHz)"),
-    _c("scan_sta", "scansta", "Wi-Fi Scanning", "Wi-Fi station scan"),
-    _c("scan_all", "scanall", "Wi-Fi Scanning", "Wi-Fi APs + stations"),
-    _c("sniff_beacon", "sniffbeacon", "Wi-Fi Scanning", "Sniff beacons"),
-    _c("sniff_probe", "sniffprobe", "Wi-Fi Scanning", "Sniff probe requests"),
-    _c("sniff_deauth", "sniffdeauth", "Wi-Fi Scanning", "Sniff deauth frames"),
+    _c("scan_ap", "scanap", "Wi-Fi Scanning", "Wi-Fi AP scan (2.4/5 GHz)", PASSIVE),
+    _c("scan_sta", "scansta", "Wi-Fi Scanning", "Wi-Fi station scan", PASSIVE),
+    _c("scan_all", "scanall", "Wi-Fi Scanning", "Wi-Fi APs + stations", PASSIVE),
+    _c("sniff_beacon", "sniffbeacon", "Wi-Fi Scanning", "Sniff beacons", PASSIVE),
+    _c("sniff_probe", "sniffprobe", "Wi-Fi Scanning", "Sniff probe requests", PASSIVE),
+    _c("sniff_deauth", "sniffdeauth", "Wi-Fi Scanning", "Sniff deauth frames", PASSIVE),
     # Hears what a Pwnagotchi announces of itself; it captures no handshake.
-    _c("sniff_pwn", "sniffpwn", "Wi-Fi Scanning", "Pwnagotchi detection"),
-    _c("sniff_pinescan", "sniffpinescan", "Wi-Fi Scanning", "Pineapple detection"),
-    _c("sniff_multissid", "sniffmultissid", "Wi-Fi Scanning", "Multi-SSID AP detection"),
-    _c("sniff_pmkid", "sniffpmkid", "Wi-Fi Scanning", "PMKID capture", capture=True),
+    _c("sniff_pwn", "sniffpwn", "Wi-Fi Scanning", "Pwnagotchi detection", PASSIVE),
+    _c("sniff_pinescan", "sniffpinescan", "Wi-Fi Scanning", "Pineapple detection", PASSIVE),
+    _c("sniff_multissid", "sniffmultissid", "Wi-Fi Scanning", "Multi-SSID AP detection", PASSIVE),
+    _c("sniff_pmkid", "sniffpmkid", "Wi-Fi Scanning", "PMKID capture", PASSIVE, capture=True),
     # These two send deauthentication frames to make devices reconnect: an
     # attack on whoever is in range, whatever else they record.
     _c(
@@ -153,8 +199,8 @@ CATALOGUE: list[CommandSpec] = [
         "sniffpmkid",
         "Wi-Fi Attacks",
         "PMKID capture (deauth)",
+        ATTACK,
         fixed_params="-d",
-        attack=True,
         capture=True,
         active=True,
     ),
@@ -163,8 +209,8 @@ CATALOGUE: list[CommandSpec] = [
         "sniffpmkid",
         "Wi-Fi Attacks",
         "PMKID capture (deauth, selected networks)",
+        ATTACK,
         fixed_params="-d -l",
-        attack=True,
         capture=True,
         active=True,
     ),
@@ -173,28 +219,35 @@ CATALOGUE: list[CommandSpec] = [
         "sniffpmkid",
         "Wi-Fi Scanning",
         "PMKID capture on channels",
+        PASSIVE,
         params=(_p("channels", ParamKind.CHANNELS, required=True),),
         capture=True,
     ),
-    _c("packetmonitor", "packetmonitor", "Wi-Fi Scanning", "Packet monitor", capture=True),
+    _c("packetmonitor", "packetmonitor", "Wi-Fi Scanning", "Packet monitor", PASSIVE, capture=True),
     # Counts frames by kind (DATA:STATS) and records none of them.
-    _c("packetcount", "packetcount", "Wi-Fi Scanning", "Packet statistics"),
-    _c("channelanalyze", "channelanalyze", "Wi-Fi Scanning", "Channel analyser"),
-    _c("stopscan", "stopscan", "Wi-Fi Scanning", "Stop current scan"),
-    _c("stopscan_f", "stopscan", "Wi-Fi Scanning", "Force stop scan", fixed_params="-f"),
+    _c("packetcount", "packetcount", "Wi-Fi Scanning", "Packet statistics", PASSIVE),
+    _c("channelanalyze", "channelanalyze", "Wi-Fi Scanning", "Channel analyser", PASSIVE),
+    _c("stopscan", "stopscan", "Wi-Fi Scanning", "Stop current scan", PASSIVE),
+    _c("stopscan_f", "stopscan", "Wi-Fi Scanning", "Force stop scan", PASSIVE, fixed_params="-f"),
     # -- Wi-Fi Scanners (active) -----------------------------------------
-    _c("scan_ping", "scanping", "Wi-Fi Scanners", "Ping sweep", active=True),
-    _c("scan_arp", "scanarp", "Wi-Fi Scanners", "ARP scan", active=True),
-    _c("scan_ports", "scanports", "Wi-Fi Scanners", "Port scan", active=True),
-    _c("scan_ssh", "scanssh", "Wi-Fi Scanners", "SSH service scan", active=True),
-    _c("scan_telnet", "scantelnet", "Wi-Fi Scanners", "Telnet service scan", active=True),
+    _c("scan_ping", "scanping", "Wi-Fi Scanners", "Ping sweep", ACTIVE, active=True),
+    _c("scan_arp", "scanarp", "Wi-Fi Scanners", "ARP scan", ACTIVE, active=True),
+    _c("scan_ports", "scanports", "Wi-Fi Scanners", "Port scan", ACTIVE, active=True),
+    _c("scan_ssh", "scanssh", "Wi-Fi Scanners", "SSH service scan", ACTIVE, active=True),
+    _c("scan_telnet", "scantelnet", "Wi-Fi Scanners", "Telnet service scan", ACTIVE, active=True),
     # -- Wardriving (active; the records carry no position) --------------
-    _c("wardrive", "wardrive", "Wardriving", "Wi-Fi wardrive", active=True),
-    _c("wardrive5g", "wardrive5g", "Wardriving", "Wi-Fi wardrive (5 GHz only)", active=True),
-    _c("btwardrive", "btwardrive", "Wardriving", "Bluetooth wardrive", active=True),
-    _c("flockwardrive", "flockwardrive", "Wardriving", "Flock-camera wardrive", active=True),
-    _c("btflockwardrive", "btflockwardrive", "Wardriving", "BT Flock wardrive", active=True),
-    _c("wardriveall", "wardriveall", "Wardriving", "Combined wardrive", active=True),
+    _c("wardrive", "wardrive", "Wardriving", "Wi-Fi wardrive", ACTIVE, active=True),
+    _c(
+        "wardrive5g", "wardrive5g", "Wardriving", "Wi-Fi wardrive (5 GHz only)", ACTIVE, active=True
+    ),
+    _c("btwardrive", "btwardrive", "Wardriving", "Bluetooth wardrive", ACTIVE, active=True),
+    _c(
+        "flockwardrive", "flockwardrive", "Wardriving", "Flock-camera wardrive", ACTIVE, active=True
+    ),
+    _c(
+        "btflockwardrive", "btflockwardrive", "Wardriving", "BT Flock wardrive", ACTIVE, active=True
+    ),
+    _c("wardriveall", "wardriveall", "Wardriving", "Combined wardrive", ACTIVE, active=True),
     # -- Bluetooth Scanning (default surface) ----------------------------
     # Parameterised scan: sniffbt type=<one of BT_SCAN_TYPES>.
     _c(
@@ -202,11 +255,19 @@ CATALOGUE: list[CommandSpec] = [
         "sniffbt",
         "Bluetooth Scanning",
         "BT scan by type",
+        PASSIVE,
         params=(_p("type", ParamKind.ENUM, required=True, allowed=BT_SCAN_TYPES),),
     ),
     # No-argument preset (the device-page button and quick runs use this).
-    _c("sniffbt_all", "sniffbt", "Bluetooth Scanning", "BT scan (all)", fixed_params="type=all"),
-    _c("sniffskim", "sniffskim", "Bluetooth Scanning", "Skimmer detection"),
+    _c(
+        "sniffbt_all",
+        "sniffbt",
+        "Bluetooth Scanning",
+        "BT scan (all)",
+        PASSIVE,
+        fixed_params="type=all",
+    ),
+    _c("sniffskim", "sniffskim", "Bluetooth Scanning", "Skimmer detection", PASSIVE),
     # Flock IE-fingerprint scan (C5 1.5.8+; dual-radio also WROOM 1.5.7+). All
     # three arguments are mandatory per the firmware reference.
     _c(
@@ -214,6 +275,7 @@ CATALOGUE: list[CommandSpec] = [
         "flocksig",
         "Bluetooth Scanning",
         "Flock IE-fingerprint scan",
+        PASSIVE,
         params=(
             _p("require_oui", ParamKind.BOOL, required=True),
             _p("band", ParamKind.ENUM, required=True, allowed=FLOCKSIG_BANDS),
@@ -226,9 +288,9 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Deauth by AP",
+        ATTACK,
         fixed_params="type=deauth,mode=basic",
         params=(_p("targets", ParamKind.TARGETS, required=True),),
-        attack=True,
         active=True,
     ),
     _c(
@@ -236,9 +298,9 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Deauth specific stations",
+        ATTACK,
         fixed_params="type=deauth,mode=targeted",
         params=(_p("targets", ParamKind.TARGETS, required=True),),
-        attack=True,
         active=True,
     ),
     _c(
@@ -246,9 +308,9 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Deauth + EAPOL capture",
+        ATTACK,
         fixed_params="type=deauth,sniff=true",
         params=(_p("targets", ParamKind.TARGETS, required=True),),
-        attack=True,
         active=True,
         capture=True,
     ),
@@ -257,9 +319,9 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Deauth with custom source/destination",
+        ATTACK,
         fixed_params="type=deauth,mode=manual",
         params=(_p("targets", ParamKind.TARGETS, required=True),),
-        attack=True,
         active=True,
     ),
     _c(
@@ -267,8 +329,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Random SSID beacon spam",
+        ATTACK,
         fixed_params="type=beacon,mode=random",
-        attack=True,
         active=True,
     ),
     _c(
@@ -276,9 +338,9 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Named SSID beacon spam",
+        ATTACK,
         fixed_params="type=beacon,mode=list",
         params=(_p("ssids", ParamKind.SSIDS, required=True),),
-        attack=True,
         active=True,
     ),
     _c(
@@ -286,9 +348,9 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Clone AP beacon spam",
+        ATTACK,
         fixed_params="type=beacon,mode=aplist",
         params=(_p("ssids", ParamKind.SSIDS, required=True),),
-        attack=True,
         active=True,
     ),
     _c(
@@ -296,8 +358,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Built-in humorous SSID beacon spam",
+        ATTACK,
         fixed_params="type=beacon,mode=funny",
-        attack=True,
         active=True,
     ),
     _c(
@@ -305,8 +367,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Rick Roll beacon spam",
+        ATTACK,
         fixed_params="type=rickroll",
-        attack=True,
         active=True,
     ),
     _c(
@@ -314,9 +376,9 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Probe request flood",
+        ATTACK,
         fixed_params="type=probe",
         params=(_p("targets", ParamKind.TARGETS, required=True),),
-        attack=True,
         active=True,
     ),
     _c(
@@ -324,12 +386,12 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Bad message attack",
+        ATTACK,
         fixed_params="type=badmsg",
         params=(
             _p("targeted", ParamKind.BOOL),
             _p("targets", ParamKind.TARGETS, required=True),
         ),
-        attack=True,
         active=True,
     ),
     _c(
@@ -337,12 +399,12 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "Wi-Fi Attacks",
         "Association sleep attack",
+        ATTACK,
         fixed_params="type=sleep",
         params=(
             _p("targeted", ParamKind.BOOL),
             _p("targets", ParamKind.TARGETS, required=True),
         ),
-        attack=True,
         active=True,
     ),
     # -- BLE Attacks (GATED) ---------------------------------------------
@@ -351,8 +413,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "Sour Apple (iOS spam)",
+        ATTACK,
         fixed_params="type=bt_apple",
-        attack=True,
         active=True,
     ),
     _c(
@@ -360,8 +422,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "SwiftPair (Windows spam)",
+        ATTACK,
         fixed_params="type=bt_windows",
-        attack=True,
         active=True,
     ),
     _c(
@@ -369,8 +431,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "Samsung BLE spam",
+        ATTACK,
         fixed_params="type=bt_samsung",
-        attack=True,
         active=True,
     ),
     _c(
@@ -378,8 +440,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "Google Fast Pair spam",
+        ATTACK,
         fixed_params="type=bt_google",
-        attack=True,
         active=True,
     ),
     _c(
@@ -387,8 +449,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "Flipper Zero spam",
+        ATTACK,
         fixed_params="type=bt_flipper",
-        attack=True,
         active=True,
     ),
     _c(
@@ -396,8 +458,8 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "BLE spam all types",
+        ATTACK,
         fixed_params="type=bt_all",
-        attack=True,
         active=True,
     ),
     _c(
@@ -405,6 +467,7 @@ CATALOGUE: list[CommandSpec] = [
         "attack",
         "BLE Attacks",
         "AirTag spoof (payload, MAC or last-scan index)",
+        ATTACK,
         fixed_params="type=bt_airtag",
         # Firmware precedence: payload > mac > target. None is individually
         # required, but at least one identifier must be supplied (checked in
@@ -415,16 +478,22 @@ CATALOGUE: list[CommandSpec] = [
             _p("target", ParamKind.INDEX),
         ),
         one_of=("payload", "mac", "target"),
-        attack=True,
         active=True,
     ),
     # -- Evil Portal (GATED where offensive; management audited) ---------
-    _c("portal_list", "portallist", "Evil Portal", "List stored portals", audit=True),
+    _c(
+        "portal_list",
+        "portallist",
+        "Evil Portal",
+        "List stored portals",
+        MANAGING,
+    ),
     _c(
         "portal_start",
         "portalstart",
         "Evil Portal",
         "Start evil portal",
+        ATTACK,
         params=(
             _p("ssid", ParamKind.SSID, required=True),
             _p("bssid", ParamKind.MAC),
@@ -432,29 +501,40 @@ CATALOGUE: list[CommandSpec] = [
             _p("file", ParamKind.FILE, required=True),
             _p("deauth", ParamKind.BOOL),
         ),
-        attack=True,
         active=True,
     ),
-    _c("portal_stop", "portalstop", "Evil Portal", "Stop evil portal", audit=True),
+    _c(
+        "portal_stop",
+        "portalstop",
+        "Evil Portal",
+        "Stop evil portal",
+        MANAGING,
+    ),
     _c(
         "portal_creds",
         "portalcreds",
         "Evil Portal",
         "Get captured credentials",
-        attack=True,
+        ATTACK,
         capture=True,
     ),
-    _c("portal_clearcreds", "portalclearcreds", "Evil Portal", "Clear credentials", audit=True),
+    _c(
+        "portal_clearcreds",
+        "portalclearcreds",
+        "Evil Portal",
+        "Clear credentials",
+        MANAGING,
+    ),
     _c(
         "portal_remote",
         "portalremote",
         "Evil Portal",
         "Fetch remote portal manifest",
+        ATTACK,
         params=(
             _p("ssid", ParamKind.SSID, required=True),
             _p("password", ParamKind.CREDENTIAL, required=True),
         ),
-        attack=True,
         active=True,
     ),
     _c(
@@ -462,12 +542,12 @@ CATALOGUE: list[CommandSpec] = [
         "portaldownload",
         "Evil Portal",
         "Download portal to device",
+        ATTACK,
         params=(
             _p("ssid", ParamKind.SSID, required=True),
             _p("password", ParamKind.CREDENTIAL, required=True),
             _p("file", ParamKind.FILE, required=True),
         ),
-        attack=True,
         active=True,
     ),
     _c(
@@ -475,30 +555,32 @@ CATALOGUE: list[CommandSpec] = [
         "portaldelete",
         "Evil Portal",
         "Delete portal from device",
+        MANAGING,
         params=(_p("file", ParamKind.FILE, required=True),),
-        audit=True,
     ),
     _c(
         "karma_start",
         "karmastart",
         "Evil Portal",
         "Start karma attack",
+        ATTACK,
         params=(
             _p("ssid", ParamKind.SSID, required=True),
             _p("file", ParamKind.FILE, required=True),
             _p("channel", ParamKind.CHANNEL),
         ),
-        attack=True,
         active=True,
     ),
-    _c("karma_stop", "karmastop", "Evil Portal", "Stop karma attack", audit=True),
+    _c(
+        "karma_stop",
+        "karmastop",
+        "Evil Portal",
+        "Stop karma attack",
+        MANAGING,
+    ),
 ]
 
 INDEX: dict[str, CommandSpec] = {s.key: s for s in CATALOGUE}
-
-# Base command tokens that always halt activity — allowed without a confirm so an
-# operator can always stop, even with attacks disabled.
-STOP_COMMANDS = {"stopscan", "portalstop", "karmastop"}
 
 # The longest BLE command frame we will ever emit. A deauth/attack command may
 # carry the firmware's documented maximum of 25 targets, each up to four fields

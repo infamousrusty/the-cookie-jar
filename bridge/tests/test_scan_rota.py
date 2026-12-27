@@ -10,12 +10,12 @@ nothing may.
 from __future__ import annotations
 
 import asyncio
-import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import ClassVar
 
 import pytest
+from on_record import on_record
 
 pytest.importorskip("aiohttp")
 from test_ha_devices import DEVICE_ID, biscuit
@@ -23,8 +23,9 @@ from test_ha_devices import run as with_home_assistant
 
 from biscuit_bridge import runner as runner_module
 from biscuit_bridge import scan_rota
+from biscuit_bridge.audit import INTERFACE, Caller
 from biscuit_bridge.capture import CaptureError
-from biscuit_bridge.catalogue import INDEX
+from biscuit_bridge.catalogue import ATTACK, INDEX, MANAGING
 from biscuit_bridge.commands import CommandError
 from biscuit_bridge.config import BridgeConfig
 from biscuit_bridge.ha_devices import HaDevicesError
@@ -45,6 +46,7 @@ LONG = 60  # a turn that does not end within a test
 # Three topics that no one scan hears together, and their scans in turn.
 THREE = ["probes", "disconnects", "frames"]
 KEYS = ["sniff_probe", "sniff_deauth", "packetcount"]
+SOMEBODY = Caller(INTERFACE, "0123456789abcdef" * 2)
 
 UNREACHABLE = ScanError("biscuit_unreachable")
 AWAY = ScanError("ha_unavailable")
@@ -983,7 +985,7 @@ class FakeRunner:
     def doing(self) -> dict:
         return {"connected": bool(self.connected), "scan_told": self.scan.told or ELSEWHERE}
 
-    async def carry_out(self, payload, *, objection) -> str:
+    async def carry_out(self, payload, _caller, *, objection) -> str:
         if against := objection():
             return against
         self.sent.append((self.connected, payload["key"]))
@@ -1018,7 +1020,7 @@ def test_a_local_scan_behind_something_stuck_is_given_up_on(monkeypatch):
     monkeypatch.setattr(scan_rota, "_LOCAL_TIMEOUT_SECONDS", 0.01)
 
     class Stuck(FakeRunner):
-        async def carry_out(self, _payload, *, objection) -> str:
+        async def carry_out(self, _payload, _caller, *, objection) -> str:
             await asyncio.Event().wait()
             return ""  # pragma: no cover - it is given up on
 
@@ -1134,28 +1136,31 @@ def test_the_runner_takes_every_scan_and_says_that_it_runs(tmp_path, monkeypatch
 
 
 def test_a_turn_is_checked_and_noted_as_the_same_scan_started_by_hand(tmp_path, monkeypatch):
-    """There is one way in. No scan offered is audited, so for this test they are."""
+    """There is one way in. These three scans are not audited, so for this test they are."""
     for key in KEYS:
-        monkeypatch.setitem(INDEX, key, replace(INDEX[key], audit=True))
+        monkeypatch.setitem(INDEX, key, replace(INDEX[key], kind=MANAGING))
 
-    def noted() -> list[dict]:
-        lines = (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()
-        return [{**json.loads(line), "ts": ""} for line in lines]
+    def noted(runner) -> list[dict]:
+        return [{**entry, "ts": "", "id": ""} for entry in on_record(runner)]
 
     async def scenario(rota):
         async with connected_runner(tmp_path, monkeypatch) as runner:
             for key in KEYS:
-                assert await runner.carry_out({"command": "run", "key": key}) == ""
-            by_hand = noted()
-            assert [entry["command"] for entry in by_hand] == KEYS
-            await rota.start("local", LocalLine(runner), THREE, TURN)
-            await until(lambda: len(noted()) >= 2 * len(KEYS))
-            assert noted()[len(KEYS) :][: len(KEYS)] == by_hand
+                assert await runner.carry_out({"command": "run", "key": key}, SOMEBODY) == ""
+            by_hand = noted(runner)
+            assert [(entry["event"], entry["command"]) for entry in by_hand] == [
+                (event, key) for key in KEYS for event in ("attempt", "sent")
+            ]
+            assert {entry["user"] for entry in by_hand} == {SOMEBODY.user}
+            await rota.start("local", LocalLine(runner, SOMEBODY), THREE, TURN)
+            await until(lambda: len(noted(runner)) >= 2 * len(by_hand))
+            assert noted(runner)[len(by_hand) :][: len(by_hand)] == by_hand
             # And what the checks refuse is refused: the turn does not go out.
-            monkeypatch.setitem(INDEX, KEYS[1], replace(INDEX[KEYS[1]], attack=True))
+            monkeypatch.setitem(INDEX, KEYS[1], replace(INDEX[KEYS[1]], kind=ATTACK))
             await until(lambda: rota.status("local")["refused"])
             assert rota.status("local")["refused"] == [{"turn": 1, "why": "terms_not_accepted"}]
-            assert (noted()[-1]["ok"], noted()[-1]["attack"]) == (False, True)
+            last = noted(runner)[-1]
+            assert (last["event"], last["class"]) == ("refused", "attack")
 
     run(scenario)
 

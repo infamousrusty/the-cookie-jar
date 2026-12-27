@@ -61,6 +61,8 @@ _PARAM_DELIMS = set(",;=")
 # the blanket cap here is the frame ceiling and the real bound is per kind.
 _MAX_VALUE_LEN = MAX_COMMAND_LEN
 _MAX_CREDENTIAL_LEN = 64  # WPA passphrase 8-63, or 64 hex PSK
+# What stands in ``CommandPlan.shown`` where the frame has a password.
+HIDDEN = "(hidden)"
 
 
 class CommandError(ValueError):
@@ -71,8 +73,11 @@ class CommandError(ValueError):
 class CommandPlan:
     bucket: str  # "device" | "conn" | "local" | "attack"
     command: str  # the HA command name / catalogue key
-    ble_command: str | None = None  # the Biscuit CMD string, for device/attack
-    args: dict = field(default_factory=dict)  # validated args
+    # The Biscuit CMD string, for device/attack. It can hold a password, so it goes to
+    # the Biscuit and nowhere else: a log, a record or an answer gets ``shown``.
+    ble_command: str | None = field(default=None, repr=False)
+    shown: str = ""
+    args: dict = field(default_factory=dict, repr=False)  # validated args
     audit: bool = False  # must be written to the audit log
     is_attack: bool = False  # offensive capability
 
@@ -136,9 +141,8 @@ def plan(
     if command == "run":
         return _plan_run(payload, attacks_enabled, terms_accepted=terms_accepted)
     if command in DEVICE_COMMANDS:
-        return CommandPlan(
-            bucket="device", command=command, ble_command=_to_ble_command(command, payload)
-        )
+        frame = _to_ble_command(command, payload)
+        return CommandPlan(bucket="device", command=command, ble_command=frame, shown=frame)
     if command in CONN_COMMANDS:
         return CommandPlan(
             bucket="conn", command=command, args=_validate_conn_args(command, payload)
@@ -176,10 +180,16 @@ def _plan_run(payload: dict, attacks_enabled: bool, *, terms_accepted: bool = Fa
         bucket="attack" if spec.attack else "device",
         command=spec.key,
         ble_command=ble_command,
+        shown=build_cmd(spec, _without_secrets(spec, validated)),
         args=validated,
         audit=spec.audited,
         is_attack=spec.attack,
     )
+
+
+def _without_secrets(spec: CommandSpec, args: dict[str, str]) -> dict[str, str]:
+    secret = {p.name for p in spec.params if p.kind is ParamKind.CREDENTIAL}
+    return {name: HIDDEN if name in secret else value for name, value in args.items()}
 
 
 def _parse_args(args: str) -> dict[str, str]:
@@ -249,8 +259,8 @@ def _reject_unsafe(value: str) -> None:
         raise CommandError("empty_value")
     if len(value) > _MAX_VALUE_LEN:
         raise CommandError("value_too_long")
-    if any(ch in _FRAME_BREAK or ord(ch) < 0x20 for ch in value):
-        raise CommandError("bad_value")
+    if any(ch in _FRAME_BREAK or ord(ch) < 0x20 or "\ud800" <= ch <= "\udfff" for ch in value):
+        raise CommandError("bad_value")  # the last are halves of characters: no text
 
 
 def _validate_value(kind: ParamKind, value: str, allowed: frozenset[str] | None) -> None:
@@ -272,7 +282,7 @@ def _validate_value(kind: ParamKind, value: str, allowed: frozenset[str] | None)
         _validate_channel(value)
         return
     if kind is ParamKind.INDEX:
-        if not value.isdigit() or not (0 <= int(value) <= 255):
+        if not _is_number(value) or not (0 <= int(value) <= 255):
             raise CommandError("bad_value")
         return
     if kind is ParamKind.CHANNELS:
@@ -311,12 +321,13 @@ def _validate_value(kind: ParamKind, value: str, allowed: frozenset[str] | None)
     raise CommandError("bad_value")  # unknown kind — fail closed
 
 
+def _is_number(value: str) -> bool:
+    """Digits as the Biscuit reads them. Python takes many others for some too."""
+    return value.isascii() and value.isdigit()
+
+
 def _validate_channel(value: str) -> None:
-    try:
-        channel = int(value)
-    except ValueError:
-        raise CommandError("bad_value") from None
-    if not (1 <= channel <= 196):
+    if not _is_number(value) or not (1 <= int(value) <= 196):
         raise CommandError("bad_value")
 
 

@@ -21,11 +21,11 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
+from on_record import on_record
 
 from custom_components.the_cookie_jar import legal_store
 from custom_components.the_cookie_jar.const import (
     ACCEPTANCE_LOG_FILENAME,
-    AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
     DEFAULT_MIN_RSSI,
     DOMAIN,
@@ -112,13 +112,6 @@ def ledger_entries(hass) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def audit_events(hass) -> list[dict]:
-    path = Path(hass.config.path(AUDIT_LOG_FILENAME))
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-
-
 # -- the first form ---------------------------------------------------------------
 
 
@@ -165,7 +158,7 @@ async def test_options_without_attacks_are_saved_with_no_terms_and_no_record(has
         OPT_MIN_RSSI: -80,
     }
     assert not ledger_path(hass).exists()
-    assert audit_events(hass) == []
+    assert on_record(hass) == []
 
 
 @pytest.mark.parametrize(
@@ -223,7 +216,7 @@ async def test_the_terms_are_not_accepted_without_a_tick_and_a_name(hass, entry,
     assert result["errors"] == errors
     assert entry.options == {}
     assert not ledger_path(hass).exists()
-    assert audit_events(hass) == []
+    assert on_record(hass) == []
     # The same flow can still be completed properly.
     assert (await answer_terms(hass, terms["flow_id"]))["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[OPT_ATTACKS_ENABLED] is True
@@ -252,9 +245,9 @@ async def test_accepting_records_it_once_in_the_ledger_and_the_audit_log_then_ar
     assert recorded["prev_hash"] == legal.GENESIS_HASH
     assert AcceptanceLedger(hass.config.config_dir).verify() is True
 
-    [event] = audit_events(hass)
+    [event] = on_record(hass)
     assert event["event"] == "terms_accepted"
-    assert event["address"] == ADDRESS
+    assert event["device"] == ADDRESS
     assert event["accepted_by"] == "Jane Doe, owner"
     assert event["record_hash"] == recorded["record_hash"]
     assert event["terms_sha256"] == variant.sha256
@@ -358,7 +351,7 @@ async def test_a_damaged_record_is_no_acceptance_and_is_never_added_to(hass, ent
     await save_options(hass, entry, attacks_enabled=False, region="uk_eu")
     await hass.async_add_executor_job(damage, ledger_path(hass))
     damaged = ledger_path(hass).read_bytes()
-    audit_before = audit_events(hass)
+    audit_before = on_record(hass)
 
     # The earlier acceptance no longer counts, so the terms are asked for...
     result = await save_options(hass, entry, attacks_enabled=True, region="uk_eu")
@@ -373,7 +366,7 @@ async def test_a_damaged_record_is_no_acceptance_and_is_never_added_to(hass, ent
     assert result["errors"] == {"base": "ledger_unusable"}
     assert entry.options[OPT_ATTACKS_ENABLED] is False
     assert ledger_path(hass).read_bytes() == damaged
-    assert audit_events(hass) == audit_before
+    assert on_record(hass) == audit_before
 
 
 async def test_a_record_that_cannot_be_written_arms_nothing(hass, entry):
@@ -383,7 +376,7 @@ async def test_a_record_that_cannot_be_written_arms_nothing(hass, entry):
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "ledger_unusable"}
     assert entry.options == {}
-    assert audit_events(hass) == []
+    assert on_record(hass) == []
 
 
 @pytest.mark.parametrize(
@@ -413,8 +406,8 @@ async def test_an_attack_is_sent_only_with_all_three_interlocks(hass, link, entr
     await run_attack(hass, entry)
     [sent] = link.client.writes
     assert sent.startswith(b"CMD:")
-    audited = [e for e in audit_events(hass) if e.get("command") == ATTACK]
-    assert [e["ok"] for e in audited] == [False, False, True]
+    audited = [e for e in on_record(hass) if e.get("command") == ATTACK]
+    assert [e["event"] for e in audited] == ["refused", "refused", "attempt", "sent"]
 
 
 async def test_an_acceptance_alone_does_not_arm_attacks(hass, link, entry):
@@ -453,7 +446,7 @@ async def test_an_armed_attack_is_refused_once_the_record_is_damaged(hass, link,
     with pytest.raises(HomeAssistantError, match="refused"):
         await run_attack(hass, entry)
     assert link.client.writes == []
-    assert audit_events(hass)[-1]["ok"] is False
+    assert on_record(hass)[-1]["event"] == "refused"
 
 
 async def test_an_acceptance_for_one_region_does_not_cover_a_command_in_another(hass, link, entry):
