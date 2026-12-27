@@ -91,25 +91,23 @@ class FirstSeenEvents:
     def max_per_upload(self) -> int:
         return self._max_per_upload
 
-    def add(self, devices: Iterable[dict[str, Any]]) -> int:
+    def add(self, devices: Iterable[dict[str, Any]], more: int = 0) -> int:
         """Queue events for one upload's new devices. Return how many were kept.
 
         ``devices`` is what ``ingest_upload_sync(include_new_devices=True)``
         returns: it carries the address and the network name, which are used
-        for the key and then dropped.
+        for the key and then dropped. ``more`` new ones are not among them.
         """
+        named = [device for device in devices if device.get("mac")]
         events = [
             build_device_event_payload(device, device_key_secret=self._key)
-            for device in devices
-            if device.get("mac")
+            for device in named[: self._max_per_upload]
         ]
-        kept = events[: self._max_per_upload]
         with self._lock:
-            room = max(0, MAX_PENDING - len(self._pending))
-            self._pending.extend(kept[:room])
-            dropped = len(events) - min(len(kept), room)
-            self._omitted += dropped
-        return len(events) - dropped
+            kept = events[: max(0, MAX_PENDING - len(self._pending))]
+            self._pending.extend(kept)
+            self._omitted += len(named) + more - len(kept)
+        return len(kept)
 
     def take(self, limit: int = TAKE_LIMIT) -> dict[str, Any]:
         """Hand over and forget up to ``limit`` events, and the omitted count.

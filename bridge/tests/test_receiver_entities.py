@@ -366,6 +366,42 @@ def test_a_receiver_that_stops_answering_is_published_offline_and_warned_of_once
     ]
 
 
+def test_one_poll_that_is_not_answered_in_time_is_no_outage(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    late = ReceiverUnavailable(cause="TimeoutError")
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(STATUS, late, STATUS, late, STATUS, late, late), recorder)
+    _poll(monitor, 6)
+    assert recorder.published == [("available", True), ("state", STATE)]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    _poll(monitor)
+    assert recorder.published[2:] == [("available", False)]
+    assert "is not available (receiver_unavailable: TimeoutError)" in caplog.text
+
+
+def test_one_late_answer_does_not_take_back_what_is_wrong_with_the_data(caplog):
+    late = ReceiverUnavailable(cause="TimeoutError")
+    newer = {**STATUS, **_newer("index")}
+    monitor = ReceiverMonitor(Source(newer, late, newer, late, late), Recorder())
+    for expected in (1, 1, 1, 1, 0):
+        _poll(monitor)
+        assert len(monitor.findings) == expected
+    assert caplog.text.count("set-up needed") == 1
+
+
+@pytest.mark.parametrize("cause", ["FileNotFoundError", "ConnectionRefusedError", ""])
+def test_a_receiver_that_is_not_there_is_offline_at_once(cause):
+    recorder = Recorder()
+    _poll(ReceiverMonitor(Source(STATUS, ReceiverUnavailable(cause=cause)), recorder), 2)
+    assert recorder.published[2:] == [("available", False)]
+
+
+def test_a_receiver_that_was_never_there_is_not_waited_for():
+    recorder = Recorder()
+    _poll(ReceiverMonitor(Source(ReceiverUnavailable(cause="TimeoutError")), recorder))
+    assert recorder.published == [("available", False)]
+
+
 def test_the_log_names_the_local_cause_of_an_outage(caplog):
     caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
     down = ReceiverUnavailable(cause="ConnectionRefusedError")
@@ -661,6 +697,22 @@ def _polls_in_time(source: Source, **intervals: float) -> None:
 def test_a_receiver_that_is_down_is_asked_again_sooner():
     # The long interval would time this test out: the short one is in use.
     _polls_in_time(Source(ReceiverUnavailable()), interval=30, retry_interval=0.01)
+
+
+def test_a_receiver_that_did_not_answer_in_time_is_asked_again_sooner():
+    late = ReceiverUnavailable(cause="TimeoutError")
+    monitor = ReceiverMonitor(Source(STATUS, late, STATUS), Recorder(), interval=30)
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 3:
+            raise asyncio.CancelledError
+
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(asyncio.CancelledError):
+        patch.setattr("biscuit_bridge.receiver_entities.asyncio.sleep", sleep)
+        asyncio.run(monitor.run())
+    assert slept == [30, RETRY_SECONDS, 30]
 
 
 def test_a_receiver_that_is_up_is_asked_at_the_ordinary_interval():

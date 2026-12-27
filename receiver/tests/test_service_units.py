@@ -357,15 +357,16 @@ ENVELOPE = json.dumps(
         (b"DATA:AP:MyNet,aa:bb:cc:dd:ee:ff,36,-40,[WPA2-PSK]\n", None),
     ],
 )
-def test_single_parse_agrees_with_the_separate_parsers(payload, content_type):
+def test_a_checked_upload_agrees_with_the_separate_parsers(payload, content_type):
     parsed = parse_upload(payload, content_type)
     fmt, count = parse_payload(payload, content_type)
-    assert parsed.format == fmt and len(parsed.records) == count
-    assert parsed.records == extract_records(payload, fmt)
+    assert parsed.format == fmt and parsed.count == count
+    for _ in range(2):  # they can be gone through again
+        assert list(parsed.records) == extract_records(payload, fmt)
     assert parsed.source_metadata == extract_source_metadata(payload, fmt)
 
 
-def test_single_parse_enforces_the_same_limits():
+def test_a_checked_upload_is_under_the_same_limits():
     limits = ParserLimits(max_records=1, max_line_bytes=65_536, max_json_depth=4)
     with pytest.raises(PayloadError, match="too_many_records"):
         parse_upload(b'[{"a": 1}, {"a": 2}]', "application/json", limits)

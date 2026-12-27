@@ -432,10 +432,12 @@ def _hint(reason: str) -> str:
 class ReceiverMonitor:
     """Poll the receiver's status and publish it when it changes.
 
-    Runs on the bridge's event loop. A receiver that does not answer, or
+    Runs on the bridge's event loop. A receiver that is not there, or
     answers with something this module does not recognise, is published as
     ``offline``: the last numbers stay retained on the broker but the entities
-    show unavailable, so a stale figure is never presented as current.
+    show unavailable, so a stale figure is never presented as current. One
+    answer that is late says nothing yet, and the numbers stand until the
+    receiver is asked again, a few seconds later.
     """
 
     def __init__(
@@ -455,6 +457,7 @@ class ReceiverMonitor:
         self._reason = ""
         self._misses = 0  # failed polls in the current outage
         self._from_start = False  # the current outage began with the process
+        self._answered = False  # the last poll
         # Whether the receiver produces first-seen events; None until it says.
         self._events: bool | None = None
         # What the receiver says is wrong with its data, as of the last answer.
@@ -468,7 +471,8 @@ class ReceiverMonitor:
         """Poll until cancelled."""
         while True:
             await self.poll_once()
-            await asyncio.sleep(self._interval if self._available else self._retry_interval)
+            settled = self._available and self._answered
+            await asyncio.sleep(self._interval if settled else self._retry_interval)
 
     async def poll_once(self) -> None:
         try:
@@ -477,10 +481,17 @@ class ReceiverMonitor:
             state = state_from_status(status)
             status_events = status.get("first_seen_events")
         except ReceiverUnavailable as exc:
+            answered, self._answered = self._answered, False
+            if answered and exc.cause.endswith("TimeoutError"):
+                # It is there and does not get round to answering, as on a small machine
+                # that stores a large upload. One such poll says nothing yet.
+                log.info("the upload receiver did not answer in time; it is asked again soon")
+                return
             self.findings = ()
             self._went_offline(f"{exc.code}: {exc.cause}" if exc.cause else exc.code)
             return
         except ReceiverError as exc:
+            self._answered = False
             self.findings = ()
             self._went_offline(exc.code)
             return
@@ -491,9 +502,11 @@ class ReceiverMonitor:
             # traceback is logged when the defect first shows, not per poll.
             if self._available is not False or self._reason != "internal_error":
                 log.exception("could not read the upload receiver's status")
+            self._answered = False
             self.findings = ()
             self._went_offline("internal_error")
             return
+        self._answered = True
         for finding in findings:
             if finding not in self.findings:
                 log.warning("set-up needed %s", finding.line())
@@ -575,6 +588,7 @@ class ReceiverMonitor:
             # One that says what is wrong has answered: there is nothing to wait for.
             self._from_start = self._available is None and reason != DATA_FROM_NEWER_RELEASE
             self._misses = 0
+            self._late = False
             self._available = False
             self._publisher.publish_receiver_available(False)
         self._misses += 1

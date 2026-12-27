@@ -67,6 +67,9 @@ of the next one is tried before it is released. **Use 2026.12.2 or later**: it i
 [a critical security update](https://www.home-assistant.io/blog/2026/12/11/critical-security-update-in-home-assistant-2026-12-2/)
 of Home Assistant itself.
 
+Use a host with 2 GB of memory or more. The app takes about 100 MiB of it, and up to
+170 MiB more while it stores a file that was uploaded.
+
 ## One product, two halves
 
 Home Assistant keeps its Bluetooth proxies to itself: only an integration can

@@ -35,10 +35,11 @@ Home-Assistant-independent and importable with no network or event loop:
 
 Review findings fixed in this layer:
 
-- **S1** — `parser.py` enforces record-count, line-length and JSON
-  nesting-depth limits (`ParserLimits`); `parse_upload` returns the format, the
-  records and the envelope metadata from a single load, and
-  `database.ingest_upload_sync` accepts those records instead of parsing again.
+- **S1** — `parser.py` limits what one file may ask for (`ParserLimits`,
+  [below](#limits-on-a-file)). `parse_upload` reads a file to its end and says
+  whether anything is wrong with it. `database.ingest_upload_sync` then makes a row of
+  one record after the other. The records of a CSV file or a `DATA:` stream never all
+  exist at once; those of a JSON file do.
 - **S2** (the device half) — telling whether a device has been seen before
   used to read every device in the index on each upload. It is now one probe
   of an index per device in the upload (`idx_obs_address`), and the
@@ -87,7 +88,7 @@ In the add-on image it runs as an optional second service beside the bridge
 | `settings.py` | TOML configuration with strict validation: unknown keys, wrong types and unsafe combinations stop the start |
 | `ingest.py` | The upload endpoint and the order of its checks |
 | `limits.py` | Per-peer lock-out and the receiver-wide request ceiling |
-| `receiver.py` | Credentials, quotas, parse once, archive then index, recovery at start, retention, all on a worker pool |
+| `receiver.py` | Credentials, quotas, check, archive, index, recovery at start and retention, on worker threads: one pool for what changes something, one for what only reads |
 | `archive.py` | The raw archive: staged, flushed, renamed into place; removal; quarantine |
 | `state.py` | Atomic, owner-only JSON state |
 | `admin.py` | Node administration over a Unix socket |
@@ -122,7 +123,7 @@ A request is refused as early and as cheaply as possible, in this order:
 | 4 | The data was not written by a newer release ([below](#data-from-a-newer-release)); node's hourly budget has room; receiver-wide ceiling; a free upload slot | `503 data_from_newer_release`, `429 source_quota_exceeded`, `429 receiver_rate_limited`, `503 busy`, each with `Retry-After` |
 | 5 | Budget spent and written to disk | `503 quota_state_unavailable` if the write fails (fail closed) |
 | 6 | `Idempotency-Key` syntax; no `Content-Encoding`; declared length; body streamed against the cap and a deadline | `400`, `415`, `413 payload_too_large`, `408 body_timeout` |
-| 7 | One parse, in a worker thread; archive quota; archive; index | `400 <parser code>`, `415`, `409 idempotency_key_reused`, `507 archive_quota_exceeded`, `500 storage_error` |
+| 7 | The whole file checked, in a worker thread ([limits](#limits-on-a-file)); archive quota; archive; index | `400 <parser code>`, `415`, `409 idempotency_key_reused`, `507 archive_quota_exceeded`, `500 storage_error` |
 
 Success is `200` with `{"status": "accepted" | "duplicate", "upload_id",
 "records", "format", "sha256"}`.
@@ -150,6 +151,33 @@ Properties worth knowing:
 - **Logs carry no token, no digest and no captured data.** Accepted uploads log
   ids and counts; a guessing run logs one line per lock-out, not one per
   attempt. There is no access log.
+
+### Limits on a file
+
+A file of a few kilobytes can ask for a great deal of memory once it is taken apart,
+so its size is not the only limit:
+
+| | At most | Refusal |
+| --- | --- | --- |
+| Size of the body | `max_payload_mib`, 10 MiB unless set otherwise | `413 payload_too_large` |
+| Records | 100,000 | `400 too_many_records` |
+| Columns of a table, or fields of any object in a JSON document | 256 | `400 too_many_columns` |
+| Cells of a table, its names included, or values of a JSON document, where a list counts as two and an object as four | 2,000,000 | `400 too_many_cells` |
+| The names of a table's columns, counted once for each row, because each row is kept with them | 64 Mi characters | `400 column_names_too_long` |
+| One record of a table, on however many lines it is | 65,536 characters | `400 csv_record_too_long` |
+| One line of a `DATA:` stream | 65,536 characters | `400 stream_line_too_long_<line>` |
+| Nesting of a JSON document | 64 levels | `400 json_nesting_too_deep` |
+
+A WiGLE export has 14 columns, so a drive reaches the size or the number of records
+before anything else. Split a longer one, for example with one file for each day. What an
+earlier release accepted under wider limits stays: when the index is made anew from the
+archive, the limits of that time apply (250,000 records, and none on columns, cells or
+names).
+
+Of the services in one record, the first 64 are named. The `drive` and `includes` of a
+`biscuit-observations` file are kept in `metadata.json` and shown with the upload if each
+is up to 64 KiB long. A longer one is in the original file only, and
+`too_long_to_keep_here` names it.
 
 ### Tokens
 
@@ -180,7 +208,10 @@ warning.
   archive with no row, and recovery at the next start would index it again.
 - **Deleted means overwritten.** The database runs with `secure_delete`, so a
   purged observation is zeroed in the file and not left readable in free
-  pages. A test reads the database file to check.
+  pages. A test reads the database file to check. SQLite cannot do that while
+  somebody reads what was there before, so a deletion waits up to five seconds for
+  them. If that is not enough, the deletion counts, a warning is logged, and the
+  service tries again until it is done, at the latest when it stops.
 - **Receipt times are stored in one form** (UTC, `+00:00`). Retention compares
   them as text against an index, so a time written as `Z`, with another
   offset, or not readable as a time at all, could otherwise outlive its
@@ -328,6 +359,12 @@ owner-only and has no other authentication; the bridge is its only client.
 - **Payload path.** The original is found inside the archive root only: a
   symbolic link, at the entry or the payload, or anything other than exactly
   one `payload.*` regular file, is refused.
+- **An upload that is being stored holds up no question.** Whoever reads takes no
+  lock and sees the index as it was before that upload
+  ([ADR-0040](../docs/architecture/decisions/0040-reading-the-index-takes-no-lock.md)).
+  A change, such as a note, waits while finished rows are stored, and so does an export,
+  an original or the diagnostics, for their entry in the audit trail. A deletion, a
+  change to a lookup list and `POST reindex` wait until the upload is done.
 - **Database errors** are answered 500 `index_error`; the log names the error
   class only.
 
@@ -385,12 +422,13 @@ read.
 
 ### Known limits
 
-- Parsing is CPU-bound and runs in a worker thread of this process. A large
-  upload can slow other uploads while it is parsed. That is why the receiver is
-  not in the bridge's process: it cannot stall node control.
-- Memory is bounded by `max_concurrent` × `max_payload_mib` plus the parser's
-  working set, which for JSON is several times the payload. Raise either with
-  the host's memory in mind.
+- Taking a file apart is CPU-bound and runs in a worker thread of this process. Uploads
+  are stored one after the other, so a large one makes the next one wait. That is why
+  the receiver is not in the bridge's process: it cannot stall node control.
+- Memory: the service takes about 50 MiB. While it stores an ordinary export of 10 MiB it
+  takes about 30 MiB more for CSV and 60 for JSON. Files made to take as much as they can
+  took up to 160 MiB more, and two at once 165 (measured on 64-bit x86). A body waits in
+  memory for its turn, so add `max_concurrent` × `max_payload_mib` when you raise either.
 - Idle and half-sent connections are closed after 15 seconds, which needs
   aiohttp 3.14.4 or newer (`requirements.txt`, and a test pins it). There is no
   cap on the number of simultaneous connections; for exposure to the internet,
@@ -398,10 +436,11 @@ read.
 - An upload with a valid format and no records is accepted and stored (a drive
   that saw nothing is a legitimate export).
 - Retention frees space inside the database file for reuse but does not shrink
-  the file, and the write-ahead log keeps recent pages until its next
-  checkpoint. Deleted rows are zeroed in the main file at once and in the log
-  when it is checkpointed.
-- Deletion is logical: on flash storage or a copy-on-write filesystem the
+  the file.
+- SQLite can leave a copy of a single entry, such as an address or a network name, in the
+  unused part of a page of the index file. It has no time or position beside it, and goes
+  when that page is used again.
+- On flash storage or a copy-on-write filesystem the
   medium itself may keep old blocks. Disk encryption is the control for that,
   and is outside this service.
 - A purge that keeps failing on the same upload holds up the uploads behind

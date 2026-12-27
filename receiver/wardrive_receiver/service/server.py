@@ -8,6 +8,7 @@ import os
 import signal
 import ssl
 import stat
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -21,6 +22,11 @@ from .receiver import Receiver
 from .settings import ConfigError, ServiceConfig
 
 _LOGGER = logging.getLogger(__name__)
+
+# Seconds after which a thread that computes lets another one run. A question about the
+# index gives way many times, and each time it wants to go on it waits this long for the
+# thread that stores an upload. With Python's own 5 ms it took three times as long.
+THREAD_TURN = 0.0005
 
 # Seconds between checks for a renewed TLS certificate.
 CERTIFICATE_CHECK_INTERVAL = 300.0
@@ -251,6 +257,7 @@ class Service:
 
 async def run(config: ServiceConfig) -> None:
     """Serve until SIGTERM or SIGINT."""
+    sys.setswitchinterval(THREAD_TURN)
     service = Service(config, confine=network_sockets_only)
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()

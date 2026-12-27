@@ -36,9 +36,11 @@ PAYLOAD_EXTENSIONS = {"json": "json", "csv": "csv", "biscuit_stream": "txt"}
 
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 _QUARANTINE_STAMP = "%Y%m%dT%H%M%SZ"
-# metadata.json is written by this service and is a few hundred bytes. Anything
-# much larger was not written here and is not read into memory.
-_MAX_METADATA_BYTES = 1024 * 1024
+# metadata.json is written by this service and is a few hundred bytes, or up to 130 KiB
+# where an export says a lot about itself. Earlier releases kept all of that, whatever
+# its length, so a larger one is read too, and only what no release would have written
+# for a drive is not read into memory.
+_MAX_METADATA_BYTES = 64 * 1024 * 1024
 
 
 def _tree_bytes(directory: Path) -> int:
@@ -129,7 +131,7 @@ class ArchiveStore:
     ) -> tuple[str, int]:
         """Archive one upload. Return its path relative to the root and its size."""
         extension = PAYLOAD_EXTENSIONS[payload_format]
-        encoded_metadata = json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8")
+        encoded_metadata = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
         day = self._incoming / received_at.strftime("%Y-%m-%d")
         final = day / upload_id
         staged = self._staging / upload_id

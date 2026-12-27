@@ -1,7 +1,9 @@
 """The receiver: credentials, quotas, the archive and the index behind one object.
 
 Everything that touches the disk or the database runs on a private worker pool.
-The event loop only ever awaits. Two locks order the work:
+The event loop only ever awaits. There are two pools, so that a question about the
+index never waits for an upload that is being stored: one for what changes something,
+one for what only reads. Two locks order the work:
 
 * ``_state_lock`` serialises every change to the credential and quota state, so
   the file on disk always matches a state the registry actually passed through.
@@ -79,6 +81,12 @@ _ERROR_CODE = re.compile(r"[a-z0-9_]{1,80}")
 # backlog larger than that is finished by the next run.
 PURGE_BATCH = 10
 PURGE_MAX_BATCHES = 1000
+
+# Seconds that a deletion waits, before it answers, until nobody reads what it has
+# deleted. The bridge waits longer than that for the answer.
+ERASE_WAIT = 5.0
+# After that it is tried again, at most this many seconds apart, until it is done.
+ERASE_PAUSE = 30.0
 
 
 class IngestRejected(Exception):
@@ -196,9 +204,11 @@ class Receiver:
         self._newer: tuple[Newer, ...] = ()
         self._archive_bytes = 0
         self._executor: ThreadPoolExecutor | None = None
+        self._readers: ThreadPoolExecutor | None = None
         self._state_lock = asyncio.Lock()
         self._accept_lock = asyncio.Lock()
         self._purge_lock = asyncio.Lock()
+        self._erasing: asyncio.Task[None] | None = None
         self._last_purge: dict[str, Any] | None = None
         self._accepted = 0
         self._duplicates = 0
@@ -207,15 +217,60 @@ class Receiver:
     # -- lifecycle ---------------------------------------------------------
 
     async def _run(self, function: Callable[..., _T], *args: Any) -> _T:
+        """Run what may change something."""
         if self._executor is None:
             raise RuntimeError("receiver is not started")
-        return await asyncio.get_running_loop().run_in_executor(self._executor, function, *args)
+        try:
+            return await asyncio.get_running_loop().run_in_executor(self._executor, function, *args)
+        finally:
+            self._erase_soon()
+
+    async def _ask(self, function: Callable[..., _T], *args: Any) -> _T:
+        """Run what only reads. Nothing that waits for a writer may be run here."""
+        if self._readers is None:
+            raise RuntimeError("receiver is not started")
+        return await asyncio.get_running_loop().run_in_executor(self._readers, function, *args)
+
+    def _erase_soon(self) -> None:
+        """Finish what a change could not, because somebody was reading the index.
+
+        Whatever changed the index, what it replaced or deleted has to go from the disk,
+        and the write-ahead log with it (``WardriveDatabase.empty_log_sync``).
+        """
+        if self._db is None or not self._db.log_is_left or self._executor is None:
+            return
+        if self._erasing is None or self._erasing.done():
+            self._erasing = asyncio.create_task(self._erase(self._db, self._executor))
+
+    async def _erase(self, database: WardriveDatabase, pool: ThreadPoolExecutor) -> None:
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        pause = 0.1
+        is_said = False
+        while not await loop.run_in_executor(pool, database.empty_log_sync):
+            if not is_said and loop.time() - began > ERASE_WAIT:
+                is_said = True
+                _LOGGER.warning(
+                    "somebody has been reading the index for long: what was deleted or replaced "
+                    "meanwhile is not overwritten on the disk yet, and that is tried again"
+                )
+            await asyncio.sleep(pause)
+            pause = min(2 * pause, ERASE_PAUSE)
+        if is_said:
+            _LOGGER.info("what was deleted from the index is overwritten on the disk now")
+
+    async def _erased(self) -> None:
+        """Wait for :meth:`_erase`, but not for ever."""
+        if self._erasing is not None:
+            await asyncio.wait({self._erasing}, timeout=ERASE_WAIT)
 
     async def start(self) -> None:
         """Open the state, the archive and the index; recover unindexed uploads."""
         # Two workers: one upload being parsed and indexed must not hold up the
         # small state writes behind every authenticated request.
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="receiver")
+        # Two for reading: an export takes seconds, and the next question is not to wait.
+        self._readers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="receiver-read")
         try:
             recovery = await self._run(self._start_sync)
         except BaseException:
@@ -372,9 +427,15 @@ class Receiver:
         return FirstSeenEvents(key, max_per_upload=events.max_per_upload)
 
     async def stop(self) -> None:
-        executor, self._executor = self._executor, None
-        if executor is not None:
-            await asyncio.get_running_loop().run_in_executor(None, executor.shutdown, True)
+        pools, self._executor, self._readers = (self._executor, self._readers), None, None
+        if self._erasing is not None:
+            self._erasing.cancel()
+        for pool in pools:
+            if pool is not None:
+                await asyncio.get_running_loop().run_in_executor(None, pool.shutdown, True)
+        if self._db is not None:
+            # Nobody reads any more.
+            await asyncio.get_running_loop().run_in_executor(None, self._db.empty_log_sync)
 
     @property
     def archive_bytes(self) -> int:
@@ -481,7 +542,7 @@ class Receiver:
                     sha256,
                 )
 
-        # The one and only parse of this payload (review finding S1).
+        # The whole payload is checked here, before any of it is kept (review finding S1).
         try:
             parsed = parse_upload(payload, content_type, self._limits)
         except PayloadError as err:
@@ -544,7 +605,7 @@ class Receiver:
         self._archive_bytes += written
         if self._first_seen is not None and not isinstance(indexed, int):
             # After the commit: an event never names an upload that was not kept.
-            self._first_seen.add(indexed[1])
+            self._first_seen.add(indexed[1], indexed[1].more)
         return AcceptResult(
             "accepted",
             upload_id,
@@ -576,6 +637,7 @@ class Receiver:
                 if outcome != "more":
                     complete = outcome == "done"
                     break
+            await self._erased()
             quarantine_cutoff = moment - timedelta(days=self.config.storage.quarantine_days)
             quarantine_expired, tidy = await self._run(self._tidy_sync, quarantine_cutoff)
             complete = complete and tidy
@@ -769,8 +831,8 @@ class Receiver:
         stats: dict[str, Any] = {}
         quarantined = quarantine_bytes = None
         if self._db is not None:
-            stats = await self._run(self._db.stats_sync, self._archive_bytes)
-            quarantined, quarantine_bytes = await self._run(self._archive.quarantine_summary_sync)
+            stats = await self._ask(self._db.stats_sync, self._archive_bytes)
+            quarantined, quarantine_bytes = await self._ask(self._archive.quarantine_summary_sync)
         return {
             "newer": {
                 item.part: {"found": item.found, "known": item.known} for item in self._newer
@@ -830,7 +892,7 @@ class Receiver:
 
         async def part(name: str, read: Callable[[], Any]) -> None:
             try:
-                document[name] = await self._run(read)
+                document[name] = await self._ask(read)
             except (sqlite3.Error, OSError, NewerDataError) as err:
                 # The class of the failure, never its text: an operating
                 # system error message carries a path.
@@ -873,7 +935,11 @@ class Receiver:
     # -- the indexed data, for the administration UI --------------------------
 
     async def read(self, function: Callable[..., _T], /, **kwargs: Any) -> _T:
-        """Run one read of the index on the worker pool, never on the event loop."""
+        """Run one read on a worker, never on the event loop. No upload holds it up."""
+        return await self._ask(functools.partial(function, **kwargs))
+
+    async def change(self, function: Callable[..., _T], /, **kwargs: Any) -> _T:
+        """Run one change on a worker, never on the event loop."""
         return await self._run(functools.partial(function, **kwargs))
 
     async def _audit(
@@ -903,7 +969,9 @@ class Receiver:
         replayed and the archive size counter has one writer at a time.
         """
         async with self._accept_lock:
-            return await self._run(self._delete_upload_sync, upload_id, actor)
+            deleted = await self._run(self._delete_upload_sync, upload_id, actor)
+        await self._erased()
+        return deleted
 
     def _delete_upload_sync(self, upload_id: str, actor: str | None) -> bool:
         database = self.database
@@ -947,7 +1015,7 @@ class Receiver:
         and when" must be answerable. If the audit row cannot be written, the
         download is refused rather than made unrecorded.
         """
-        found = await self._run(self._original_sync, upload_id)
+        found = await self._ask(self._original_sync, upload_id)
         details: dict[str, Any] = {"sha256": found.sha256, "bytes": found.size}
         if actor:
             details["actor"] = actor
@@ -1010,7 +1078,7 @@ class Receiver:
         holds the digest of what was handed out, which ties a file found later
         to the operator and the filters that produced it.
         """
-        document = await self._run(
+        document = await self._ask(
             functools.partial(self._export_sync, fmt, profile, precision, filters)
         )
         details: dict[str, Any] = {
@@ -1063,7 +1131,7 @@ class Receiver:
     # -- lookup lists and detection signatures ----------------------------------
 
     async def lookup_lists(self) -> list[dict[str, Any]]:
-        return await self._run(self._lookups.public_sync)
+        return await self._ask(self._lookups.public_sync)
 
     async def _use_lookups(self, items: list[dict[str, Any]]) -> None:
         await self._run(self.database.reload_lookup_lists_sync, items)
@@ -1155,7 +1223,7 @@ class Receiver:
             }
             for rule in database.rules[:MAX_SIGNATURES_SHOWN]
         ]
-        sets = await self._run(database.lookup_sets_sync)
+        sets = await self._ask(database.lookup_sets_sync)
         return {
             "lookup_sha256": database.lookup_sha256,
             "entries": database.lookup_counts,

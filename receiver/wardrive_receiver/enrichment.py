@@ -14,6 +14,10 @@ from typing import Any
 _LOGGER = logging.getLogger(__name__)
 MAX_REGISTRY_FILE_BYTES = 20 * 1024 * 1024
 MAX_REGISTRY_ROWS = 500_000
+# Of the services in one record, which are a few dozen at most in an advertisement.
+_MAX_SERVICES = 64
+_MAX_SERVICE_UUID = 64
+_SERVICES_READ = _MAX_SERVICES * _MAX_SERVICE_UUID  # characters
 
 
 def normalise_address(value: Any) -> tuple[str, bool, bool]:
@@ -247,20 +251,21 @@ class OfflineRegistry:
         return (record["name"], f"{identifier:04X}") if record else (None, f"{identifier:04X}")
 
     def lookup_services(self, value: Any) -> str:
+        """The first services of a record with their names, as JSON."""
         if not value:
             return "[]"
         if isinstance(value, list):
             values = value
         else:
-            raw = str(value).strip()
+            raw = str(value).strip()[:_SERVICES_READ]
             try:
                 parsed = json.loads(raw)
                 values = parsed if isinstance(parsed, list) else [parsed]
-            except (json.JSONDecodeError, TypeError):
+            except (ValueError, RecursionError):
                 values = re.split(r"[,;\s]+", raw)
         found = []
-        for item in values:
-            uuid = str(item).strip().lower()
+        for item in values[:_MAX_SERVICES]:
+            uuid = str(item).strip().lower()[:_MAX_SERVICE_UUID]
             if not uuid:
                 continue
             compact = re.sub(r"[^0-9a-f]", "", uuid).upper()

@@ -548,16 +548,9 @@ def test_the_map_reads_its_own_indexes_and_not_the_records(tmp_path):
 
         def plans():
             seen = []
-            with receiver.database._connect() as db:
+            with receiver.database._read() as db, pytest.MonkeyPatch.context() as patch:
                 db.set_trace_callback(seen.append)
-                original = receiver.database._connect
-
-                @contextlib.contextmanager
-                def watched():
-                    yield db
-                    db.rollback()
-
-                receiver.database._connect = watched
+                patch.setattr(receiver.database, "_read", lambda: contextlib.nullcontext(db))
                 try:
                     receiver.database.map_summary_sync(radio_type="WIFI", since="2026-10-01")
                     receiver.database.map_summary_sync(review_status="reviewed")
@@ -569,7 +562,6 @@ def test_the_map_reads_its_own_indexes_and_not_the_records(tmp_path):
                     receiver.database.map_sessions_sync()
                     receiver.database.stats_sync()
                 finally:
-                    receiver.database._connect = original
                     db.set_trace_callback(None)
                 asked = [sql for sql in seen if "FROM observations INDEXED BY idx_obs_map" in sql]
                 return [
@@ -625,10 +617,10 @@ def test_the_devices_page_probes_an_index_for_each_device(tmp_path):
 
         def plan():
             seen = []
-            with receiver.database._connect() as db:
+            with receiver.database._read() as db:
                 db.set_trace_callback(seen.append)
                 with pytest.MonkeyPatch.context() as patch:
-                    patch.setattr(receiver.database, "_connect", lambda: contextlib.nullcontext(db))
+                    patch.setattr(receiver.database, "_read", lambda: contextlib.nullcontext(db))
                     receiver.database.device_profiles_sync()
                 db.set_trace_callback(None)
                 (sql,) = [sql for sql in seen if "latest_rssi" in sql]

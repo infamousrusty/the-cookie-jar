@@ -552,7 +552,7 @@ def test_expect_continue_is_only_answered_after_admission(tmp_path):
 # -- step 7: parse once, archive, index -------------------------------------------
 
 
-def test_parsing_happens_once_and_never_on_the_event_loop(tmp_path, monkeypatch):
+def test_a_payload_is_checked_once_and_never_on_the_event_loop(tmp_path, monkeypatch):
     """Review finding S1."""
     seen = []
     real_parse = receiver_module.parse_upload
@@ -567,12 +567,12 @@ def test_parsing_happens_once_and_never_on_the_event_loop(tmp_path, monkeypatch)
         return real_parse(payload, content_type, limits)
 
     def second_parse(*args, **kwargs):
-        raise AssertionError("the index re-parsed a payload the listener had already parsed")
+        raise AssertionError("the index read a payload that the listener had already checked")
 
     async def body(client, receiver):
         _, token = await _node(receiver)
         monkeypatch.setattr(receiver_module, "parse_upload", spy)
-        monkeypatch.setattr(database_module, "extract_records", second_parse)
+        monkeypatch.setattr(database_module, "iter_records", second_parse)
         assert (await _post(client, token)).status == 200
 
     run(with_ingest(make_config(tmp_path), body))

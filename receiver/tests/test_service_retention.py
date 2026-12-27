@@ -37,7 +37,11 @@ from wardrive_receiver.service import cli  # noqa: E402
 from wardrive_receiver.service import receiver as receiver_module  # noqa: E402
 from wardrive_receiver.service import server as server_module  # noqa: E402
 from wardrive_receiver.service.admin import build_admin_app  # noqa: E402
-from wardrive_receiver.service.archive import ArchiveStore, inspect_upload  # noqa: E402
+from wardrive_receiver.service.archive import (  # noqa: E402
+    _MAX_METADATA_BYTES,
+    ArchiveStore,
+    inspect_upload,
+)
 from wardrive_receiver.service.receiver import IngestRejected, Receiver  # noqa: E402
 from wardrive_receiver.service.server import Service  # noqa: E402
 from wardrive_receiver.service.settings import (  # noqa: E402
@@ -186,7 +190,7 @@ def _damage(tmp_path, kind):
     elif kind == "metadata_huge":
         # Well-formed and carrying the right id: only its size is wrong.
         (upload / "metadata.json").write_text(
-            json.dumps({"submission_id": "a" * 32, "padding": "x" * (1024 * 1024)})
+            json.dumps({"submission_id": "a" * 32, "padding": "x" * _MAX_METADATA_BYTES})
         )
     elif kind == "metadata_is_a_link":
         (upload / "metadata.json").unlink()

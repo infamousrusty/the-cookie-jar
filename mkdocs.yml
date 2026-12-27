@@ -118,5 +118,6 @@ nav:
       - 0036 Decide by class who may use a command: architecture/decisions/0036-decide-by-class-who-may-use-a-command.md
       - 0037 Restore the link the operator wanted: architecture/decisions/0037-restore-the-link-the-operator-wanted-and-nothing-else.md
       - 0038 The integration keeps the link to a Biscuit: architecture/decisions/0038-the-integration-keeps-the-link.md
+      - 0040 Reading the upload index takes no lock: architecture/decisions/0040-reading-the-index-takes-no-lock.md
       - 0047 Stop what was started before letting go of a Biscuit: architecture/decisions/0047-stop-what-was-started-before-letting-go.md
       - 0070 Boards say who they are: architecture/decisions/0070-boards-that-say-who-they-are-and-what-they-hear.md

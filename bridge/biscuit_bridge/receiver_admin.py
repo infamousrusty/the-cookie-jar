@@ -65,6 +65,8 @@ _ORIGINAL_TIMEOUT_SECONDS = 300.0
 MAX_EXPORT_BYTES = 64 * 1024 * 1024
 # Adding or updating a lookup list waits for the receiver's own fetch (30 s).
 _LOOKUP_TIMEOUT_SECONDS = 45.0
+# A deletion waits for an upload that is being stored, which takes a small machine long.
+_DELETE_TIMEOUT_SECONDS = 60.0
 
 # Header the receiver records in its audit trail as the acting operator.
 ACTOR_HEADER = "X-Cookie-Jar-Actor"
@@ -515,7 +517,13 @@ class ReceiverAdmin:
         # The confirmation is the id itself, typed or echoed by the operator.
         if confirm != checked:
             raise ReceiverError(400, "confirmation_required")
-        await self._call("DELETE", f"/v1/data/uploads/{checked}", {"confirm": checked}, actor=actor)
+        await self._call(
+            "DELETE",
+            f"/v1/data/uploads/{checked}",
+            {"confirm": checked},
+            actor=actor,
+            seconds=_DELETE_TIMEOUT_SECONDS,
+        )
         safe_checked = checked.replace("\r", "").replace("\n", "")
         log.info("upload %s deleted from the admin UI", safe_checked)
         return {"upload_id": checked, "deleted": True}
@@ -734,7 +742,13 @@ class ReceiverAdmin:
         checked = data.valid_lookup_id(list_id)
         if confirm != checked:
             raise ReceiverError(400, "confirmation_required")
-        await self._call("DELETE", f"/v1/data/lookups/{checked}", {"confirm": checked}, actor=actor)
+        await self._call(
+            "DELETE",
+            f"/v1/data/lookups/{checked}",
+            {"confirm": checked},
+            actor=actor,
+            seconds=_DELETE_TIMEOUT_SECONDS,
+        )
         return {"id": checked, "deleted": True}
 
     async def signatures(self) -> dict[str, Any]:

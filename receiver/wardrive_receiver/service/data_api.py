@@ -44,8 +44,8 @@ RECEIVER: web.AppKey[Receiver] = web.AppKey("receiver", Receiver)
 
 SEARCHES: web.AppKey[SavedSearches] = web.AppKey("saved_searches", SavedSearches)
 
-# Held while drives are worked out. The receiver has two workers, for uploads
-# too: a second question of this kind waits here and not on the last of them.
+# Held while drives are worked out. The receiver has two workers for reading: a
+# second question of this kind waits here and not on the last of them.
 DRIVES: web.AppKey[asyncio.Semaphore] = web.AppKey("drives", asyncio.Semaphore)
 
 ACTOR_HEADER = "X-Cookie-Jar-Actor"
@@ -536,7 +536,7 @@ async def update_observation(request: web.Request) -> web.Response:
     excluded = data["map_excluded"]
     if not isinstance(excluded, bool):
         raise AdminError(400, "invalid_map_excluded")
-    updated = await receiver.read(
+    updated = await receiver.change(
         receiver.database.update_observation_sync,
         observation_id=observation_id,
         note=clean_note(data["note"]),
@@ -687,7 +687,7 @@ async def list_searches(request: web.Request) -> web.Response:
 async def create_search(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     name, filters = _search_body(await _json_body(request, frozenset({"name", "filters"})))
-    item = await receiver.read(_searches(request).save_sync, name=name, filters=filters)
+    item = await receiver.change(_searches(request).save_sync, name=name, filters=filters)
     return _no_store(item, status=201)
 
 
@@ -695,7 +695,7 @@ async def update_search(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     search_id = _search_id(request)
     name, filters = _search_body(await _json_body(request, frozenset({"name", "filters"})))
-    item = await receiver.read(
+    item = await receiver.change(
         _searches(request).save_sync, name=name, filters=filters, search_id=search_id
     )
     return _no_store(item)
@@ -704,7 +704,7 @@ async def update_search(request: web.Request) -> web.Response:
 async def delete_search(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     search_id = _search_id(request)
-    if not await receiver.read(_searches(request).delete_sync, search_id=search_id):
+    if not await receiver.change(_searches(request).delete_sync, search_id=search_id):
         raise AdminError(404, "search_not_found")
     return _no_store({"id": search_id, "deleted": True})
 

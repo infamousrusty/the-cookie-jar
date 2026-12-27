@@ -8,16 +8,20 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import dataclasses
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
 import string
-from collections.abc import Iterator
+import zlib
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import lru_cache, wraps
+from operator import itemgetter
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -39,7 +43,9 @@ from .map_layers import (
     merge_cells,
 )
 from .models import CanonicalObservation
-from .parser import MAX_RECORDS, _stream_record, extract_records
+from .parser import ARCHIVE_LIMITS, ARCHIVE_MAX_RECORDS, _stream_record, iter_records
+
+_LOGGER = logging.getLogger(__name__)
 
 DB_SCHEMA_VERSION = 9
 
@@ -114,7 +120,8 @@ def lookup_fingerprint(
 # SQLite serialises writers itself, but Home Assistant can leave an executor-thread
 # operation running briefly after an async setup task is cancelled. Use a process-wide
 # lock per canonical DB path so multiple receiver instances cannot initialise, migrate,
-# restore, or ingest against the same file concurrently.
+# restore, or ingest against the same file concurrently. It is for writing only: a read
+# takes no lock, and sees the index as it was when the read began (``_read``).
 _DB_LOCKS: dict[str, RLock] = {}
 _DB_LOCKS_GUARD = RLock()
 
@@ -979,6 +986,138 @@ def _observation_where(
     return ("WHERE " + " AND ".join(clauses) if clauses else ""), args
 
 
+# The columns that ``normalise_record`` fills, in the order in which rows are stored.
+_OBSERVED = tuple(field.name for field in dataclasses.fields(CanonicalObservation))
+_in_order = itemgetter(*_OBSERVED)
+_INSERT_OBSERVATION = (
+    f"INSERT INTO observations ({','.join(_OBSERVED)},lookup_set_id) "  # nosec B608 - constants only
+    f"VALUES ({','.join('?' * (len(_OBSERVED) + 1))})"
+)
+# How many rows are made, and stored, at a time: so many, or fewer if they are long.
+BLOCK_ROWS = 1000
+BLOCK_CHARACTERS = 1024 * 1024
+
+
+class _Rows:
+    """The rows of one upload, made out of its records.
+
+    They come in blocks, each of them compressed JSON text. A row as Python's objects
+    takes a kilobyte and a half, there can be a hundred thousand that wait to be stored,
+    and most of what is in one is in the others too.
+    """
+
+    def __init__(
+        self,
+        records: Iterable[dict[str, Any]],
+        upload_id: str,
+        registry: OfflineRegistry,
+        rules: list[dict[str, Any]],
+    ) -> None:
+        # What there has been so far.
+        self.count = 0
+        self.opted_out: set[str] = set()  # addresses with a name that asks not to be mapped
+        self._made = self._make(records, upload_id, registry, rules)
+
+    def _make(
+        self,
+        records: Iterable[dict[str, Any]],
+        upload_id: str,
+        registry: OfflineRegistry,
+        rules: list[dict[str, Any]],
+    ) -> Iterator[str]:
+        for self.count, record in enumerate(records, start=1):
+            row = normalise_record(record, upload_id, self.count, registry, rules)
+            if asks_not_to_be_mapped(row["ssid"]):
+                self.opted_out.add(device_key(str(row["mac"] or "")))
+            yield json.dumps(_in_order(row))
+
+    def blocks(self) -> Iterator[bytes]:
+        for first in self._made:
+            rows, size = [first], len(first)
+            while size < BLOCK_CHARACTERS and len(rows) < BLOCK_ROWS:
+                if (row := next(self._made, None)) is None:
+                    break
+                rows.append(row)
+                size += len(row)
+            yield zlib.compress(f"[{','.join(rows)}]".encode("ascii"), 1)
+
+
+# As many new devices are described as one upload may ever make events for.
+MAX_NEW_DEVICES = 100
+
+
+class NewDevices(list[dict[str, Any]]):
+    """New devices of an upload, up to :data:`MAX_NEW_DEVICES`. ``more`` is the rest."""
+
+    more = 0
+
+
+class _NewDevices:
+    """The devices of an upload that the index does not know yet."""
+
+    # Each candidate is one probe of ``idx_obs_address``, so the cost follows the size
+    # of the upload and not of the index (review finding S2). ``INDEXED BY`` makes that
+    # a condition of the statement: if the index could not answer it, it would fail
+    # instead of quietly reading the table. A device whose observations have all been
+    # purged is new again: nothing here outlives retention.
+    # Both interpolated expressions are constants of this module; every value is a bound
+    # parameter.
+    _KNOWN = (
+        "SELECT 1 FROM observations INDEXED BY idx_obs_address "  # nosec B608
+        f"WHERE technology=? AND {_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} LIMIT 1"
+    )
+    # A network that asks not to be mapped makes no event, not even for a record of it
+    # that came without the name or under another technology, now or in an earlier upload.
+    _ASKED_BEFORE = (
+        "SELECT 1 FROM observations INDEXED BY idx_obs_opted_out "  # nosec B608
+        f"WHERE {_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} AND {_IS_OPTED_OUT_SQL} LIMIT 1"
+    )
+
+    def __init__(self, opted_out: set[str], received_at: Any) -> None:
+        self.found = NewDevices()
+        self._opted_out = opted_out
+        self._received_at = received_at
+        self._seen: set[tuple[str, str]] = set()
+
+    def look_for(self, db: sqlite3.Connection, rows: list[list[Any]]) -> None:
+        """Take in the next rows of the upload. To be asked before they are stored.
+
+        Only the first record of a device is looked up, so rows of this upload that are
+        stored already do not make it known.
+        """
+        for row in rows:
+            item = dict(zip(_OBSERVED, row, strict=True))
+            # The address exactly as it is about to be stored, so a later upload of
+            # the same text finds this one.
+            stored = str(item["mac"] or "")
+            key = device_key(stored)
+            if not key or key in self._opted_out:
+                continue
+            identity = (str(item["technology"] or "UNKNOWN").upper(), key)
+            if identity in self._seen:
+                continue
+            self._seen.add(identity)
+            if db.execute(self._KNOWN, (identity[0], stored)).fetchone():  # nosemgrep
+                continue
+            if db.execute(self._ASKED_BEFORE, (stored,)).fetchone():  # nosemgrep
+                continue
+            if len(self.found) == MAX_NEW_DEVICES:
+                self.found.more += 1
+                continue
+            self.found.append(
+                {
+                    "mac": stored.strip(),
+                    "technology": identity[0],
+                    "radio_type": item["radio_type"],
+                    "detection_category": item["detection_category"],
+                    "vendor_name": item["vendor_name"],
+                    "timestamp": item["timestamp"] or self._received_at,
+                    "rssi": item["rssi"],
+                    "ssid": item["ssid"],
+                }
+            )
+
+
 class WardriveDatabase:
     """Synchronous sqlite layer; callers run methods in Home Assistant's executor."""
 
@@ -1007,6 +1146,8 @@ class WardriveDatabase:
         lock_key = str(self.path.resolve())
         with _DB_LOCKS_GUARD:
             self._operation_lock = _DB_LOCKS.setdefault(lock_key, RLock())
+        # Whether the write-ahead log still holds something: :meth:`empty_log_sync`.
+        self.log_is_left = False
         try:
             os.chmod(self.path.parent, 0o700)  # nosemgrep
         except OSError:
@@ -1079,12 +1220,33 @@ class WardriveDatabase:
             )
 
     @contextmanager
+    def _read(self) -> Iterator[sqlite3.Connection]:
+        """Open the index for one look at it. No writer waits for that, or is waited for.
+
+        Everything that is asked inside sees the index at one moment, the
+        beginning, whatever is written meanwhile: that is what the write-ahead
+        log gives a transaction.
+        """
+        uri = f"{self.path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=15)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.execute("BEGIN")
+            conn.execute("SELECT 1 FROM sqlite_master").fetchone()
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        """Open one configured SQLite connection and always close it.
+        """Open one configured SQLite connection for writing and always close it.
 
         sqlite3.Connection's native context manager commits or rolls back but
         does not close the connection. This wrapper preserves that transaction
         behaviour while guaranteeing deterministic resource release.
+
+        Each one ends with what :meth:`empty_log_sync` does, if nobody reads.
         """
         conn = sqlite3.connect(self.path, timeout=15)
         conn.row_factory = sqlite3.Row
@@ -1099,8 +1261,46 @@ class WardriveDatabase:
             conn.execute("PRAGMA secure_delete=ON")
             with conn:
                 yield conn
+            self._empty_log(conn, 0)
         finally:
             conn.close()
+
+    def _empty_log(self, conn: sqlite3.Connection, wait: float) -> None:
+        """Put the write-ahead log into the file, and wait so many seconds for readers.
+
+        What is written, or overwritten, is in the log and not yet in the file while
+        somebody reads what was there before. SQLite sees to that when the last
+        connection closes, but not if that one only reads.
+        """
+        try:
+            conn.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
+            busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        except sqlite3.Error as err:
+            # What was to be done is done, and stands.
+            _LOGGER.warning(
+                "the index could not be tidied up, and is asked again: error=%s",
+                type(err).__name__,
+            )
+            busy = 1
+        self.log_is_left = bool(busy)
+
+    @_serialized_sync_operation
+    def empty_log_sync(self, wait: float = 1.0) -> bool:
+        """See to it that what was deleted or replaced is not on the disk any more.
+
+        For after a change during which somebody was reading (``log_is_left``). Gives
+        whether that is done now.
+        """
+        if self.log_is_left:
+            try:
+                conn = sqlite3.connect(self.path)
+            except sqlite3.Error:
+                return False
+            try:
+                self._empty_log(conn, wait)
+            finally:
+                conn.close()
+        return not self.log_is_left
 
     def _stored_version_sync(self) -> int:
         """The version the index has now; 0 for a new one. Changes nothing in it.
@@ -1559,7 +1759,6 @@ class WardriveDatabase:
             db.commit()
             return {"done": done, "updated": updated, "last_id": last_id, "errors": errors}
 
-    @_serialized_sync_operation
     def device_profiles_sync(
         self,
         *,
@@ -1596,7 +1795,7 @@ class WardriveDatabase:
             clauses.append("timestamp<=?")
             args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
         where = "WHERE " + " AND ".join(clauses)
-        with self._connect() as db:
+        with self._read() as db:
             total = db.execute(  # nosemgrep
                 f"SELECT COUNT(*) FROM (SELECT 1 FROM observations {where} GROUP BY technology,{_DEVICE_KEY_SQL})",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 args,
@@ -1635,12 +1834,11 @@ class WardriveDatabase:
             "pages": (total + page_size - 1) // page_size,
         }
 
-    @_serialized_sync_operation
     def device_profile_sync(self, mac: str, technology: str = "") -> dict[str, Any] | None:
         address = str(mac or "").strip()[:200]
         if not address:
             return None
-        with self._connect() as db:
+        with self._read() as db:
             clauses = [f"{_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL}"]
             args: list[Any] = [address]
             if technology:
@@ -1676,11 +1874,10 @@ class WardriveDatabase:
         )
         return {"summary": summary_dict, "history": [dict(row) for row in history]}
 
-    @_serialized_sync_operation
     def map_sessions_sync(self, *, limit: int = 100) -> dict[str, Any]:
         """The newest uploads, and what the map can show of each."""
         limit = min(max(1, int(limit)), 500)
-        with self._connect() as db:
+        with self._read() as db:
             rows = db.execute(  # nosemgrep
                 f"""SELECT u.upload_id,u.received_at,u.format,u.record_count,
                     m.first_observed,m.last_observed,COALESCE(m.mapped,0) AS mapped_observations
@@ -1694,9 +1891,8 @@ class WardriveDatabase:
             ).fetchall()
         return {"items": [dict(row) for row in rows], "total": len(rows)}
 
-    @_serialized_sync_operation
     def migration_status_sync(self) -> dict[str, Any]:
-        with self._connect() as db:
+        with self._read() as db:
             row = db.execute(
                 """SELECT * FROM migration_state
                    WHERE migration_key LIKE 'canonical_reclassification_%' AND state!='completed'
@@ -1714,25 +1910,22 @@ class WardriveDatabase:
             else {"migration_key": "canonical_reclassification_v1", "state": "not_required"}
         )
 
-    @_serialized_sync_operation
     def upload_exists_sync(self, upload_id: str) -> bool:
-        with self._connect() as db:
+        with self._read() as db:
             return (
                 db.execute("SELECT 1 FROM uploads WHERE upload_id=?", (upload_id,)).fetchone()
                 is not None
             )
 
-    @_serialized_sync_operation
     def migration_statuses_sync(self) -> list[dict[str, Any]]:
         """Return bounded metadata for every resumable schema/data migration."""
-        with self._connect() as db:
+        with self._read() as db:
             rows = db.execute(
                 """SELECT migration_key,state,cursor,rows_processed,started_at,updated_at,completed_at
                    FROM migration_state ORDER BY started_at,migration_key"""
             ).fetchall()
         return [dict(row) for row in rows]
 
-    @_serialized_sync_operation
     def ingest_upload_sync(
         self,
         payload: bytes,
@@ -1740,22 +1933,36 @@ class WardriveDatabase:
         archive_relative_path: str,
         *,
         include_new_devices: bool = False,
-        records: list[dict[str, Any]] | None = None,
-    ) -> int | tuple[int, list[dict[str, Any]]]:
+        records: Iterable[dict[str, Any]] | None = None,
+        row_by_row: bool = False,
+    ) -> int | tuple[int, NewDevices]:
         """Index one archived upload in a single transaction.
 
-        ``records`` lets a caller that has already parsed the payload (the
-        ingest listener, via ``parser.parse_upload``) hand the rows over, so the
-        payload is parsed once (review finding S1). Without it the payload is
-        parsed here, which is what archive recovery relies on.
+        Gives how many rows it has, and with ``include_new_devices`` also the devices
+        that the index did not know.
+
+        ``records`` is for a caller that has already checked the payload (the
+        ingest listener, via ``parser.parse_upload``). Without it the payload
+        is read here under the limits for what was accepted once, which is what
+        archive recovery relies on.
+
+        Most of the work is to make the rows out of the records. That happens
+        first, so that another write waits only while they are stored. With
+        ``row_by_row`` it happens while they are stored, for when nobody waits: then
+        it does not matter how much memory all of them would take.
         """
         upload_id = str(metadata["submission_id"])
         fmt = str(metadata["format"])
-        rows = extract_records(payload, fmt) if records is None else records
-        prepared = [
-            normalise_record(row, upload_id, i + 1, self.registry, self.rules)
-            for i, row in enumerate(rows)
-        ]
+        if records is None:
+            records = iter_records(payload, fmt, ARCHIVE_LIMITS)
+        with self._operation_lock:
+            # Together: lookup lists can be replaced while the rows are made.
+            registry, rules = self.registry, self.rules
+            lookup_sha256, lookup_counts = self.lookup_sha256, self.lookup_counts
+        rows = _Rows(records, upload_id, registry, rules)
+        blocks: Iterable[bytes] = rows.blocks()
+        if include_new_devices or not row_by_row:
+            blocks = list(blocks)
         actual_sha256 = hashlib.sha256(payload).hexdigest()
         expected_sha256 = str(metadata.get("payload_sha256") or "")
         integrity_status = (
@@ -1763,7 +1970,7 @@ class WardriveDatabase:
             if not expected_sha256 or expected_sha256 == actual_sha256
             else "hash_mismatch"
         )
-        with self._connect() as db:
+        with self._operation_lock, self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
                 "SELECT sha256,record_count FROM uploads WHERE upload_id=?", (upload_id,)
@@ -1787,7 +1994,7 @@ class WardriveDatabase:
                     actual_sha256,
                     integrity_status,
                     len(payload),
-                    len(prepared),
+                    0,  # until they are there
                     archive_relative_path,
                     _now(),
                     json.dumps(
@@ -1799,85 +2006,17 @@ class WardriveDatabase:
                     metadata.get("source_name"),
                 ),
             )
-            lookup_set_id = self._lookup_set_id(db, self.lookup_sha256, self.lookup_counts)
-            for item in prepared:
-                item["lookup_set_id"] = lookup_set_id
-            new_devices: list[dict[str, Any]] = []
-            if include_new_devices:
-                # Asked before this upload's own rows are written. Each
-                # candidate is one probe of ``idx_obs_address``, so the cost
-                # follows the size of the upload and not of the index (review
-                # finding S2). ``INDEXED BY`` makes that a condition of the
-                # statement: if the index could not answer it, it would fail
-                # instead of quietly reading the table. A row with no address
-                # has a NULL key and matches nothing. A device whose
-                # observations have all been purged is new again: nothing
-                # here outlives retention.
-                # Both interpolated expressions are constants of this module;
-                # every value is a bound parameter.
-                known = (
-                    "SELECT 1 FROM observations INDEXED BY idx_obs_address "  # nosec B608
-                    f"WHERE technology=? AND {_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} LIMIT 1"
-                )
-                # A network that asks not to be mapped makes no event, not even
-                # for a record of it that came without the name or under another
-                # technology, now or in an earlier upload.
-                asked_before = (
-                    "SELECT 1 FROM observations INDEXED BY idx_obs_opted_out "  # nosec B608
-                    f"WHERE {_DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} AND {_IS_OPTED_OUT_SQL} LIMIT 1"
-                )
-                opted_out = {
-                    device_key(str(item.get("mac") or ""))
-                    for item in prepared
-                    if asks_not_to_be_mapped(item.get("ssid"))
-                }
-                seen_in_upload: set[tuple[str, str]] = set()
-                for item in prepared:
-                    # The address exactly as it is about to be stored, so a
-                    # later upload of the same text finds this one.
-                    stored = str(item.get("mac") or "")
-                    key = device_key(stored)
-                    if not key or key in opted_out:
-                        continue
-                    identity = (str(item.get("technology") or "UNKNOWN").upper(), key)
-                    if identity in seen_in_upload:
-                        continue
-                    seen_in_upload.add(identity)
-                    if db.execute(known, (identity[0], stored)).fetchone():  # nosemgrep
-                        continue
-                    if db.execute(asked_before, (stored,)).fetchone():  # nosemgrep
-                        continue
-                    new_devices.append(
-                        {
-                            "mac": stored.strip(),
-                            "technology": identity[0],
-                            "radio_type": item.get("radio_type"),
-                            "detection_category": item.get("detection_category"),
-                            "vendor_name": item.get("vendor_name"),
-                            "timestamp": item.get("timestamp") or metadata.get("received_at"),
-                            "rssi": item.get("rssi"),
-                            "ssid": item.get("ssid"),
-                        }
-                    )
-            db.executemany(
-                """INSERT INTO observations (
-                upload_id,source_row,timestamp,radio_type,detection_category,mac,ssid,auth_mode,channel,frequency,rssi,latitude,longitude,
-                altitude,accuracy,rcois,manufacturer_id,service_uuids,manufacturer_data,service_data,advertising_data,address_type,source_collection,node_mac,serial,method,signature_code,signature_profile,sf_flags,spam_hint,record_type,raw_json,
-                technology,classification_confidence,classification_rule_id,classification_evidence,
-                vendor_name,vendor_prefix,vendor_registry,address_flags,bluetooth_company_id,bluetooth_company_name,service_uuid_names,
-                mcc,mnc,lac,tac,cell_id,enodeb_id,nci,pci,band,network_generation,rsrp,rsrq,sinr,
-                lookup_set_id
-            ) VALUES (
-                :upload_id,:source_row,:timestamp,:radio_type,:detection_category,:mac,:ssid,:auth_mode,:channel,:frequency,:rssi,:latitude,:longitude,
-                :altitude,:accuracy,:rcois,:manufacturer_id,:service_uuids,:manufacturer_data,:service_data,:advertising_data,:address_type,:source_collection,:node_mac,:serial,:method,:signature_code,:signature_profile,:sf_flags,:spam_hint,:record_type,:raw_json,
-                :technology,:classification_confidence,:classification_rule_id,:classification_evidence,
-                :vendor_name,:vendor_prefix,:vendor_registry,:address_flags,:bluetooth_company_id,:bluetooth_company_name,:service_uuid_names,
-                :mcc,:mnc,:lac,:tac,:cell_id,:enodeb_id,:nci,:pci,:band,:network_generation,:rsrp,:rsrq,:sinr,
-                :lookup_set_id
-            )""",
-                prepared,
+            lookup_set_id = self._lookup_set_id(db, lookup_sha256, lookup_counts)
+            new_devices = _NewDevices(rows.opted_out, metadata.get("received_at"))
+            for block in blocks:
+                some = json.loads(zlib.decompress(block))
+                if include_new_devices:
+                    new_devices.look_for(db, some)
+                db.executemany(_INSERT_OBSERVATION, ((*row, lookup_set_id) for row in some))
+            db.execute(
+                "UPDATE uploads SET record_count=? WHERE upload_id=?", (rows.count, upload_id)
             )
-        return (len(prepared), new_devices) if include_new_devices else len(prepared)
+        return (rows.count, new_devices.found) if include_new_devices else rows.count
 
     @_serialized_sync_operation
     def restore_archive_sync(
@@ -1958,7 +2097,7 @@ class WardriveDatabase:
                 metadata["payload_sha256"] = str(
                     metadata.get("payload_sha256") or hashlib.sha256(payload).hexdigest()
                 )
-                self.ingest_upload_sync(payload, metadata, relative)
+                self.ingest_upload_sync(payload, metadata, relative, row_by_row=True)
                 indexed += 1
             except (OSError, sqlite3.Error):
                 failed += 1
@@ -2014,11 +2153,10 @@ class WardriveDatabase:
             "missing": missing,
         }
 
-    @_serialized_sync_operation
     def integrity_check_sync(self, full: bool = True) -> dict[str, Any]:
         """Run SQLite integrity and foreign-key checks without modifying the DB."""
         pragma = "integrity_check" if full else "quick_check"
-        with self._connect() as db:
+        with self._read() as db:
             pragma_rows = db.execute(f"PRAGMA {pragma}").fetchall()  # nosemgrep
             results = [str(row[0]) for row in pragma_rows]
             violations = [dict(row) for row in db.execute("PRAGMA foreign_key_check").fetchall()]
@@ -2032,7 +2170,6 @@ class WardriveDatabase:
             "schema_version": version,
         }
 
-    @_serialized_sync_operation
     def backup_sync(self, destination: Path) -> dict[str, Any]:
         """Create a consistent online backup via sqlite3.Connection.backup()."""
         import uuid
@@ -2052,7 +2189,7 @@ class WardriveDatabase:
             pass
         temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
         try:
-            with self._connect() as source:
+            with self._read() as source:
                 target = sqlite3.connect(temporary)
                 try:
                     source.backup(target, pages=256, sleep=0.01)
@@ -2095,7 +2232,8 @@ class WardriveDatabase:
         """Validate and atomically restore a SQLite backup.
 
         A caller may request a safety snapshot of the current DB before replacement.
-        External processes must not keep the DB open during restore.
+        Nothing else may have the DB open during restore: not another process, and
+        no read of this one, because reads take no lock.
         """
         import uuid
 
@@ -2171,9 +2309,8 @@ class WardriveDatabase:
             "integrity": integrity,
         }
 
-    @_serialized_sync_operation
     def stats_sync(self, archive_bytes: int = 0) -> dict[str, Any]:
-        with self._connect() as db:
+        with self._read() as db:
             uploads = db.execute("SELECT COUNT(*) FROM uploads").fetchone()[0]
             observations = db.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
             gps = db.execute(  # nosemgrep
@@ -2194,7 +2331,6 @@ class WardriveDatabase:
                     "SELECT detection_category,COUNT(*) FROM observations GROUP BY detection_category ORDER BY COUNT(*) DESC"
                 )
             }
-        with self._connect() as db:
             integrity_warnings = db.execute(
                 "SELECT COUNT(*) FROM uploads WHERE integrity_status!='verified'"
             ).fetchone()[0]
@@ -2210,7 +2346,6 @@ class WardriveDatabase:
             "detection_categories": fold_counts(categories, 100),
         }
 
-    @_serialized_sync_operation
     def lookup_sets_sync(self) -> list[dict[str, Any]]:
         """Every set of lookup data that has labelled an observation, oldest first.
 
@@ -2218,7 +2353,7 @@ class WardriveDatabase:
         last observation is purged: it holds a digest and four counts, nothing
         from a capture.
         """
-        with self._connect() as db:
+        with self._read() as db:
             rows = db.execute(
                 "SELECT id,sha256,first_used_at,summary_json FROM lookup_sets ORDER BY id"
             ).fetchall()
@@ -2233,7 +2368,6 @@ class WardriveDatabase:
             for row in rows
         ]
 
-    @_serialized_sync_operation
     def list_uploads_sync(
         self, page: int = 1, page_size: int = 25, query: str = ""
     ) -> dict[str, Any]:
@@ -2247,7 +2381,7 @@ class WardriveDatabase:
                 "upload_id", "format", "sha256", "COALESCE(source_name,'')"
             )
             args = [_contains(query)] * 4
-        with self._connect() as db:
+        with self._read() as db:
             total = db.execute(f"SELECT COUNT(*) FROM uploads {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
             rows = db.execute(  # nosemgrep
                 f"SELECT upload_id,received_at,format,content_type,sha256,integrity_status,payload_bytes,record_count,indexed_at,archive_relative_path,source_id,source_name FROM uploads {where} ORDER BY received_at DESC LIMIT ? OFFSET ?",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
@@ -2261,9 +2395,8 @@ class WardriveDatabase:
             "pages": (total + page_size - 1) // page_size,
         }
 
-    @_serialized_sync_operation
     def get_upload_sync(self, upload_id: str) -> dict[str, Any] | None:
-        with self._connect() as db:
+        with self._read() as db:
             row = db.execute("SELECT * FROM uploads WHERE upload_id=?", (upload_id,)).fetchone()
         if not row:
             return None
@@ -2274,7 +2407,6 @@ class WardriveDatabase:
             out["source_metadata"] = {}
         return out
 
-    @_serialized_sync_operation
     def list_observations_sync(
         self,
         *,
@@ -2306,7 +2438,7 @@ class WardriveDatabase:
             since=since,
             until=until,
         )
-        with self._connect() as db:
+        with self._read() as db:
             total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
             rows = db.execute(  # nosemgrep
                 f"""SELECT {_OBSERVATION_COLUMNS} FROM observations {where}
@@ -2321,11 +2453,10 @@ class WardriveDatabase:
             "pages": (total + page_size - 1) // page_size,
         }
 
-    @_serialized_sync_operation
     def map_summary_sync(self, **filters: Any) -> dict[str, Any]:
         """How many observations the map can show for these filters, and where they are."""
         source, where, args = _map_source(filters)
-        with self._connect() as db:
+        with self._read() as db:
             total, *extremes = db.execute(  # nosemgrep
                 "SELECT COUNT(*),MIN(latitude),MIN(longitude),MAX(latitude),MAX(longitude),"  # nosec B608 - constant fragments; every value is bound
                 "MIN(CASE WHEN longitude>=0 THEN longitude END),"
@@ -2335,7 +2466,6 @@ class WardriveDatabase:
             ).fetchone()
         return {"total": total, "bounds": enclosing(*extremes) if total else None}
 
-    @_serialized_sync_operation
     def map_view_sync(self, area: Area, zoom: int, *, limit: int, **filters: Any) -> dict[str, Any]:
         """What to draw for one view: single observations, or counts where there are more.
 
@@ -2344,9 +2474,7 @@ class WardriveDatabase:
         newest ``limit`` observations are given and ``truncated`` says so.
         """
         source, where, args = _map_source(filters, area)
-        with self._connect() as db:
-            # One read transaction: the choice and the answer see the same rows.
-            db.execute("BEGIN")
+        with self._read() as db:
             few = db.execute(  # nosemgrep
                 f"SELECT COUNT(*) FROM (SELECT 1 FROM {source} {where} LIMIT ?)",  # nosec B608 - constant fragments; every value is bound
                 [*args, limit + 1],
@@ -2380,10 +2508,9 @@ class WardriveDatabase:
         """The newest drives with a matching observation in view, each drawn whole.
 
         The filters and the area decide which drives; a drive's line follows
-        every position the map may show of it. Not one serialised operation:
-        the lines are worked out after the lock is given back. That still takes
-        one of the receiver's two workers, so its route lets one such question
-        in at a time.
+        every position the map may show of it. To work the lines out takes one of
+        the receiver's two workers for reading, so its route lets one such
+        question in at a time. An upload that is deleted meanwhile has no line.
 
         An upload can move by its positions and still leave no line: one stray
         position while parked, or records without a time. It must not take the
@@ -2401,13 +2528,12 @@ class WardriveDatabase:
             drives.append({**candidate, **track})
         return {"items": drives, "more": more}
 
-    @_serialized_sync_operation
     def _drives_in_sync(
         self, area: Area, limit: int, filters: dict[str, Any]
     ) -> tuple[list[dict[str, Any]], bool]:
         within, box = area.where()
         where, args = _observation_where(always=_ON_MAP, **filters)
-        with self._connect() as db:
+        with self._read() as db:
             # Upload by upload, newest first, until there are enough. A wide
             # view finds them at once; a close one passes over the other
             # uploads' positions in the index, and over those that never left
@@ -2424,7 +2550,6 @@ class WardriveDatabase:
             ).fetchall()
         return [dict(row) for row in rows[:limit]], len(rows) > limit
 
-    @_serialized_sync_operation
     def _drive_fixes_sync(self, upload_id: str) -> list[tuple[Any, float, float]]:
         """One position for each moment of a drive: many records share a second.
 
@@ -2434,18 +2559,17 @@ class WardriveDatabase:
         with a single ``MIN`` from the row that has it. No upload holds more
         moments than records, so the limit cuts nothing off.
         """
-        with self._connect() as db:
+        with self._read() as db:
             rows = db.execute(  # nosemgrep
                 f"SELECT timestamp,MIN(latitude),longitude FROM {_ON_MAP_BY_DRIVE} "  # nosec B608 - a constant condition; the values are bound
                 f"WHERE {' AND '.join(_ON_MAP)} AND upload_id=? AND timestamp IS NOT NULL "
                 "GROUP BY timestamp ORDER BY timestamp LIMIT ?",
-                (upload_id, MAX_RECORDS),
+                (upload_id, ARCHIVE_MAX_RECORDS),
             ).fetchall()
         return [tuple(row) for row in rows]
 
-    @_serialized_sync_operation
     def get_observation_sync(self, observation_id: int) -> dict[str, Any] | None:
-        with self._connect() as db:
+        with self._read() as db:
             row = db.execute("SELECT * FROM observations WHERE id=?", (observation_id,)).fetchone()
         if not row:
             return None
@@ -2565,13 +2689,11 @@ class WardriveDatabase:
             )
         return changed.rowcount
 
-    @_serialized_sync_operation
     def upload_ids_sync(self) -> set[str]:
         """Return the id of every indexed upload, in one query."""
-        with self._connect() as db:
+        with self._read() as db:
             return {str(row[0]) for row in db.execute("SELECT upload_id FROM uploads")}
 
-    @_serialized_sync_operation
     def uploads_received_before_sync(
         self, cutoff: datetime, limit: int = 100
     ) -> list[dict[str, Any]]:
@@ -2583,7 +2705,7 @@ class WardriveDatabase:
         if cutoff.tzinfo is None:
             raise ValueError("cutoff must be timezone-aware")
         limit = min(max(1, int(limit)), 1000)
-        with self._connect() as db:
+        with self._read() as db:
             rows = db.execute(
                 """SELECT upload_id,received_at,archive_relative_path FROM uploads
                    WHERE received_at < ? ORDER BY received_at LIMIT ?""",
@@ -2591,12 +2713,11 @@ class WardriveDatabase:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    @_serialized_sync_operation
     def audit_log_sync(self, page: int = 1, page_size: int = 50) -> dict[str, Any]:
         page = max(1, page)
         page_size = min(max(1, page_size), 100)
         offset = (page - 1) * page_size
-        with self._connect() as db:
+        with self._read() as db:
             total = db.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
             rows = db.execute(
                 "SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?", (page_size, offset)
@@ -2609,7 +2730,6 @@ class WardriveDatabase:
             "pages": (total + page_size - 1) // page_size,
         }
 
-    @_serialized_sync_operation
     def export_observations_sync(
         self,
         *,
@@ -2631,8 +2751,7 @@ class WardriveDatabase:
         ``honour_opt_out`` leaves out networks whose name asks not to be mapped
         (``map_layers.py``), for a file that is meant to be handed on.
 
-        One query on one connection, under the database's operation lock, so
-        the rows and the count describe the same moment: an upload indexed
+        The rows and the count describe the same moment: an upload indexed
         meanwhile can neither repeat nor drop a row, as paging would.
         """
         limit = min(max(1, limit), 10000)
@@ -2649,8 +2768,7 @@ class WardriveDatabase:
             until=until,
             always=_SHAREABLE if honour_opt_out else (),
         )
-        with self._connect() as db:
-            db.execute("BEGIN")
+        with self._read() as db:
             total = db.execute(f"SELECT COUNT(*) FROM observations {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
             rows = db.execute(  # nosemgrep
                 f"""SELECT {_OBSERVATION_COLUMNS} FROM observations {where}
