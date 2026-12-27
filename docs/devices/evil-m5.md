@@ -1,8 +1,9 @@
 # Evil-M5: device design and research (DEV-04)
 
-!!! info "Status: design, not yet implemented"
-    Facts are from the upstream `main` branch on 24 December 2026, three days
-    after the release of v2.0.0. Nothing here has been run against hardware.
+!!! info "Status: adapter written, not yet selectable, never run against a board"
+    The code is `bridge/biscuit_bridge/adapters/evil_m5.py`. It can be chosen once the
+    app runs its devices on the platform layer. Facts are from the upstream `main`
+    branch at v2.0.0 (21 December 2026).
 
 ## 1. Summary
 
@@ -39,8 +40,9 @@ section 3 describes it.
 | `wdstat` | Text: wardriving totals |
 
 The scan list has **no address**. An observation without one cannot be
-identified, so each network needs a `detail_ssid` call after the scan, matched
-by its index, and its text format becomes part of what we depend on.
+identified. `detail_ssid` has everything, the address included, so the adapter asks
+for each network by its number until there is no further one, and does not need
+`scan_results`. The text format of that answer is what we depend on.
 
 !!! warning "What else the console does"
     It has no login. It also starts attack modules by name and prints captured
@@ -51,8 +53,8 @@ by its index, and its text format becomes part of what we depend on.
 
 | Capability | Commands | Notes |
 | --- | --- | --- |
-| `device.info` | `json on`, `version`, `sysinfo` | |
-| `wifi.scan.ap` | `scan_wifi`, wait for `state`, `scan_results`, then `detail_ssid` for each | Up to 30 networks a scan |
+| `wifi.scan.ap` | `json on`, `state`, `scan_wifi`, `state` until the menu is back, `json off`, then `detail_ssid 0`, `1` and so on | One scan for each request |
+| stop | `home`, `json off` | `home` only during a scan of ours |
 
 Not offered: BLE (no command found), Remote ID (`drone list` prints text; a
 candidate once captured), GNSS (`gps_status` reports the receiver's state and
@@ -60,30 +62,33 @@ raw data; its fields need a capture), stations, and every attack module.
 
 ## 5. Decoding
 
-- JSON lines are parsed with a size limit and rebuilt field by field.
-- A network counts only when its list entry and its detail agree on name and
-  channel; otherwise it is dropped. A second scan in between would otherwise
-  mix two networks into one.
+- Of the JSON only one field is read: whether the device is at its menu.
+- **Names are printed as they were received**, so one can hold a line break and forge
+  lines. An answer counts only when its lines are exactly the expected ones, in their
+  order. A forged one always leaves lines over, and that network is dropped.
 - Lines in brackets such as `[NAV]` and `[CFG]` are ignored.
 
 ## 6. Identity and connection
 
-- Identify with `json on` and `version`; the `fw` value names the firmware.
-- `scan_wifi` starts a module on the screen. The adapter sends `home` when done
-  so the device is left at its menu, and reports "in use" when `state` shows
-  that someone is working on it.
+- Identify with `json off` and `version`. In JSON the answer does not name the
+  firmware. Version 1 is recognised and offers nothing.
+- `scan_wifi` shows the scan on the screen and returns to the menu by itself. The
+  adapter reports `in_use` when `state` shows that someone is working on the device,
+  and leaves it alone.
 - Host access: the chosen serial device, and nothing else.
 
 ## 7. Accepted when
 
 - Commands are asserted byte for byte, and no other command can be sent.
-- A list and details that disagree yield nothing.
+- An answer with a line too many or too few yields nothing.
 - A device in use is left alone.
 
 ## 8. Open questions
 
 | Question | Settled by |
 | --- | --- |
-| The exact `fw` text and the `detail_ssid` format | A capture |
-| Does `scan_wifi` finish without a key press? | A capture |
+| Does a real device answer as its source says? | A capture |
 | Would upstream add the address to `scan_results`? | A small upstream proposal; it would halve this adapter |
+
+Settled from the source: the texts of `version` and `detail_ssid`, and that
+`scan_wifi` ends without a key press.

@@ -63,12 +63,12 @@ nav:
   - Devices:
       - Overview and order: devices/README.md
       - ESP32 Marauder (DEV-01 design): devices/marauder.md
-      - GhostESP (DEV-02 design): devices/ghostesp.md
+      - GhostESP (DEV-02): devices/ghostesp.md
       - Bruce (DEV-03 design): devices/bruce.md
-      - Evil-M5 (DEV-04 design): devices/evil-m5.md
+      - Evil-M5 (DEV-04): devices/evil-m5.md
       - Meshtastic and LoRa (DEV-06 design): devices/meshtastic.md
-      - nRF52840 (DEV-07 design): devices/nrf52840.md
-      - ESP32-C6 and H2 (DEV-08 design): devices/esp32-c6-h2.md
+      - nRF52840 (DEV-07): devices/nrf52840.md
+      - ESP32-C6, C5 and H2 (DEV-08): devices/esp32-c6-h2.md
   - Ways in:
       - Overview and order: ingest/README.md
       - Bluetooth gateway firmware (design): ingest/bluetooth-gateway.md

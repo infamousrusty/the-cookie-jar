@@ -24,7 +24,8 @@ custom_components/    the integration, which the app installs into Home Assistan
 docs/                 architecture, BLE protocol ref, command catalogue, MQTT schema, provisioning/OTA, security, compliance
 homeassistant/        Mosquitto and EMQX (TLS) setup + ACLs, HA config/package, dashboard
 esphome/              Bluetooth proxy and scanner node configs
-firmware/             (existing) static firmware analysis this design is grounded in
+firmware/             the project's 802.15.4 sniffer for ESP32 boards, and the static firmware
+                      analysis this design is grounded in
 ```
 
 ## Quick start

@@ -1,0 +1,19 @@
+# The same source gives the same file, wherever it is built.
+CONFIG_APP_REPRODUCIBLE_BUILD=y
+
+CONFIG_COMPILER_STACK_CHECK_MODE_STRONG=y
+CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+
+# Both serial ports belong to the program. Nothing else may write to them.
+CONFIG_ESP_CONSOLE_NONE=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_LOG_DEFAULT_LEVEL_NONE=y
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+
+# Nothing is stored on the chip, the radio's calibration included.
+CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n
+
+# A program that hangs starts again.
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT=y

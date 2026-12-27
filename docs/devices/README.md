@@ -2,36 +2,36 @@
 
 Each board has one design here, written and reviewed before its adapter is
 built. This page compares them and records what they have in common. Upstream
-sources were read on 24 December 2026; nothing on this page has been run
+sources were read in December 2026; nothing on this page has been run
 against hardware.
+
+The adapters for GhostESP, the nRF52840, Evil-M5 and the project's own sniffer
+firmware are written and tested against stand-ins. None can be chosen in the app yet:
+that comes with the change that runs all devices on the platform layer.
 
 ## Comparison
 
 | Section | Board or firmware | What it adds | Machine-readable over serial | Needs a contract change | Verdict |
 | --- | --- | --- | --- | --- | --- |
 | DEV-01 | [ESP32 Marauder](marauder.md) | Wi-Fi and BLE scans, Remote ID | No. Text for people | No | Command side merged; decoder waits for real captures |
-| DEV-02 | [GhostESP](ghostesp.md) | Wi-Fi 2.4 and 5 GHz and BLE, live | **Yes.** `wdstream`, one record a line | No | **Build first** |
+| DEV-02 | [GhostESP](ghostesp.md) | Wi-Fi 2.4 and 5 GHz and BLE, live | **Yes.** `wdstream`, one record a line | No | **Adapter written** |
 | DEV-03 | [Bruce](bruce.md) | Wi-Fi scan only, without signal or channel | Only through a script we send it | No | Import files; managed adapter not worth it yet |
-| DEV-04 | [Evil-M5](evil-m5.md) | Wi-Fi scan and state | Partly. JSON on request | No | Small scan adapter, after GhostESP |
+| DEV-04 | [Evil-M5](evil-m5.md) | Wi-Fi scan and state | Partly. JSON on request | No | **Adapter written**, for the scan only |
 | DEV-06 | [Meshtastic](meshtastic.md) | A new kind: LoRa mesh nodes | Yes, but binary | **Yes:** frames, and a new kind | Build after the contract change |
-| DEV-07 | [nRF52840](nrf52840.md) | A new kind: 802.15.4 (Zigbee, Thread) | **Yes.** One frame a line | New kind only | Build second |
-| DEV-08 | [ESP32-C6 and H2](esp32-c6-h2.md) | 802.15.4 on Espressif chips | C6: through GhostESP. H2: no | None beyond DEV-07 | C6 needs no adapter of its own; H2 needs a small firmware |
+| DEV-07 | [nRF52840](nrf52840.md) | A new kind: 802.15.4 (Zigbee, Thread) | **Yes.** One frame a line | New kind only | **Adapter written** |
+| DEV-08 | [ESP32-C6 and H2](esp32-c6-h2.md) | 802.15.4 on Espressif chips | **Yes**, with the project's firmware | None beyond DEV-07 | **Firmware written**; the adapter is the one of the nRF52840 |
 
 DEV-05 (M5PORKCHOP) was dropped by the owner on 23 December 2026; its files can
 still be imported.
 
-## Recommended build order
+## What is left, in order
 
-1. **DEV-02 GhostESP.** Its stream is written for a program to read, it names
-   every field, and it sends network names as hex, so no name can break the
-   parser. It is the only board here that can deliver complete live
-   observations without first collecting captures. It also covers an ESP32-C5 or
-   C6 the operator already has.
-2. **Contract addition for 802.15.4**, then **DEV-07 nRF52840**.
-3. **DEV-04 Evil-M5**, limited to its JSON scan.
-4. **Contract addition for binary frames**, then **DEV-06 Meshtastic**.
-5. **DEV-08**, H2 only, if the operator wants Zigbee or Thread on that chip.
-6. **DEV-03 Bruce** stays with file import until its firmware reports signal
+1. **The platform layer runs the app's devices.** Only then can any board be chosen.
+2. **A capture from a real board** for each adapter, and corrections from it.
+   **GhostESP** first: it runs on an ESP32-C5 or C6, names every field, and sends
+   network names as hex, so no name can break the parser.
+3. **DEV-06, the mesh radios**, on the same additions.
+4. **DEV-03 Bruce** stays with file import until its firmware reports signal
    strength and channel.
 
 ## What every serial board shares
@@ -48,7 +48,9 @@ still be imported.
   Zigbee or Thread adapter. The port is opened exclusively, and the setup page
   has to say that a stick used by another integration cannot be used here.
 - **Identity.** An adapter declares a board identified only when it has seen
-  that firmware's own banner or answer. It never guesses from the USB name.
+  that firmware's own banner or answer. It never guesses from the USB name. Until then
+  the board is sent nothing but that question
+  ([ADR-0070](../architecture/decisions/0070-boards-that-say-who-they-are-and-what-they-hear.md)).
 - **Attacks.** All six designs start with receiving and scanning. The attack
   functions of these firmwares are not mapped. Each needs its own capability
   id, the three interlocks, the attestation and the owner's decision
@@ -64,9 +66,9 @@ still be imported.
 
 | Change | For | Why |
 | --- | --- | --- |
-| Observation kind `ieee802154` and capability `ieee802154.scan` (passive) | DEV-07, DEV-08 | The four kinds today are Wi-Fi access point, Wi-Fi station, BLE and Bluetooth Classic |
+| **Made:** observation kind `ieee802154` with a record of its own, and capability `ieee802154.scan` (passive) | DEV-07, DEV-08 | The four kinds before were Wi-Fi access point, Wi-Fi station, BLE and Bluetooth Classic |
 | Observation kind `lora_node` and capability `lora.listen` (passive) | DEV-06 | As above |
-| A transport that yields frames as well as lines | DEV-06 | `Transport.lines()` yields text; Meshtastic sends length-prefixed binary |
+| **Prepared:** a transport that yields frames as well as lines | DEV-06 | `Transport.lines()` yields text; Meshtastic sends length-prefixed binary |
 
 These are additions under [ADR-0024](../architecture/decisions/0024-contract-versioning.md);
 nothing that exists changes. Each would come with its own record and schema

@@ -12,6 +12,7 @@ from that code by `scripts/export_schemas.py` and drift-tested in CI
 | Capability ids + classes | `platform/capabilities.py` | `capabilities.v1.json` |
 | Event envelope | `platform/envelope.py` | `envelope.v1.schema.json` |
 | Live observation | `platform/observation.py` | `live-observation.v1.schema.json` |
+| What only one kind of observation has (`detail`) | `platform/details/` | in the schema of the live observation |
 | Live batch | (receiver, PR-04) | `live-batch.v1.schema.json` |
 | Device registry (`devices.json`) | `platform/registry.py` | `devices.v1.schema.json` |
 | Error codes | `platform/errors.py` | `error-codes.v1.txt` |
