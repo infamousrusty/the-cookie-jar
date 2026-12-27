@@ -1,0 +1,148 @@
+# The development image: a radio test board for The Cookie Jar.
+# Included by development-image-esp32c6.yaml and development-image-esp32s3.yaml.
+#
+# It broadcasts and counts harmless numbered test messages when Home Assistant
+# asks for it, and does nothing else. It is not an everyday node: keep it on
+# boards used for testing. See docs/development-image.md.
+#
+# There are no secrets in this file or in the image. Wi-Fi is set over USB, and
+# Home Assistant gives every board its own encryption key when it is added.
+
+esphome:
+  name: cookie-jar-test
+  build_path: build/cookie-jar-test-${chip}
+  friendly_name: Cookie Jar test ${chip_name}
+  name_add_mac_suffix: true
+  min_version: 2026.12.0
+  project:
+    name: the-cookie-jar.development-image
+    version: ${image_version}
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [radio_test]
+
+logger:
+  level: INFO
+  hardware_uart: USB_SERIAL_JTAG
+
+# Wi-Fi is set from the browser that flashes the board (Improv over USB). There
+# is no fallback hotspot and no web page on the board.
+improv_serial:
+
+wifi:
+  reboot_timeout: 0s
+
+# No wireless updates yet: they need a signature first. Flash over USB.
+
+# A board without a key can be given one for 15 minutes after power-up.
+provisioning:
+  timeout: 15min
+
+api:
+  encryption:
+  # A restart would reopen the time for setting a key.
+  reboot_timeout: 0s
+  actions:
+    - action: broadcast
+      supports_response: only
+      variables:
+        run_id: string
+        seconds: int
+        interval_ms: int
+        hear_echoes: bool
+      then:
+        - api.respond:
+            data: !lambda id(tester).broadcast(run_id, seconds, interval_ms, hear_echoes, root);
+    - action: listen
+      supports_response: only
+      variables:
+        run_id: string
+        seconds: int
+      then:
+        - api.respond:
+            data: !lambda id(tester).listen_for(run_id, seconds, root);
+    - action: echo
+      supports_response: only
+      variables:
+        run_id: string
+        seconds: int
+      then:
+        - api.respond:
+            data: !lambda id(tester).echo(run_id, seconds, root);
+    - action: report
+      supports_response: only
+      then:
+        - api.respond:
+            data: !lambda id(tester).report(root);
+    - action: stop
+      then:
+        - lambda: id(tester).stop_by_command();
+
+esp32_ble:
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: false       # listens only, asks nobody for more data
+    continuous: false   # only during a test
+
+radio_test:
+  id: tester
+
+binary_sensor:
+  - platform: template
+    name: "Sending"
+    id: sending
+    lambda: return id(tester).is_transmitting();
+    on_press:
+      - light.turn_on:
+          id: led
+          brightness: 30%
+          red: 100%
+          green: 30%
+          blue: 0%
+    on_release:
+      - light.turn_off: led
+  # The BOOT button. It stops a test and starts nothing.
+  - platform: gpio
+    id: boot_button
+    internal: true
+    pin:
+      number: ${button_pin}
+      mode: INPUT_PULLUP
+      inverted: true
+      ignore_strapping_warning: true
+    on_press:
+      - lambda: id(tester).stop_by_button();
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: led
+    internal: true
+    pin:
+      number: ${led_pin}
+      ignore_strapping_warning: ${led_pin_is_strapping}
+    num_leds: 1
+    chipset: ws2812
+    channel_colors: GRB
+    restore_mode: ALWAYS_OFF
+    default_transition_length: 0s
+
+text_sensor:
+  - platform: template
+    name: "Test"
+    lambda: return {id(tester).state_text()};
+    update_interval: 2s
+
+sensor:
+  - platform: wifi_signal
+    name: "Wi-Fi signal"
+    update_interval: 60s
+
+button:
+  - platform: template
+    name: "Stop test"
+    on_press:
+      - lambda: id(tester).stop_by_command();

@@ -23,7 +23,7 @@ receiver/             the app's upload receiver for wardrives
 custom_components/    the integration, which the app installs into Home Assistant
 docs/                 architecture, BLE protocol ref, command catalogue, MQTT schema, provisioning/OTA, security, compliance
 homeassistant/        Mosquitto and EMQX (TLS) setup + ACLs, HA config/package, dashboard
-esphome/              Bluetooth proxy and scanner node configs
+esphome/              Bluetooth proxy and scanner node configs, image for radio tests
 firmware/             (existing) static firmware analysis this design is grounded in
 ```
 
