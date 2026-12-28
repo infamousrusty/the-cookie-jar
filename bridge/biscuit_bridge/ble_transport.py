@@ -54,6 +54,9 @@ STATUS_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26aa"
 SETTINGS_CHAR = "beb5483e-36e1-4688-b7f5-ea07361b26ab"
 
 
+# How long a Biscuit is given between the subscription and the first write.
+SETTLE_SECONDS = 1.0
+
 # Why Bluetooth could not be used, as short fixed codes. They are what a
 # command reply over MQTT carries: the library's own message can hold a
 # device address, so it goes to the local log only.
@@ -184,7 +187,7 @@ class BiscuitBleClient:
             raise bluetooth_error(exc) from exc
         # Give the device a moment, then proactively sync time (the reference
         # client does this; the device may also prompt with TIME:REQUEST:).
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(SETTLE_SECONDS)
         await self.send_time_sync()
         log.info("connected to Biscuit %s", self.address)
 

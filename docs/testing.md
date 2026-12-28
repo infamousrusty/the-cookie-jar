@@ -32,6 +32,7 @@ is treated as necessary but not sufficient for correctness.
 | Command intake and command loop | Against a real broker: messages that are not a command (every JSON type but an object, broken or deeply nested JSON, bytes that are not UTF-8, too long) are refused with a code, counted and logged with nothing of their content, and the command behind each is carried out over MQTT and from the interface; a retained command is not carried out at the start or after a reconnect; a fault in handing a command over does not end the connection. Any bytes are a command or a refusal, and the nesting is counted as the decoder nests (Hypothesis). A fault injected at each step of handling a command leaves the Stop behind it working. A loop that ends is started again, less and less often, and shown as `APP-01`; the command loop only once, then the process exits with code 70 | `bridge/tests/test_mqtt_broker.py`, `bridge/tests/test_command_loop.py`, `scripts/addon_smoke.sh` (in the image) | ✅ `ci.yml`, `home-assistant.yml` |
 | Who may run what | Every command of the catalogue through every door (the app's interface, MQTT, the app through Home Assistant, the `run_command` action, a button) in every state of the three interlocks: what is answered, the frame the Biscuit is sent, and the audit record. With all interlocks open, the action by an administrator, an automation, a household user and one who may only read, and one command by a script. The commands outside the catalogue that MQTT keeps. The two tables they are held to are written by hand and are the contract: `bridge/tests/fixtures/interlock_matrix.v1.json` (what becomes of a command) and `biscuit_frames.v1.json` (what each command is, and its frame). A change to a command or to an interlock changes them in the same pull request | `bridge/tests/test_interlock_matrix.py`, `bridge/tests/test_command_golden.py`, `tests/ha_integration/test_interlock_matrix.py` | ✅ `ci.yml`, `home-assistant.yml` |
 | The audit log | Every field and word of the format is on its page. An attempt is put on record before the frame goes out and its outcome after, under one id, whatever happens in between (a property test of both being there or neither); a transport error is `failed`, never `sent`, and so is an action that is called off; the user is an id of Home Assistant or nothing. With a disk that hangs or a file that cannot be written an attack waits and is refused, and nothing else does, a stop least of all: an attack that was still waiting is not sent after it. A line that a full disk cut short does not spoil the next; a new file is its owner's only. An active scan that is repeated is counted, once an hour. A made-up password is in the frame to the Biscuit and in no record, log line, answer or capture window, in both halves | `bridge/tests/test_audit.py`, `tests/ha_integration/test_audit.py` | ✅ `ci.yml`, `home-assistant.yml` |
+| The app's own Bluetooth link | The bridge's client against a simulated Biscuit, with the documented GATT service on a virtual radio ([bumble](https://github.com/google/bumble)): found by its service and not by its name; subscribed before the first write; commands to the command characteristic only, and one that is too long refused whole; a line split over five notifications, also inside a character; half a line not continued on the next link; the link lost while idle and during an operation; a silent Biscuit; one that comes back under another address; another device at the address refused and released. The simulated Biscuit is first checked with a client that is not the bridge's. Then the runner: find, connect, scan, stop and a lost link | `bridge/tests/ble_peer/` | ✅ `ci.yml`, `home-assistant.yml` (in the image) |
 | Host without usable Bluetooth | bleak's failures classified into short codes (no adapter, BlueZ unavailable, device not found, timeout); the `BLE-01` finding set once and cleared when discovery works again; discovery backing off to 15 minutes and logging once per cause; `discover` and `connect` replying a code with no traceback and no device address; a half-open client released; a bridge defect replying `internal_error` with its traceback kept in the local log | `bridge/tests/test_bluetooth_unavailable.py` | ✅ `ci.yml` |
 | Set-up findings | A broker setting the bridge cannot use, one case per code (no profile chosen; CA certificate missing, not a file, unreadable or not a certificate; half a client-certificate pair; a missing, mismatched or passphrase-protected pair; verification switched off): the finding names the setting, the path and the fix, in the add-on's option names when the launcher started it; a publisher holding a finding never starts the MQTT client; and the first install replayed as a real process, which stays up, serves the finding from both pages' APIs, logs it once, opens no connection to a listening socket standing where the broker would be, and stops cleanly. A setting the bridge cannot run with at all is still one line and exit 78 | `bridge/tests/test_startup_errors.py` | ✅ `ci.yml` |
 | Upload receiver entities | What the bridge publishes about the receiver and when: the state is rebuilt from named whole numbers, so a field the receiver adds is not passed on; an incomplete answer is an outage, not a partial state; published on change, restated after a receiver outage and on a broker reconnect; offline stated once and logged when it is news, with a grace for a receiver still starting; the polled call does not fetch the node list | `bridge/tests/test_receiver_entities.py`, `bridge/tests/test_receiver_admin.py` | ✅ `ci.yml` |
@@ -60,17 +61,32 @@ is treated as necessary but not sufficient for correctness.
 | Distribution validation | Integration manifest, add-on config (HACS validation gated until public) | hassfest / add-on linter | ✅ `home-assistant.yml` |
 | Integration in Home Assistant | `the_cookie_jar` loaded into a real Home Assistant core: set-up and the per-entry key, the Bluetooth notify path and its limits, connection life cycle, entities, services and what they refuse, diagnostics; the options flow with the terms step (nothing is armed or recorded until the terms are accepted by name, the acceptance is per device, region and terms version, and a damaged acceptance record is never an acceptance and is never added to); the three interlocks at the moment an attack command is sent; the acceptance record on disk on its own | `tests/ha_integration/`, on the current Home Assistant and the oldest supported one | ✅ `home-assistant.yml`, coverage floor 95% |
 | Adapter layers (remaining) | `the_cookie_jar` config flow and onboarding probe; `webui_app` request handlers | *roadmap* | ⏳ |
-| Integration | BLE and serial transports against a peer (the MQTT connection layer is covered by the broker tests above, and MQTT over mutual TLS by the add-on image job) | *roadmap* (Priority 3) | ⏳ |
+| Integration | The serial transport against a peer (Bluetooth has the simulated Biscuit above, MQTT the broker tests, and MQTT over mutual TLS the add-on image job) | *roadmap* (Priority 3) | ⏳ |
 | Real Biscuit, by hand | Claim, connect, scan, Stop, a lost link and two hours of scanning, for each route to a Biscuit, with a record for each release | [testing-hardware.md](testing-hardware.md) | by hand, for a release that changes how a Biscuit is spoken to or read |
 | Hardware-in-the-loop | The same without a person | *roadmap* (Priority 3) | ⏳ isolated runner |
+
+## What the simulated Biscuit proves
+
+It shows that the bridge keeps to the protocol as it is
+[documented](biscuit-ble-protocol.md), and what the bridge does when a link
+fails. It runs bleak's public classes, with the part below them, which talks to
+BlueZ, replaced by the virtual radio. So it does **not** show:
+
+- that a real Biscuit behaves as documented;
+- how BlueZ, a Bluetooth adapter or an ESPHome proxy behaves;
+- range, interference or throughput.
+
+Only [a check on hardware](testing-hardware.md) shows those. The records it
+sends are made up; no recording of a real device is in the repository.
 
 ## Coverage policy
 
 Coverage is **measured on the hardware-independent core** — the protocol
 parser, command validation, catalogue and identity modules — which is the
-security-sensitive, unit-testable surface, and on the MQTT publisher, which is
-tested against a real broker. The gate (`pyproject.toml`, `fail_under`) sits at
-85% against that set; it is at ~96%. Without the `mosquitto` binary the broker
+security-sensitive, unit-testable surface, on the MQTT publisher, which is
+tested against a real broker, and on the Bluetooth transport, which is tested
+against a simulated Biscuit. The gate (`pyproject.toml`, `fail_under`) sits at
+85% against that set; it is at ~98%. Without the `mosquitto` binary the broker
 tests are skipped and a local run falls below the gate; CI installs the broker
 and fails if it is missing.
 
@@ -85,11 +101,10 @@ The receiver service tests are written against properties, and each security
 control was checked by breaking it on purpose and confirming a test fails. A
 new control in the upload path needs a test that fails without it.
 
-The I/O and transport layers (`ble_transport`, `uart_reader`, `webui`,
-`webui_app`, `runner`, `config`) are **excluded from the coverage gate**
-because they require a BLE or serial peer or an HTTP harness. They are
-validated by integration and hardware-in-the-loop tests (see the
-[roadmap](ROADMAP.md)). As those land, the modules are folded back into the
+The other I/O layers (`uart_reader`, `webui`, `webui_app`, `runner`,
+`config`) are **excluded from the coverage gate** because they require a
+serial peer or an HTTP harness. They are validated by integration and
+hardware-in-the-loop tests (see the [roadmap](ROADMAP.md)). As those land, the modules are folded back into the
 measured set and the threshold raised.
 
 The Home Assistant suite measures the integration's own modules

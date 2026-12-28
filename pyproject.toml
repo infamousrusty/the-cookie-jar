@@ -87,14 +87,15 @@ source = ["biscuit_bridge"]
 branch = true
 omit = [
     "bridge/tests/*",
-    # I/O, transport and config-loading layers. These need a BLE or serial
-    # peer and are exercised by integration and hardware-in-the-loop tests
+    # I/O and config-loading layers. These need a serial or HTTP peer and
+    # are exercised by integration and hardware-in-the-loop tests
     # (Priority 3; see docs/testing.md), not hardware-independent unit tests.
     # The gate below therefore measures the pure-logic security-sensitive core
-    # (protocol parser, command validation, catalogue, identity/pseudonymity)
-    # and the MQTT publisher, which is tested against a real broker
-    # (bridge/tests/test_mqtt_broker.py; needs the mosquitto binary).
-    "*/ble_transport.py",
+    # (protocol parser, command validation, catalogue, identity/pseudonymity),
+    # the MQTT publisher, which is tested against a real broker
+    # (bridge/tests/test_mqtt_broker.py; needs the mosquitto binary), and the
+    # Bluetooth transport, tested against a simulated Biscuit
+    # (bridge/tests/ble_peer).
     "*/uart_reader.py",
     "*/webui.py",
     "*/webui_app/*",

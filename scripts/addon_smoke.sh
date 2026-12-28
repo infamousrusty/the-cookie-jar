@@ -315,8 +315,8 @@ pass "shipped integration is byte-identical to custom_components/the_cookie_jar 
 # ---------------------------------------------------------------------------
 echo "== 2. bridge and receiver unit tests on the image's interpreter"
 # ---------------------------------------------------------------------------
-test_deps="$(sed -n -E 's/^((pytest|PyYAML|hypothesis)==[^[:space:]]+).*/\1/p' "${repo}/requirements-dev.txt" | tr '\n' ' ')"
-[ "$(wc -w <<<"${test_deps}")" -eq 3 ] || fail "expected pytest, PyYAML and hypothesis pins in requirements-dev.txt"
+test_deps="$(sed -n -E 's/^((pytest|PyYAML|hypothesis|bumble)==[^[:space:]]+).*/\1/p' "${repo}/requirements-dev.txt" | tr '\n' ' ')"
+[ "$(wc -w <<<"${test_deps}")" -eq 4 ] || fail "expected pytest, PyYAML, hypothesis and bumble pins in requirements-dev.txt"
 # The repository is mounted read-only. The image ships without pip, so this
 # throwaway container bootstraps it from the standard library's bundled copy;
 # neither it nor the test tools reach the image. CI=true selects
