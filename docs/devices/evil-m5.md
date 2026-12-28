@@ -1,9 +1,9 @@
 # Evil-M5: device design and research (DEV-04)
 
-!!! info "Status: adapter written, not yet selectable, never run against a board"
-    The code is `bridge/biscuit_bridge/adapters/evil_m5.py`. It can be chosen once the
-    app runs its devices on the platform layer. Facts are from the upstream `main`
-    branch at v2.0.0 (21 December 2026).
+!!! info "Status: can be added in the app, never run against a board"
+    The code is `bridge/biscuit_bridge/adapters/evil_m5.py`. How to
+    add a board is on the page of [commands](commands.md#from-a-plugged-in-board-to-a-device-in-the-app).
+    Facts are from the upstream `main` branch at v2.0.0 (21 December 2026).
 
 ## 1. Summary
 

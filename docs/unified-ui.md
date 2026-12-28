@@ -626,6 +626,27 @@ takes.
 - **Outside Home Assistant** (no Supervisor), the second path says so
   and every command to it answers 404.
 
+### Other boards
+
+Boards with firmware of their own are on the same page, under **Other boards**
+([ADR-0070](architecture/decisions/0070-boards-that-say-who-they-are-and-what-they-hear.md)).
+The app only has them listen.
+
+- **Adding one.** **Look for boards** lists the serial ports that the app was given and what
+  Home Assistant's Bluetooth hears, and opens nothing. What cannot be used is listed with
+  the reason. **Ask who it is** sends one place the question that each known firmware
+  answers. Then the board gets a name. Renaming, switching off and removing are beside it.
+- **Listening.** Each board has a page of live results like a Biscuit's. **All boards
+  together** has one list for all, and a form that says which board would listen for what
+  before anything starts.
+- **Routes**, all under `/api/control/`: `boards` with `/look`, `/ask`, `/plan`, and for one
+  board `/name`, `/enabled` and `/remove`; `devices/board/<id>` and `devices/boards` with
+  `/heard`, `/heard/clear`, `/scan` and `/command`, whose only command is a stop. They are
+  for administrators only, and a request names what to listen for, never a command of the
+  firmware.
+- **Kept**: the list of boards with their names and places, in `/data/devices.json`. What
+  they heard is in memory only, like that of a Biscuit.
+
 ### Data views
 
 While the receiver is off, every page under **Wardrive data** shows one

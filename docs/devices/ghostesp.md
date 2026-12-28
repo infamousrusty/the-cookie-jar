@@ -1,9 +1,9 @@
 # GhostESP: device design and research (DEV-02)
 
-!!! info "Status: adapter written, not yet selectable, never run against a board"
-    The code is `bridge/biscuit_bridge/adapters/ghostesp.py`. It can be chosen once
-    the app runs its devices on the platform layer. Facts are from the upstream
-    source at tag `v2.2.2`, and were the same at `v2.2.3-pre4`.
+!!! info "Status: can be added in the app, never run against a board"
+    The code is `bridge/biscuit_bridge/adapters/ghostesp.py`. How to
+    add a board is on the page of [commands](commands.md#from-a-plugged-in-board-to-a-device-in-the-app).
+    Facts are from the upstream source at tag `v2.2.2`, and were the same at `v2.2.3-pre4`.
 
 ## 1. Summary
 

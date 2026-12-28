@@ -6,8 +6,8 @@ sources were read in December 2026; nothing on this page has been run
 against hardware.
 
 The adapters for GhostESP, the nRF52840, Evil-M5 and the project's own sniffer
-firmware are written and tested against stand-ins. None can be chosen in the app yet:
-that comes with the change that runs all devices on the platform layer.
+firmware are written and tested against stand-ins, and boards with them can be added in the
+app. They run beside the Biscuit, which keeps the code that it had.
 
 **[Commands](commands.md)** lists what is sent to each board, how the app finds out which
 firmware is on a port, and how several devices share one scan.
@@ -31,13 +31,14 @@ still be imported.
 
 ## What is left, in order
 
-1. **The platform layer runs the app's devices.** Only then can any board be chosen.
-2. **A capture from a real board** for each adapter, and corrections from it.
+1. **A capture from a real board** for each adapter, and corrections from it.
    **GhostESP** first: it runs on an ESP32-C5 or C6, names every field, and sends
    network names as hex, so no name can break the parser.
-3. **DEV-06, the mesh radios**, on the same additions.
-4. **DEV-03 Bruce** stays with file import until its firmware reports signal
+2. **DEV-06, the mesh radios**, on the same additions.
+3. **DEV-03 Bruce** stays with file import until its firmware reports signal
    strength and channel.
+4. **The Biscuit moves to the platform layer.** Then one path serves every device. Boards
+   only listen at least until that is done.
 
 ## What every serial board shares
 

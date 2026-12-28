@@ -66,10 +66,17 @@ reported [in private](https://github.com/infamousrusty/the-cookie-jar/blob/main/
 
 ## Other boards
 
-- **Only a Biscuit works today.** For other boards there are
-  [designs](devices/README.md) and parts of the code, and nothing in the app that
-  could be used.
-- **No cable.** The app is given no serial port.
+- **None has been tried yet.** Boards with GhostESP, Evil-M5 or an 802.15.4 sniffer
+  [can be added](devices/commands.md#from-a-plugged-in-board-to-a-device-in-the-app), and
+  what is known of them comes from the source of their firmware.
+- **They only listen.** Their attacks are not in the app.
+- **ESP32 Marauder and Bruce** are recognised and cannot be added: the app cannot read
+  what they find.
+- **They have no entities** in Home Assistant, publish nothing over MQTT, and nothing they
+  hear is kept.
+- **A board and a Biscuit do not share the work** in one step. Start each on its own page.
+- **A board on a cable has to be there when the app starts**, or Home Assistant does not
+  start the app. Take it off the list `board_ports` before you unplug it for good.
 
 ## Other ways to run it
 

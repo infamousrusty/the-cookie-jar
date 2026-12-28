@@ -3,8 +3,8 @@
 !!! info "Status: built and tested in simulation"
     The common link, the serial and network routes and the relay through Home Assistant are
     written. The tests run the app's own code through a real Home Assistant core to
-    stand-ins for the boards. **No real board has been tried yet**, and boards can be chosen
-    in the app only once the app runs its devices on the platform layer.
+    stand-ins for the boards. Boards can be added in the app. **No real board has been tried
+    yet.**
 
 A board does not care how a command reaches it, and an adapter should not either. So there
 is one link layer. Whatever is between the app and a radio, it comes down to three things:

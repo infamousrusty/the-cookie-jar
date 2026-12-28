@@ -36,7 +36,9 @@ with its own risks in section 4.
 | App ↔ the host's own broker, `homeassistant` profile | **No transport protection.** Plain MQTT that cannot leave the host: the broker is the one the Supervisor's service registry names, registered by an allow-listed app, at an address checked to be inside `172.30.32.0/23` on every attempt. Identity is the Supervisor's shared service account unless the operator gives the app its own. The Mosquitto app applies no access list: every login can read and write every topic. Only the commands for everyone are accepted across this boundary, as over MQTT on any profile (section 3) |
 | App ↔ the operator's own broker, plain MQTT (`mqtt_plain_text`) | **No transport protection, and it can cross the local network.** Only by an explicit, hidden opt-in. Every address the broker resolves to must be on this host or a local network (RFC 1918, link-local, IPv6 unique-local), checked and pinned before every attempt; an internet address is refused. Identity is the node's own login, sent in clear. Only the commands for everyone are accepted across this boundary |
 | App ↔ Supervisor | A socket that the Supervisor puts into this app's container and by which it knows who is asking; where there is none, HTTP on the host's internal network with the app's own token (section 3). Used for two reads (`GET /services/mqtt` and, for the Supervisor's version, `GET /info`) and, once, to show the app in the sidebar (`POST /addons/self/options`). No Supervisor API role |
-| App ↔ Home Assistant's API | Through the Supervisor, the same two ways. Either has an administrator's rights in Home Assistant (`homeassistant_api`). The app uses a fixed set of calls: the Biscuits, the version of its integration, how many Biscuits are set up in it, its notifications, and the restart an administrator presses for |
+| App ↔ Home Assistant's API | Through the Supervisor, the same two ways. Either has an administrator's rights in Home Assistant (`homeassistant_api`). The app uses a fixed set of calls: the Biscuits, the version of its integration, how many Biscuits are set up in it, its notifications, its list of serial ports, what its Bluetooth hears while an administrator looks for boards, an entry for the integration when a board needs it and there is none, and the restart an administrator presses for |
+| App ↔ a board on a cable | The operator names the port in `board_ports`, and the Supervisor gives the app that device and no other. What the board prints is untrusted input: read by line, bounded in length, checked for each field |
+| App ↔ a board behind Home Assistant | The integration opens the link and passes lines. It sends only what is on a list of its own of what receives, whatever the app asks, and only for an administrator. **The link itself is as open as the board makes it**: these consoles ask for no pairing ([ways in](devices/transit.md#the-relay-in-home-assistant)) |
 | App ↔ Home Assistant's configuration folder | Mapped for writing, because the Supervisor maps it whole or not at all. An **AppArmor profile** closes it to every process in the container except the installer, which reaches three paths in it: the integration's own folder, the app's `.the_cookie_jar`, and `custom_components` itself to put the integration in. It cannot read `secrets.yaml` or `.storage` |
 | App ↔ the host's system bus | For the host's own Bluetooth adapter (`host_dbus`). The AppArmor profile allows BlueZ and no other service, where the bus enforces such rules (section 4) |
 | ESPHome node ↔ HA | Encrypted **native API** (per-node PSK) + authenticated OTA |
@@ -236,6 +238,10 @@ with its own risks in section 4.
   D-Bus, for Bluetooth, and Home Assistant's API
   ([ADR-0016](architecture/decisions/0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md)).
   Section 4 says what remains.
+- **Other boards only listen** — each is sent the commands that its adapter knows, and
+  none of them is an attack. A board is sent nothing but a question until it has said who it
+  is. It takes four commands at once and then one a second, a stop excepted
+  (`bridge/biscuit_bridge/platform/dispatcher.py`).
 - **Authenticated, encrypted OTA** for ESPHome nodes (native OTA with the API's key),
   unlike the stock firmware's unsigned OTA.
 
@@ -278,6 +284,12 @@ An access point is shown by its address in every mode, and so is the network tha
 client was heard with. A name is what the device announces: it can still say whose it
 is. The app's own log says that a line could not be read, and never what was in it.
 
+Another board's reports go through the same record, so a phone that a GhostESP board heard is
+treated like one that a Biscuit heard. Only such boards hear Zigbee and Thread devices. Those are
+in the live results alone, under their address, a pseudonym or its first part, as the mode
+says. An address that a network gave its device has no vendor's part, so `truncated` shows
+the network only.
+
 **Entity** means the attributes of the integration's two "last" sensors: the last one
 heard, until the next. Those sensors are off by default, and Home Assistant's recorder
 leaves these attributes out. Their state is a time, and so is that of the two sensors
@@ -298,6 +310,7 @@ table gets into Home Assistant's history (`tests/ha_integration/test_history.py`
 | A file in Home Assistant's configuration can be seen to exist, with its size and date, and its date can be changed | AppArmor does not mediate that. Its contents, name, permissions and owner are closed |
 | Whoever takes over the app can use Home Assistant's API as an administrator | True since the app reaches proxied Biscuits (ADR-0016), and not changed by the profile. The interface accepts only the ingress gateway, radio input is parsed defensively, and the profile keeps a foothold from changing the app |
 | The integration runs with Home Assistant's rights, so a compromised release would too | As with any integration. The image is signed and attested; [image publishing](security/image-publishing.md) says how to verify it |
+| Whoever is within Bluetooth range of a board with an open console can send it any command, its attacks included | The firmware is made that way, and this app cannot change it. Use a cable for a board that stays in place, and switch its Bluetooth console off |
 | Observation data at rest | None in Home Assistant's history since 1.0.0-alpha.10 ([what it has from before](legal-compliance.md#history-from-before-100-alpha10)); the receiver's archive has its own retention; consider disk encryption on the HAOS host |
 
 ### The `homeassistant` connection profile

@@ -1,9 +1,8 @@
 # Commands: every board, every scan, every way to reach it
 
-!!! info "Status: the code below is written and tested against stand-ins"
-    The Biscuit's part is in use. The boards cannot be chosen in the app yet: that comes
-    with the change that runs all devices on the platform layer. Until a board has passed
-    the [hardware check](#hardware-check), read "works" as "works as its source code says".
+!!! info "Status: in the app, and tested against stand-ins"
+    The Biscuit's part is in use. The boards can be added, and none has been tried yet. Until
+    a board has passed the [hardware check](#hardware-check), read "works" as "works as its source code says".
 
 This page lists the exact commands that The Cookie Jar sends to each approved board, how it
 finds out which firmware is on a port, and how several devices share one scan. A test
@@ -111,6 +110,10 @@ One device that refuses or drops out does not stop the others. After it is plugg
 again it goes on with its part. When somebody sends another command to a device of a group,
 that person's command wins and the group leaves this device alone. Sixteen devices at most.
 
+A board takes four commands at once and then one a second. A scan that comes sooner
+waits its moment, and the page says so. What was chosen last is what the board does. A stop
+never waits.
+
 ## From a plugged-in board to a device in the app
 
 1. **The board shows up.** A board with Bluetooth is suggested when a proxy hears it. For
@@ -125,8 +128,8 @@ that person's command wins and the group leaves this device alone. Sixteen devic
 3. **Ask who is there.** A button beside the port. Nothing is asked by itself, because even a
    question disturbs a stick that belongs to something else.
 4. **Add.** The page shows the firmware, its version and what it can hear. The operator gives
-   a name. From then on it is a device like any other, in the list, in groups and in Home
-   Assistant.
+   a name. From then on it is under **Other boards**, on the page of live results and in
+   groups. It has no entities in Home Assistant yet.
 
 On a Home Assistant before 2026.5 there is no list. Then the ports allowed in the options
 are shown, without the name of a user, and the page says so.
@@ -150,9 +153,8 @@ check has passed on a real board with that firmware.
 
 In the order in which it is built:
 
-1. The app runs its devices on the platform layer. The Biscuit moves first.
-2. The option for ports, the list on the Devices page, asking and adding.
-3. The choice of devices and topics for a group.
-4. A pass of the hardware check for each board, and the corrections that it brings.
-5. More functions of the boards, in the [order given there](transit.md#what-each-board-adds-in-order).
-6. The Bluetooth gateway's firmware.
+1. A pass of the hardware check for each board, and the corrections that it brings.
+2. A choice that has a Biscuit and boards share the work in one step. For now the boards
+   share among themselves, and the Biscuit is started on its own page.
+3. More functions of the boards, in the [order given there](transit.md#what-each-board-adds-in-order).
+4. The Bluetooth gateway's firmware.

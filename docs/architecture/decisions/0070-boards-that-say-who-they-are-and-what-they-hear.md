@@ -103,6 +103,21 @@ receives. The app checks as well, but the integration must not depend on that: u
 nothing of the app's could start an attack in Home Assistant without passing the
 interlocks there, and that stays so. The [ways in](../../devices/transit.md) have a page.
 
+**Boards beside the Biscuit.** The boards run on the platform layer now. The Biscuit keeps
+the code that it had, and moves later: what works for everybody should not have to change
+for something new. Until then the dispatcher keeps the rules of the Biscuit's path for the
+boards. Over MQTT it takes only what listens. What does more goes into the app's own audit
+log before it is sent and after, and an attack that cannot be put there is not sent. No
+board is offered anything but listening.
+
+**A pace.** A device takes four commands at once and then one a second. A stop is not
+counted. What was chosen last is kept and sent when its moment comes, so that somebody who
+changes their mind quickly gets what they asked for last, and not an error.
+
+**An entry without a Biscuit.** Home Assistant loads the integration only when it has an
+entry. When the app is told to ask a board behind Home Assistant who it is and there is no
+entry, it adds one that has no device and no settings.
+
 ### Why not the others
 
 - **More optional fields** would make every new radio change what all kinds look
@@ -133,15 +148,15 @@ interlocks there, and that stays so. The [ways in](../../devices/transit.md) hav
   Whoever is near can use them, whatever this app does. The page says so.
 - Residual risk: a firmware can give another's name. The adapter then sends it its
   few receiving commands, and what comes back passes the same checks as ever.
-- Nothing uses this yet. The boards can be chosen once the app runs its devices on
-  the platform layer.
+- Trade-off: there are two paths for commands until the Biscuit has moved. A test that
+  goes through the same cases for both has to come with that move.
 
 ## More information
 
 - Extends [ADR-0021](0021-adapter-architecture-and-offensive-policy.md) and
   [ADR-0024](0024-contract-versioning.md).
 - Code: `bridge/biscuit_bridge/platform/details/`, `platform/session.py`,
-  `platform/adapter.py`, `adapters/ghostesp.py`, `adapters/sniffer802154.py`,
+  `platform/adapter.py`, `platform/dispatcher.py`, `boards.py`, `adapters/ghostesp.py`, `adapters/sniffer802154.py`,
   `adapters/evil_m5.py`, `transports/link.py`, `routes.py`, `board_links.py`, `ha_boards.py`,
   `nearby.py`, and `boards.py` in the integration.
 - Tests: `bridge/tests/test_session.py`, `test_platform_contracts.py`,
