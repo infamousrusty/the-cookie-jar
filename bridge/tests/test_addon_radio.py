@@ -38,7 +38,15 @@ PROCESSES = {
     "scanner": ("7106", "7106"),
     "dsp": ("7103", "7103"),
     "agent": ("7104", "0"),
+    "decoder-rtl433": ("7110", "7110"),
+    "decoder-adsb": ("7111", "7111"),
+    "decoder-ais": ("7112", "7112"),
+    "decoder-aprs": ("7113", "7113"),
+    "decoder-lora": ("7115", "7115"),
 }
+DECODERS = [name.removeprefix("decoder-") for name in PROCESSES if name.startswith("decoder-")]
+#: The decoders are one program, and a setting says which of them it is.
+PROGRAMS = {name.partition("-")[0] for name in PROCESSES} | {"sdrctl"}
 COMMON = {"HOME": "/", "SDR_RUN_DIR": "/srv/radio/run"}
 
 
@@ -70,7 +78,7 @@ class Launcher:
             'shift 6\nexec "$@"',
         )
         self._stub("s6-permafailon", 'echo "s6-permafailon $*" >>"$CALLS"')
-        for name in (*PROCESSES, "sdrctl"):
+        for name in PROGRAMS:
             self.answers(name, 0)
 
     @staticmethod
@@ -87,7 +95,7 @@ class Launcher:
             (
                 "#!/bin/sh",
                 f'echo "{name} $*" >>"{self.calls}"',
-                f'env | sort >"{self.calls}.{name}"',
+                f'/usr/bin/env | /usr/bin/sort >"{self.calls}.{name}"',
                 *lines,
                 f"exit {code}",
                 "",
@@ -146,7 +154,7 @@ def test_nothing_starts_unless_the_radio_is_on(launcher, name, value):
     launcher.options(radio_enabled=value, radio_stick=STICK, radio_machines=True)
     done = launcher("run", name)
     assert (done.returncode, launcher.called) == (0, []), done.stderr
-    # One process says so, not six.
+    # One process says so, and not each of them.
     assert ("the radio is off" in done.stderr) is (name == "controller")
     assert launcher.run_dir.stat().st_mode & 0o777 == 0o755, "nothing is changed for others"
 
@@ -166,7 +174,8 @@ def test_each_process_has_a_user_of_its_own_and_no_secret(launcher, name):
     done = launcher("run", name)
     assert done.returncode == 0, done.stderr
     user, others = PROCESSES[name]
-    assert launcher.called[-2:] == [f"user {user} group {user} others {others}", f"{name} "]
+    program, _, kind = name.partition("-")
+    assert launcher.called[-2:] == [f"user {user} group {user} others {others}", f"{program} "]
     settings = {
         "controller": {
             "SDR_STATE_DIR": f"{launcher.data}/radio",
@@ -180,15 +189,22 @@ def test_each_process_has_a_user_of_its_own_and_no_secret(launcher, name):
             "SDR_GATE_KEY": f"{launcher.data}/radio-gate/key.pem",
         },
         "scanner": {},
-        "dsp": {"OPENBLAS_NUM_THREADS": "1"},
+        "dsp": {"OPENBLAS_NUM_THREADS": "1", "SDR_DECODERS": ",".join(DECODERS)},
+        "decoder": {
+            "SDR_DECODER": kind,
+            "SDR_VERSIONS": "/usr/local/lib/radio/decoders.txt",
+            "TMPDIR": "/dev/shm",
+            "PATH": "/usr/local/lib/radio/bin",
+            "PYTHONPATH": "/app",
+        },
         "agent": {
             "SDR_DRIVERS": "rtlsdr",
             "SDR_USB_PLACE": STICK,
             "SDR_NATIVE_DIR": "/usr/local/lib/radio",
             "PYTHONPATH": "/app",
         },
-    }[name]
-    assert launcher.given(name) == {**COMMON, "TZ": "Europe/London", **settings}
+    }[program]
+    assert launcher.given(program) == {**COMMON, "TZ": "Europe/London", **settings}
     # The Supervisor's socket and the host's system bus are in /run, and these are not root.
     assert launcher.run_dir.stat().st_mode & 0o777 == 0o700
 
@@ -214,6 +230,30 @@ def test_without_a_stick_the_agent_does_not_start_and_says_why(launcher):
         assert "has no stick" in done.stderr
         assert launcher("run", "dsp").returncode == 0
         assert launcher.called[-1] == "dsp "
+
+
+def test_the_decoders_can_be_left_out(launcher):
+    launcher.options(radio_enabled=True, radio_decoders=False)
+    for kind in DECODERS:
+        done = launcher("run", f"decoder-{kind}")
+        assert (done.returncode, launcher.called) == (0, []), done.stderr
+    # What they would connect to is not there either, and the pages say that none runs.
+    assert launcher("run", "dsp").returncode == 0
+    assert "SDR_DECODERS" not in launcher.given("dsp")
+    # Options that were saved before there were decoders do not name them.
+    launcher.options(radio_enabled=True)
+    assert launcher("run", "decoder-ais").returncode == 0
+    assert launcher.called[-1] == "decoder "
+    assert MANIFEST["options"]["radio_decoders"] is True
+
+
+def test_the_decoders_are_those_of_the_platform_with_the_same_users():
+    services = {
+        name.removeprefix("decoder-"): service["user"].partition(":")[0]
+        for name, service in PLATFORM["services"].items()
+        if name.startswith("decoder-")
+    }
+    assert services == {kind: PROCESSES[f"decoder-{kind}"][0] for kind in DECODERS}
 
 
 @pytest.mark.parametrize("value", [False, None, "true", 1])
@@ -287,7 +327,7 @@ def test_a_stick_with_a_strange_name_is_one_setting_and_no_more(launcher):
 def test_missing_options_and_unknown_processes_are_refused(launcher):
     assert launcher("run", "controller").returncode == 2
     launcher.options(radio_enabled=True)
-    for arguments in (("run", "sdrctl"), ("run",), ("other",), ()):
+    for arguments in (("run", "sdrctl"), ("run", "decoder-acars"), ("run",), ("other",), ()):
         done = launcher(*arguments)
         assert (done.returncode, launcher.called) == (2, []), arguments
         assert "error" in done.stderr
@@ -481,10 +521,15 @@ def test_the_image_has_a_program_for_every_process():
     assert "COPY start_radio.py /usr/local/bin/radio-controller\n" in DOCKERFILE
     copies = re.search(r"for name in ([\w ]+); do \\\n +cp /usr/local/bin/radio-c", DOCKERFILE)
     assert copies is not None
-    assert {"controller", *copies[1].split()} == {*PROCESSES, "sdrctl"}
+    assert {"controller", *copies[1].split()} == PROGRAMS
     text = (ADDON / "start_radio.py").read_text(encoding="utf-8")
     named = re.search(r"^PROCESSES = \(([^)]+)\)", text, flags=re.MULTILINE)
-    assert named is not None and set(re.findall(r"\w+", named[1])) == {*PROCESSES, "sdrctl"}
+    assert named is not None and set(re.findall(r"\w+", named[1])) == PROGRAMS
+    for program in PROGRAMS:
+        module = {"decoder": "decoders"}.get(program, program)
+        assert f'"{program}": "{module}"' in text or module == program
+        package = REPO / "sdr" / "cookie_jar_sdr"
+        assert (package / module / "__main__.py").exists() or (package / f"{module}.py").exists()
 
 
 def test_the_program_is_the_package_and_nothing_the_caller_names(tmp_path):
@@ -518,7 +563,7 @@ def test_the_program_is_the_package_and_nothing_the_caller_names(tmp_path):
 
 def test_the_meeting_places_are_those_of_the_platform():
     """The app is root and takes the place of the platform's web server; the rest is the same."""
-    places = re.search(r"for place in ((?:[\w: ]|\\\n)+); do", DOCKERFILE)
+    places = re.search(r"for place in ((?:[\w: -]|\\\n)+); do", DOCKERFILE)
     assert places is not None and "chmod 2750" in DOCKERFILE
     found = {}
     for place in places[1].replace("\\", " ").split():
@@ -541,7 +586,8 @@ def test_the_meeting_places_are_those_of_the_platform():
             assert options["mode"] == "2750", name
             volumes[name.removeprefix("run-")] = (options["uid"], options["gid"])
     assert found == {name: volumes[name] for name in found}
-    assert set(found) == {"controller", "node", "scanner", "agent"}
+    decoders = {f"decoder-{kind}" for kind in DECODERS}
+    assert set(found) == {"controller", "node", "scanner", "agent", *decoders}
 
 
 def test_the_launchers_agree_on_where_the_radio_answers():
@@ -559,11 +605,13 @@ def test_the_bridge_waits_for_gateways_where_the_controller_calls():
     assert 'gateway_socket="/srv/radio/run/serial/bridge.sock"\n' in text
     profile = (ADDON / "apparmor.txt").read_text(encoding="utf-8")
     assert "  /srv/radio/run/serial/bridge.sock rw,\n" in profile
-    assert " serial:0:7102;" in DOCKERFILE
+    assert " serial:0:7102 " in DOCKERFILE
 
 
-def test_the_libraries_are_the_commits_of_the_platform():
-    lines = (REPO / "sdr" / "native" / "sources.txt").read_text(encoding="utf-8").splitlines()
+def test_the_libraries_and_programs_are_the_commits_of_the_platform():
+    native = REPO / "sdr" / "native"
+    decoders = (native / "decoders.txt").read_text(encoding="utf-8").splitlines()
+    lines = (native / "sources.txt").read_text(encoding="utf-8").splitlines() + decoders
     platform = {}
     for line in lines:
         if line and not line.startswith("#"):
@@ -575,15 +623,25 @@ def test_the_libraries_are_the_commits_of_the_platform():
             r"^ADD (\S+)\.git#([0-9a-f]{40}) /src/(\S+)$", DOCKERFILE, flags=re.MULTILINE
         )
     }
-    assert fetched == {name: platform[name] for name in ("libusb", "rtl-sdr")}
-    # Everything that is fetched from elsewhere is named by a commit.
-    assert len(re.findall(r"^ADD ", DOCKERFILE, flags=re.MULTILINE)) == 2
+    # Two libraries for one of the programs, which the platform's image has from Debian.
+    assert {fetched.pop(name)[0] for name in ("zlib", "zstd")} == {
+        "https://github.com/madler/zlib",
+        "https://github.com/facebook/zstd",
+    }
+    programs = [line.split()[0] for line in decoders if line and not line.startswith("#")]
+    assert fetched == {name: platform[name] for name in ("libusb", "rtl-sdr", *programs)}
+    # Everything that is fetched from elsewhere is named by a commit, and built.
+    assert len(re.findall(r"^ADD ", DOCKERFILE, flags=re.MULTILINE)) == len(fetched) + 2
+    text = (ADDON / "radio" / "build-decoders.sh").read_text(encoding="utf-8")
+    for name in programs:
+        assert re.search(rf'^with_cmake {name} |bin/{name}"', text, flags=re.MULTILINE), name
 
 
-def test_the_compiler_is_pinned_for_both_machines_that_build():
+def test_what_builds_is_pinned_for_both_machines_that_build():
     text = (ADDON / "radio" / "compiler.txt").read_text(encoding="utf-8")
-    assert re.findall(r"^\S+==\S+", text, flags=re.MULTILINE) == ["ziglang==0.17.1"]
-    assert len(set(re.findall(r"--hash=sha256:([0-9a-f]{64})", text))) == 2
+    pinned = re.findall(r"^\S+==\S+", text, flags=re.MULTILINE)
+    assert pinned == ["ziglang==0.17.1", "cmake==4.5.2", "ninja==1.13.2"]
+    assert len(set(re.findall(r"--hash=sha256:([0-9a-f]{64})", text))) == 2 * len(pinned)
 
 
 # -- the options ---------------------------------------------------------------
@@ -598,6 +656,7 @@ def test_the_radio_is_off_by_default_and_gets_one_stick_at_most():
     for key in ("usb", "devices", "uart", "udev"):
         assert key not in MANIFEST, key
     assert {name for name in MANIFEST["schema"] if name.startswith("radio_")} == {
+        "radio_decoders",
         "radio_enabled",
         "radio_machines",
         "radio_stick",

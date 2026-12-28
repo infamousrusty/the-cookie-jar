@@ -25,6 +25,7 @@ from sticks import NAME, Sockets
 from cookie_jar_sdr.api.console import OWN, SHARED
 from cookie_jar_sdr.contracts import Flag
 from cookie_jar_sdr.interface.stream import RadioStatus
+from cookie_jar_sdr.kinds import KINDS
 
 COMPOSE = Path(__file__).resolve().parents[1] / "compose.yaml"
 LIBRARY = "/opt/sdr/lib/libusb-1.0.so.0.6.0"
@@ -207,6 +208,36 @@ def test_the_whole_platform_in_its_containers(tmp_path):
 
             await until(waits)
             assert (await desk.ask("scan_jobs.control", {"action": "stop"})).status == 200
+            await desk.ask("session.close")
+            await desk.ask("lease.give")
+
+            # Every decoder of the image gets samples and takes them, one after the other.
+            desk.places["notice"] = "decoding"
+            assert (await desk.ask("notices.accept", {"version": 1})).status == 200
+            for name, kind in KINDS.items():
+                if kind.published.locked:
+                    continue
+                wanted = {"kind": name, "name": name, "device_id": device["device_id"]}
+                wanted["frequency_hz"] = kind.published.places[0].frequency_hz
+                made = await desk.ask("decoders.create", wanted)
+                assert made.status == 200, made.data
+                desk.places["decoder_id"] = made.data["decoder_id"]
+
+                async def works():
+                    (one,) = (await desk.ask("decoders.list")).data["decoders"]
+                    assert (one["restarts"], one["error"]) == (0, None), one
+                    return one if one["state"] == "running" else None
+
+                seen = await until(works, 20)
+                # From the list that the image was built from.
+                assert seen["program_version"], name
+                # It takes them for a while, and nobody takes noise for a message.
+                await asyncio.sleep(3)
+                assert await works(), name
+                assert (await desk.ask("decoder_results.list")).data["results"] == []
+                assert (await desk.ask("decoders.remove")).status == 204
+            assert (await desk.take()).status == 200
+            assert (await desk.ask("session.open", settings)).status == 200
 
             # The agent starts again. The console says so, and the radio can be opened.
             before = (await p.inspect("agent"))["State"]["StartedAt"]
@@ -235,7 +266,7 @@ def test_the_whole_platform_in_its_containers(tmp_path):
 
             # A stopped service ends by itself, and does not have to be killed.
             await p.compose("stop", "--timeout", "10")
-            for service in ("controller", "api", "scanner", "dsp", "agent", "web"):
+            for service in ("controller", "api", "scanner", "dsp", "agent", "decoder-ais", "web"):
                 assert (await p.inspect(service))["State"]["ExitCode"] == 0, service
 
     run(check())

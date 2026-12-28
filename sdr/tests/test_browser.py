@@ -30,6 +30,8 @@ SIGNALS = [
 #: Levels are written with a real one.
 MINUS = "\N{MINUS SIGN}"
 SIZE = {"width": 1280, "height": 900}
+# Other tests go on beside this one, each with a platform and a browser of its own.
+expect.set_options(timeout=20_000)
 
 #: How bright each column of the newest lines of the waterfall is, from the left.
 COLUMNS = """() => {

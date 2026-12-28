@@ -23,7 +23,7 @@
 | `gate`, in the app only | The way in for remote nodes, and for nobody else | no | the one port for them; it cannot call anybody |
 | `agent` | USB and serial radios | **yes** | **none** |
 | `agent-net` | The same program for radios on the network | no | yes; it calls listed addresses only |
-| `decoder-*` | One external decoder each | no | none |
+| `decoder-*` | One kind of [decoder](DECODER_PLUGINS.md) each, and the program that it runs | no | none |
 | `mqtt`, optional | Publishes events | no | the broker |
 | `metrics`, optional | Numbers for Prometheus | no | its own |
 
@@ -87,8 +87,9 @@ killed after two seconds.
 
 ## 3. The containers
 
-`sdr/compose.yaml` starts the processes on one machine. Three images are enough: one
-with the radio libraries, one for the other services, one for `web`. Every container has
+`sdr/compose.yaml` starts the processes on one machine. Four images are enough: one
+with the radio libraries, one with the programs of the decoders, one for the other services,
+one for `web`. Every container has
 a user of its own, a file system that cannot be written, no right of the kernel beyond
 that of an ordinary user, and a limit on memory and processes.
 
@@ -99,8 +100,8 @@ that of an ordinary user, and a limit on memory and processes.
   listens there, and only the group of the one that calls can enter it.
 - `state` is the only volume that lasts.
 
-`sdr/compose.node.yaml` is for a machine near the antenna. It starts `agent`, `dsp` and
-`uplink`, with the same limits, and opens no port.
+`sdr/compose.node.yaml` is for a machine near the antenna. It starts `agent`, `dsp`, the
+decoders and `uplink`, with the same limits, and opens no port.
 
 `web` answers to `localhost`, `127.0.0.1` and `[::1]` only. A page that points a name of
 its own to this machine gets nothing.

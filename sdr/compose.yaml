@@ -45,6 +45,23 @@ x-agent: &agent
   mem_limit: 768m
   pids_limit: 256
 
+# The programs that decode. Each of them reads what strangers send, so each is alone: no
+# network, no device, no file of ours, and no socket but the one at which "dsp" gives it
+# samples. Which of them has work is decided in the console.
+x-decoder: &decoder
+  <<: *service
+  image: cookie-jar-sdr-decoders:local
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+    target: decoders
+  network_mode: none
+  mem_limit: 512m
+  # Eight radios with eight threads each, and what starts them.
+  pids_limit: 128
+  # The program writes here what it knows, and nothing of it stays.
+  tmpfs: ["/tmp:size=32m,mode=1777"]
+
 services:
   controller:
     <<: *service
@@ -93,10 +110,16 @@ services:
     environment:
       <<: *environment
       SDR_AGENTS: ${SDR_AGENTS:-agent}
+      SDR_DECODERS: rtl433,adsb,ais,aprs,lora
     volumes:
       - run-node:/run/sdr/node
       - run-agent:/run/sdr/agent
       - run-agent-net:/run/sdr/agent-net
+      - run-decoder-rtl433:/run/sdr/decoder-rtl433
+      - run-decoder-adsb:/run/sdr/decoder-adsb
+      - run-decoder-ais:/run/sdr/decoder-ais
+      - run-decoder-aprs:/run/sdr/decoder-aprs
+      - run-decoder-lora:/run/sdr/decoder-lora
 
   # The only one with devices: those of USB, and of these the ones that belong to the
   # group. The folder is given as it is, and not each device, because a stick gets a new
@@ -134,6 +157,42 @@ services:
       SDR_SOAPY: ${SDR_SOAPY:-}
     volumes:
       - run-agent-net:/run/sdr/agent-net
+
+  decoder-rtl433:
+    <<: *decoder
+    user: "7110:7110"
+    environment: {<<: *environment, SDR_DECODER: rtl433}
+    volumes: ["run-decoder-rtl433:/run/sdr/decoder-rtl433"]
+
+  decoder-adsb:
+    <<: *decoder
+    user: "7111:7111"
+    environment: {<<: *environment, SDR_DECODER: adsb}
+    volumes: ["run-decoder-adsb:/run/sdr/decoder-adsb"]
+
+  decoder-ais:
+    <<: *decoder
+    user: "7112:7112"
+    environment: {<<: *environment, SDR_DECODER: ais}
+    volumes: ["run-decoder-ais:/run/sdr/decoder-ais"]
+
+  decoder-aprs:
+    <<: *decoder
+    user: "7113:7113"
+    environment: {<<: *environment, SDR_DECODER: aprs}
+    volumes: ["run-decoder-aprs:/run/sdr/decoder-aprs"]
+
+  # Its program is one of ours, and needs what the signal processing needs.
+  decoder-lora:
+    <<: *service
+    user: "7115:7115"
+    network_mode: none
+    # Eight radios, and each needs nearly 100 MB.
+    mem_limit: 1g
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    command: [python, -m, cookie_jar_sdr.decoders]
+    environment: {<<: *environment, SDR_DECODER: lora}
+    volumes: ["run-decoder-lora:/run/sdr/decoder-lora"]
 
   web:
     <<: *service
@@ -179,3 +238,13 @@ volumes:
     driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7104,gid=7103,mode=2750"}
   run-agent-net:
     driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7105,gid=7103,mode=2750"}
+  run-decoder-rtl433:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7110,mode=2750"}
+  run-decoder-adsb:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7111,mode=2750"}
+  run-decoder-ais:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7112,mode=2750"}
+  run-decoder-aprs:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7113,mode=2750"}
+  run-decoder-lora:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7115,mode=2750"}

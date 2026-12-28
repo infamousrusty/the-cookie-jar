@@ -33,7 +33,7 @@ _PATIENCE_WITHOUT_CARRIER_S: Final = 1.0
 _STEADY: Final = 30
 _WITHOUT_CARRIER: Final = frozenset({ReceiveMode.USB, ReceiveMode.LSB, ReceiveMode.CW})
 #: What a channel in a band calls a value, and what the listener has chosen of it.
-_CHOSEN: Final = {
+CHOSEN: Final = {
     "offset_hz": "frequency_hz",
     "width_hz": "bandwidth_hz",
     "rate_sps": "sample_rate_sps",
@@ -185,7 +185,7 @@ class Ear:
                 rate_sps=rate_for(wanted, room.band.rate),
             )
         except ContractError as exc:
-            self.problem = ContractError(exc.code, _CHOSEN.get(exc.detail, exc.detail))
+            self.problem = ContractError(exc.code, CHOSEN.get(exc.detail, exc.detail))
             return
         length = channel.piece
         if before is None:

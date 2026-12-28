@@ -204,6 +204,13 @@ configuration:
       antenna, bring its radios into this app over an encrypted connection. Easier
       to open under "Radio" in the app, which also gives it a port. Each machine
       joins with a text that works once, and you let it in.
+  radio_decoders:
+    name: Radio decoders
+    description: >-
+      On by default, and used only while the radio is. The programs that make
+      sense of what it picks up, such as weather sensors and aircraft. They wait
+      until you set one up under "Radio" in the app. Switched off, they save
+      about 130 MB of memory.
   map_tile_url:
     name: Map tile server
     description: >-

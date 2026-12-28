@@ -10,6 +10,7 @@ from msgspec import Meta
 
 from ..contracts import (
     BandPlan,
+    DecoderInstance,
     FrequencyBookmark,
     Part,
     ReceiverConfiguration,
@@ -21,6 +22,7 @@ from ..contracts import (
 )
 from . import accounts as a
 from . import catalogue as c
+from . import decoders as d
 from . import notices as n
 from . import radios as r
 from . import scans as s
@@ -589,6 +591,58 @@ _ALL: Final = (
         _VIEW,
         query=s.EventQuery,
         gives=s.EventPage,
+    ),
+    Operation(
+        "decoder_kinds.list",
+        "GET",
+        "/decoder-kinds",
+        "The decoders that this platform has, and what each of them may tell",
+        _VIEW,
+        gives=d.KindList,
+    ),
+    Operation(
+        "decoders.list",
+        "GET",
+        "/decoders",
+        "The decoders that were set up, and how they are",
+        _VIEW,
+        gives=d.DecoderList,
+    ),
+    Operation(
+        "decoders.create",
+        "POST",
+        "/decoders",
+        "Let a decoder work with a radio, whenever no person has it",
+        _ADMIN,
+        takes=d.DecoderRequest,
+        gives=DecoderInstance,
+        refuses=("not_found", "name_taken", "notice_needed", "too_many", *_SETTINGS),
+    ),
+    Operation(
+        "decoders.change",
+        "PATCH",
+        "/decoders/{decoder_id}",
+        "Change a decoder, stop it, or start it again",
+        _ADMIN,
+        takes=d.DecoderChange,
+        gives=DecoderInstance,
+        refuses=("name_taken", "notice_needed", "too_many", *_SETTINGS),
+    ),
+    Operation(
+        "decoders.remove",
+        "DELETE",
+        "/decoders/{decoder_id}",
+        "Forget a decoder. What it has understood stays until it is too old",
+        _ADMIN,
+    ),
+    Operation(
+        "decoder_results.list",
+        "GET",
+        "/decoder-results",
+        "What the decoders have understood, the newest first",
+        _VIEW,
+        query=d.ResultQuery,
+        gives=d.ResultPage,
     ),
 )
 

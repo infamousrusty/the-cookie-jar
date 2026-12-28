@@ -8,6 +8,7 @@ import datetime as dt
 import itertools
 import sqlite3
 import time
+from unittest.mock import Mock
 
 import msgspec
 import pytest
@@ -17,7 +18,7 @@ from desk import Desk, one_radio
 from page import page
 
 import cookie_jar_sdr.contracts as c
-from cookie_jar_sdr.controller import feeds, leases, scans, signals, streams
+from cookie_jar_sdr.controller import feeds, keeping, leases, scans, signals, streams
 from cookie_jar_sdr.interface import stream
 from cookie_jar_sdr.interface.scans import EventQuery
 from cookie_jar_sdr.link import scans as link
@@ -1030,7 +1031,7 @@ def test_signals_are_found_by_what_they_are(tmp_path):
 
 
 def test_old_signals_go_and_so_do_those_that_are_too_many(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(history, "MOST", 3)
+    monkeypatch.setattr(history, "TABLE", history.TABLE._replace(most=3))
     caplog.set_level("INFO")
 
     async def check():
@@ -1049,7 +1050,7 @@ def test_old_signals_go_and_so_do_those_that_are_too_many(tmp_path, monkeypatch,
             ]
 
             async def left(*devices):
-                await ours.forget(now_us(), 30, devices)
+                await ours.keeper.forget(now_us(), 30, devices)
                 found = await store.run(lambda conn: history.page(conn, EventQuery()))
                 return [ages[ids.index(event.event_id)] for event in found]
 
@@ -1061,13 +1062,13 @@ def test_old_signals_go_and_so_do_those_that_are_too_many(tmp_path, monkeypatch,
             assert await left(other_device()) == []
 
     run(check())
-    assert "2 signal(s) were removed from the history" in caplog.text
+    assert "2 signals were removed from the history" in caplog.text
 
 
 def test_a_disk_that_takes_nothing_stops_no_scan(monkeypatch, caplog):
-    monkeypatch.setattr(signals, "_AGAIN_S", 0.3)
-    monkeypatch.setattr(signals, "_EVERY_S", 0.05)
-    monkeypatch.setattr(signals, "_MOST_WAITING", 3)
+    monkeypatch.setattr(keeping, "_AGAIN_S", 0.3)
+    monkeypatch.setattr(keeping, "_EVERY_S", 0.05)
+    monkeypatch.setattr(keeping, "_MOST_WAITING", 3)
 
     async def check():
         async with platform() as p:
@@ -1083,11 +1084,11 @@ def test_a_disk_that_takes_nothing_stops_no_scan(monkeypatch, caplog):
             await until(lambda: "could not be stored" in caplog.text)
             over = msgspec.structs.replace(events[0], ended_at=events[0].last_heard_at)
             ours.add(over)
-            assert len(ours._waiting) == 3
+            assert len(ours.keeper._waiting) == 3
             admin = await p.administrator()
             assert (await p.ask("events.list", cookie=admin)).code == "unavailable"
             monkeypatch.setattr(p.controller._history, "run", works)
-            await until(lambda: not ours._waiting)
+            await until(lambda: not ours.keeper._waiting)
             found = (await p.ask("events.list", cookie=admin)).data["events"]
             assert {e["event_id"] for e in found} == {e.event_id for e in events[:3]}
             assert [e["ended_at"] is not None for e in found] == [False, False, True]
@@ -1213,14 +1214,14 @@ def test_what_is_deleted_is_gone_from_every_file(tmp_path):
             ]
             for event in kept:
                 ours.add(event)
-            await ours.save()
+            await ours.keeper.save()
 
             def seen():
                 raw = b"".join(path.read_bytes() for path in tmp_path.iterdir())
                 return sum(event.event_id.encode() in raw for event in kept)
 
             assert seen() == 300
-            await ours.forget(now_us(), 30, [device])
+            await ours.keeper.forget(now_us(), 30, [device])
             assert seen() == 0
 
     run(check())
@@ -1229,8 +1230,8 @@ def test_what_is_deleted_is_gone_from_every_file(tmp_path):
 def test_a_band_full_of_noise_does_not_fill_the_disk_until_somebody_tidies_up(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(history, "MOST", 50)
-    monkeypatch.setattr(signals, "_TRIM_AFTER", 100)
+    monkeypatch.setattr(history, "TABLE", history.TABLE._replace(most=50))
+    monkeypatch.setattr(keeping, "_TRIM_AFTER", 100)
 
     async def check():
         async with a_history(tmp_path) as store:
@@ -1239,7 +1240,7 @@ def test_a_band_full_of_noise_does_not_fill_the_disk_until_somebody_tidies_up(
                 last = [an_event() for _ in range(10)]
                 for event in last:
                     ours.add(event)
-                await ours.save()
+                await ours.keeper.save()
                 found = await store.run(
                     lambda conn: conn.execute("SELECT count(*) FROM signals").fetchone()[0]
                 )
@@ -1268,17 +1269,17 @@ def test_the_newest_word_about_a_signal_counts(tmp_path, monkeypatch):
             # The first attempt fails after there is something newer.
             monkeypatch.setattr(store, "run", later)
             ours.add(first)
-            attempts = [asyncio.create_task(ours.save())]
+            attempts = [asyncio.create_task(ours.keeper.save())]
             await asyncio.sleep(0)
             ours.add(second)
-            attempts.append(asyncio.create_task(ours.save()))
+            attempts.append(asyncio.create_task(ours.keeper.save()))
             await asyncio.sleep(0)
             slow.set()
             failed, saved = await asyncio.gather(*attempts, return_exceptions=True)
             assert (type(failed), saved) == (StoreError, None)
             assert await works(lambda conn: history.page(conn, EventQuery())) == [second]
             ours.add(third)
-            await ours.save()
+            await ours.keeper.save()
             assert await works(lambda conn: history.page(conn, EventQuery())) == [third]
 
     run(check())
@@ -1291,7 +1292,8 @@ def test_a_page_that_is_too_slow_knows_that_it_missed_signals():
     async def check():
         slow = streams.PageStream(PlayedSocket(), None, None, time.monotonic)
         many = tuple(an_event() for _ in range(stream.MOST_SIGNALS + 1))
-        tell = streams.Streams._tell_signals
+        news = streams.Streams(Mock(), Mock(), Mock(), time.monotonic)._signals
+        tell = news.tell
         tell(slow, ())
         assert slow.waiting == 0
         tell(slow, many[:1])
@@ -1299,9 +1301,9 @@ def test_a_page_that_is_too_slow_knows_that_it_missed_signals():
         for _ in range(streams._ENOUGH):
             slow.send(stream.AllTold())
         tell(slow, ())
-        assert not slow.missed
+        assert slow not in news._missed
         tell(slow, many[:1])
-        assert slow.missed
+        assert slow in news._missed
         sent = [msgspec.json.decode(text) for text in slow._waiting]
         sent = [message for message in sent if message["type"] == "signals"]
         assert [(len(m["events"]), m["missed"]) for m in sent] == [(1, False), (200, True)]
@@ -1309,7 +1311,7 @@ def test_a_page_that_is_too_slow_knows_that_it_missed_signals():
         slow._waiting.clear()
         tell(slow, ())
         assert msgspec.json.decode(slow._waiting[0])["missed"] is True
-        assert not slow.missed
+        assert slow not in news._missed
 
     run(check())
 

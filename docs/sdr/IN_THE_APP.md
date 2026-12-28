@@ -26,6 +26,9 @@ To listen, an administrator first chooses a plan under **Band plans** and accept
 notice there ([why](../architecture/decisions/0058-let-people-hear-and-keep-only-what-is-meant-for-everyone.md)).
 The plan for the [United Kingdom](BAND_PLANS.md) comes with the app.
 
+[Decoders](DECODER_PLUGINS.md), for weather sensors, aircraft, ships and more, are set up under
+**Radio → Decoders**, after a notice of their own.
+
 [The overview](README.md#the-console) describes the pages. In the app they have no page
 for accounts, and no sign-in.
 
@@ -95,7 +98,8 @@ Tokens for programs are not offered in the app.
 
 Measured on x86-64 with a stand-in that makes the samples, one radio in use and one page
 open: the whole app takes about 235 MB of memory and 40 % of one processor core, some of
-that for making the samples. **It is not measured on a Raspberry Pi.** With the radio off,
+that for making the samples. The decoders add about 130 MB, also while they wait; the option
+`radio_decoders` switches them off. **It is not measured on a Raspberry Pi.** With the radio off,
 none of its processes run.
 
 If the machine runs out of memory, the radio's processes are ended before Home Assistant
@@ -147,8 +151,8 @@ app's log says. Read what you copy from the log before you publish it.
 | | On a machine of its own | In the app |
 | --- | --- | --- |
 | Started by | Docker Compose, a container for each process | the app's own supervisor (s6), all in one container |
-| Processes | all but `gate` | `controller`, `api`, `scanner`, `dsp`, `agent`, and `gate` if the port is open |
-| Kept apart by | containers | users, three AppArmor profiles, a seccomp filter |
+| Processes | all but `gate` | `controller`, `api`, `scanner`, `dsp`, `agent`, five `decoder-…`, and `gate` if the port is open |
+| Kept apart by | containers | users, four AppArmor profiles, a seccomp filter |
 | In front | `web` | the app, on a Unix socket that lets in root only |
 | Who is asking | an account with a password | Home Assistant |
 | Sticks | every stick of the group `sdr-usb` | the one in `radio_stick` |

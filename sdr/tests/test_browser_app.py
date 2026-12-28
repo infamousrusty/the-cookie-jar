@@ -419,7 +419,8 @@ def test_what_holds_for_everybody_is_asked_for_once_more():
             person = await visit()
             await person.page.goto(house.address + "#/radio/bands")
             card = person.page.locator("section.card", has=person.heading("Notices"))
-            await card.get_by_role("button", name="Read and accept").click()
+            # One for each notice, and this is the first of them.
+            await card.get_by_role("button", name="Read and accept").first.click()
             sheet = person.page.get_by_role("dialog", name=LISTENING.title)
             await sheet.get_by_role("button", name="I accept this for the platform").click()
             sure = person.page.get_by_role("dialog", name="Please confirm")

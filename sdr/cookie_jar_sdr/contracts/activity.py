@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Final
 
 import msgspec
 from msgspec import Meta
@@ -28,6 +28,7 @@ from .base import (
     Width,
     whole,
 )
+from .capabilities import Gain
 from .devices import DeviceId
 from .scanning import JobId
 
@@ -101,6 +102,19 @@ class SignalEvent(Contract, frozen=True, kw_only=True):
             raise ValueError("a mean level is above the peak")
 
 
+#: Why a decoder is in its state, besides the error codes. Like those they are never renamed.
+DECODER_REASONS: Final[dict[str, str]] = {
+    "taken_by_person": "A person has the radio, and it is tuned to another place.",
+    "taken_by_decoder": "Another decoder has the radio, and both do not fit into its band.",
+    "no_decoder": "The program for this kind does not run on the machine of the radio.",
+    "too_slow": "The program does not keep up with the radio, or it hangs.",
+    "too_many_restarts": "The program has ended too often within an hour.",
+    "decoder_ended": "The program has ended by itself.",
+    "decoder_missing": "The program is not installed there.",
+    "cannot_start": "The program could not be started.",
+}
+
+
 class DecoderState(StrEnum):
     """The life of a decoder worker."""
 
@@ -134,15 +148,29 @@ class DecoderInstance(Contract, frozen=True, kw_only=True):
     name: Name
     device_id: DeviceId
     frequency_hz: Hertz
+    #: The settings with which it opens the radio, if nobody has it.
+    automatic_gain: bool = False
+    gain: Gain | None = None
+    correction_ppm: Annotated[float, Meta(ge=-1000, le=1000)] = 0.0
     enabled: bool
     state: DecoderState
+    #: Why it waits: an error code, or a word of ``DECODER_REASONS``.
+    reason: Code | None = None
     program_version: Label = ""
     limits: DecoderLimits = DecoderLimits()
     restarts: Count = 0
     results: Count = 0
+    #: Results that were left out, because there were too many or they were damaged.
     refused: Count = 0
+    #: Samples that never reached the program.
+    lost_samples: Count = 0
+    last_result_at: UtcTime | None = None
     error: Code | None = None
     changed_at: UtcTime
+
+    def __post_init__(self) -> None:
+        if self.automatic_gain and self.gain is not None:
+            raise ValueError("gain is either automatic or a value")
 
 
 class IdMode(StrEnum):
@@ -160,6 +188,41 @@ FieldName = Annotated[str, Meta(pattern=whole(r"[a-z][a-z0-9_]{0,47}"))]
 FieldText = Annotated[str, Meta(max_length=40, pattern=whole(r"[A-Za-z0-9._+/:-]*"))]
 FieldNumber = Annotated[float, Meta(ge=-1e15, le=1e15)]
 FieldCount = Annotated[int, Meta(ge=-(2**53) + 1, le=2**53 - 1)]
+FieldValue = FieldText | FieldCount | FieldNumber | bool
+
+
+class DecoderPlace(Part, frozen=True, kw_only=True):
+    """Where a decoder can listen, and how much of the band it needs there."""
+
+    name: Name
+    frequency_hz: Hertz
+    bandwidth_hz: Width
+    sample_rate_sps: SampleRate
+
+
+class DecoderSubject(Part, frozen=True, kw_only=True):
+    """What a decoder can tell of one sort of thing. Nothing else is kept."""
+
+    kind: Slug
+    id_mode: IdMode
+    #: The names of the fields, each with its unit.
+    fields: tuple[FieldName, ...]
+
+
+class DecoderKind(Contract, frozen=True, kw_only=True):
+    """A decoder that this platform has."""
+
+    kind: Slug
+    title: Name
+    about: Text
+    #: The program that does the work, and its licence.
+    program: Label
+    licence: Label
+    content: ContentClass
+    places: Annotated[tuple[DecoderPlace, ...], Meta(min_length=1, max_length=32)]
+    subjects: tuple[DecoderSubject, ...]
+    #: Why it cannot be used, if it cannot.
+    locked: Text | None = None
 
 
 class DecoderResult(Contract, frozen=True, kw_only=True):
@@ -183,9 +246,9 @@ class DecoderResult(Contract, frozen=True, kw_only=True):
     content: ContentClass
     frequency_hz: Hertz | None = None
     level_dbfs: Dbfs | None = None
-    fields: Annotated[
-        dict[FieldName, FieldText | FieldCount | FieldNumber | bool], Meta(max_length=64)
-    ] = msgspec.field(default_factory=dict)
+    fields: Annotated[dict[FieldName, FieldValue], Meta(max_length=64)] = msgspec.field(
+        default_factory=dict
+    )
     text: Text | None = None
     #: Of the whole text, also where less of it or nothing is kept.
     text_length: Count = 0

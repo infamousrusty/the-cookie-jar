@@ -11,6 +11,7 @@ import aiohttp
 
 from ..link.media import MEDIA_DOWN, MEDIA_PATH, FrameWire
 from ..link.nodes import DOWN, NODE_PATH, UP
+from ..link.sockets import decoder_user
 from ..link.ways import Local, keep_connected
 from ..link.wire import Wire
 from ..runtime import ConfigError, Paths, work_until_stopped
@@ -23,14 +24,15 @@ log = logging.getLogger(__name__)
 AGENTS: Final = ("agent", "agent-net")
 
 
-async def relay(paths: Paths, agents: tuple[str, ...]) -> None:
+async def relay(paths: Paths, agents: tuple[str, ...], decoders: tuple[str, ...] = ()) -> None:
     """Connect everything, and go on until cancelled.
 
     On a machine that has joined another one, ``uplink`` stands where the controller is
     here, and nothing else is different.
     """
     clock = asyncio.get_running_loop().time
-    listening = Listening(paths, clock)
+    listening = Listening(paths, clock, decoders)
+    await listening.start()
     middle = Relay(agents, clock, listening)
 
     async def keep_agent(name: str) -> None:
@@ -68,17 +70,31 @@ async def relay(paths: Paths, agents: tuple[str, ...]) -> None:
         await listening.stop()
 
 
+def _names(text: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(name.strip() for name in text.split(",") if name.strip()))
+
+
 def _agents(environment: Mapping[str, str]) -> tuple[str, ...]:
-    text = environment.get("SDR_AGENTS", "agent")
-    agents = tuple(dict.fromkeys(name.strip() for name in text.split(",")))
-    if not set(agents) <= set(AGENTS):
+    agents = _names(environment.get("SDR_AGENTS", "agent"))
+    if not agents or not set(agents) <= set(AGENTS):
         raise ConfigError(f"SDR_AGENTS: choose from {', '.join(AGENTS)}")
     return agents
+
+
+def _decoders(environment: Mapping[str, str]) -> tuple[str, ...]:
+    """The decoders that there is a socket for."""
+    kinds = _names(environment.get("SDR_DECODERS", ""))
+    for kind in kinds:
+        try:
+            decoder_user(kind)
+        except ValueError as exc:
+            raise ConfigError(f"SDR_DECODERS: {exc}") from None
+    return kinds
 
 
 async def serve(environment: Mapping[str, str]) -> None:
     """Run until the process is told to stop."""
     keep_memory()
-    work = relay(Paths.read(environment), _agents(environment))
+    work = relay(Paths.read(environment), _agents(environment), _decoders(environment))
     log.info("ready")
     await work_until_stopped(work)

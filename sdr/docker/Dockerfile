@@ -5,14 +5,16 @@
 # The console shares two files with the app. They come from its folder, which is a second
 # build context, named "app" (compose.yaml).
 #
-# Three images come out of it. "agent" has the radio libraries and nothing else that
+# Four images come out of it. "agent" has the radio libraries and nothing else that
 # the others need. "service" runs the controller, the api, the signal processing and, on a
 # machine that has joined a platform elsewhere, the way to it (compose.node.yaml).
-# "web" is the web server in front. Every service has a user of its own, whose number
+# "decoders" has the programs that decode, and nothing that could reach a radio or the
+# database. "web" is the web server in front. Every service has a user of its own, whose number
 # is in cookie_jar_sdr/link/sockets.py: the kernel tells a service by it who calls.
 #
 # The base images are fixed by digest, the Python packages by the hashes in the .txt
-# files (scripts/lock_sdr.sh), and the libraries in C by commit (native/sources.txt).
+# files (scripts/lock_sdr.sh), and what is in C by commit (native/sources.txt and
+# native/decoders.txt).
 # Nothing is installed from a distribution, so a rebuild is the same build.
 
 FROM python:3.13.18-trixie@sha256:c755b9da2bbf247d2ee0b9ea65436657f28b6e16fe086a8f5a3db99eea1d46de AS native
@@ -27,6 +29,14 @@ RUN /src/native/build.sh /opt/sdr /tmp/work \
   && cp -a /opt/sdr/lib/*.so.* /opt/sdr/lib/SoapySDR /out/opt/sdr/lib/ \
   && cp -a /opt/sdr/share/sources /out/opt/sdr/share/ \
   && find /out/opt/sdr/lib -type f -exec strip --strip-unneeded {} +
+
+FROM python:3.13.18-trixie@sha256:c755b9da2bbf247d2ee0b9ea65436657f28b6e16fe086a8f5a3db99eea1d46de AS programs
+COPY docker/build.txt /src/
+RUN pip install --no-cache-dir --disable-pip-version-check --root-user-action=ignore \
+    --only-binary=:all: --require-hashes -r /src/build.txt
+COPY native/fetch.sh native/build-decoders.sh native/decoders.txt /src/native/
+RUN /src/native/build-decoders.sh /opt/sdr /tmp/work \
+  && strip --strip-unneeded /opt/sdr/bin/*
 
 # --require-hashes  the same bytes on every build, or no build
 # --isolated        no other index than the one named here
@@ -60,6 +70,18 @@ LABEL org.opencontainers.image.title="The Cookie Jar SDR platform, agent" \
       org.opencontainers.image.licenses="GPL-3.0-or-later"
 USER 7104:7104
 CMD ["python", "-m", "cookie_jar_sdr.agent"]
+
+FROM base AS decoders
+COPY --from=programs /opt/sdr/ /opt/sdr/
+# The same two packages as the agent.
+COPY --from=packages /out/agent/ /opt/sdr/packages/
+RUN python -m compileall -q /opt/sdr/app /opt/sdr/packages
+ENV PATH=/opt/sdr/bin:/usr/local/bin:/usr/bin:/bin \
+    SDR_VERSIONS=/opt/sdr/share/sources/decoders.txt
+LABEL org.opencontainers.image.title="The Cookie Jar SDR platform, decoders" \
+      org.opencontainers.image.licenses="GPL-3.0-or-later"
+USER 7110:7110
+CMD ["python", "-m", "cookie_jar_sdr.decoders"]
 
 # Nothing is in here. The second build context takes its place.
 FROM scratch AS app

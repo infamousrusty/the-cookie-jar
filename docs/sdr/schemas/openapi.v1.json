@@ -6434,6 +6434,800 @@
         }
       }
     },
+    "/decoder-kinds": {
+      "get": {
+        "operationId": "decoder_kinds.list",
+        "summary": "The decoders that this platform has, and what each of them may tell",
+        "tags": [
+          "decoder_kinds"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "viewer",
+        "x-password-again": false,
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KindList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/decoders": {
+      "get": {
+        "operationId": "decoders.list",
+        "summary": "The decoders that were set up, and how they are",
+        "tags": [
+          "decoders"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "viewer",
+        "x-password-again": false,
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecoderList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "decoders.create",
+        "summary": "Let a decoder work with a radio, whenever no person has it",
+        "tags": [
+          "decoders"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "administrator",
+        "x-password-again": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecoderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecoderInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: notice_needed, not_allowed, foreign_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Refused: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused: name_taken, too_many, not_offered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Refused: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: out_of_range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/decoders/{decoder_id}": {
+      "patch": {
+        "operationId": "decoders.change",
+        "summary": "Change a decoder, stop it, or start it again",
+        "tags": [
+          "decoders"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "administrator",
+        "x-password-again": false,
+        "parameters": [
+          {
+            "name": "decoder_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecoderChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecoderInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: notice_needed, not_allowed, foreign_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Refused: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused: name_taken, too_many, not_offered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Refused: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: out_of_range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "decoders.remove",
+        "summary": "Forget a decoder. What it has understood stays until it is too old",
+        "tags": [
+          "decoders"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "administrator",
+        "x-password-again": false,
+        "parameters": [
+          {
+            "name": "decoder_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: not_allowed, foreign_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Refused: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/decoder-results": {
+      "get": {
+        "operationId": "decoder_results.list",
+        "summary": "What the decoders have understood, the newest first",
+        "tags": [
+          "decoder_results"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "viewer",
+        "x-password-again": false,
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?:dr_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          {
+            "name": "decoder_id",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?:dc_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          {
+            "name": "subject_kind",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 40,
+                  "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          {
+            "name": "subject",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/stream": {
       "get": {
         "operationId": "stream.open",
@@ -7177,6 +7971,17 @@
         ],
         "additionalProperties": false
       },
+      "ContentClass": {
+        "title": "ContentClass",
+        "description": "How far something heard reaches into what somebody said or owns.\n\nThe switches for storing, showing and passing on work by this class and not\nby decoder, so a new decoder cannot widen what is kept.",
+        "enum": [
+          "beacon",
+          "identifier",
+          "message",
+          "signal",
+          "speech"
+        ]
+      },
       "CorrectionRange": {
         "title": "CorrectionRange",
         "description": "Frequency correction in parts per million.",
@@ -7202,6 +8007,664 @@
         "required": [
           "low_ppm",
           "high_ppm"
+        ],
+        "additionalProperties": false
+      },
+      "DecoderChange": {
+        "title": "DecoderChange",
+        "description": "What to change of a decoder. What is absent stays. A gain ends the automatic one, and\nthe other way round. To start one that has failed, enable it again.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80,
+                "minLength": 1,
+                "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "frequency_hz": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 300000000000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "automatic_gain": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "gain": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": -200,
+                "maximum": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "correction_ppm": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": -1000,
+                "maximum": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecoderLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "DecoderInstance": {
+        "title": "DecoderInstance",
+        "description": "One decoder at work on one radio.",
+        "type": "object",
+        "properties": {
+          "v": {
+            "const": 1
+          },
+          "decoder_id": {
+            "type": "string",
+            "pattern": "^(?:dc_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+          },
+          "kind": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+          },
+          "device_id": {
+            "type": "string",
+            "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+          },
+          "frequency_hz": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 300000000000
+          },
+          "automatic_gain": {
+            "type": "boolean",
+            "default": false
+          },
+          "gain": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": -200,
+                "maximum": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "correction_ppm": {
+            "type": "number",
+            "minimum": -1000,
+            "maximum": 1000,
+            "default": 0.0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DecoderState"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "program_version": {
+            "type": "string",
+            "maxLength": 80,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+            "default": ""
+          },
+          "limits": {
+            "$ref": "#/components/schemas/DecoderLimits",
+            "default": {
+              "memory_mib": 256,
+              "results_per_s": 50,
+              "restarts_per_hour": 6,
+              "silence_s": 60.0
+            }
+          },
+          "restarts": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "default": 0
+          },
+          "results": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "default": 0
+          },
+          "refused": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "default": 0
+          },
+          "lost_samples": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "default": 0
+          },
+          "last_result_at": {
+            "anyOf": [
+              {
+                "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "changed_at": {
+            "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "v",
+          "decoder_id",
+          "kind",
+          "name",
+          "device_id",
+          "frequency_hz",
+          "enabled",
+          "state",
+          "changed_at"
+        ],
+        "additionalProperties": false
+      },
+      "DecoderKind": {
+        "title": "DecoderKind",
+        "description": "A decoder that this platform has.",
+        "type": "object",
+        "properties": {
+          "v": {
+            "const": 1
+          },
+          "kind": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+          },
+          "about": {
+            "type": "string",
+            "maxLength": 500,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+          },
+          "program": {
+            "type": "string",
+            "maxLength": 80,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+          },
+          "licence": {
+            "type": "string",
+            "maxLength": 80,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+          },
+          "content": {
+            "$ref": "#/components/schemas/ContentClass"
+          },
+          "places": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DecoderPlace"
+            },
+            "maxItems": 32,
+            "minItems": 1
+          },
+          "subjects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DecoderSubject"
+            }
+          },
+          "locked": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "v",
+          "kind",
+          "title",
+          "about",
+          "program",
+          "licence",
+          "content",
+          "places",
+          "subjects"
+        ],
+        "additionalProperties": false
+      },
+      "DecoderLimits": {
+        "title": "DecoderLimits",
+        "description": "What one decoder may use.",
+        "type": "object",
+        "properties": {
+          "memory_mib": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 4096,
+            "default": 256
+          },
+          "results_per_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 50
+          },
+          "restarts_per_hour": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60,
+            "default": 6
+          },
+          "silence_s": {
+            "type": "number",
+            "minimum": 5,
+            "maximum": 3600,
+            "default": 60.0
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "DecoderList": {
+        "title": "DecoderList",
+        "description": "The decoders that were set up, the oldest first.",
+        "type": "object",
+        "properties": {
+          "decoders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DecoderInstance"
+            }
+          }
+        },
+        "required": [
+          "decoders"
+        ],
+        "additionalProperties": false
+      },
+      "DecoderPlace": {
+        "title": "DecoderPlace",
+        "description": "Where a decoder can listen, and how much of the band it needs there.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+          },
+          "frequency_hz": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 300000000000
+          },
+          "bandwidth_hz": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000
+          },
+          "sample_rate_sps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000
+          }
+        },
+        "required": [
+          "name",
+          "frequency_hz",
+          "bandwidth_hz",
+          "sample_rate_sps"
+        ],
+        "additionalProperties": false
+      },
+      "DecoderRequest": {
+        "title": "DecoderRequest",
+        "description": "Let a decoder of this kind work with this radio. The frequency is that of one of the\nplaces of the kind. How the radio is set counts only while no person has it.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+          },
+          "device_id": {
+            "type": "string",
+            "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+          },
+          "frequency_hz": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 300000000000
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "automatic_gain": {
+            "type": "boolean",
+            "default": false
+          },
+          "gain": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": -200,
+                "maximum": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "correction_ppm": {
+            "type": "number",
+            "minimum": -1000,
+            "maximum": 1000,
+            "default": 0.0
+          },
+          "limits": {
+            "$ref": "#/components/schemas/DecoderLimits",
+            "default": {
+              "memory_mib": 256,
+              "results_per_s": 50,
+              "restarts_per_hour": 6,
+              "silence_s": 60.0
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "device_id",
+          "frequency_hz"
+        ],
+        "additionalProperties": false
+      },
+      "DecoderResult": {
+        "title": "DecoderResult",
+        "description": "One thing that a decoder understood.\n\n``fields`` holds single values with a unit in the name, and words but no\nsentences. Text that somebody wrote goes to ``text`` alone, and only where the\nclass of the result may be kept; otherwise ``text_length`` says that there was\nsome. Whether a *number* in ``fields`` identifies somebody is for the part that\nreads the decoder's output to know; no form can tell.",
+        "type": "object",
+        "properties": {
+          "v": {
+            "const": 1
+          },
+          "result_id": {
+            "type": "string",
+            "pattern": "^(?:dr_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+          },
+          "decoder_id": {
+            "type": "string",
+            "pattern": "^(?:dc_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+          },
+          "device_id": {
+            "type": "string",
+            "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+          },
+          "heard_at": {
+            "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+            "type": "string",
+            "format": "date-time"
+          },
+          "subject_kind": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 80,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+            "default": ""
+          },
+          "id_mode": {
+            "$ref": "#/components/schemas/IdMode",
+            "default": "none"
+          },
+          "content": {
+            "$ref": "#/components/schemas/ContentClass"
+          },
+          "frequency_hz": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 300000000000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "level_dbfs": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": -200,
+                "maximum": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "fields": {
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^(?:[a-z][a-z0-9_]{0,47})$(?!\\n)"
+            },
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 40,
+                  "pattern": "^(?:[A-Za-z0-9._+/:-]*)$(?!\\n)"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "number",
+                  "minimum": -1000000000000000.0,
+                  "maximum": 1000000000000000.0
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "maxProperties": 64,
+            "default": {}
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "text_length": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "default": 0
+          },
+          "simulated": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "v",
+          "result_id",
+          "decoder_id",
+          "device_id",
+          "heard_at",
+          "subject_kind",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "DecoderState": {
+        "title": "DecoderState",
+        "description": "The life of a decoder worker.",
+        "enum": [
+          "failed",
+          "paused",
+          "restarting",
+          "running",
+          "starting",
+          "stopped"
+        ]
+      },
+      "DecoderSubject": {
+        "title": "DecoderSubject",
+        "description": "What a decoder can tell of one sort of thing. Nothing else is kept.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+          },
+          "id_mode": {
+            "$ref": "#/components/schemas/IdMode"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(?:[a-z][a-z0-9_]{0,47})$(?!\\n)"
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "id_mode",
+          "fields"
         ],
         "additionalProperties": false
       },
@@ -7968,6 +9431,15 @@
         "required": [],
         "additionalProperties": false
       },
+      "IdMode": {
+        "title": "IdMode",
+        "description": "What ``subject`` is.",
+        "enum": [
+          "hashed",
+          "none",
+          "plain"
+        ]
+      },
       "ImportRequest": {
         "title": "ImportRequest",
         "description": "What to take from a file: all of it or nothing.\n\nAn entry with the id of one that is there is that one. An entry without an id is the\none that has the same name, frequency and mode, or for the others the same name, unless\nthe file names that one by its id. When something was changed is not taken from a file.",
@@ -8111,6 +9583,23 @@
         "required": [
           "node_id",
           "key"
+        ],
+        "additionalProperties": false
+      },
+      "KindList": {
+        "title": "KindList",
+        "description": "The decoders that this platform has.",
+        "type": "object",
+        "properties": {
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DecoderKind"
+            }
+          }
+        },
+        "required": [
+          "kinds"
         ],
         "additionalProperties": false
       },
@@ -9346,6 +10835,35 @@
             }
           }
         }
+      },
+      "ResultPage": {
+        "title": "ResultPage",
+        "description": "Results, the newest first.",
+        "type": "object",
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DecoderResult"
+            }
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:dr_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "additionalProperties": false
       },
       "Resume": {
         "title": "Resume",

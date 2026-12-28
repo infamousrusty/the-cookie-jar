@@ -13,6 +13,7 @@ import { bookmarks } from "./bookmarks.js";
 import { hardware } from "./hardware.js";
 import { live } from "./live.js";
 import { streamAddress } from "./place.js";
+import { decoders } from "./decoders.js";
 import { Controls } from "./radio.js";
 import { receivers } from "./receivers.js";
 import { scanner } from "./scanner.js";
@@ -24,6 +25,7 @@ export const PAGES = [
   { route: "receivers", label: "Receivers", view: receivers },
   { route: "scanner", label: "Scanner", view: scanner },
   { route: "activity", label: "Activity", view: activity },
+  { route: "decoders", label: "Decoders", view: decoders },
   { route: "bookmarks", label: "Bookmarks", view: bookmarks },
   { route: "bands", label: "Band plans", view: bands },
   { route: "hardware", label: "Hardware", view: hardware },

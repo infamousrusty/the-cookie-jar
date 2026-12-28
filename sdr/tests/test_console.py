@@ -22,6 +22,7 @@ from test_frames import AUDIO, SPECTRUM
 from cookie_jar_sdr.api.console import OWN, SHARED, Console
 from cookie_jar_sdr.contracts import (
     ERROR_CODES,
+    DecoderState,
     Detection,
     Flag,
     ReceiveMode,
@@ -31,8 +32,10 @@ from cookie_jar_sdr.contracts import (
     ScanState,
     Timing,
 )
+from cookie_jar_sdr.contracts.activity import DECODER_REASONS
 from cookie_jar_sdr.contracts.frames import numbered
 from cookie_jar_sdr.contracts.scanning import REASONS
+from cookie_jar_sdr.kinds import KINDS
 from cookie_jar_sdr.runtime import ConfigError
 
 OURS, OF_THE_APP = CONSOLE
@@ -197,6 +200,32 @@ def test_the_console_knows_every_kind_of_scan(tmp_path):
     # A new profile begins with what the platform would take if nothing was said.
     assert fresh["detection"] == json.loads(msgspec.json.encode(Detection()))
     assert fresh["timing"] == json.loads(msgspec.json.encode(Timing()))
+
+
+def test_the_console_knows_every_state_of_a_decoder_and_every_unit(tmp_path):
+    states, reasons = json.dumps(sorted(DecoderState)), json.dumps(sorted(DECODER_REASONS))
+    fields = sorted({f for k in KINDS.values() for s in k.published.subjects for f in s.fields})
+    script = (
+        'import { decoderReason, decoderState, fieldName } from "./decoding.js";'
+        f"const words = {states}.map((state) => decoderState({{ state }})[0]);"
+        f"const said = {reasons}.map((reason) => decoderReason({{ enabled: true, reason }}));"
+        f"console.log(JSON.stringify([words, said, {json.dumps(fields)}.map(fieldName)]));"
+    )
+    (tmp_path / "ask.js").write_text(script, "utf-8")
+    words, said, read = json.loads(_node(tmp_path, "ask.js"))
+    assert len(set(words)) == len(DecoderState)
+    assert not set(words) & {state.value for state in DecoderState}
+    assert len(set(said)) == len(DECODER_REASONS)
+    assert not [text for text in said if "The platform refused this" in text]
+    # A field without a unit has none in the list here, and no two fields read the same.
+    plain = {name for name, (_, unit) in zip(fields, read, strict=True) if not unit}
+    assert plain == {
+        *("battery_ok", "block", "call_sign", "category", "channel", "label", "latitude"),
+        *("lightning_strikes", "longitude", "model", "name", "on_ground", "ship_type"),
+        "spreading_factor",
+        *("sort", "squawk", "status", "symbol", "uv_index"),
+    }
+    assert len({tuple(one) for one in read}) == len(fields)
 
 
 def test_every_code_of_the_platform_has_a_text(tmp_path):

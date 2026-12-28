@@ -35,6 +35,21 @@ class Service(IntEnum):
     UPLINK = 7108
     #: Not a part of the platform: what decides on the gateway what a serial device is sent.
     GUARD = 7109
+    # The decoders, each by the name of its kind.
+    RTL433 = 7110
+    ADSB = 7111
+    AIS = 7112
+    APRS = 7113
+    ACARS = 7114
+    LORA = 7115
+
+
+def decoder_user(kind: str) -> Service:
+    """The user of the decoder of this kind."""
+    service = Service.__members__.get(kind.upper())
+    if service is None or service < Service.RTL433:
+        raise ValueError(f"no such decoder: {kind}")
+    return service
 
 
 def expected_uid(service: Service, *, listener: Service) -> int:

@@ -33,9 +33,11 @@ from cookie_jar_sdr.api.guard import COOKIE, Pace
 from cookie_jar_sdr.api.service import BASE, Api
 from cookie_jar_sdr.controller import passwords
 from cookie_jar_sdr.controller.service import Controller
+from cookie_jar_sdr.decoders.service import decode_as
 from cookie_jar_sdr.dsp.service import relay
 from cookie_jar_sdr.interface import OPERATIONS
 from cookie_jar_sdr.interface.operations import HOUSE_OPERATIONS
+from cookie_jar_sdr.kinds import KINDS
 from cookie_jar_sdr.link import Call, CallClient
 from cookie_jar_sdr.link.joining import NodeKey
 from cookie_jar_sdr.link.nodes import DOWN, KEY_HEADER, NODE_PATH, Report, write
@@ -104,7 +106,11 @@ class Platform:
         self.in_house = in_house
         self.console = console
         self.paths = Paths(state=folder / "state", run=folder / "run")
-        for name in ("controller", "local", "api", "node", "agent", "scanner", "gate", "serial"):
+        decoders = (f"decoder-{kind}" for kind in KINDS)
+        for name in (
+            *("controller", "local", "api", "node", "agent", "scanner", "gate", "serial"),
+            *decoders,
+        ):
             (self.paths.run / name).mkdir(parents=True, exist_ok=True)
         self.controller = Controller(self.paths, authority, in_house=in_house)
         self.pace = Pace(burst=100_000)
@@ -368,6 +374,9 @@ class Machine:
         }
         self.agent: Agent | None = None
         self.relay: asyncio.Task[None] | None = None
+        #: The kinds of decoders that may come to this machine, and what they are.
+        self.decoders: tuple[str, ...] = ()
+        self._decoding: list[asyncio.Task[None]] = []
         #: The way to the platform, if this machine has joined one.
         self.uplink: asyncio.Task[None] | None = None
 
@@ -392,7 +401,17 @@ class Machine:
     def start_relay(self) -> None:
         if self.key is not None:
             self.uplink = asyncio.create_task(uplink(self.paths, self.key, self.serial))
-        self.relay = asyncio.create_task(relay(self.paths, ("agent",)))
+        self.relay = asyncio.create_task(relay(self.paths, ("agent",), self.decoders))
+
+    def start_decoder(self, kind: str) -> None:
+        """Its programs are those on the path."""
+        self._decoding.append(asyncio.create_task(decode_as(self.paths, kind)))
+
+    async def stop_decoders(self) -> None:
+        some, self._decoding = self._decoding, []
+        for one in some:
+            one.cancel()
+        await asyncio.gather(*some, return_exceptions=True)
 
     async def stop_relay(self) -> None:
         for one in filter(None, (self.relay, self.uplink)):
@@ -406,6 +425,7 @@ class Machine:
         return self
 
     async def __aexit__(self, *_: object) -> None:
+        await self.stop_decoders()
         await self.stop_relay()
         await self.stop_agent()
 

@@ -77,6 +77,10 @@ class Paths(NamedTuple):
         devices of gateways."""
         return self.run / "serial" / "bridge.sock"
 
+    def decoder_socket(self, kind: str) -> Path:
+        """Where the decoder of this kind reaches ``dsp``."""
+        return self.run / f"decoder-{kind}" / "dsp.sock"
+
     def agent_socket(self, agent: str) -> Path:
         """Where ``dsp`` reaches an agent."""
         return self.run / agent / "dsp.sock"

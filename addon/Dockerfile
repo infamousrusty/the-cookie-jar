@@ -10,7 +10,7 @@
 # stopped injecting BUILD_FROM in 2026.04.0 and no longer reads build.yaml, so
 # the base must be named here. Dependabot (docker ecosystem) proposes bumps.
 
-# -- the radio's two libraries in C --------------------------------------------
+# -- the radio's libraries and the programs of its decoders --------------------
 # On the machine that builds, whichever architecture the image is for: an
 # emulated compiler would take minutes. The sources are the commits of releases,
 # the same as in sdr/native/sources.txt; git's own checksum makes sure of them.
@@ -18,11 +18,20 @@ FROM --platform=$BUILDPLATFORM ghcr.io/home-assistant/base-python:3.13-alpine3.2
 ARG TARGETARCH
 ADD https://github.com/libusb/libusb.git#87a55632db62c9bdc58cd31d3ccfa673f1bb017f /src/libusb
 ADD https://github.com/osmocom/rtl-sdr.git#797f8143266d983c56d8f35d2d442527529dd8a5 /src/rtl-sdr
+# The programs of the decoders, as in sdr/native/decoders.txt, and the two libraries
+# that one of them needs: zlib 1.4 and zstd 1.6.0.
+ADD https://github.com/merbanan/rtl_433.git#3b4e086891264b66b6ed6315e3054d4ca4fd9150 /src/rtl_433
+ADD https://github.com/wiedehopf/readsb.git#621ea2f2f364e9eb25fea4c42888205547397cff /src/readsb
+ADD https://github.com/jvde-github/AIS-catcher.git#db348d0bff197ce78ff612cbc9a84d520df73a49 /src/AIS-catcher
+ADD https://github.com/EliasOenal/multimon-ng.git#4b396ad966dc4169f584d57db9ff69d8fec9a430 /src/multimon-ng
+ADD https://github.com/madler/zlib.git#99623ef7097352da7993ba614161fd6a311e046e /src/zlib
+ADD https://github.com/facebook/zstd.git#916e8e70b33317d469a41ee837e47317807815c8 /src/zstd
 COPY radio/ /src/build/
 RUN pip3 install --isolated --no-cache-dir --disable-pip-version-check --break-system-packages \
     --index-url https://pypi.org/simple --only-binary=:all: --require-hashes \
     -r /src/build/compiler.txt \
-  && /src/build/build.sh "${TARGETARCH}" /src /out
+  && /src/build/build.sh "${TARGETARCH}" /src /out \
+  && /src/build/build-decoders.sh "${TARGETARCH}" /src /out
 
 # -- the app -------------------------------------------------------------------
 FROM ghcr.io/home-assistant/base-python:3.13-alpine3.24-2026.11.1@sha256:e14a9fedad75787271e3a782f7f8b041f7f198c3a768102d609163f8ce8018e4
@@ -88,6 +97,8 @@ COPY start_receiver.py /usr/local/bin/wardrive-receiver
 # decides about the AppArmor profile. Their libraries come with their source.
 COPY start_radio.py /usr/local/bin/radio-controller
 COPY --from=radio /out/lib/ /usr/local/lib/radio/
+COPY --from=radio /out/bin/ /usr/local/lib/radio/bin/
+COPY rootfs/radio_decoders.txt /usr/local/lib/radio/decoders.txt
 COPY --from=radio /out/sources/ /usr/share/the-cookie-jar/sources/
 # The bridge is the container's main program (CMD below). The upload receiver
 # and the radio's processes are supervised s6 services beside it, which do
@@ -98,7 +109,7 @@ COPY s6-overlay/ /etc/s6-overlay/
 # belongs to the user that listens in it, and the group is the one that may come
 # near; "local" is for sdrctl. sdr/compose.yaml has the same ones as volumes, but
 # for "serial": the bridge listens there, for what other machines bring.
-RUN for name in api gate scanner dsp agent sdrctl; do \
+RUN for name in api gate scanner dsp agent decoder sdrctl; do \
       cp /usr/local/bin/radio-controller "/usr/local/bin/radio-${name}" || exit 1; \
     done \
   && chmod +x /run.sh /receiver.sh /radio.sh /backup.sh /this-copy.sh \
@@ -106,7 +117,9 @@ RUN for name in api gate scanner dsp agent sdrctl; do \
     /usr/local/bin/wardrive-receiver /usr/local/bin/radio-* \
     /etc/s6-overlay/s6-rc.d/*/run /etc/s6-overlay/s6-rc.d/*/finish \
   && for place in controller:7102:7101 node:7102:7103 scanner:7102:7106 \
-      gate:7102:7107 api:7101:0 agent:7104:7103 local:7102:7102 serial:0:7102; do \
+      gate:7102:7107 api:7101:0 agent:7104:7103 local:7102:7102 serial:0:7102 \
+      decoder-rtl433:7103:7110 decoder-adsb:7103:7111 decoder-ais:7103:7112 \
+      decoder-aprs:7103:7113 decoder-lora:7103:7115; do \
       folder="/srv/radio/run/${place%%:*}" \
       && mkdir -p "${folder}" && chown "${place#*:}" "${folder}" && chmod 2750 "${folder}" \
       || exit 1; \
@@ -131,7 +144,7 @@ LABEL \
   org.opencontainers.image.description="Home Assistant app: Biscuit BLE to MQTT bridge and admin UI" \
   org.opencontainers.image.source="https://github.com/infamousrusty/the-cookie-jar" \
   org.opencontainers.image.version="${BUILD_VERSION}" \
-  org.opencontainers.image.licenses="Apache-2.0 AND GPL-2.0-or-later AND LGPL-2.1-or-later"
+  org.opencontainers.image.licenses="Apache-2.0 AND GPL-2.0-or-later AND GPL-3.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause AND Zlib"
 
 # Home Assistant add-ons run as root by design: the Supervisor owns /data and
 # the add-on's s6 init starts as root, and privilege is constrained by the

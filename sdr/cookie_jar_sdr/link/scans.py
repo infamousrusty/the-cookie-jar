@@ -31,8 +31,8 @@ from ..contracts.base import Code, Hertz, Width
 from ..contracts.catalogue import BookmarkId, ReceiveMode
 from ..contracts.scanning import JobId
 from ..interface.scans import ScanAction
-from .media import Numbered
 from .nodes import Number, Refusal
+from .wire import Numbered, Took
 
 SCANNER_PATH: Final = "/scanner"
 
@@ -135,13 +135,6 @@ class View(Part, frozen=True, kw_only=True, tag_field="type", tag="view"):
 
     job_id: JobId
     view: SpectrumView
-
-
-class Took(Part, frozen=True, kw_only=True, tag_field="type", tag="took"):
-    """This frame and those before it have arrived."""
-
-    number: Numbered
-    sequence: Numbered
 
 
 class JobIs(Part, frozen=True, kw_only=True, tag_field="type", tag="job"):

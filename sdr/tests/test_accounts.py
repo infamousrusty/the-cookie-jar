@@ -60,6 +60,13 @@ BODIES = {
     },
     "scan_jobs.control": {"action": "stop"},
     "notices.accept": {"version": 1},
+    "decoders.create": {
+        "kind": "rtl-433",
+        "name": "Sensors",
+        "device_id": new_id(IdKind.DEVICE),
+        "frequency_hz": 433_920_000,
+    },
+    "decoders.change": {"enabled": False},
 }
 
 
@@ -73,6 +80,7 @@ def places(name: str) -> dict[str, str]:
         "plan_id": IdKind.PLAN,
         "profile_id": IdKind.PROFILE,
         "job_id": IdKind.JOB,
+        "decoder_id": IdKind.DECODER,
     }
     return {
         place: "listening" if place == "notice" else new_id(kinds[place])

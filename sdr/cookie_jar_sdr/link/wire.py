@@ -11,11 +11,13 @@ import contextlib
 import logging
 from collections import deque
 from collections.abc import Callable, Hashable
-from typing import Final
+from typing import Annotated, Final
 
 import msgspec
 from aiohttp import ClientWebSocketResponse, WSMsgType, web
+from msgspec import Meta
 
+from ..contracts import Part
 from .nodes import LARGEST_MESSAGE, read, write
 
 log = logging.getLogger(__name__)
@@ -25,6 +27,17 @@ log = logging.getLogger(__name__)
 _WAITING: Final = 256
 #: How long the last messages have to leave once the connection shall end.
 _LAST_WORDS_S: Final = 1.0
+
+
+#: Of what a message or a frame is about.
+Numbered = Annotated[int, Meta(ge=0, le=2**32 - 1)]
+
+
+class Took(Part, frozen=True, kw_only=True, tag_field="type", tag="took"):
+    """This frame and those before it have arrived."""
+
+    number: Numbered
+    sequence: Numbered
 
 
 class Wire[M: msgspec.Struct]:

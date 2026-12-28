@@ -19,7 +19,8 @@ abi <abi/3.0>,
 # the token for Home Assistant. So have the radio's processes, which take samples
 # from a USB stick and make sense of what the air says: the one that opens the
 # stick has a profile by itself, and only that one reaches USB (ADR-0060). The one
-# that other machines call has another, and only that one has a port (ADR-0061).
+# that other machines call has another, and only that one has a port (ADR-0061). So
+# have the decoders, which run programs that others have written (ADR-0062).
 #
 # The rest keeps what a taken-over process could do small: it may write to the
 # app's data and to temporary folders only, never to a program, a library or the
@@ -54,8 +55,8 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
   # Being stopped from outside, and s6 signalling its own.
   signal (receive) peer=unconfined,
   signal (receive) peer={runc,crun},
-  signal (send, receive) peer=*the_cookie_jar{,//integration,//receiver,//radio,//radio_agent,//radio_gate},
-  ptrace (read, readby) peer=*the_cookie_jar{,//integration,//receiver,//radio,//radio_agent,//radio_gate},
+  signal (send, receive) peer=*the_cookie_jar{,//integration,//receiver,//radio,//radio_agent,//radio_gate,//radio_decoder},
+  ptrace (read, readby) peer=*the_cookie_jar{,//integration,//receiver,//radio,//radio_agent,//radio_gate,//radio_decoder},
 
   # The image: read all of it, run the programs in it.
   /{,**} r,
@@ -103,6 +104,7 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
   /usr/local/bin/wardrive-receiver Cx -> receiver,
   /usr/local/bin/radio-{controller,api,scanner,dsp,sdrctl} Cx -> radio,
   /usr/local/bin/radio-agent Cx -> radio_agent,
+  /usr/local/bin/radio-decoder Cx -> radio_decoder,
   /usr/local/bin/radio-gate Cx -> radio_gate,
 
   profile integration flags=(attach_disconnected,mediate_deleted) {
@@ -278,5 +280,46 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
     /dev/bus/usb/{,**} rw,
     /sys/bus/usb/devices/ r,
     /sys/devices/**/usb[0-9]*/{,**} r,
+  }
+
+  # A decoder, and the program that it runs: written by others, and fed with what
+  # anybody sends. It reaches the signal processing at the one socket that is there
+  # for its user, and its own folder in memory. Nothing else of the radio or the app.
+  profile radio_decoder flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+
+    network unix stream,
+    unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, setopt, shutdown),
+
+    # It ends the program that it has started.
+    signal (send, receive) peer=*the_cookie_jar//radio_decoder,
+    signal (receive) peer=unconfined,
+    signal (receive) peer={runc,crun},
+    signal (receive) peer=*the_cookie_jar,
+    ptrace (readby) peer=*the_cookie_jar,
+
+    /usr/local/bin/radio-decoder r,
+    /usr/local/bin/python3* rmix,
+    # The programs stay in this profile.
+    /usr/local/lib/radio/bin/{,*} rmix,
+    /{,usr/,usr/local/}lib/{,**} rm,
+    /etc/ld-musl-*.path r,
+    /etc/ssl/{,**} r,
+    /app/ r,
+    /app/cookie_jar_sdr/{,**} r,
+    deny /{app,usr}/**/__pycache__/{,**} w,
+
+    # A process that starts another one closes what that shall not have, and looks
+    # there for what it has open.
+    @{PROC}/@{pid}/fd/ r,
+    # The programs are the first to go when the machine runs out of memory, and what
+    # one of them leaves behind is found in the list of all processes.
+    owner @{PROC}/@{pid}/oom_score_adj rw,
+    @{PROC}/ r,
+    @{PROC}/@{pid}/stat r,
+
+    /srv/radio/run/decoder-*/{,**} rw,
+    /dev/shm/ r,
+    owner /dev/shm/{,**} rwk,
   }
 }

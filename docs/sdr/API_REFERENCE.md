@@ -123,10 +123,16 @@ says that they mean it, for the next five minutes.
 | `GET /scan-jobs/{job_id}` | One scan | viewer |  |
 | `POST /scan-jobs/{job_id}/action` | Pause a scan, let it go on, pass over something, or stop it | operator |  |
 | `GET /events` | Which signals were heard, the newest first | viewer |  |
+| `GET /decoder-kinds` | The decoders that this platform has, and what each of them may tell | viewer |  |
+| `GET /decoders` | The decoders that were set up, and how they are | viewer |  |
+| `POST /decoders` | Let a decoder work with a radio, whenever no person has it | administrator |  |
+| `PATCH /decoders/{decoder_id}` | Change a decoder, stop it, or start it again | administrator |  |
+| `DELETE /decoders/{decoder_id}` | Forget a decoder. What it has understood stays until it is too old | administrator |  |
+| `GET /decoder-results` | What the decoders have understood, the newest first | viewer |  |
 
-`GET /audit`, `GET /sessions`, `GET /scan-jobs` and `GET /events` take `limit` (up to 500,
-for signals 1,000) and `before`, the id that the answer before gave as `next`. The last three
-also take `device_id`.
+`GET /audit`, `GET /sessions`, `GET /scan-jobs`, `GET /events` and `GET /decoder-results`
+take `limit` (up to 500, for the last two 1,000) and `before`, the id that the answer before
+gave as `next`. All but the first also take `device_id`.
 
 Four connections are not in the table, because they are WebSockets. `GET /stream` is for
 pages and programs, and has [a section of its own](#6-the-stream). `GET /node`,
@@ -220,7 +226,10 @@ come as [binary frames](DATA_SCHEMAS.md#4-stream-frame).
 | `removed` | platform | A radio was forgotten |
 | `scan` | platform | How a scan is: first of all for each that has not ended, then at every change, at most four times a second. One that has ended comes once more |
 | `signals` | platform | Up to 200 signals that a scan has found, or that have changed or ended since. `missed` says that there were more: read `/events` |
-| `all_told` | platform | You know every radio and every scan now. It comes after the first ones, and then every two seconds, also when there is none |
+| `decoder` | platform | How a decoder is: first of all for each, then at every change of its state, and every other second if only its counts have changed |
+| `decoder_removed` | platform | A decoder was forgotten |
+| `results` | platform | What decoders have understood, also what is not stored. `missed` says that there was more |
+| `all_told` | platform | You know every radio, every scan and every decoder now. It comes after the first ones, and then every two seconds, also when there is none |
 | `peaks` | platform | The strongest signals of a view, once a second, if the view asks for `peaks` |
 | `silent` | platform | Why there is no sound of what you listen to, although the radio is open. Without a code there is sound again |
 | `refused` | platform | This cannot be watched or listened to, or not any more, with a [code](DATA_SCHEMAS.md#6-error-codes) |
@@ -378,6 +387,19 @@ answers `not_running`. Up to 500 pieces can be locked out while it runs.
 that were heard at or after the one, and began before the other. A signal without
 `ended_at` goes on. [What is noted](SCANNER_ENGINE.md#7-what-is-noted) has the rest.
 
+### Decoders
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"kind": "rtl433", "name": "Garden", "device_id": "d_…", "frequency_hz": 433920000}' \
+  http://127.0.0.1:8460/api/v1/decoders
+```
+
+The frequency is that of one of the `places` of the kind, in `GET /decoder-kinds`. Without the
+notice `decoding` the answer is `notice_needed`. How a decoder gets its radio, what its states
+and reasons mean and what it keeps is under [Decoders](DECODER_PLUGINS.md#3-set-one-up).
+`GET /decoder-results` also takes `decoder_id`, `subject_kind`, `subject`, `since` and `until`.
+
 ## 9. What is written down
 
 Every change has one line in the audit log: when, who, what and from which address.
@@ -398,9 +420,10 @@ import has one line for all of it. What is in them is not written there.
 Whoever listens to a radio has a line, `stream.listen`, for each radio and connection to the
 stream. It names the radio and not the frequency, and is written before there is any sound.
 Accepting a notice and taking that back have a line, too.
+Setting up, changing and removing a decoder has a line; that it takes a radio has none.
 Starting a scan has a line, and so has everything that a person does with it. That it takes
 the radio and tunes it has none.
-Sessions, scans and signals are kept for the number of days in `history_days`, 30 at the
+Sessions, scans, signals and what decoders have understood are kept for the number of days in `history_days`, 30 at the
 start.
 
 ## 10. On the machine itself
@@ -510,6 +533,9 @@ service `web` stands in front.
 | `SDR_USB_PLACE` | For `agent`: the one stick that it uses, by its USB socket (`1-1.4`), by its folder (`/sys/devices/…/1-1.4`) or by its node (`/dev/bus/usb/001/007`). For a container that may open one stick only | every stick of the machine |
 | `SDR_AGENT` | For `agent`: `agent` or `agent-net`, which of the two it is. `agent-net` leaves the sticks of the machine alone | `agent` |
 | `SDR_AGENTS` | For `dsp`: the agents of this machine | `agent` |
+| `SDR_DECODERS` | For `dsp`: the kinds of [decoders](DECODER_PLUGINS.md) that run on this machine, with commas between them | none |
+| `SDR_DECODER` | For `decoders`: which kind it is. One process for each | it does not start |
+| `SDR_VERSIONS` | For `decoders`: the list by which its program was built, to say its version | the version is not known |
 | `SDR_NODE_FILE` | For `uplink`, on another machine: the file that `sdrctl join` has written | `uplink` does not start |
 | `SDR_SERIAL_SOCKET` | For `uplink`, on a gateway: the whole path of the socket where the guard of the serial devices calls, with the user number 7109 | no such socket |
 | `SDR_GATE_LISTEN` | For `gate`, in the app: the IPv4 address and the port where other machines call | `gate` does not start |

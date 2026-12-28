@@ -27,13 +27,19 @@ MAY_IMPORT: dict[str, set[str]] = {
     "store": {"contracts", "interface"},
     # Band plans that come with the platform. They are data.
     "plans": {"contracts"},
-    "controller": {"contracts", "interface", "link", "plans", "store", "runtime"},
+    # And the decoders that there are, which are data too.
+    "kinds": {"contracts"},
+    "controller": {"contracts", "interface", "kinds", "link", "plans", "store", "runtime"},
     "api": {"contracts", "interface", "link", "runtime"},
     # It is the api with next to nothing on offer.
     "gate": {"api", "confine", "link", "runtime"},
     "uplink": {"contracts", "interface", "link", "runtime"},
     # It sees spectra, and never a radio or the database.
     "scanner": {"contracts", "interface", "link", "runtime"},
+    # They get samples, and give words. Neither a radio nor the database is within reach.
+    "decoders": {"contracts", "link", "runtime"},
+    # Our own programs for them. They know nothing at all of the platform.
+    "detectors": set(),
     "drivers": {"contracts", "hardware"},
     "agent": {"contracts", "drivers", "link", "runtime"},
     "dsp": {"contracts", "link", "runtime"},
@@ -50,11 +56,14 @@ LIBRARIES: dict[str, set[str]] = {
     "link": {"aiohttp", "msgspec"},
     "store": {"msgspec"},
     "plans": set(),
+    "kinds": set(),
     "controller": {"aiohttp", "msgspec"},
     "api": {"aiohttp", "msgspec"},
     "gate": {"aiohttp"},
     "uplink": {"aiohttp"},
     "scanner": {"aiohttp", "msgspec"},
+    "decoders": {"aiohttp", "msgspec"},
+    "detectors": {"numpy"},
     # Each driver may need a library of its own, and only its image has it.
     "drivers": {"msgspec", "numpy"},
     "agent": {"aiohttp", "msgspec"},
@@ -127,7 +136,7 @@ def test_a_library_of_a_driver_is_loaded_by_that_driver_alone():
     must not take the agent along."""
     for path in SOURCES:
         parts, outside = _imports(path)
-        if _part(path) == "dsp":
+        if _part(path) in ("dsp", "detectors"):
             continue
         if path.parent.name == "drivers" and path.stem not in ("__init__", "base", "registry"):
             continue

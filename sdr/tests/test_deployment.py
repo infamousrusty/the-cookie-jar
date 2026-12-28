@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from cookie_jar_sdr.hardware.rtl2832u import USB_IDS
+from cookie_jar_sdr.kinds import KINDS
 from cookie_jar_sdr.link.sockets import Service
 
 SDR = Path(__file__).resolve().parents[1]
@@ -17,13 +18,14 @@ COMPOSE = yaml.safe_load((SDR / "compose.yaml").read_text(encoding="utf-8"))
 SERVICES = COMPOSE["services"]
 #: The machine near the antenna.
 NODE = yaml.safe_load((SDR / "compose.node.yaml").read_text(encoding="utf-8"))
+DECODERS = [name for name in SERVICES if name.startswith("decoder-")]
 OURS = {**SERVICES, "uplink": NODE["services"]["uplink"]}
 DOCKERFILE = (SDR / "docker" / "Dockerfile").read_text(encoding="utf-8")
 DOCKER_SOCKET = "docker.sock"
 
 
 def number(name: str) -> int:
-    return int(Service[name.upper().replace("-", "_")])
+    return int(Service[name.removeprefix("decoder-").upper().replace("-", "_")])
 
 
 @pytest.mark.parametrize("name", OURS)
@@ -79,6 +81,7 @@ def test_a_folder_of_sockets_belongs_to_who_listens_there_and_to_who_calls():
         ("run-api", "api", "web"),
         ("run-agent", "agent", "dsp"),
         ("run-agent-net", "agent-net", "dsp"),
+        *((f"run-{name}", "dsp", name) for name in DECODERS),
     ):
         options = COMPOSE["volumes"][volume]["driver_opts"]
         assert options["type"] == options["device"] == "tmpfs"
@@ -92,13 +95,24 @@ def test_a_folder_of_sockets_belongs_to_who_listens_there_and_to_who_calls():
     assert {name for v, name in mounted if v == "state"} == {"controller"}
 
 
+def test_every_decoder_that_may_be_used_is_there_and_reaches_nothing_else():
+    kinds = [name.removeprefix("decoder-") for name in DECODERS]
+    assert kinds == [name for name, kind in KINDS.items() if kind.published.locked is None]
+    assert SERVICES["dsp"]["environment"]["SDR_DECODERS"] == ",".join(kinds)
+    for name, kind in zip(DECODERS, kinds, strict=True):
+        service = SERVICES[name]
+        assert service["environment"]["SDR_DECODER"] == kind
+        assert service["network_mode"] == "none"
+        assert service["volumes"] == [f"run-{name}:/run/sdr/{name}"]
+
+
 def test_a_machine_elsewhere_has_the_radios_and_one_way_out():
     services = dict(NODE["services"])
     uplink = services.pop("uplink")
     # They are the same services, to the letter.
     assert services == {
         name: {"extends": {"file": "compose.yaml", "service": name}}
-        for name in ("agent", "agent-net", "dsp")
+        for name in ("agent", "agent-net", "dsp", *DECODERS)
     }
     # The key is for one service, which has no port and none of the radios' sockets.
     assert "ports" not in uplink
@@ -114,7 +128,8 @@ def test_a_machine_elsewhere_has_the_radios_and_one_way_out():
     assert folders.pop("key") is None
     way = f"size=1m,uid={number('uplink')},gid={number('dsp')},mode=2750"
     assert folders.pop("run-node")["driver_opts"]["o"] == way
-    assert folders == {name: COMPOSE["volumes"][name] for name in ("run-agent", "run-agent-net")}
+    given = ("run-agent", "run-agent-net", *(f"run-{name}" for name in DECODERS))
+    assert folders == {name: COMPOSE["volumes"][name] for name in given}
 
 
 def test_the_images_are_fixed_and_know_the_users():
@@ -132,7 +147,7 @@ def test_the_images_are_fixed_and_know_the_users():
     versions = {v for base in bases for v in re.findall(r"^python:([\d.]+)", base)}
     assert len(versions) == 1
     assert re.findall(r"^USER (\d+):\1$", DOCKERFILE, flags=re.M) == [
-        str(number(name)) for name in ("agent", "controller", "web")
+        str(number(name)) for name in ("agent", "decoder-rtl433", "controller", "web")
     ]
 
 

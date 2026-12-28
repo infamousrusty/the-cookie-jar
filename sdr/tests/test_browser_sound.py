@@ -318,6 +318,8 @@ def test_nothing_is_heard_before_the_notice_is_accepted():
             await expect(card).to_contain_text("Listening to radio: accepted by alex, ")
             await card.get_by_role("button", name="Take it back").click()
             await card.get_by_role("button", name="Take it back and end it").click()
+            # There is another one, about decoders.
+            card = card.locator("[data-notice]", has_text=LISTENING.title)
             await expect(card).to_contain_text("nobody has accepted this, so it is off")
             await expect(card.get_by_role("button", name="Read and accept")).to_be_focused()
             await expect(one.state).to_contain_text("An administrator has to accept the notice")

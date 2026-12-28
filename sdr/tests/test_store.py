@@ -235,9 +235,11 @@ def test_three_backups_of_migrations_are_kept_and_all_made_by_hand(tmp_path):
         os.utime(path, (number, number))
     with_database(tmp_path, lambda store: store.run(names), LATER)
     assert len(list(folder.glob("manual-*.db"))) == 5
-    kept = sorted(path.name for path in folder.glob("before-*.db"))
-    assert kept[0].startswith(f"before-v{NEXT}-2")  # the new one
-    assert kept[1:] == [f"before-v{NEXT + 1}-x.db", f"before-v{NEXT + 2}-x.db"]
+    kept = {path.name for path in folder.glob("before-*.db")}
+    before = {f"before-v{NEXT + 1}-x.db", f"before-v{NEXT + 2}-x.db"}
+    assert before < kept
+    [fresh] = kept - before
+    assert fresh.startswith(f"before-v{NEXT}-2")
 
 
 @pytest.mark.parametrize(

@@ -884,7 +884,7 @@ def test_a_notice_is_read_accepted_and_taken_back():
             async def ask(name, body=None, cookie=admin, notice="listening"):
                 return await p.ask(name, body, cookie=cookie, places={"notice": notice})
 
-            (notice,) = (await ask("notices.list")).data["notices"]
+            notice, _ = (await ask("notices.list")).data["notices"]
             assert (notice["name"], notice["version"]) == ("listening", LISTENING.version)
             assert "accepted" not in notice or notice["accepted"] is None
             assert "Wireless Telegraphy Act 2006" in " ".join(notice["text"])
@@ -896,10 +896,10 @@ def test_a_notice_is_read_accepted_and_taken_back():
             assert other.code == "changed_meanwhile"
             done = (await ask("notices.accept", right)).data
             assert done["accepted"]["user_name"] == "alex"
-            (notice,) = (await ask("notices.list")).data["notices"]
+            notice, _ = (await ask("notices.list")).data["notices"]
             assert notice == done
             assert (await ask("notices.withdraw")).status == 204
-            (notice,) = (await ask("notices.list")).data["notices"]
+            notice, _ = (await ask("notices.list")).data["notices"]
             assert notice.get("accepted") is None
             log = [(e["action"], e["object_id"], e["outcome"]) for e in await p.log(admin)]
             version = LISTENING.version

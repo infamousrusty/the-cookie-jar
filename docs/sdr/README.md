@@ -50,8 +50,9 @@ comes with PR12.
 | The console of a radio | Spectrum and waterfall, tuning, and the settings of the radio |
 | Scanner | Scans that go on now, earlier ones, and the profiles that say what to scan and how |
 | Activity | The signals that scans have heard, as they come and from the last 30 days, or for as long as `history_days` says |
+| Decoders | Programs that make sense of weather sensors, aircraft, ships and more, and what they have heard |
 | Bookmarks | Frequencies to come back to, and the files for them |
-| Band plans | Who uses which band, which plan is in use, and the notice about listening |
+| Band plans | Who uses which band, which plan is in use, and the notices about listening and decoding |
 | Hardware | Putting radios into service, names, drivers, what each radio can do, when it was open; the machines that radios are plugged into |
 | My account | Password, signing out |
 
@@ -134,6 +135,12 @@ on by itself when the radio is free. A scan takes no radio from a person.
 *Activity* shows when and where something was heard, and how strong: no sound, and nothing
 of what it was. *Tune* goes there with the radio that heard it. *Longer than* stands where
 the scan came or went before the signal did.
+
+**Decoding.** An administrator accepts the notice about decoding, and then *New decoder*
+under *Decoders* asks what to decode, with which radio and where. It works by itself from then
+on, whenever nobody uses the radio, and also while somebody looks at the same band. *Heard* has
+one row for each thing, with what was said last. What is kept, and what never is, is under
+[Decoders](DECODER_PLUGINS.md).
 
 **Files.** *Save everything* under *Bookmarks* writes bookmarks, scan profiles and your own
 band plans to one file, which another platform takes as it is, up to 8 MB. *Save the

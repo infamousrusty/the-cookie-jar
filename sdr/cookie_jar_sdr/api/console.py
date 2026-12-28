@@ -33,6 +33,8 @@ OWN: Final = (
         "bookmarks.js",
         "catalogue.js",
         "controls.js",
+        "decoders.js",
+        "decoding.js",
         "desk.js",
         "errors.js",
         "files.js",

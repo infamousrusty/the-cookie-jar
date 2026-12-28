@@ -43,7 +43,28 @@ LISTENING: Final = Notice(
         "It does not write down to what frequency, and keeps nothing of what is heard.",
     ),
 )
-NOTICES: Final = {notice.name: notice for notice in (LISTENING,)}
+DECODING: Final = Notice(
+    name="decoding",
+    version=1,
+    title="Decoding data",
+    text=(
+        "Once you accept this, an administrator can set up decoders. They work by themselves, "
+        "day and night: they understand what sensors, aircraft, ships and radio amateurs send "
+        "without encryption, and the platform stores it for as long as the settings say.",
+        "Each decoder keeps only what its page lists. The name of a sensor is replaced by a "
+        "code that means nothing elsewhere. The names and positions of aircraft, ships and "
+        "amateur stations stay as they were sent, because they are sent out for everyone. "
+        "Texts are never kept. Nothing encrypted is decoded.",
+        "What a neighbour's sensor says, or where a boat with one owner lies, can be "
+        "information about a person. In the United Kingdom the UK GDPR may apply if you use "
+        "it for more than your own household. Section 48 of the Wireless Telegraphy Act 2006 "
+        "applies to everything that is not meant for you or for the public. Other countries "
+        "have rules of their own. This text is no legal advice.",
+        "The platform writes down who accepts this and who sets up a decoder. If you withdraw "
+        "it, all decoders stop at once, and what they have stored stays until it is too old.",
+    ),
+)
+NOTICES: Final = {notice.name: notice for notice in (LISTENING, DECODING)}
 #: A correction that moves a channel by less than this part of its width makes no difference.
 _HARMLESS: Final = 1 / 20
 
@@ -89,12 +110,17 @@ class Rule(NamedTuple):
 
 
 def read_rule(connection: sqlite3.Connection) -> Rule:
-    found = notices.accepted(connection, LISTENING.name)
     plan_id = settings.read(connection).band_plan
     return Rule(
-        accepted=found is not None and found.version == LISTENING.version,
+        accepted=is_accepted(connection, LISTENING),
         plan=BUILT_IN.get(plan_id) or catalogue.by_id(connection, BandPlan, plan_id),
     )
+
+
+def is_accepted(connection: sqlite3.Connection, notice: Notice) -> bool:
+    """Whether an administrator has accepted this version of it."""
+    found = notices.accepted(connection, notice.name)
+    return found is not None and found.version == notice.version
 
 
 def _as_it_is(connection: sqlite3.Connection, notice: Notice) -> Notice:

@@ -91,6 +91,7 @@ nav:
       - Signal processing: sdr/DSP_PIPELINE.md
       - Band plan of the United Kingdom: sdr/BAND_PLANS.md
       - Scanner: sdr/SCANNER_ENGINE.md
+      - Decoders: sdr/DECODER_PLUGINS.md
       - Data schemas: sdr/DATA_SCHEMAS.md
       - API reference: sdr/API_REFERENCE.md
       - Security and privacy: sdr/SECURITY.md

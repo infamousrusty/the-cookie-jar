@@ -277,8 +277,9 @@ in_image sh -c 'test -x /receiver.sh &&
 pass "the receiver is an s6 service in the user bundle"
 
 # shellcheck disable=SC2016 # expanded by the shell inside the image
-in_image sh -c 'test -x /radio.sh && for name in controller api gate scanner dsp agent; do
-    test -x "/usr/local/bin/radio-${name}" && test -x "/etc/s6-overlay/s6-rc.d/radio-${name}/run" &&
+in_image sh -c 'test -x /radio.sh && for name in controller api gate scanner dsp agent \
+    decoder-rtl433 decoder-adsb decoder-ais decoder-aprs decoder-lora; do
+    test -x "/usr/local/bin/radio-${name%%-*}" && test -x "/etc/s6-overlay/s6-rc.d/radio-${name}/run" &&
       test -e "/etc/s6-overlay/user-bundles.d/user/contents.d/radio-${name}" || { echo "radio-${name}" >&2; exit 1; }
   done'
 # The library asks the kernel for the sticks of this machine. Any number will do.
@@ -286,6 +287,15 @@ in_image python3 -I -c '
 import ctypes
 assert ctypes.CDLL("/usr/local/lib/radio/librtlsdr.so.0").rtlsdr_get_device_count() >= 0'
 pass "the radio's processes are s6 services, and its libraries load"
+# Nothing to receive with is needed to see that each program of the decoders starts, and that it
+# is the one for this processor.
+# shellcheck disable=SC2016 # expanded by the shell inside the image
+in_image sh -c 'cd /usr/local/lib/radio/bin && for asked in "rtl_433 -V" "readsb --version" "AIS-catcher -h" "multimon-ng -h"; do
+    said="$(./${asked} 2>&1 || true)"
+    case "${said}" in *"rtl_433 version"* | *"readsb version"* | *"(C)"*) ;; *) echo "${asked}: ${said}" >&2; exit 1 ;; esac
+  done
+  test "$(ls | wc -l)" = 4'
+pass "the programs of the radio's decoders run"
 
 # What the Dockerfile removes must not come back with a base bump.
 # shellcheck disable=SC2016 # expanded by the shell inside the image
@@ -811,7 +821,26 @@ for family, kind in (
     fail "the profile of the radio's agent leaves it other sockets: $(sockets "${profile}//radio_agent")"
   [ "$(sockets "${profile}//radio_gate")" = "INET STREAM,UNIX STREAM" ] ||
     fail "the profile of the radio's gate leaves it other sockets: $(sockets "${profile}//radio_gate")"
+  [ "$(sockets "${profile}//radio_decoder")" = "UNIX STREAM" ] ||
+    fail "the profile of the radio's decoders leaves it other sockets: $(sockets "${profile}//radio_decoder")"
   pass "only the radio's gate has an internet socket, and only its agent a netlink one"
+  # A decoder starts its program and no other one.
+  decoder_starts() { # PROGRAM ARGUMENT
+    docker run --rm --platform "${platform}" "${fewer[@]}" --user 7110:7110 \
+      --security-opt "apparmor=${profile}//radio_decoder" --entrypoint python3 "${image}" -I -c '
+import subprocess, sys
+try:
+    subprocess.run(sys.argv[1:], capture_output=True, timeout=60)
+except PermissionError:
+    print("refused")
+else:
+    print("started")' "$@"
+  }
+  [ "$(decoder_starts /usr/local/lib/radio/bin/readsb --version)" = "started" ] ||
+    fail "the profile of the radio's decoders keeps them from starting their programs"
+  [ "$(decoder_starts /bin/busybox true)" = "refused" ] ||
+    fail "the profile of the radio's decoders lets them start another program"
+  pass "the radio's decoders can start their programs, and no shell"
   refused_so_far="$(refusals | wc -l)"
 fi
 pass "the receiver has neither the Supervisor's token nor anything else in its environment"
@@ -844,22 +873,24 @@ if groups=system-users radio_ask me >/dev/null || groups="" radio_ask me >/dev/n
 fi
 pass "the radio's processes work together and answer the UI, for administrators only"
 
-radio_pid() { # NAME, with its first letter in brackets
+radio_pid() { # NAME, with its first letter in brackets, and USER, if there are several
   # shellcheck disable=SC2016 # expanded by the shell inside the container
   docker exec "${app}" sh -c 'for p in /proc/[0-9]*; do
-      if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "/usr/local/bin/radio-'"$1"' "; then echo "${p#/proc/}"; fi
+      if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "/usr/local/bin/radio-'"$1"' "; then
+        if [ -z "'"${2:-}"'" ] || [ "$(stat -c %u "$p")" = "'"${2:-}"'" ]; then echo "${p#/proc/}"; fi
+      fi
     done'
 }
-for process in '[c]ontroller:7102:radio' '[a]pi:7101:radio' '[g]ate:7107:radio_gate' '[s]canner:7106:radio' '[d]sp:7103:radio' '[a]gent:7104:radio_agent'; do
+for process in '[c]ontroller:7102:radio' '[a]pi:7101:radio' '[g]ate:7107:radio_gate' '[s]canner:7106:radio' '[d]sp:7103:radio' '[a]gent:7104:radio_agent' \
+  '[d]ecoder:7110:radio_decoder' '[d]ecoder:7111:radio_decoder' '[d]ecoder:7112:radio_decoder' \
+  '[d]ecoder:7113:radio_decoder' '[d]ecoder:7115:radio_decoder'; do
   IFS=: read -r name user own <<<"${process}"
-  pid="$(radio_pid "${name}")"
-  [[ "${pid}" =~ ^[0-9]+$ ]] || fail "not one process, but: '${pid}' runs as the radio's ${name}"
-  [ "$(docker exec "${app}" stat -c %u "/proc/${pid}")" = "${user}" ] ||
-    fail "the radio's ${name} does not run as user ${user}"
+  pid="$(radio_pid "${name}" "${user}")"
+  [[ "${pid}" =~ ^[0-9]+$ ]] || fail "not one process, but: '${pid}' runs as the radio's ${name} with the user ${user}"
   # A process may read the environment of another one of the same user.
   docker exec -u "${user}:${user}" "${app}" cat "/proc/${pid}/environ" | tr '\0' '\n' >"${work}/radio.env"
   grep -q -x "HOME=/" "${work}/radio.env" || fail "the environment of the radio's ${name} cannot be read"
-  if grep -v -x -E '(HOME|TZ|LC_CTYPE|PYTHONPATH|OPENBLAS_NUM_THREADS|SDR_[A-Z_]+)=.*' "${work}/radio.env" >&2; then
+  if grep -v -x -E '(HOME|TZ|LC_CTYPE|PATH|PYTHONPATH|TMPDIR|OPENBLAS_NUM_THREADS|SDR_[A-Z_]+)=.*' "${work}/radio.env" >&2; then
     fail "the environment of the radio's ${name} holds more than it needs (above)"
   fi
   if [ "${#confined[@]}" -gt 0 ]; then

@@ -140,7 +140,11 @@ def test_the_image_installs_the_lock_and_nothing_else():
     # second run could leave one program's floor unmet. What compiles the radio's
     # libraries is another stage, of which only their folder is taken over.
     _, app = DOCKERFILE.split("\nFROM ghcr.io/")
-    assert re.findall(r"COPY --from=radio (\S+)", app) == ["/out/lib/", "/out/sources/"]
+    assert re.findall(r"COPY --from=radio (\S+)", app) == [
+        "/out/lib/",
+        "/out/bin/",
+        "/out/sources/",
+    ]
     installs = re.findall(r"pip3 install[^&]*", app)
     assert len(installs) == 1
     install = " ".join(installs[0].replace("\\", " ").split())
@@ -1528,7 +1532,9 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "this-copy.sh",
         "start_radio.py",
         "radio/build.sh",
+        "radio/build-decoders.sh",
         "radio/compiler.txt",
+        "rootfs/radio_decoders.txt",
         "rootfs/cookie_jar_sdr/controller/__main__.py",
         "rootfs/radio_console/desk.js",
         "s6-overlay/s6-rc.d/radio-agent/type",
@@ -1561,6 +1567,7 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "backup.sh",
         "this-copy.sh",
         "radio/build.sh",
+        "radio/build-decoders.sh",
         "s6-overlay/s6-rc.d/radio-agent/run",
         "s6-overlay/s6-rc.d/radio-agent/finish",
     ):

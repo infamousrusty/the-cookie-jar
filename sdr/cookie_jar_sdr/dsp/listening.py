@@ -1,4 +1,4 @@
-"""Which radios are worked on, and who gets the spectra and the sound.
+"""Which radios are worked on, and who gets the spectra, the sound and the samples.
 
 The agents say which radio is open, and each such radio has a :class:`Pipeline`. The
 controller says who wants to see or hear what of it. The two come and go without each other:
@@ -17,21 +17,24 @@ import msgspec
 from ..contracts import ContractError, Delivery, SessionState
 from ..contracts.frames import numbered
 from ..contracts.streaming import AudioChannel
+from ..link.decoders import DecoderWork, WorkerIs
 from ..link.media import (
     KEPT_AT_A_NODE,
     SOUNDS_PER_S,
+    Decode,
     FrameWire,
     Listen,
     MediaDown,
     Silent,
     Strongest,
-    Took,
     Unwatch,
     Watch,
 )
 from ..link.nodes import Report
+from ..link.wire import Took
 from ..runtime import Paths
 from .pipeline import Pipeline, Shown, Silence, Wanted
+from .workers import Told, Workers
 
 log = logging.getLogger(__name__)
 
@@ -46,11 +49,12 @@ _ENDING_S: Final = 1.0
 
 
 class _Watched:
-    """Something that the controller wants to see or hear."""
+    """Something that the controller wants to see or hear, or that a decoder works on."""
 
-    def __init__(self, device_id: str, wanted: Wanted) -> None:
+    def __init__(self, device_id: str, wanted: Wanted, *, decoded: bool = False) -> None:
         self.device_id = device_id
         self.wanted = wanted
+        self.is_decoded = decoded
         self.sequence = 0
 
 
@@ -68,12 +72,19 @@ class _Open:
 class Listening:
     """Everything here happens on the event loop. The work itself does not."""
 
-    def __init__(self, paths: Paths, clock: Callable[[], float]) -> None:
+    def __init__(
+        self, paths: Paths, clock: Callable[[], float], decoders: tuple[str, ...] = ()
+    ) -> None:
         self._paths = paths
         self._clock = clock
         self._radios: dict[str, _Open] = {}
         self._watched: dict[int, _Watched] = {}
         self._wire: FrameWire[MediaDown] | None = None
+        self._workers = Workers(paths, decoders, clock, self._tell)
+
+    async def start(self) -> None:
+        """Let the decoders come."""
+        await self._workers.start()
 
     # --- the agents ---
 
@@ -129,6 +140,7 @@ class Listening:
         for device_id in list(self._radios):
             self._close(device_id)
         await asyncio.gather(*(asyncio.to_thread(one.join, _ENDING_S) for one in threads))
+        await self._workers.stop()
 
     # --- the controller ---
 
@@ -158,6 +170,9 @@ class Listening:
             self._unwatch(message.number)
             self._begin(message.number, message.device_id, message.view)
             wire.outbox.open(message.number, message.view.frames_per_s)
+        elif isinstance(message, Decode):
+            self._unwatch(message.number)
+            self._begin(message.number, message.device_id, message.work.channel, message.work)
         else:
             self._listen(wire, message)
 
@@ -178,21 +193,36 @@ class Listening:
         self._begin(message.number, message.device_id, message.channel)
         wire.outbox.open(message.number, SOUNDS_PER_S, KEPT_AT_A_NODE)
 
-    def _begin(self, number: int, device_id: str, wanted: Wanted) -> None:
+    def _begin(
+        self, number: int, device_id: str, wanted: Wanted, work: DecoderWork | None = None
+    ) -> None:
         if len(self._watched) >= MOST_WATCHES:
             raise ContractError("too_many", "watches")
-        self._watched[number] = _Watched(device_id, wanted)
+        self._watched[number] = _Watched(device_id, wanted, decoded=work is not None)
+        if work is not None:
+            self._workers.begin(number, work)
         pipeline = self._pipeline_of(device_id)
         if pipeline is not None:
             pipeline.watch(number, wanted)
 
     def _unwatch(self, number: int) -> None:
         watched = self._watched.pop(number, None)
+        if watched is not None and watched.is_decoded:
+            self._workers.end(number)
         if self._wire is not None:
             self._wire.outbox.close(number)
         pipeline = None if watched is None else self._pipeline_of(watched.device_id)
         if pipeline is not None:
             pipeline.watch(number, None)
+
+    def _tell(self, message: Told) -> None:
+        """What a decoder says goes to the controller."""
+        if self._wire is None:
+            return
+        if isinstance(message, WorkerIs):
+            self._wire.note(("worker", message.number), message)
+        else:
+            self._wire.send(message)
 
     def _pipeline_of(self, device_id: str) -> Pipeline | None:
         radio = self._radios.get(device_id)
@@ -208,7 +238,9 @@ class Listening:
             watched = self._watched.get(one.watch)
             if watched is None or self._wire is None or watched.device_id != pipeline.device_id:
                 continue
-            if one.frame is not None:
+            if one.frame is not None and watched.is_decoded:
+                self._workers.show(one.watch, one.frame)
+            elif one.frame is not None:
                 sequence, watched.sequence = watched.sequence, (watched.sequence + 1) % 2**32
                 self._wire.show(one.watch, sequence, numbered(one.frame, one.watch, sequence))
             if isinstance(one.note, Silence):

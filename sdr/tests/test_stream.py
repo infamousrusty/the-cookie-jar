@@ -1165,4 +1165,5 @@ def test_a_played_page_reads_like_a_real_one():
     assert set(stream.TO_PAGE) == {
         *("radio", "status", "removed", "all_told"),
         *("scan", "signals", "peaks", "refused", "silent", "ended"),
+        *("decoder", "decoder_removed", "results"),
     }

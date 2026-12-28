@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
-# The radio's launcher. The radio is six processes beside the bridge, which stays the
+# The radio's launcher. The radio is several processes beside the bridge, which stays the
 # container's main program. s6 starts and supervises each of them (s6-rc.d/radio-*):
 #
-#   radio.sh run PROCESS                    start it: controller, api, gate, scanner, dsp or agent
+#   radio.sh run PROCESS                    start it: controller, api, gate, scanner, dsp, agent,
+#                                           or decoder-KIND
 #   radio.sh finish PROCESS CODE SIGNAL     it has ended; say whether s6 starts it again
 #   radio.sh backup                         before the Supervisor copies /data for a backup
 #   radio.sh sdrctl ARGUMENT...             look after the radio's database
 #
 # They do nothing unless the radio is switched on in the options (radio_enabled), the agent
-# not without a stick (radio_stick), and the gate not unless radios on other machines are
-# wanted (radio_machines).
+# not without a stick (radio_stick), the gate not unless radios on other machines are wanted
+# (radio_machines), and the decoders not if somebody has switched them off (radio_decoders).
 #
 # The processes find each other at Unix sockets, and the kernel says who is at the other end. So
 # each has a user of its own, and none of them is root. They take samples from a USB stick and
 # read what the air says, and are given what they need for that and no more: an environment
 # without the Supervisor's token, folders of their own, no network (cookie_jar_sdr/confine.py),
-# and an AppArmor profile (apparmor.txt). The gate alone has a port, and can call nobody.
+# and an AppArmor profile (apparmor.txt). The gate alone has a port, and can call nobody. Each
+# decoder starts somebody else's program, and its folder and its user are not shared with another.
 #
 # Exit codes of a process, which "finish" turns into a restart decision:
 #   0  the radio is off, or was stopped                     -> not started again
@@ -51,6 +53,12 @@ log() { echo "radio.sh: $*" >&2; }
 is_on() { [ "$(jq -r '.radio_enabled == true' "${options}")" = true ]; }
 # And only a real true lets other machines in.
 has_gate() { [ "$(jq -r '.radio_machines == true' "${options}")" = true ]; }
+# The decoders belong to the radio. Only a real false leaves them out: options from before there
+# were any do not name them.
+has_decoders() { [ "$(jq -r '.radio_decoders != false' "${options}")" = true ]; }
+
+# Each decoder that is in the image, with its user (cookie_jar_sdr/link/sockets.py).
+decoders=(rtl433:7110 adsb:7111 ais:7112 aprs:7113 lora:7115)
 
 # Make the certificate of the gate, once. Nobody has to vouch for it, because the text by which
 # a machine joins has it in it, and that machine takes no other. So it is not renewed either: a
@@ -94,7 +102,7 @@ become() { # USER OTHER_GROUPS PROGRAM [NAME=VALUE...] [-- ARGUMENT...]
 }
 
 run() { # PROCESS
-  local stick newest settings=()
+  local stick newest kinds entry settings=()
   if [ ! -r "${options}" ]; then
     log "error: ${options} is missing or unreadable"
     exit 2
@@ -143,7 +151,23 @@ run() { # PROCESS
         SDR_GATE_CERTIFICATE="${gate_files}/certificate.pem" SDR_GATE_KEY="${gate_files}/key.pem"
       ;;
     scanner) become 7106 7106 scanner ;;
-    dsp) become 7103 7103 dsp OPENBLAS_NUM_THREADS=1 ;;
+    dsp)
+      kinds="${decoders[*]%%:*}"
+      ! has_decoders || settings+=(SDR_DECODERS="${kinds// /,}")
+      become 7103 7103 dsp OPENBLAS_NUM_THREADS=1 "${settings[@]}"
+      ;;
+    decoder-*)
+      has_decoders || exit 0
+      for entry in "${decoders[@]}"; do
+        [ "${1#decoder-}" = "${entry%%:*}" ] || continue
+        # What its program writes goes to memory, and not to the disk of the host once a second.
+        become "${entry#*:}" "${entry#*:}" decoder SDR_DECODER="${entry%%:*}" \
+          SDR_VERSIONS=/usr/local/lib/radio/decoders.txt TMPDIR=/dev/shm \
+          PATH=/usr/local/lib/radio/bin PYTHONPATH=/app
+      done
+      log "error: no such decoder: ${1#decoder-}"
+      exit 2
+      ;;
     agent)
       stick="$(jq -r '.radio_stick // ""' "${options}")"
       if [ -z "${stick}" ]; then

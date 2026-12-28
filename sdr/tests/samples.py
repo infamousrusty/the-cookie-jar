@@ -187,6 +187,28 @@ def records() -> dict[str, c.Contract]:
             recording_id=RECORDING,
             simulated=True,
         ),
+        "decoder-kind": c.DecoderKind(
+            kind="rtl-433",
+            title="Wireless sensors",
+            about="Thermometers and other sensors.",
+            program="rtl_433 25.12",
+            licence="GPL-2.0-or-later",
+            content=c.ContentClass.BEACON,
+            places=(
+                c.DecoderPlace(
+                    name="433.92 MHz",
+                    frequency_hz=433_920_000,
+                    bandwidth_hz=200_000,
+                    sample_rate_sps=250_000,
+                ),
+            ),
+            subjects=(
+                c.DecoderSubject(
+                    kind="sensor", id_mode=c.IdMode.HASHED, fields=("temperature_c", "model")
+                ),
+            ),
+            locked="It is not reviewed yet.",
+        ),
         "decoder-instance": c.DecoderInstance(
             decoder_id=DECODER,
             kind="rtl-433",

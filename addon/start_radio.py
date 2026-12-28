@@ -15,10 +15,14 @@ from pathlib import Path
 # there can take the place of the standard library.
 sys.path.append("/app")
 
-PROCESSES = ("controller", "api", "gate", "scanner", "dsp", "agent", "sdrctl")
+#: Each name with its module, if that has another one.
+PROCESSES = ("controller", "api", "gate", "scanner", "dsp", "agent", "decoder", "sdrctl")
+MODULES = {"decoder": "decoders"}
 
 if __name__ == "__main__":
     name = Path(__file__).name.removeprefix("radio-")
     if name not in PROCESSES:
         raise SystemExit(f"{name} is none of: {', '.join(PROCESSES)}")
-    runpy.run_module(f"cookie_jar_sdr.{name}", run_name="__main__", alter_sys=True)
+    runpy.run_module(
+        f"cookie_jar_sdr.{MODULES.get(name, name)}", run_name="__main__", alter_sys=True
+    )

@@ -123,9 +123,25 @@ jobs:
           sudo apt-get install --yes --no-install-recommends autoconf automake cmake g++ libtool pkg-config
           sdr/native/build.sh "${HOME}/radio-libraries"
 
+      # The programs of the decoders get signals that the tests work out from the
+      # published formats.
+      - name: Programs of the decoders (cache)
+        id: decoder-programs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/decoder-programs
+          key: decoder-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sdr/native/**') }}
+
+      - name: Programs of the decoders (build)
+        if: ${{ steps.decoder-programs.outputs.cache-hit != 'true' }}
+        run: |
+          sudo apt-get install --yes --no-install-recommends cmake g++ libzstd-dev pkg-config zlib1g-dev
+          sdr/native/build-decoders.sh "${HOME}/decoder-programs"
+
       - name: SDR platform tests + coverage
         run: >-
           SDR_TEST_NATIVE="${HOME}/radio-libraries"
+          SDR_TEST_DECODERS="${HOME}/decoder-programs"
           pytest sdr/tests --numprocesses auto
           --cov=cookie_jar_sdr
           --cov-report=term-missing

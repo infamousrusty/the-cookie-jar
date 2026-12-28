@@ -12,7 +12,7 @@
   "$defs": {
     "AllTold": {
       "title": "AllTold",
-      "description": "Every radio that there is, and every scan that has not ended, has been told of on this\nconnection. What else a page remembers from before a break is gone. Sent at first, and\nevery other second, so a page that hears nothing for longer is cut off.",
+      "description": "Every radio and every decoder that there is, and every scan that has not ended, has been\ntold of on this connection. What else a page remembers from before a break is gone. Sent at\nfirst, and every other second, so a page that hears nothing for longer is cut off.",
       "type": "object",
       "properties": {
         "type": {
@@ -65,6 +65,17 @@
       ],
       "additionalProperties": false
     },
+    "ContentClass": {
+      "title": "ContentClass",
+      "description": "How far something heard reaches into what somebody said or owns.\n\nThe switches for storing, showing and passing on work by this class and not\nby decoder, so a new decoder cannot widen what is kept.",
+      "enum": [
+        "beacon",
+        "identifier",
+        "message",
+        "signal",
+        "speech"
+      ]
+    },
     "CorrectionRange": {
       "title": "CorrectionRange",
       "description": "Frequency correction in parts per million.",
@@ -92,6 +103,382 @@
         "high_ppm"
       ],
       "additionalProperties": false
+    },
+    "DecoderInstance": {
+      "title": "DecoderInstance",
+      "description": "One decoder at work on one radio.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "decoder_id": {
+          "type": "string",
+          "pattern": "^(?:dc_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "frequency_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "automatic_gain": {
+          "type": "boolean",
+          "default": false
+        },
+        "gain": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "correction_ppm": {
+          "type": "number",
+          "minimum": -1000,
+          "maximum": 1000,
+          "default": 0.0
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/DecoderState"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "program_version": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "limits": {
+          "$ref": "#/$defs/DecoderLimits",
+          "default": {
+            "memory_mib": 256,
+            "results_per_s": 50,
+            "restarts_per_hour": 6,
+            "silence_s": 60.0
+          }
+        },
+        "restarts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "results": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "refused": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "lost_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "last_result_at": {
+          "anyOf": [
+            {
+              "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "changed_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "v",
+        "decoder_id",
+        "kind",
+        "name",
+        "device_id",
+        "frequency_hz",
+        "enabled",
+        "state",
+        "changed_at"
+      ],
+      "additionalProperties": false
+    },
+    "DecoderLimits": {
+      "title": "DecoderLimits",
+      "description": "What one decoder may use.",
+      "type": "object",
+      "properties": {
+        "memory_mib": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 4096,
+          "default": 256
+        },
+        "results_per_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 50
+        },
+        "restarts_per_hour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60,
+          "default": 6
+        },
+        "silence_s": {
+          "type": "number",
+          "minimum": 5,
+          "maximum": 3600,
+          "default": 60.0
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "DecoderNow": {
+      "title": "DecoderNow",
+      "description": "How a decoder is: at first of each one, whenever its state changes, and every other\nsecond if only its counts have changed.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "decoder"
+          ]
+        },
+        "decoder": {
+          "$ref": "#/$defs/DecoderInstance"
+        }
+      },
+      "required": [
+        "type",
+        "decoder"
+      ],
+      "additionalProperties": false
+    },
+    "DecoderRemoved": {
+      "title": "DecoderRemoved",
+      "description": "This decoder is not there any more.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "decoder_removed"
+          ]
+        },
+        "decoder_id": {
+          "type": "string",
+          "pattern": "^(?:dc_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        }
+      },
+      "required": [
+        "type",
+        "decoder_id"
+      ],
+      "additionalProperties": false
+    },
+    "DecoderResult": {
+      "title": "DecoderResult",
+      "description": "One thing that a decoder understood.\n\n``fields`` holds single values with a unit in the name, and words but no\nsentences. Text that somebody wrote goes to ``text`` alone, and only where the\nclass of the result may be kept; otherwise ``text_length`` says that there was\nsome. Whether a *number* in ``fields`` identifies somebody is for the part that\nreads the decoder's output to know; no form can tell.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "result_id": {
+          "type": "string",
+          "pattern": "^(?:dr_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "decoder_id": {
+          "type": "string",
+          "pattern": "^(?:dc_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "heard_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "subject_kind": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "id_mode": {
+          "$ref": "#/$defs/IdMode",
+          "default": "none"
+        },
+        "content": {
+          "$ref": "#/$defs/ContentClass"
+        },
+        "frequency_hz": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 300000000000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "level_dbfs": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fields": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(?:[a-z][a-z0-9_]{0,47})$(?!\\n)"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40,
+                "pattern": "^(?:[A-Za-z0-9._+/:-]*)$(?!\\n)"
+              },
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "number",
+                "minimum": -1000000000000000.0,
+                "maximum": 1000000000000000.0
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "maxProperties": 64,
+          "default": {}
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 500,
+              "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text_length": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "simulated": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "v",
+        "result_id",
+        "decoder_id",
+        "device_id",
+        "heard_at",
+        "subject_kind",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "DecoderState": {
+      "title": "DecoderState",
+      "description": "The life of a decoder worker.",
+      "enum": [
+        "failed",
+        "paused",
+        "restarting",
+        "running",
+        "starting",
+        "stopped"
+      ]
     },
     "Delivery": {
       "title": "Delivery",
@@ -574,6 +961,15 @@
       "enum": [
         "db",
         "index"
+      ]
+    },
+    "IdMode": {
+      "title": "IdMode",
+      "description": "What ``subject`` is.",
+      "enum": [
+        "hashed",
+        "none",
+        "plain"
       ]
     },
     "LeasePurpose": {
@@ -1089,6 +1485,34 @@
         "state",
         "configuration",
         "started_at"
+      ],
+      "additionalProperties": false
+    },
+    "ResultsHeard": {
+      "title": "ResultsHeard",
+      "description": "What the decoders have understood. Not all of it is stored.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "results"
+          ]
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecoderResult"
+          },
+          "maxItems": 200
+        },
+        "missed": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "type",
+        "results"
       ],
       "additionalProperties": false
     },
@@ -1716,6 +2140,15 @@
         },
         {
           "$ref": "#/$defs/SignalsHeard"
+        },
+        {
+          "$ref": "#/$defs/DecoderNow"
+        },
+        {
+          "$ref": "#/$defs/DecoderRemoved"
+        },
+        {
+          "$ref": "#/$defs/ResultsHeard"
         },
         {
           "$ref": "#/$defs/AllTold"

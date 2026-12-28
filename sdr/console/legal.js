@@ -33,14 +33,19 @@ export class Notices {
     this.read();
   }
 
-  async read(pressed = false) {
+  /** Get them anew. `pressed` names the one whose button was pressed and is replaced. */
+  async read(pressed = "") {
     try {
       const { notices } = await this.app.ask("GET", "/notices");
       render(this.list, notices.map((notice) => this.row(notice)));
     } catch (refusal) {
       setText(this.trouble, why(refusal));
     }
-    if (pressed && document.activeElement === document.body) this.card.querySelector("button")?.focus();
+    if (pressed && document.activeElement === document.body) this.button(pressed)?.focus();
+  }
+
+  button(name) {
+    return this.list.querySelector(`[data-notice="${name}"] button`);
   }
 
   row(notice) {
@@ -55,18 +60,20 @@ export class Notices {
     };
     if (!accepted) {
       const read = button("Read and accept", () => once(read, () => attempt(async () => {
-        this.dialog = await readNotice(this.app, name, () => this.read(), () => this.card.querySelector("button"));
+        this.dialog = await readNotice(this.app, name, () => this.read(), () => this.button(name));
       })));
-      return h("div", { class: "row spread" }, [h("p", { text: title + ": nobody has accepted this, so it is off." }), read]);
+      return h("div", { class: "row spread", attrs: { "data-notice": name } }, [
+        h("p", { text: title + ": nobody has accepted this, so it is off." }), read,
+      ]);
     }
     const back = confirmButton("Take it back", "Take it back and end it", () => attempt(async () => {
       try {
         await this.app.ask("DELETE", "/notices/" + name);
       } finally {
-        await this.read(true);
+        await this.read(name);
       }
     }), "danger");
-    return h("div", {}, [
+    return h("div", { attrs: { "data-notice": name } }, [
       h("div", { class: "row spread" }, [h("p", { text: title + ": accepted by " + accepted.user_name + ", " + formatMoment(accepted.at) }), back]),
       collapsible("What it says", h("div", {}, paragraphs(notice))),
     ]);

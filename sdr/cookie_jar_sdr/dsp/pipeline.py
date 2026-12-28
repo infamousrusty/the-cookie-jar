@@ -1,8 +1,8 @@
 """The signal processing of one open radio, on a thread of its own.
 
-It fetches the samples, makes a line of the waterfall for each watcher and the sound for
-each listener, and measures the level. It never waits for any of them: what it has made it
-hands over and forgets.
+It fetches the samples, makes a line of the waterfall for each watcher, the sound for each
+listener and the samples for each decoder, and measures the level. It never waits for any of
+them: what it has made it hands over and forgets.
 """
 
 from __future__ import annotations
@@ -22,12 +22,14 @@ import numpy as np
 from ..contracts import ContractError, Delivery
 from ..contracts.frames import Flag, SpectrumFrame, Stamp
 from ..contracts.streaming import AudioChannel, Peak, Peaks, SpectrumView
+from ..link.decoders import DecoderChannel
 from ..link.samples import Heard, SamplesReader, Tuned
 from .channel import Band
 from .convert import Samples, converter
 from .detect import decibels, level_dbfs, noise_floor, signals
 from .ear import Ear
 from .spectrum import Cut, Line, Power, Spectrometer
+from .tap import Tap
 from .windows import shape
 
 log = logging.getLogger(__name__)
@@ -51,8 +53,9 @@ _NOTHING: Final = np.float32(1e-20)
 _LARGEST: Final = 2**32 - 1
 
 
-#: What somebody can want of a radio: to see its spectrum, or to hear a channel.
-Wanted = SpectrumView | AudioChannel
+#: What somebody can want of a radio: to see its spectrum, to hear a channel, or to give it to
+#: a decoder.
+Wanted = SpectrumView | AudioChannel | DecoderChannel
 
 
 class Silence(NamedTuple):
@@ -257,7 +260,7 @@ class Pipeline:
         #: So many seconds may be spent on changes.
         self._spare_s = _SAVED_S
         self._views: dict[int, SpectrumView] = {}
-        self._ears: dict[int, Ear] = {}
+        self._ears: dict[int, Ear | Tap] = {}
         #: What each listener was told last about why there is no sound.
         self._told: dict[int, Silence] = {}
         self._end = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -343,7 +346,7 @@ class Pipeline:
 
     def _change(self, setting: _Setting, number: int, wanted: Wanted | None) -> None:
         ear = self._ears.get(number)
-        if isinstance(wanted, AudioChannel) and ear is not None:
+        if isinstance(wanted, AudioChannel) and isinstance(ear, Ear):
             ear.change(wanted)
             return
         # What this number stood for is over, also if something else comes in its place.
@@ -352,9 +355,10 @@ class Pipeline:
         setting.begin_list(number)
         if self._views.pop(number, None) is not None:
             setting.spectrometer.unwatch(number)
-        if isinstance(wanted, AudioChannel):
-            self._ears[number] = Ear(wanted)
-            self._ears[number].enter(setting)
+        if isinstance(wanted, AudioChannel | DecoderChannel):
+            fresh = Ear(wanted) if isinstance(wanted, AudioChannel) else Tap(wanted)
+            fresh.enter(setting)
+            self._ears[number] = fresh
         elif wanted is not None:
             self._views[number] = wanted
             setting.spectrometer.watch(number, wanted)

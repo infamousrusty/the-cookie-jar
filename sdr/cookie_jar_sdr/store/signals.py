@@ -8,12 +8,13 @@ from typing import Final
 
 import msgspec
 
-from ..contracts import IdKind, SignalEvent, decode, encode, first_id
+from ..contracts import IdKind, SignalEvent, decode, encode
 from ..interface.scans import EventQuery
+from .heard import Table
 from .times import as_us, as_us_or_none
 
-#: More are not kept, however young they are. That is about 200 MB.
-MOST: Final = 250_000
+#: So many are about 200 MB.
+TABLE: Final = Table("signals", "event_id", IdKind.EVENT, most=250_000)
 
 
 def save(connection: sqlite3.Connection, events: Iterable[SignalEvent]) -> None:
@@ -79,33 +80,3 @@ def end_open(connection: sqlite3.Connection) -> int:
 def cut(event: SignalEvent) -> SignalEvent:
     """The signal as it is once nobody listens any more."""
     return msgspec.structs.replace(event, ended_at=event.last_heard_at, cut_end=True)
-
-
-def trim(connection: sqlite3.Connection) -> int:
-    """Remove the oldest ones of which there are too many."""
-    return connection.execute(
-        "DELETE FROM signals WHERE event_id <= "
-        "(SELECT event_id FROM signals ORDER BY event_id DESC LIMIT 1 OFFSET ?)",
-        (MOST,),
-    ).rowcount
-
-
-def forget(connection: sqlite3.Connection, before_us: int, devices: Iterable[str]) -> int:
-    """Remove what was found before this time, what is too much, and what was heard by a
-    radio that nobody knows any more.
-
-    When it was found is in the id, and this machine has made it. When it began is what
-    the clock of another machine says.
-    """
-    count = connection.execute(
-        "DELETE FROM signals WHERE event_id < ?", (first_id(IdKind.EVENT, before_us // 1000),)
-    ).rowcount
-    count += trim(connection)
-    known = set(devices)
-    there = [row[0] for row in connection.execute("SELECT DISTINCT device_id FROM signals")]
-    for device_id in there:
-        if device_id not in known:
-            count += connection.execute(
-                "DELETE FROM signals WHERE device_id = ?", (device_id,)
-            ).rowcount
-    return count

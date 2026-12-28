@@ -21,27 +21,9 @@ mkdir -p "$work"
 work=$(cd "$work" && pwd)
 jobs=$(nproc)
 
-fetch() { # NAME COMMIT ADDRESS
-  local source="$work/$1"
-  if [ "$(git -C "$source" rev-parse HEAD 2>/dev/null)" != "$2" ]; then
-    rm -rf "$source"
-    git init -q "$source"
-    git -C "$source" fetch -q --depth 1 "$3" "$2"
-    git -C "$source" checkout -q --detach FETCH_HEAD
-  fi
-  mkdir -p "$prefix/share/sources"
-  git -C "$source" archive --format=tar.gz --prefix="$1-$2/" -o "$prefix/share/sources/$1-$2.tar.gz" HEAD
-}
-
-while read -r name _ commit _ address; do
-  fetch "$name" "$commit" "$address"
-done < <(grep -v '^#' "$here/sources.txt")
-cp "$here/sources.txt" "$prefix/share/sources/"
-
-# What fortified, relocation-proof libraries need: they read data of strangers.
-export CFLAGS="-O2 -g0 -fstack-protector-strong -D_FORTIFY_SOURCE=3 -fstack-clash-protection"
-export CXXFLAGS="$CFLAGS"
-export LDFLAGS="-Wl,-z,relro,-z,now"
+# shellcheck source=sdr/native/fetch.sh
+. "$here/fetch.sh"
+fetch_all sources.txt
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 
 # Without udev: there is none in a container, and the library reads /sys itself.
@@ -89,5 +71,4 @@ rtl=$!
 with_cmake SoapyRemote -DCMAKE_DISABLE_FIND_PACKAGE_Avahi=ON
 wait $rtl
 
-echo "built in $prefix:"
-grep -v '^#' "$here/sources.txt" | awk '{print "  " $1, $2}'
+built sources.txt

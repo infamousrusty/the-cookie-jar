@@ -35,11 +35,46 @@
           "minimum": 0,
           "maximum": 300000000000
         },
+        "automatic_gain": {
+          "type": "boolean",
+          "default": false
+        },
+        "gain": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "correction_ppm": {
+          "type": "number",
+          "minimum": -1000,
+          "maximum": 1000,
+          "default": 0.0
+        },
         "enabled": {
           "type": "boolean"
         },
         "state": {
           "$ref": "#/$defs/DecoderState"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "program_version": {
           "type": "string",
@@ -73,6 +108,25 @@
           "minimum": 0,
           "maximum": 9007199254740991,
           "default": 0
+        },
+        "lost_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "last_result_at": {
+          "anyOf": [
+            {
+              "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "error": {
           "anyOf": [

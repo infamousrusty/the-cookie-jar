@@ -51,6 +51,7 @@ python scripts/export_sdr_schemas.py --check    # compare only
 | `frequency-bookmark` | A frequency with the settings to hear it |
 | `band-plan` | Who uses which band, with source and licence of the data |
 | `signal-event` | A signal, from its first to its last moment |
+| `decoder-kind` | A decoder that the platform has, and what it may tell |
 | `decoder-instance` | One decoder at work on one radio |
 | `decoder-result` | One thing that a decoder understood |
 | `recording` | A recording, where it came from and when it is deleted |

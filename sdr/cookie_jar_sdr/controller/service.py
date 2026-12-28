@@ -40,6 +40,7 @@ from .access import digest
 from .accounts import Accounts
 from .attempts import Attempts
 from .catalogue import HANDLERS as CATALOGUE
+from .decoders import Decoders
 from .desk import Desk
 from .feeds import Feeds
 from .gateways import Gateways
@@ -93,6 +94,9 @@ class Controller:
         self._history = History(paths.state)
         self.signals = Signals(self._history, time.monotonic)
         self.scans = Scans(self._database, self.registry, self.feeds, self.signals, time.monotonic)
+        self.decoders = Decoders(
+            self._database, self._history, self.registry, self.feeds, time.monotonic
+        )
         self.desk = Desk(
             self._database,
             {
@@ -104,13 +108,21 @@ class Controller:
                 **Joining(authority, self.registry, gate=in_house).handlers(),
                 **self.scans.handlers(),
                 **self.signals.handlers(),
+                **self.decoders.handlers(),
             },
         )
         self.streams = Streams(self.desk, self.registry, self.feeds, time.monotonic)
         self.streams.scans = self.scans.jobs
+        self.streams.decoders = self.decoders.records
         self.signals.tell = self.streams.heard
+        self.decoders.tell = self.streams.understood
+        self.desk.rights_changed = self._rights_changed
         self._runners: list[web.AppRunner] = []
         self._chores: list[asyncio.Task[None]] = []
+
+    def _rights_changed(self) -> None:
+        self.streams.rights_changed()
+        self.decoders.rights_changed()
 
     async def start(self) -> None:
         await self._database.open()
@@ -119,6 +131,7 @@ class Controller:
             await self.registry.load()
             await self.signals.load()
             await self.scans.load()
+            await self.decoders.load()
             await self.streams.load()
             api = expected_uid(Service.API, listener=Service.CONTROLLER)
             await self._listen(self._paths.controller_socket, {api}, self._for_api)
@@ -140,7 +153,8 @@ class Controller:
             asyncio.create_task(self._housekeeping()),
             asyncio.create_task(self._ticking("radios", _TICK_S, self.registry.tick)),
             asyncio.create_task(self._ticking("scans", _OFTEN_S, self.scans.tick)),
-            asyncio.create_task(self._ticking("signals", _OFTEN_S, self.signals.tick)),
+            asyncio.create_task(self._ticking("signals", _OFTEN_S, self.signals.keeper.tick)),
+            asyncio.create_task(self._ticking("decoders", _OFTEN_S, self.decoders.tick)),
             asyncio.create_task(self.streams.run()),
         ]
         total, administrators = await self._database.run(accounts.count)
@@ -155,6 +169,7 @@ class Controller:
         await asyncio.gather(*self._chores, return_exceptions=True)
         self._chores.clear()
         await self.scans.stop()
+        await self.decoders.stop()
         self.registry.disconnect_all()
         self.streams.disconnect_all()
         self.feeds.disconnect_all()
@@ -164,7 +179,8 @@ class Controller:
         self._runners.clear()
         self._passwords.close()
         with contextlib.suppress(StoreError):
-            await self.signals.save()
+            await self.signals.keeper.save()
+            await self.decoders.keeper.save()
         await self._history.close()
         await self._database.close()
 
@@ -299,7 +315,8 @@ class Controller:
                 for device_id in await self._database.run(tidy):
                     self.registry.device_removed(device_id)
                 platform = await self._database.run(settings.read)
-                await self.signals.forget(now_us(), platform.history_days, self.registry.radios)
+                for keeper in (self.signals.keeper, self.decoders.keeper):
+                    await keeper.forget(now_us(), platform.history_days, self.registry.radios)
                 await self._database.empty_log()
             except Exception:
                 log.exception("housekeeping failed; it is tried again in an hour")

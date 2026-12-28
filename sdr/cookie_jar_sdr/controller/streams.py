@@ -1,11 +1,12 @@
-"""What goes to the pages by itself: how the radios and the scans are, which signals were
-heard, the spectra and the sound."""
+"""What goes to the pages by itself: how the radios, the scans and the decoders are, which
+signals were heard and what was understood, the spectra and the sound."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import math
+import weakref
 from collections.abc import Callable, Iterable
 from typing import Final, NamedTuple
 
@@ -14,6 +15,8 @@ from aiohttp import web
 
 from ..contracts import (
     ContractError,
+    DecoderInstance,
+    DecoderResult,
     DeviceStatus,
     ReceiverLease,
     ScanJob,
@@ -69,6 +72,34 @@ class _Told(NamedTuple):
     at: float
 
 
+class _News[R]:
+    """What was heard since the pages were told last. What is over does not come again, so a
+    page that is too slow is told that it does not know everything."""
+
+    def __init__(self, most: int, message: Callable[[tuple[R, ...], bool], stream.ToPage]) -> None:
+        self._most = most
+        self._message = message
+        self._waiting: dict[str, R] = {}
+        #: Pages for which something was left out.
+        self._missed: weakref.WeakSet[PageStream] = weakref.WeakSet()
+
+    def add(self, key: str, record: R) -> None:
+        self._waiting[key] = record
+
+    def take(self) -> tuple[R, ...]:
+        some, self._waiting = tuple(self._waiting.values()), {}
+        return some
+
+    def tell(self, page: PageStream, some: tuple[R, ...]) -> None:
+        missed = page in self._missed
+        if page.waiting >= _ENOUGH:
+            if some:
+                self._missed.add(page)
+        elif some or missed:
+            page.send(self._message(some[-self._most :], missed or len(some) > self._most))
+            self._missed.discard(page)
+
+
 class PageStream(Viewer[stream.FromPage]):
     """The connection of one page, on behalf of whoever is signed in there."""
 
@@ -90,8 +121,8 @@ class PageStream(Viewer[stream.FromPage]):
         self.told: dict[str, _Told] = {}
         #: The same about the scans.
         self.told_scans: dict[str, ScanJob] = {}
-        #: Signals were left out because it was too slow.
-        self.missed = False
+        #: And about the decoders, with the time.
+        self.told_decoders: dict[str, tuple[DecoderInstance, float]] = {}
         #: When it heard last that this is all.
         self.all_told_at: float | None = None
         #: Whether anything was drawn since this was last looked at. Only that is use of
@@ -142,8 +173,16 @@ class Streams:
         self._pages: set[PageStream] = set()
         #: The scans that there are.
         self.scans: Callable[[], Iterable[ScanJob]] = lambda: ()
-        #: What the pages do not know yet of the signals.
-        self._signals: dict[str, SignalEvent] = {}
+        #: The decoders that there are.
+        self.decoders: Callable[[], Iterable[DecoderInstance]] = lambda: ()
+        self._signals = _News[SignalEvent](
+            stream.MOST_SIGNALS,
+            lambda some, missed: stream.SignalsHeard(events=some, missed=missed),
+        )
+        self._results = _News[DecoderResult](
+            stream.MOST_RESULTS,
+            lambda some, missed: stream.ResultsHeard(results=some, missed=missed),
+        )
         #: Whether to look soon who may still look, and at what.
         self._look_soon = False
         #: How often a right may have changed, how many of these changes are known here, and
@@ -154,7 +193,7 @@ class Streams:
         self._looked_at = clock()
         #: What may be listened to. Before it is read, nothing.
         self._rule = Rule()
-        desk.rights_changed = self.rights_changed
+
         registry.corrected = self._corrected
 
     async def load(self) -> None:
@@ -247,7 +286,11 @@ class Streams:
 
     def heard(self, event: SignalEvent) -> None:
         """Tell every page of this signal soon."""
-        self._signals[event.event_id] = event
+        self._signals.add(event.event_id, event)
+
+    def understood(self, result: DecoderResult) -> None:
+        """Tell every page of this result soon."""
+        self._results.add(result.result_id, result)
 
     def disconnect_all(self) -> None:
         """The controller stops. Everybody comes back when it is there again."""
@@ -291,25 +334,14 @@ class Streams:
         self._feeds.tidy()
         records: dict[tuple[str, bool], Radio] = {}
         scans = tuple(self.scans())
-        signals, self._signals = tuple(self._signals.values()), {}
+        signals, results = self._signals.take(), self._results.take()
         for page in self._pages:
             self._tell(page, records, scans)
-            self._tell_signals(page, signals)
+            self._signals.tell(page, signals)
+            self._results.tell(page, results)
             for feed in page.watches.values():
                 if feed.is_sound:
                     page.heard[feed.device_id] = self._clock()
-
-    @staticmethod
-    def _tell_signals(page: PageStream, signals: tuple[SignalEvent, ...]) -> None:
-        """What is over does not come again, so a page that is too slow is told that it
-        does not know everything."""
-        if page.waiting >= _ENOUGH:
-            page.missed |= bool(signals)
-        elif signals or page.missed:
-            missed = page.missed or len(signals) > stream.MOST_SIGNALS
-            newest = signals[-stream.MOST_SIGNALS :]
-            page.send(stream.SignalsHeard(events=newest, missed=missed))
-            page.missed = False
 
     def _tell(
         self,
@@ -346,9 +378,29 @@ class Streams:
             if page.told_scans.get(job.job_id) != job:
                 page.send(stream.ScanNow(job=job))
         page.told_scans = {job.job_id: job for job in scans}
+        if not self._tell_decoders(page, moment):
+            return
         if page.all_told_at is None or moment - page.all_told_at >= _REPEAT_S:
             page.all_told_at = moment
             page.send(stream.AllTold())
+
+    def _tell_decoders(self, page: PageStream, moment: float) -> bool:
+        """Gives whether this page knows all of them now."""
+        there = {one.decoder_id: one for one in self.decoders()}
+        for decoder_id in [i for i in page.told_decoders if i not in there]:
+            del page.told_decoders[decoder_id]
+            page.send(stream.DecoderRemoved(decoder_id=decoder_id))
+        for decoder_id, one in there.items():
+            if page.waiting >= _ENOUGH:
+                return False
+            before, at = page.told_decoders.get(decoder_id, (None, 0.0))
+            if before is None or _but_counts(before) != _but_counts(one):
+                pass
+            elif before == one or moment - at < _REPEAT_S:
+                continue
+            page.send(stream.DecoderNow(decoder=one))
+            page.told_decoders[decoder_id] = one, moment
+        return True
 
     def rights_changed(self) -> None:
         """Somebody's rights may have changed."""
@@ -405,6 +457,12 @@ class Streams:
         for page in self._pages:
             if any(feed.device_id == device_id for feed in page.watches.values()):
                 self._silence(page)
+
+
+def _but_counts(one: DecoderInstance) -> DecoderInstance:
+    return msgspec.structs.replace(
+        one, results=0, refused=0, restarts=0, lost_samples=0, last_result_at=None
+    )
 
 
 def _told(record: Radio, moment: float) -> _Told:

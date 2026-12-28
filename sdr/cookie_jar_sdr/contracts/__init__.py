@@ -9,12 +9,16 @@ from __future__ import annotations
 from typing import Final
 
 from .activity import (
+    DECODER_REASONS,
     AuditEvent,
     ContentClass,
     DecoderInstance,
+    DecoderKind,
     DecoderLimits,
+    DecoderPlace,
     DecoderResult,
     DecoderState,
+    DecoderSubject,
     IdMode,
     Outcome,
     Recording,
@@ -92,6 +96,7 @@ RECORDS: Final[dict[str, type[Contract]]] = {
     "frequency-bookmark": FrequencyBookmark,
     "band-plan": BandPlan,
     "signal-event": SignalEvent,
+    "decoder-kind": DecoderKind,
     "decoder-instance": DecoderInstance,
     "decoder-result": DecoderResult,
     "recording": Recording,
@@ -99,6 +104,7 @@ RECORDS: Final[dict[str, type[Contract]]] = {
 }
 
 __all__ = [
+    "DECODER_REASONS",
     "ERROR_CODES",
     "PRIORITY",
     "RECORDS",
@@ -113,9 +119,12 @@ __all__ = [
     "ContractError",
     "CorrectionRange",
     "DecoderInstance",
+    "DecoderKind",
     "DecoderLimits",
+    "DecoderPlace",
     "DecoderResult",
     "DecoderState",
+    "DecoderSubject",
     "Delivery",
     "DeliveryMode",
     "Detection",

@@ -1,4 +1,5 @@
-"""Spectra and sound from the nodes, passed on to whoever wants to see or hear them.
+"""Spectra and sound from the nodes, passed on to whoever wants to see or hear them, and what
+the decoders there have understood.
 
 Those who want the same view of the same radio share one feed, so that a remote node
 sends it once. The same goes for those who listen to the same channel. A slow reader misses
@@ -10,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from typing import Final
+from typing import Final, NamedTuple
 
 import msgspec
 from aiohttp import web
@@ -19,7 +20,8 @@ from ..contracts import AudioFrame, ContractError, SpectrumView, decode_frame
 from ..contracts.frames import numbered
 from ..contracts.streaming import AudioChannel, Peaks
 from ..link import media
-from ..link.wire import Throttle
+from ..link.decoders import DecoderWork, Understood, WorkerIs
+from ..link.wire import Throttle, Took
 from ..store.nodes import Admission
 from .registry import Registry
 
@@ -45,6 +47,9 @@ _PIECE: Final = 4096
 _IN_A_HURRY: Final = 2
 _A_FEW: Final = 10
 _MOST_COUNTED: Final = 2**53 - 1
+
+#: What a node says about the work of a decoder, and nothing once nobody knows.
+HeardOfWork = media.Silent | WorkerIs | Understood | None
 
 
 class Viewer[M: msgspec.Struct](media.FrameWire[M]):
@@ -95,12 +100,14 @@ class MediaLink(media.FrameWire[media.MediaUp]):
         """This frame is one that we have asked for, so it does not count."""
         self._throttle.add(-1 - len(raw) // _PIECE)
 
-    def ask(self, feed: Feed) -> None:
+    def ask(self, feed: Feed | Decoding) -> None:
         """Ask for this."""
         number, device_id, wanted = feed.number, feed.device_id, feed.wanted
         message: media.MediaDown
         if isinstance(wanted, AudioChannel):
             message = media.Listen(number=number, device_id=device_id, channel=wanted)
+        elif isinstance(wanted, DecoderWork):
+            message = media.Decode(number=number, device_id=device_id, work=wanted)
         else:
             message = media.Watch(number=number, device_id=device_id, view=wanted)
         self._asked[number] = self._has_left(number)
@@ -111,7 +118,7 @@ class MediaLink(media.FrameWire[media.MediaUp]):
         waits = self.take_back(("view", number))
         return number in self._asked and (self._asked[number] or not waits)
 
-    def forget(self, feed: Feed) -> None:
+    def forget(self, feed: Feed | Decoding) -> None:
         """Nobody wants this any more. If the node has not heard of it yet, it need not
         hear of it at all."""
         number = feed.number
@@ -164,6 +171,15 @@ class Feed:
         return self._came > _IN_A_HURRY * self.frames_per_s + _A_FEW
 
 
+class Decoding(NamedTuple):
+    """What a decoder does with one radio, for the controller itself."""
+
+    number: int
+    device_id: str
+    wanted: DecoderWork
+    tell: Callable[[HeardOfWork], None]
+
+
 class Feeds:
     """All feeds, and the connections on which the nodes send them."""
 
@@ -171,6 +187,7 @@ class Feeds:
         self._registry = registry
         self._clock = clock
         self._feeds: dict[int, Feed] = {}
+        self._decoding: dict[int, Decoding] = {}
         self._last_number = 0
         self._links: dict[str, MediaLink] = {}
         registry.when_cut_off.append(self._node_cut_off)
@@ -244,13 +261,37 @@ class Feeds:
         ):
             raise ContractError("too_many", "channels" if feed.is_sound else "different views")
         if feed is fresh:
-            self._last_number = feed.number % 2**32
-            feed.number = self._last_number
+            feed.number = self._next_number()
             self._feeds[feed.number] = feed
             link = self._link_of(feed)
             if link is not None:
                 link.ask(feed)
         return feed
+
+    def _next_number(self) -> int:
+        self._last_number = (self._last_number + 1) % 2**32
+        return self._last_number
+
+    # --- decoders ---
+
+    def decode(
+        self, device_id: str, work: DecoderWork, tell: Callable[[HeardOfWork], None]
+    ) -> Decoding:
+        """Let a decoder work on this whenever the radio is open. What comes of it is told."""
+        one = Decoding(self._next_number(), device_id, work, tell)
+        self._decoding[one.number] = one
+        link = self._link_of(one)
+        if link is not None:
+            link.ask(one)
+        return one
+
+    def stop_decoding(self, one: Decoding) -> None:
+        if self._decoding.pop(one.number, None) is not None:
+            link = self._link_of(one)
+            if link is not None:
+                link.forget(one)
+
+    # --- the end of a view ---
 
     def unfollow(self, viewer: Viewer, number: int) -> None:
         """Send no more of this."""
@@ -281,7 +322,7 @@ class Feeds:
 
     # --- nodes ---
 
-    def _link_of(self, feed: Feed) -> MediaLink | None:
+    def _link_of(self, feed: Feed | Decoding) -> MediaLink | None:
         radio = self._registry.radios.get(feed.device_id)
         return None if radio is None else self._links.get(radio.row.node_id)
 
@@ -300,24 +341,37 @@ class Feeds:
                 if self._link_of(feed) is link:
                     feed.last = None
                     link.ask(feed)
+            for one in self._decoding.values():
+                if self._link_of(one) is link:
+                    link.ask(one)
             while (message := await link.receive()) is not None:
-                if isinstance(message, media.Silent):
-                    self._silent(link, message)
-                else:
+                if isinstance(message, media.Strongest):
                     self._strongest(link, message)
+                elif message.number in self._decoding:
+                    self._of_work(link, message)
+                elif isinstance(message, media.Silent):
+                    self._silent(link, message)
         except ContractError as exc:
             log.warning("the spectra of %s are cut off: %s", node_id, exc)
         finally:
             link.end()
             if self._links.get(node_id) is link:
-                del self._links[node_id]
+                self._lose(link)
             await writer
 
     def _node_cut_off(self, node_id: str) -> None:
         """An administrator has shut this node out, or forgotten it."""
-        link = self._links.pop(node_id, None)
+        link = self._links.get(node_id)
         if link is not None:
+            self._lose(link)
             link.end()
+
+    def _lose(self, link: MediaLink) -> None:
+        """Nothing comes over this connection any more."""
+        for one in list(self._decoding.values()):
+            if self._link_of(one) is link:
+                one.tell(None)
+        del self._links[link.node_id]
 
     def disconnect_all(self) -> None:
         for link in list(self._links.values()):
@@ -338,7 +392,7 @@ class Feeds:
         if isinstance(frame, AudioFrame) is not feed.is_sound:
             raise ContractError("bad_frame", "kind")
         link.was_wanted(raw)
-        link.note(("took", number), media.Took(number=number, sequence=sequence))
+        link.note(("took", number), Took(number=number, sequence=sequence))
         step = 1 if feed.last is None else max(1, (sequence - feed.last) % 2**32)
         feed.last = sequence
         radio = self._registry.radios[feed.device_id]
@@ -348,6 +402,11 @@ class Feeds:
             count = (last + step) % 2**32
             feed.followers[viewer, theirs] = count
             viewer.show(theirs, count, numbered(raw, theirs, count))
+
+    def _of_work(self, link: MediaLink, message: media.Silent | WorkerIs | Understood) -> None:
+        one = self._decoding[message.number]
+        if self._link_of(one) is link:
+            one.tell(message)
 
     def _strongest(self, link: MediaLink, message: media.Strongest) -> None:
         feed = self._heard_from(link, message.number)

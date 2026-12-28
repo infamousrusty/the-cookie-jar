@@ -95,7 +95,8 @@ export function missingBetween(before, now) {
  * The connection. `on` has functions for what happens, each of them optional: `line(code)`
  * when it is there or lost, with the reason if the platform gave one; `radios()` when
  * something about them is new, and that includes the line; `scans(job)` the same about scans,
- * with the job if one has ended; `signals(message)`; `frame(frame)`; `peaks(message)`;
+ * with the job if one has ended; `decoders()` the same about decoders; `results(message)`;
+ * `signals(message)`; `frame(frame)`; `peaks(message)`;
  * `refused(message)`; for sound the same three: `sound(frame)`, `silent(message)` and
  * `unheard(message)`; `strange(code)` once for a connection, if a frame cannot be read;
  * `beat()` with everything that comes; and `out()` when nobody is signed in any more.
@@ -110,6 +111,7 @@ export class Stream {
     this.radios = new Map();
     /** The scans that have not ended. */
     this.scans = new Map();
+    this.decoders = new Map();
     this.watches = new Map();
     this.last = 0;
     this.up = false;
@@ -133,6 +135,7 @@ export class Stream {
     this.watches.clear();
     this.radios.clear();
     this.scans.clear();
+    this.decoders.clear();
     this.complete = false;
   }
 
@@ -184,7 +187,7 @@ export class Stream {
     const socket = this.connect(this.url);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
-    /** The radios and scans that were told since, or `null` once all of them are. */
+    /** The radios, scans and decoders that were told since, or `null` once all of them are. */
     this.told = new Set();
     this.code = "";
     this.puzzled = false;
@@ -195,6 +198,7 @@ export class Stream {
       this.tell("line", "");
       this.tell("radios");
       this.tell("scans");
+      this.tell("decoders");
       this.alive();
     };
     socket.onmessage = (event) => {
@@ -234,6 +238,7 @@ export class Stream {
     if (!up) return;
     this.tell("radios");
     this.tell("scans");
+    this.tell("decoders");
   }
 
   async lost() {
@@ -274,13 +279,14 @@ export class Stream {
     } else if (message.type === "all_told") {
       if (!this.told) return;
       // What was there before the break and was not told again is gone.
-      for (const known of [this.radios, this.scans]) {
+      for (const known of [this.radios, this.scans, this.decoders]) {
         for (const id of [...known.keys()]) if (!this.told.has(id)) known.delete(id);
       }
       this.told = null;
       this.complete = true;
       this.tell("radios");
       this.tell("scans");
+      this.tell("decoders");
     } else if (message.type === "status") {
       const radio = this.radios.get(message.status.device_id);
       if (!radio) return;
@@ -296,6 +302,15 @@ export class Stream {
       if (job.ended_at) this.scans.delete(job.job_id);
       else this.scans.set(job.job_id, job);
       this.tell("scans", job.ended_at ? job : undefined);
+    } else if (message.type === "decoder") {
+      this.told?.add(message.decoder.decoder_id);
+      this.decoders.set(message.decoder.decoder_id, message.decoder);
+      this.tell("decoders");
+    } else if (message.type === "decoder_removed") {
+      this.decoders.delete(message.decoder_id);
+      this.tell("decoders");
+    } else if (message.type === "results") {
+      this.tell("results", message);
     } else if (message.type === "signals") {
       this.tell("signals", message);
     } else if (message.type === "refused") {

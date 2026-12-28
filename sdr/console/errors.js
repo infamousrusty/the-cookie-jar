@@ -67,6 +67,7 @@ const IN_HOUSE = {
 
 /** What says more than the code does. */
 const DETAILS = {
+  "notice_needed decoding": "Somebody has to accept the notice about decoding first. It is under Decoders.",
   "not_for_everyone correction_ppm":
     "Silent: the frequency of this radio is corrected, and so near to the edge of a band it may hear what is not meant for everyone.",
 };

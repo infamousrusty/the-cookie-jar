@@ -24,6 +24,22 @@ services:
   dsp:
     extends: {file: compose.yaml, service: dsp}
 
+  # What they understand goes to the platform. The samples stay here.
+  decoder-rtl433:
+    extends: {file: compose.yaml, service: decoder-rtl433}
+
+  decoder-adsb:
+    extends: {file: compose.yaml, service: decoder-adsb}
+
+  decoder-ais:
+    extends: {file: compose.yaml, service: decoder-ais}
+
+  decoder-aprs:
+    extends: {file: compose.yaml, service: decoder-aprs}
+
+  decoder-lora:
+    extends: {file: compose.yaml, service: decoder-lora}
+
   # It has the key of this machine and the network, and knows neither radios nor samples.
   uplink:
     image: cookie-jar-sdr:local
@@ -69,3 +85,13 @@ volumes:
     driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7104,gid=7103,mode=2750"}
   run-agent-net:
     driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7105,gid=7103,mode=2750"}
+  run-decoder-rtl433:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7110,mode=2750"}
+  run-decoder-adsb:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7111,mode=2750"}
+  run-decoder-ais:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7112,mode=2750"}
+  run-decoder-aprs:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7113,mode=2750"}
+  run-decoder-lora:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7115,mode=2750"}

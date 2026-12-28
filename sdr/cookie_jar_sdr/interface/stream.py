@@ -1,9 +1,9 @@
 """The messages between a page and the platform on ``/stream``.
 
 A page sends :class:`Watch`, :class:`Listen`, :class:`Unwatch` and :class:`Drawn`. It gets
-everything about the radios, the scans and the signals without asking, spectra of what it
-watches and the sound of what it listens to as binary frames, and the rest of the messages
-here. Every message is a JSON object with its kind in ``type``.
+everything about the radios, the scans, the signals and the decoders without asking, spectra
+of what it watches and the sound of what it listens to as binary frames, and the rest of the
+messages here. Every message is a JSON object with its kind in ``type``.
 """
 
 from __future__ import annotations
@@ -12,7 +12,17 @@ from typing import Annotated, Final
 
 from msgspec import Meta
 
-from ..contracts import DeviceStatus, Part, ReceiverLease, ScanJob, SignalEvent, SpectrumView
+from ..contracts import (
+    DecoderInstance,
+    DecoderResult,
+    DeviceStatus,
+    Part,
+    ReceiverLease,
+    ScanJob,
+    SignalEvent,
+    SpectrumView,
+)
+from ..contracts.activity import DecoderId
 from ..contracts.base import Code
 from ..contracts.devices import DeviceId
 from ..contracts.streaming import AudioChannel, Peaks
@@ -23,6 +33,8 @@ Subscription = Annotated[int, Meta(ge=0, le=65_535)]
 Sequence = Annotated[int, Meta(ge=0, le=2**32 - 1)]
 #: So many signals does one message hold at most.
 MOST_SIGNALS: Final = 200
+#: And so many results of decoders.
+MOST_RESULTS: Final = 200
 
 
 # --- from the page ---
@@ -102,10 +114,31 @@ class SignalsHeard(Part, frozen=True, kw_only=True, tag_field="type", tag="signa
     missed: bool = False
 
 
+class DecoderNow(Part, frozen=True, kw_only=True, tag_field="type", tag="decoder"):
+    """How a decoder is: at first of each one, whenever its state changes, and every other
+    second if only its counts have changed."""
+
+    decoder: DecoderInstance
+
+
+class DecoderRemoved(Part, frozen=True, kw_only=True, tag_field="type", tag="decoder_removed"):
+    """This decoder is not there any more."""
+
+    decoder_id: DecoderId
+
+
+class ResultsHeard(Part, frozen=True, kw_only=True, tag_field="type", tag="results"):
+    """What the decoders have understood. Not all of it is stored."""
+
+    results: Annotated[tuple[DecoderResult, ...], Meta(max_length=MOST_RESULTS)]
+    #: Others were left out.
+    missed: bool = False
+
+
 class AllTold(Part, frozen=True, kw_only=True, tag_field="type", tag="all_told"):
-    """Every radio that there is, and every scan that has not ended, has been told of on this
-    connection. What else a page remembers from before a break is gone. Sent at first, and
-    every other second, so a page that hears nothing for longer is cut off."""
+    """Every radio and every decoder that there is, and every scan that has not ended, has been
+    told of on this connection. What else a page remembers from before a break is gone. Sent at
+    first, and every other second, so a page that hears nothing for longer is cut off."""
 
 
 class StrongestSignals(Part, frozen=True, kw_only=True, tag_field="type", tag="peaks"):
@@ -147,6 +180,9 @@ ToPage = (
     | RadioRemoved
     | ScanNow
     | SignalsHeard
+    | DecoderNow
+    | DecoderRemoved
+    | ResultsHeard
     | AllTold
     | StrongestSignals
     | Silent
@@ -165,6 +201,9 @@ TO_PAGE: Final[dict[str, type[ToPage]]] = {
     "removed": RadioRemoved,
     "scan": ScanNow,
     "signals": SignalsHeard,
+    "decoder": DecoderNow,
+    "decoder_removed": DecoderRemoved,
+    "results": ResultsHeard,
     "all_told": AllTold,
     "peaks": StrongestSignals,
     "silent": Silent,

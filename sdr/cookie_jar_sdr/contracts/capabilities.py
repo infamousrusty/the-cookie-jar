@@ -289,13 +289,17 @@ class DeviceCapabilities(Contract, frozen=True, kw_only=True):
     def check_settings(self, wanted: ReceiverConfiguration) -> None:
         """The same without the frequency, where that is not known yet."""
         self.mode(wanted)
-        if wanted.gain is None and not wanted.automatic_gain:
+        self.check_gain(wanted.gain, automatic=wanted.automatic_gain)
+
+    def check_gain(self, gain: float | None, *, automatic: bool) -> None:
+        """Refuse a gain that this radio does not have."""
+        if gain is None and not automatic:
             return
         if self.gain is None:
             raise ContractError("not_offered", "gain")
-        if wanted.automatic_gain and not self.gain.automatic:
+        if automatic and not self.gain.automatic:
             raise ContractError("not_offered", "automatic_gain")
-        if wanted.gain is not None and wanted.gain not in self.gain.values:
+        if gain is not None and gain not in self.gain.values:
             raise ContractError("out_of_range", "gain")
 
     def own_correction(self, wanted_ppm: float) -> float:

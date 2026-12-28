@@ -20,7 +20,8 @@
    none, and the kernel lets it open USB devices only, of which it may use those of one
    group.
 2. A decoder, the program most exposed to hostile signals, reaches `dsp` and nothing
-   else.
+   else. *Now*: each kind has a container and a user of its own, and the program in it gets
+   samples on its input and is read line by line.
 3. One process opens the database. *Now*: it has no port, holds a lock, and only the
    user of `api` can reach it, by the word of the kernel.
 4. Nothing on a remote node listens on the network. *Now*: the node dials in.
@@ -32,13 +33,13 @@
 `api` sees the passwords and the session tokens of the people who use it, so it is
 trusted with their rights. Accounts, tokens, nodes and legal switches need the
 password again for that reason. *Now*: this holds for accounts, tokens, nodes, the
-notice about listening, the choice of a band plan and every change of the one in use.
+notices about listening and decoding, the choice of a band plan and every change of the one in use.
 
 ## 3. Threats
 
 | Threat | Answer | What remains |
 | --- | --- | --- |
-| A decoder is taken over by a radio signal | No network, no devices, no keys, limits on memory and processes | It can send false results |
+| A decoder is taken over by a radio signal | *Now*: no network, no devices, no keys, limits on memory, processes, files and results in a second. Built from fixed commits, without the parts for radios and connections as far as they can be left out. What it says is checked against a list of fields and values, once beside it and once more in the controller | It can send false results of its own kind |
 | `api` is taken over | It has no database and no devices; the most powerful actions need the password again | It can act as the people signed in at that time |
 | Damaged or hostile records and frames | *Now*: one strict check for every format, tested with damaged and random input | |
 | A damaged or hostile USB stick, SoapyRemote or rtl_tcp server | *Now*: the libraries run in processes of their own, with a limit on memory, in a container without rights. What they say is checked and shortened; their messages go to the log only, and a server gets a limited part of the log and of the list of radios. They are built from fixed commits with the usual protections of the compiler | A library that is taken over can use the other sticks, and in `agent-net` the network |
@@ -69,9 +70,10 @@ notice about listening, the choice of a band plan and every change of the one in
 | --- | --- | --- |
 | Signal facts | frequency, level, time | on, kept 30 days |
 | Listening in bands for general reception | broadcast, amateur, citizens' band | off until an administrator accepts the notice, then on for operators |
-| Beacon data | positions of aircraft and ships, weather sensors | off |
-| Identifiers of people's things | tyre sensors, key fobs | left out; a switch keeps a keyed hash only |
-| Message content | speech in other bands, pagers, aircraft text messages | off, and not available in a published version before the legal review |
+| Beacon data | positions of aircraft, ships and amateur stations | off until an administrator accepts the notice about decoding and sets up a decoder |
+| Sensors | weather and garden sensors | the same, and a sensor is named by a keyed hash |
+| Identifiers of people's things | tyre sensors, key fobs | left out: only that one was heard, and its model |
+| Message content | speech in other bands, pagers, aircraft text messages | off: no program for them is in the images, and it is not available in a published version before the legal review |
 | Recording | audio, samples | off; deleted after 7 days |
 
 *Now*: a scan notes frequency, width, level and time of a signal, and nothing that was in
@@ -90,8 +92,8 @@ which radio, and not to what frequency.
 *Now*: only a beacon can be named as it was sent; every other class is named by a
 keyed hash or not at all. The fields of a result hold numbers and single words, so a
 sentence fits only into a result of the class *message*. Whether a *number* identifies
-somebody cannot be seen from its form. The part that reads a decoder's output has to
-know, and it comes with PR09.
+somebody cannot be seen from its form. So each kind of decoder has a [list of
+fields](DECODER_PLUGINS.md#4-what-is-kept) that it may tell, and everything else is left out.
 
 No message content goes to MQTT, whatever is switched on.
 
@@ -113,14 +115,14 @@ between them, and each holds without the others:
 | Wall | What it does | Tested by |
 | --- | --- | --- |
 | Users | Each service has a user of its own, no right of root and no capability. `/run`, with the app's own connections in it, is closed to them. Only the controller's user can read the radio's database | the start-up test of the image |
-| AppArmor | One profile for four services, another for `agent` and a third for `gate`. Unix sockets only, and for `agent` the messages of the kernel about USB, for `gate` its port. None of the app's files, options or keys, no Home Assistant folder, no other program, so no shell | rule by rule in `test_addon_apparmor.py`, and the start-up test |
+| AppArmor | One profile for four services, and one each for `agent`, `gate` and the decoders. Unix sockets only, and for `agent` the messages of the kernel about USB, for `gate` its port. None of the app's files, options or keys, no Home Assistant folder, no other program but those of the decoders, for them alone, so no shell | rule by rule in `test_addon_apparmor.py`, and the start-up test |
 | Seccomp | A service gives up every kind of socket that it does not need, before it does anything else. That holds on a system without AppArmor too | `test_confine.py` |
 | Environment | Empty but for its own settings. It holds no token | the start-up test |
 | USB | The Supervisor opens one device to the container, and only `agent` has the group for it | needs a real stick |
 
 | Threat | Answer | What remains |
 | --- | --- | --- |
-| A hostile stick, or a signal, takes over a library in `agent` or `dsp` | The walls above. It reaches the other services of the radio by their messages only | A fault in the kernel, which every container of the host shares |
+| A hostile stick, or a signal, takes over a library in `agent` or `dsp`, or the program of a decoder | The walls above. It reaches the other services of the radio by their messages only | A fault in the kernel, which every container of the host shares |
 | Somebody who is no administrator | The app refuses every route of the radio before it passes anything on | |
 | A page that says it is somebody else | The names come from the Supervisor. What a browser puts into those headers is thrown away | Whoever takes over the app itself can speak for every administrator |
 | A page of another site opens the stream | A ticket, which only a page of the app can ask for | |
