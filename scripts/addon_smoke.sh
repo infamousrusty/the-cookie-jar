@@ -937,7 +937,7 @@ pass "the app stays up under s6, logs the finding once and opens no broker conne
 ble_finding() { setup_view | jq -e '[.setup[] | select(.code == "BLE-01") | .rechecked] == [true]' >/dev/null; }
 wait_for "the Bluetooth set-up finding" ble_finding
 docker logs "${app}" >"${work}/first.log" 2>&1
-[ "$(grep -c -F "set-up needed [BLE-01] transport is ble" "${work}/first.log")" = "1" ] ||
+[ "$(grep -c -F "set-up needed [BLE-01] " "${work}/first.log")" = "1" ] ||
   fail "the Bluetooth finding is not in the log exactly once"
 [ "$(grep -c -F "Bluetooth discovery failed (" "${work}/first.log")" = "1" ] ||
   fail "discovery failures are logged more than once for one cause"

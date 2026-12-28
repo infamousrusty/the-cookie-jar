@@ -81,7 +81,6 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
 
   "# Rendered from options.json by run.sh on every start. Do not edit.",
   "addon = true",
-  "transport = \(.transport | str)",
   "",
   "[ble]",
   "discover_interval = \(.ble_discover_interval | int)",

@@ -16,6 +16,8 @@ This site is built from the Markdown under `docs/` with MkDocs. Start here:
   gated offensive subset.
 - **[MQTT topics](mqtt-topics.md)** — the controller ↔ node data plane.
 - **[Provisioning & OTA](provisioning-ota.md)** — bringing nodes online.
+- **[Known limitations](known-limitations.md)** — what it does not do, or not yet.
+- **[The first beta](beta.md)** — what it covers, and what a tester does.
 - **[Security](security.md)** — threat model and controls.
 - **[Legal & compliance](legal-compliance.md)** — lawful-use rules.
 - **[Testing](testing.md)** — how the code is validated.

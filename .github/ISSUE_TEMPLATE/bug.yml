@@ -1,0 +1,76 @@
+# A fault in the app, the integration, the upload receiver or the documentation.
+# A weakness is not reported here: config.yml beside this file leads to the private way.
+name: Something does not work
+description: A fault in the app, its integration in Home Assistant, the upload receiver or a page of the documentation.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. Two things first.
+
+        **A weakness is not reported here.** If what you found lets somebody do what they should not be able to do, report it [privately](https://github.com/infamousrusty/the-cookie-jar/security/advisories/new).
+
+        **This page is public.** Take out of everything you paste: addresses of devices, names of networks, positions, tokens and passwords. The support diagnostics of the upload receiver hold none of these; a log can.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: What you did, what you saw, and what you thought would happen instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of The Cookie Jar
+      description: On the app's page in Home Assistant, or under System, What's new in the app.
+      placeholder: 1.0.0-alpha.10
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is it installed?
+      options:
+        - The app, from this repository in the app store
+        - The app, built on the host from the release bundle
+        - The integration alone (HACS or by hand)
+        - The bridge on a machine of its own
+    validations:
+      required: true
+  - type: input
+    id: homeassistant
+    attributes:
+      label: Home Assistant
+      description: Version and kind of installation, from Settings, About.
+      placeholder: Core 2026.12.3, Home Assistant OS 17.0, Raspberry Pi 5
+  - type: dropdown
+    id: link
+    attributes:
+      label: How does the Biscuit reach Home Assistant?
+      multiple: true
+      options:
+        - The host's own Bluetooth
+        - A Bluetooth proxy (ESPHome)
+        - No Biscuit is involved
+        - Not sure
+  - type: input
+    id: finding
+    attributes:
+      label: Set-up finding, if the app shows one
+      description: The code on the "Set-up needed" card or in the log, such as MQTT-03 or BLE-01.
+  - type: textarea
+    id: log
+    attributes:
+      label: Lines from the log
+      description: From the app's Log tab, around the time it happened. A few lines are enough.
+      render: text
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Before you send it
+      options:
+        - label: I have taken addresses, network names, positions, tokens and passwords out of what I pasted.
+          required: true
+        - label: This is not a weakness that somebody could use against others.
+          required: true

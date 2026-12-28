@@ -1,0 +1,37 @@
+# Somebody who is stuck, or a page that is not clear. A fault has a form of its own (bug.yml).
+name: A question, or a page that is not clear
+description: You are stuck, or the documentation does not say what you need to know.
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [quick start](https://github.com/infamousrusty/the-cookie-jar/blob/main/docs/quickstart.md) and the [known limitations](https://github.com/infamousrusty/the-cookie-jar/blob/main/docs/known-limitations.md) may have the answer already.
+
+        **A weakness is not reported here**, but [privately](https://github.com/infamousrusty/the-cookie-jar/security/advisories/new). **This page is public:** write no addresses of devices, names of networks, positions, tokens or passwords.
+  - type: textarea
+    id: question
+    attributes:
+      label: What do you want to do, and where did you get stuck?
+    validations:
+      required: true
+  - type: input
+    id: page
+    attributes:
+      label: Which page were you reading?
+      description: Its address or title, if it was one of the documentation.
+  - type: input
+    id: version
+    attributes:
+      label: Version of The Cookie Jar
+      description: On the app's page in Home Assistant, or under System, What's new in the app.
+      placeholder: 1.0.0-beta.1
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Before you send it
+      options:
+        - label: There are no addresses, network names, positions, tokens or passwords in it.
+          required: true
+        - label: This is not a weakness that somebody could use against others.
+          required: true

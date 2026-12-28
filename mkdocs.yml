@@ -39,6 +39,8 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Quick start: quickstart.md
+  - Known limitations: known-limitations.md
+  - The first beta: beta.md
   - Architecture: architecture.md
   - Unified add-on UI: unified-ui.md
   - BLE protocol: biscuit-ble-protocol.md

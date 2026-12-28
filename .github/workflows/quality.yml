@@ -84,6 +84,25 @@ jobs:
       - name: yamllint
         run: yamllint --strict .
 
+  # Not a required check: a new ESPHome that renames an option must not stop a release.
+  esphome:
+    name: ESPHome examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install ESPHome
+        run: pip install -r requirements-esphome.txt
+      - name: Check the examples on each chip
+        run: scripts/check_esphome.sh
+
   markdown:
     name: Markdown lint
     runs-on: ubuntu-latest

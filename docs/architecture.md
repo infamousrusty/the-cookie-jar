@@ -64,11 +64,11 @@ Both routes are in this repo; they are complementary, not exclusive.
 | Control | HA switches/buttons | HA commands + add-on UI → `CMD:` over BLE |
 | Gives up | The Biscuit tool on that unit | Nothing |
 | Best for | A clean, maintained HA Bluetooth Proxy / recon node | Preserving the Biscuit tool while observing + controlling from HA |
-| Maturity | Fully supported on classic ESP32; **verify ESP32-C5** | **Command grammar confirmed** (documented); needs a BLE adapter + live-device test |
+| Maturity | **Experimental**: checked with ESPHome for four chips, not reported from a board. An ordinary Bluetooth proxy is not this and is supported | In use. The command grammar is confirmed by the documentation and by captures from a device |
 
-Recommended starting posture: run **Route 1** on a dedicated node for reliable
-HA Bluetooth coverage, and **Route 2** on any unit you want to keep as a Biscuit
-tool while still surfacing its observations in HA.
+Start with **Route 2**: keep the Biscuit's own firmware, and use the app. For coverage
+beyond the host, add ordinary Bluetooth proxies. Route 1, a board that listens by itself,
+is for trying out ([known limitations](known-limitations.md#other-ways-to-run-it)).
 
 ### Route 2: one product in two halves (no host adapter required)
 

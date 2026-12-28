@@ -1,10 +1,5 @@
 ---
 configuration:
-  transport:
-    name: Transport
-    description: >-
-      How the app reaches the Biscuit. "ble" observes and controls over
-      Bluetooth; "uart" is the optional passive serial tap (observe only).
   node_id:
     name: Node ID
     description: >-

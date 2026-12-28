@@ -236,8 +236,8 @@ with its own risks in section 4.
   D-Bus, for Bluetooth, and Home Assistant's API
   ([ADR-0016](architecture/decisions/0016-reach-proxied-biscuits-from-the-app-through-home-assistant.md)).
   Section 4 says what remains.
-- **Authenticated, integrity-checked OTA** for ESPHome nodes (native OTA with
-  password), unlike the stock firmware's unsigned OTA.
+- **Authenticated, encrypted OTA** for ESPHome nodes (native OTA with the API's key),
+  unlike the stock firmware's unsigned OTA.
 
 ### What leaves of what a scan hears
 

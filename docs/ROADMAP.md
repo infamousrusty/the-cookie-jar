@@ -114,6 +114,21 @@ Independent of each other; slotted between the items above.
 | OpenSSF Scorecard: `scorecard.yml` on every promotion to `main`, weekly and on branch-protection changes; SHA-pinned, job-scoped permissions, results to code scanning and published for the README badge | *in progress* |
 | Image and release verification for users: exact `gh attestation verify` and `cosign verify` commands pinned to the release workflow's certificate identity (`release-please.yml` on `refs/heads/main`) and the GitHub Actions OIDC issuer, in `SECURITY.md` and [image publishing](security/image-publishing.md#verifying-an-image). Keep them in every future install or release document, and update them in the same pull request if the release workflow's path, its branch or the signing method changes | *in progress* |
 
+## The beta — core first, then the other receivers
+
+The [first beta](beta.md) covers the app and a Biscuit. Its second stage adds the other
+receivers, one after the other. Each is merged switched off, only listens, and is announced
+to testers once it has run on real hardware inside the app.
+
+| Item | Status |
+| --- | --- |
+| First stage: `1.0.0-beta.1`, for invited testers | *next*, after the release before it has passed [the list for a real Biscuit](testing-hardware.md) |
+| Boards beside the Biscuit, over USB or through Home Assistant: GhostESP, Evil-M5, an 802.15.4 listener. Marauder's results follow once its output has been recorded from a board | *in progress*, not in the app yet |
+| Software radio in the app: one RTL-SDR stick, receive only | *in progress*, not in the app yet |
+| Gateway: a small PC that holds boards and radios and hands them to the app over the network | *in progress*, not in the app yet |
+| One layer for the Biscuit and the boards, which anything other than listening on a board needs | after the second stage |
+| Mesh radios (MeshCore, Meshtastic) | after the second stage |
+
 ## Before launch — owner review
 
 Owner decisions, held until closer to launch (owner, 16 December 2026). No

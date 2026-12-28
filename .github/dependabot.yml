@@ -17,9 +17,9 @@
 version: 2
 updates:
   # Root Python tooling: requirements-dev.txt, requirements-docs.txt,
-  # requirements-lock-tool.txt, and the current Home Assistant for the
-  # integration's tests (requirements-ha-test.txt). The oldest one that is
-  # supported (requirements-ha-test-min.txt) is chosen by hand.
+  # requirements-lock-tool.txt, requirements-esphome.txt, and the current Home
+  # Assistant for the integration's tests (requirements-ha-test.txt). The oldest one
+  # that is supported (requirements-ha-test-min.txt) is chosen by hand.
   - package-ecosystem: pip
     directory: "/"
     target-branch: dev
@@ -30,6 +30,9 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
     groups:
+      # First, and by itself: a new release can rename what the examples use.
+      esphome:
+        patterns: ["esphome"]
       python-tooling:
         patterns: ["*"]
     ignore:

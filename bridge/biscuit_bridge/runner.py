@@ -101,20 +101,19 @@ def _bluetooth_finding(code: str) -> Finding:
     Checked again by itself: the next discovery that works clears it.
     """
     if code == NO_ADAPTER:
-        problem = "transport is ble, and this host has no Bluetooth adapter the app can use"
+        problem = "this host has no Bluetooth adapter the app can use"
     else:  # BLUETOOTH_UNAVAILABLE
         problem = (
-            "transport is ble, and Bluetooth on this host cannot be used: the Bluetooth "
-            "service (BlueZ) is not running, the adapter is switched off, or the system "
-            "D-Bus cannot be reached"
+            "Bluetooth on this host cannot be used: the Bluetooth service (BlueZ) is not "
+            "running, the adapter is switched off, or the system D-Bus cannot be reached"
         )
     return Finding(
         BLUETOOTH_NOT_USABLE,
         problem,
         "Give the host a working Bluetooth adapter (on a virtual machine, pass a USB "
-        "Bluetooth adapter through to it), or set transport to uart for a Biscuit on a "
-        "serial port. A Biscuit reached through ESPHome Bluetooth proxies is used "
-        "through Home Assistant, not this transport. This is checked again by itself",
+        "Bluetooth adapter through to it). A Biscuit in range of an ESPHome Bluetooth "
+        "proxy needs none: it is used through Home Assistant. This is checked again by "
+        "itself",
         rechecked=True,
     )
 

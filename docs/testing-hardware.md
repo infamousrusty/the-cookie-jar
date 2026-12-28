@@ -66,14 +66,20 @@ everything else.
 | Release | Date | Route | Board, firmware | 1 Claim | 2 Connect | 3 Wi-Fi | 4 Bluetooth | 5 Stop | 6 Lost link | 7 Phone app | 8 Locked | 9 Two hours | 10 Letting go |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 1.0.0-alpha.2 | 2026-12-15 | Proxy | XIAO ESP32-C5, v1.7.52 | ✅ by address | ✅ held for five minutes | not tested | not tested | not tested | not tested | not in it yet | not tested | not tested | not in it yet |
-| 1.0.0-alpha.8 | 2026-12-25 | Home Assistant | not recorded | kept | ✅ | ❌ two faults | not tested | not tested | not tested | not in it yet | not tested | not tested | not in it yet |
+| 1.0.0-alpha.8 | 2026-12-25 | Home Assistant | XIAO ESP32-C5, v1.7.52 | kept | ✅ | ❌ two faults | not tested | not tested | not tested | not in it yet | not tested | not tested | not in it yet |
+| 1.0.0-alpha.9 | 2026-12-26 to 2026-12-28 | Home Assistant, and once a proxy | XIAO ESP32-C5, v1.7.52 | kept | ✅ in use for hours | lists fill, own network not compared | lists fill, signal not compared | idle after Stop, minute not timed | not tested | not in it yet | not tested | about five hours, **Overview** not noted | not in it yet |
+| 1.0.0-alpha.10 | 2026-12-28 | Proxy | XIAO ESP32-C5, firmware not recorded | kept | ✅ | lists fill, own network not compared | not tested | quiet for the 5 seconds that were recorded, minute not timed | not tested | not in it yet | not tested | not tested | not in it yet |
 
 - **1.0.0-alpha.8, step 3:** networks and clients arrived. A client had no channel
   and no network, and a signal above 0 dBm was taken for no signal. Both are
   corrected in 1.0.0-alpha.9.
+- **1.0.0-alpha.9 and 1.0.0-alpha.10:** everyday use and captures, not a run of this list from top to bottom.
+  A step that has words in place of ✅ was seen to work, but not everything that the list
+  asks for was written down. The length of the long run is worked out from the counters.
 
-To report a run without a pull request, copy this into a comment on the release's
-pull request or into an issue:
+To report a run without a pull request, use
+[the form for it](https://github.com/infamousrusty/the-cookie-jar/issues/new?template=test-run.yml),
+or copy this into a comment on the release's pull request:
 
 ```text
 Release:            Home Assistant:

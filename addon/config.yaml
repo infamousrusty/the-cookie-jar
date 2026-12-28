@@ -18,6 +18,8 @@ stage: experimental
 breaking_versions:
   - "1.0.0-alpha.9"
   - "1.0.0-alpha.10"
+  # The first beta: nobody goes from the alpha into it without a decision of their own.
+  - "1.0.0-beta.1"
 description: >-
   Connect to Biscuit devices over BLE, scan, publish to MQTT, and optionally
   receive wardrive uploads from nodes
@@ -72,10 +74,6 @@ homeassistant_api: true
 # which is what the app needs. They are not set here: the linter for app manifests
 # refuses a default that is repeated, and does not know the second one yet.
 
-# The optional UART passive-tap transport needs a serial device; uncomment to
-# use transport=uart instead of BLE.
-# uart: true
-
 # The upload receiver's HTTPS listener. Off twice over by default: nothing
 # listens until `receiver_enabled` is set, and no host port leads to it until
 # the operator gives one under Network (null = not published). It is not part
@@ -113,7 +111,6 @@ map:
 # (requirements-ha-test-min.txt; hacs.json says the same).
 homeassistant: "2026.3.0"
 options:
-  transport: "ble"
   node_id: "node-01"
   name: "Cookie Jar Node 01"
   # How the broker is reached. `ask` connects to nothing until one of the
@@ -139,7 +136,6 @@ options:
   receiver_trusted_proxies: []
   receiver_first_seen_events: false
 schema:
-  transport: list(ble|uart)
   node_id: match(^[A-Za-z0-9_-]{1,64}$)
   name: str
   mqtt_connection: list(ask|homeassistant|tls)

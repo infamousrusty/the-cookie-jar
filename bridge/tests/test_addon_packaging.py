@@ -329,10 +329,15 @@ def test_manifest_identity_and_init():
 
 
 def test_the_store_shows_a_pre_release_as_experimental():
-    # And a stable release not: the key goes with the first one.
-    assert Version(MANIFEST["version"]).is_prerelease == (
-        MANIFEST.get("stage", "stable") == "experimental"
-    )
+    """And a stable release not: the key goes with the first one.
+
+    The pull request that ends the pre-releases changes the settings one release before the
+    version follows. In between either is right (docs/security/governance.md, section 4a).
+    """
+    settings = json.loads((REPO / "release-please-config.json").read_text(encoding="utf-8"))
+    now = Version(MANIFEST["version"]).is_prerelease
+    if settings["packages"]["."]["prerelease"] is now:
+        assert (MANIFEST.get("stage", "stable") == "experimental") is now
 
 
 def test_breaking_versions_are_written_as_this_project_writes_versions():
@@ -437,10 +442,6 @@ def test_breaking_releases_are_found_as_release_please_writes_them():
         "* no BREAKING CHANGES here\n\n## 0.9.0 (2026-01-01)\n\n### BREAKING CHANGES\n"
     )
     assert _breaking_releases(notes) == {"1.0.0-alpha.10", "0.9.0"}
-
-
-def test_the_store_says_what_stage_the_app_is_at():
-    assert (MANIFEST["stage"] == "experimental") == ("-" in MANIFEST["version"])
 
 
 def test_the_app_and_the_integration_ask_for_the_same_home_assistant():

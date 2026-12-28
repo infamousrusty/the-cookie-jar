@@ -54,6 +54,10 @@ Home Assistant without apps (Container).
 it is the only way back. Then update the app, restart Home Assistant when it asks,
 and press **Take over your Biscuit**. Entity ids, history and options stay.
 
+**Something does not work?** Look at the [known limitations](docs/known-limitations.md)
+first, then [say so](https://github.com/infamousrusty/the-cookie-jar/issues/new/choose).
+The [first beta](docs/beta.md) is being prepared; the page says what it will cover.
+
 ### Which Home Assistant
 
 The current release and the nine before it are supported: 2026.3 or later, today.

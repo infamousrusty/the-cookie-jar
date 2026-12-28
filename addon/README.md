@@ -49,6 +49,10 @@ The update dialog shows the whole changelog, newest release first (see
 [ADR-0017](../docs/architecture/decisions/0017-show-one-changelog-on-the-update-screens-and-in-the-app.md)).
 This is an alpha series: read the notes before each update.
 
+What the app does not do, or not yet, is on the page of
+[known limitations](../docs/known-limitations.md). Something else is wrong?
+[Say so](https://github.com/infamousrusty/the-cookie-jar/issues/new/choose).
+
 ### Build from source instead
 
 Each release also carries a bundle whose manifest names no registry image, so
@@ -85,7 +89,7 @@ line from its `config.yaml`.
 Neither is needed for a Biscuit that Home Assistant reaches through a Bluetooth
 proxy.
 
-- A **Bluetooth adapter** (BLE), for `transport: ble`. The app reaches
+- A **Bluetooth adapter** (BLE), for the app's own Bluetooth. The app reaches
   BlueZ over the host D-Bus (`host_dbus: true`). A host without one (often a
   virtual machine) shows the `BLE-01` set-up finding and keeps running;
   Biscuits reached through ESPHome Bluetooth proxies still show under
@@ -298,7 +302,6 @@ update moves an install to plain MQTT.
 
 | Option | Meaning |
 | --- | --- |
-| `transport` | `ble` (default) or `uart` (optional passive tap) |
 | `node_id` / `name` | Node identity: topic root and Home Assistant device name |
 | `mqtt_connection` | How to reach the broker: `ask` (default; nothing is connected until you choose), `homeassistant` or `tls`. See above |
 | `mqtt_service_provider` | Optional, `homeassistant` only. The slug of the broker app to accept in place of the official Mosquitto app, as the `MQTT-11` finding names it |
@@ -351,7 +354,7 @@ connects when the cause is gone.
 | `MQTT-10` | The broker's registration could not be read from the Supervisor: it refused, did not answer, or returned something unusable | Checked again by itself. If it stays, restart the app, or use `tls`. On the standalone bridge, which has no Supervisor, `homeassistant` cannot work: use `tls` |
 | `MQTT-11` | The broker on this host was registered by an app other than the one accepted, and the finding names it | If that app is this host's broker, set `mqtt_service_provider` to the name shown. Otherwise use `tls` |
 | `MQTT-12` | `mqtt_connection` is `homeassistant` and `mqtt_plain_text` is on: the announced broker and your own cannot both be used | For your own broker without TLS, set `mqtt_connection` to `tls`. For the announced one, switch `mqtt_plain_text` off |
-| `BLE-01` | `transport` is `ble`, and the host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine), or use `uart`. A Biscuit reached through Bluetooth proxies needs no adapter: add it under **Devices**. Checked again by itself |
+| `BLE-01` | The host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine). A Biscuit reached through Bluetooth proxies needs no adapter: add it under **Devices**. Checked again by itself |
 | `HOST-01` | This system does not hold the app to its AppArmor profile. Everything works, and nothing but the app's own code keeps it away from Home Assistant's passwords and sign-in tokens (see "What the app can reach in Home Assistant's configuration") | Run the app on Home Assistant OS, or on a system that has AppArmor switched on |
 | `HOST-02` | Home Assistant's Supervisor does not say whether the person who opened the page is an administrator, or could not be asked for its version. Everything but the Overview and What's new is for administrators, so it stays closed. The app goes on working | Update the Supervisor to 2026.10.4 or later, then load the page again |
 | `HOST-03` | Home Assistant's Supervisor gave the app no way to reach it. Biscuits in Home Assistant, the broker on this host and every page for administrators need that | Update the app. If there is no update, report it with the version of your Supervisor (**Settings → About**) |
@@ -401,8 +404,8 @@ An automation can follow the **Biscuit link** entity: `connected`,
 A setting the app cannot run with at all stops it, and the Log tab says
 which on one line. A line that begins `run.sh: error:` names an option of the
 wrong type or a missing options file. A line with `configuration error:` comes
-from the bridge and names its own setting, for example a `transport` that is
-neither `ble` nor `uart`. Correct the option and start the app again. A line that
+from the bridge and names its own setting, for example a `node_id` with a character that
+it cannot have. Correct the option and start the app again. A line that
 says that a part the app cannot do without ended again is a fault in the app and
 not a setting: see `APP-01` above.
 

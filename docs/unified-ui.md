@@ -767,7 +767,9 @@ Stage 2, third part.
   "REDACTED".
 - **Lookup lists (Settings).** The built-in vendor prefixes, Bluetooth
   company identifiers, Bluetooth service UUIDs and detection rules are
-  listed; an administrator can add a list of one of those kinds. An added
+  listed; an administrator can add a list of one of those kinds. **The built-in
+  ones are samples** (two prefixes, three companies, four services), so the vendor
+  of nearly every device is unknown until a list is added. An added
   list is fetched once by the receiver, only from `raw.githubusercontent.com`,
   `gist.githubusercontent.com` or `github.com` over HTTPS, with no
   redirects, a 4 MiB limit counted after decompression, a 30 second timeout
