@@ -45,6 +45,7 @@ from custom_components.the_cookie_jar.coordinator import (
     async_probe_device,
 )
 
+WITHOUT_A_BISCUIT = {"boards": "No Biscuit, only other boards"}
 FIRMWARE = "v1.7.52"
 SERIAL = "BSK-0001"
 FLOW_LOGGER = "custom_components.the_cookie_jar.config_flow"
@@ -154,7 +155,11 @@ async def test_biscuits_that_are_heard_are_offered_by_name(hass, link):
     offered, default = await choices(
         hass, heard(ADDRESS, "Kitchen"), heard(other, ""), heard("01:02:03:04:05:06", "TV", "abcd")
     )
-    assert offered == {ADDRESS: f"Kitchen ({ADDRESS})", other: f"Biscuit ({other})"}
+    assert offered == {
+        ADDRESS: f"Kitchen ({ADDRESS})",
+        other: f"Biscuit ({other})",
+        **WITHOUT_A_BISCUIT,
+    }
     assert default is None
 
 
@@ -166,7 +171,26 @@ async def test_the_only_biscuit_is_chosen_already_and_an_added_one_is_not_offere
 
 
 async def test_with_nothing_heard_the_address_is_typed(hass, link):
+    assert await choices(hass) == (WITHOUT_A_BISCUIT, None)
+    MockConfigEntry(domain=DOMAIN, unique_id=ADDRESS).add_to_hass(hass)
     assert await choices(hass) == (None, None)
+
+
+async def test_other_boards_need_no_biscuit(hass, link):
+    """An entry that loads the integration for them, once (ADR-0070)."""
+    done = []
+    for _ in range(2):
+        form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+        done.append(
+            await hass.config_entries.flow.async_configure(
+                form["flow_id"], {CONF_ADDRESS: "boards"}
+            )
+        )
+    added, again = done
+    assert (added["type"], added["title"]) == (FlowResultType.CREATE_ENTRY, "Other boards")
+    assert (again["type"], again["reason"]) == (FlowResultType.ABORT, "already_configured")
+    assert not added["result"].supports_options
+    assert link.clients == []
 
 
 async def test_a_biscuit_that_was_chosen_keeps_its_name(hass, link):

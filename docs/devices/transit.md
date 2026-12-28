@@ -81,9 +81,12 @@ the integration has two commands for the app: open a link to a board, and send a
 it. What the board prints comes back as events. The link ends when the app closes it or
 loses its connection to Home Assistant, so a board is never left occupied.
 
-For now Home Assistant loads these commands only when at least one Biscuit is set up.
-Somebody who has boards and no Biscuit needs them too, so that has to change before a board
-can be chosen in the app.
+Home Assistant loads an integration that has an entry, and a Biscuit is one. Somebody who
+has boards and no Biscuit needs these commands too. So when the app is told to ask a board
+behind Home Assistant who it is, and The Cookie Jar has no entry there, the app adds one: "Other
+boards", under **Settings > Devices & services**. It has no settings, devices or entities.
+The same choice is in the integration's own set-up form. Delete the entry when no such
+board is left. An entry that was disabled is left as it is.
 
 What protects it:
 

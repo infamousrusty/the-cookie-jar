@@ -38,6 +38,7 @@ from .const import (
     CONF_MAC_HASH_KEY,
     DEFAULT_MIN_RSSI,
     DOMAIN,
+    ONLY_BOARDS,
     OPT_ATTACKS_ENABLED,
     OPT_KEEP_CONNECTED,
     OPT_MAC_MODE,
@@ -147,6 +148,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set one Biscuit up. It need not be there: the link comes when it is heard (ADR-0038)."""
+    if entry.unique_id == ONLY_BOARDS:
+        return True  # it is there so that ``async_setup`` ran
     address = entry.data[CONF_ADDRESS]
     conn = BiscuitConnection(
         hass,
@@ -197,6 +200,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if entry.unique_id == ONLY_BOARDS:
+        return True
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         # It stays as it is until Home Assistant is restarted, and can still be stopped.
         return False

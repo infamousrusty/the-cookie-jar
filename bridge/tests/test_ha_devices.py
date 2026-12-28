@@ -1124,6 +1124,13 @@ def test_biscuits_set_up_in_home_assistant_are_counted_by_name():
         fake.left_behind = [{"source": "user"}, {"source": "ignore"}, {"source": "bluetooth"}, 1]
         fake.added = [{"source": "user", "disabled_by": "user"}]
         assert (await client.added(), await client.left_behind()) == (1, 2)
+        # The entry for other boards has nothing to set. While it does not run, nobody
+        # can tell, and it counts.
+        loaded = {"source": "user", "state": "loaded"}
+        fake.added = [{**loaded, "supports_options": value} for value in (True, False)]
+        assert await client.added() == 1
+        fake.added = [{"source": "user", "state": "not_loaded", "supports_options": False}]
+        assert await client.added() == 1
         fake.left_behind = {"user": 1}
         with pytest.raises(HaDevicesError) as err:
             await client.left_behind()
@@ -2099,3 +2106,85 @@ def test_a_list_that_is_refused_twice_is_an_error():
             await client.serial_ports()
 
     run(scenario)
+
+
+# -- the integration without a Biscuit --------------------------------------------
+
+FLOW = "01MAYQ7HDPZQ53Y5QY8YB08V7W"
+FORM = {"type": "form", "flow_id": FLOW, "step_id": "user"}
+
+
+def set_up(form: Any, then: Any, *, status: int = 200, loaded: bool = True, added: Any = ()):
+    """What the app asks of Home Assistant's set-up, and the error code it ends with."""
+
+    async def main():
+        fake, asked = FakeHomeAssistant(), []
+        fake.loaded = {"the_cookie_jar": "1.0.0"} if loaded else {}
+        fake.added = list(added)
+
+        async def answer(request: web.Request) -> web.Response:
+            assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+            path = request.path.removeprefix("/core/api/config/config_entries/flow")
+            asked.append(
+                (request.method, path, await request.json() if request.can_read_body else None)
+            )
+            body = then if path else form
+            if isinstance(body, str):
+                return web.Response(text=body, status=status)
+            return web.json_response(body, status=status)
+
+        app = web.Application()
+        app.router.add_get("/core/websocket", fake.handle)
+        app.router.add_route("*", "/core/api/config/config_entries/flow{tail:.*}", answer)
+        async with TestServer(app) as server:
+            client = HaDevices(over_network(server.port), timeout=2.0)
+            try:
+                await client.load_for_boards()
+            except HaDevicesError as err:
+                return asked, err.code
+            finally:
+                await client.close()
+            return asked, ""
+
+    return asyncio.run(main())
+
+
+ASKED = [
+    ("POST", "", {"handler": "the_cookie_jar"}),
+    ("POST", f"/{FLOW}", {"address": "boards"}),
+]
+
+
+def test_an_entry_for_other_boards_is_made_where_there_is_none():
+    assert set_up(FORM, {"type": "create_entry", "flow_id": FLOW}) == (ASKED, "")
+    # Somebody else was quicker.
+    assert set_up(FORM, {"type": "abort", "reason": "already_configured"}) == (ASKED, "")
+
+
+def test_nothing_is_added_beside_another_entry_or_without_the_integration():
+    assert set_up(FORM, FORM, added=[{"source": "user", "disabled_by": "user"}]) == ([], "")
+    assert set_up(FORM, FORM, loaded=False) == ([], "")
+
+
+def test_a_form_that_asks_on_is_closed():
+    asked, code = set_up(FORM, {**FORM, "step_id": "claim"})
+    assert (asked, code) == ([*ASKED, ("DELETE", f"/{FLOW}", None)], "integration_outdated")
+
+
+@pytest.mark.parametrize(
+    ("form", "status", "code"),
+    [
+        (FORM, 401, "ha_unauthorized"),
+        (FORM, 403, "ha_unauthorized"),
+        (FORM, 502, "ha_bad_response"),
+        ([], 200, "ha_bad_response"),
+        ("<html>", 200, "ha_bad_response"),
+        ("[" * 300_000, 200, "ha_bad_response"),
+        ({**FORM, "step_id": "other"}, 200, "ha_bad_response"),
+        ({**FORM, "flow_id": "../../services"}, 200, "ha_bad_response"),
+        ({**FORM, "flow_id": 7}, 200, "ha_bad_response"),
+    ],
+)
+def test_an_answer_that_is_not_the_form_ends_it(form, status, code):
+    asked, came_to = set_up(form, FORM, status=status)
+    assert (asked, came_to) == (ASKED[:1], code)

@@ -49,7 +49,7 @@ from .platform.finder import Finding, Outcome, find, text_adapters
 from .platform.registry import LABEL_MAX_CHARS, Device, Endpoint, Registry
 from .platform.session import Phase, Session, SessionHealth
 from .ports import Port, Route, Use, read_ports
-from .routes import RouteKind
+from .routes import BEHIND_HA, RouteKind
 from .scans import Scan, turns
 from .sighting import Policy, sighting
 from .transports.lines import LineTransport
@@ -101,10 +101,12 @@ class Radios(Protocol):
     async def heard(self, seconds: float = ...) -> list[dict[str, Any]]: ...
 
 
-class PortList(Protocol):
-    """Home Assistant's list of serial ports (``ha_devices.HaDevices``)."""
+class HomeAssistant(Protocol):
+    """What else is asked of Home Assistant (``ha_devices.HaDevices``)."""
 
     async def serial_ports(self) -> object: ...
+
+    async def load_for_boards(self) -> None: ...
 
 
 TransportFor = Callable[[Endpoint], LineTransport]
@@ -160,7 +162,7 @@ class BoardService:
         transport: TransportFor,
         *,
         allowed_ports: Collection[str] = (),
-        ports: PortList | None = None,
+        ha: HomeAssistant | None = None,
         radios: Radios | None = None,
         app: str = "",
         put_on_record: PutOnRecord | None = None,
@@ -172,7 +174,7 @@ class BoardService:
         self._policy = policy
         self._transport = transport
         self._allowed = tuple(allowed_ports)
-        self._ports = ports
+        self._ha = ha
         self._radios = radios
         self._app = app  # this app's name with the Supervisor
         # Shorter times for a test: of a session, and of asking a place who it is.
@@ -310,9 +312,9 @@ class BoardService:
 
     async def _list_ports(self) -> tuple[list[_Place], str]:
         answer, error = None, ""
-        if self._ports is not None:
+        if self._ha is not None:
             try:
-                answer = await self._ports.serial_ports()
+                answer = await self._ha.serial_ports()
             except HaDevicesError as err:
                 error = err.code
         ours = self._ours()
@@ -367,6 +369,11 @@ class BoardService:
         if self._asking.locked():
             raise BoardError("in_flight")
         async with self._asking:
+            if self._ha is not None and place.endpoint.transport in BEHIND_HA:
+                # Somebody wants that board now, which is when the integration has to be
+                # there. If it cannot be, trying to reach the board says why.
+                with suppress(HaDevicesError):
+                    await self._ha.load_for_boards()
             adapters = text_adapters(RECOGNISED)
             finding = await find(
                 lambda: self._transport(place.endpoint), adapters, **self._asking_for

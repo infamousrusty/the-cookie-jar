@@ -107,7 +107,7 @@ async def _amain(cfg) -> int:
             runner.policy,
             lambda endpoint: line_transport(endpoint, relay),
             allowed_ports=cfg.boards.ports,
-            ports=ha_devices,
+            ha=ha_devices,
             radios=relay,
             # A container's host name is its app's name, with other dashes.
             app=os.environ.get("HOSTNAME", "").replace("-", "_"),

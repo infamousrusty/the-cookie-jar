@@ -144,6 +144,24 @@ def test_places_that_cannot_be_used_are_listed_with_the_reason(tmp_path: Path) -
     at_home(tmp_path, check)
 
 
+def test_home_assistant_loads_the_integration_when_a_board_behind_it_is_asked(
+    tmp_path: Path,
+) -> None:
+    """Not before, and not for a board on a cable."""
+
+    async def check(house: House) -> None:
+        house.plug("/dev/ttyACM0", GhostEsp())
+        nordic = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+        house.air = [{"address": AP, "name": "x", "service_uuids": [nordic], "connectable": True}]
+        await house.service.ask(await house.place("/dev/ttyACM0"))
+        word = await house.place("x")
+        assert house.wanted == 0
+        said = await house.service.ask(word)  # this one is not there, which is what is said
+        assert (house.wanted, said["outcome"]) == (1, "unavailable")
+
+    at_home(tmp_path, check)
+
+
 def test_without_home_assistants_list_the_allowed_ports_are_offered(tmp_path: Path) -> None:
     async def check(house: House) -> None:
         house.listed = HaDevicesError("ha_unavailable")

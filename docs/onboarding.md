@@ -53,6 +53,14 @@ Prerequisites (documented in the [quick start](quickstart.md)): flash the node;
 add it in the Biscuit app to read the firmware version and serial; disconnect
 the app.
 
+## Other boards and no Biscuit
+
+The first form also has the choice **No Biscuit, only other boards**, as long as no Biscuit
+has been added. It adds an entry that only loads the integration, so that the app can reach
+[boards with another firmware](devices/transit.md#the-relay-in-home-assistant) through Home
+Assistant. Nothing is claimed with it. The app makes this choice by itself when it is
+needed.
+
 ## Taking over a Biscuit from Biscuit Recon
 
 Biscuit Recon was the integration's name before 1.0.0-alpha.10. A Biscuit that is

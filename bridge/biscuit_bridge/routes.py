@@ -32,10 +32,14 @@ class RouteKind(StrEnum):
     HA_SERIAL = "ha_serial"  # esphome-hass://esphome/…
 
 
+#: Those that need the integration to be loaded.
+BEHIND_HA = frozenset({RouteKind.HA_BLUETOOTH, RouteKind.HA_SERIAL})
+
+
 def link_opener(endpoint: Endpoint, home_assistant: HaBoards | None = None) -> LinkOpener:
     """How to open a link to ``endpoint``. Raises ``ValueError`` when it makes no sense."""
     where = endpoint.locator
-    if home_assistant is None and endpoint.transport.startswith("ha_"):
+    if home_assistant is None and endpoint.transport in BEHIND_HA:
         raise ValueError("this route goes through Home Assistant")
     match endpoint.transport:
         case RouteKind.SERIAL if _PATH.fullmatch(where) and ".." not in where:

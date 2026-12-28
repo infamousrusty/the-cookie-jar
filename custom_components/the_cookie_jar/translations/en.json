@@ -26,7 +26,7 @@
       },
       "user": {
         "title": "Add your Biscuit",
-        "description": "Choose a Biscuit that Home Assistant knows of, or enter its Bluetooth address, which the Biscuit app shows on the device's page. A new Biscuit has to be switched on, and disconnected from the app.",
+        "description": "Choose a Biscuit that Home Assistant knows of, or enter its Bluetooth address, which the Biscuit app shows on the device's page. A new Biscuit has to be switched on, and disconnected from the app. If you have other boards and no Biscuit, choose that.",
         "data": {
           "address": "Biscuit or Bluetooth address"
         },
@@ -47,7 +47,7 @@
       "cannot_connect": "A connectable adapter/proxy can hear the Biscuit, but the connection failed. Make sure the phone app is disconnected (the Biscuit accepts one connection at a time) and the proxy has a free connection slot, then try again. The Home Assistant log has the reason."
     },
     "abort": {
-      "already_configured": "This Biscuit is already configured.",
+      "already_configured": "This is already configured.",
       "already_in_progress": "Another dialog for this Biscuit is open already. Finish or close that one.",
       "leftover_removed": "The Biscuit is no longer in Biscuit Recon. The Cookie Jar has it."
     },

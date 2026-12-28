@@ -16,10 +16,15 @@ import pytest
 from boards.bluetooth import GhostBridge, Nordic
 from boards.firmwares import Bruce, GhostEsp
 from fakes import ADDRESS, Scanner
+from harness import MockConfigEntry
 from homeassistant.components import bluetooth
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
+from homeassistant.helpers import device_registry as dr
+from homeassistant.setup import async_setup_component
 from on_record import on_record
 from test_websocket import add_entry, call
 
+from biscuit_bridge import ha_devices
 from biscuit_bridge.adapters import RECOGNISED
 from biscuit_bridge.adapters.ghostesp import GhostEspAdapter
 from biscuit_bridge.ha_devices import HaDevicesError
@@ -36,9 +41,11 @@ from biscuit_bridge.transports.lines import LineTransport
 from biscuit_bridge.transports.link import LinkLost
 from custom_components.the_cookie_jar import boards as relay
 from custom_components.the_cookie_jar.const import DOMAIN
+from custom_components.the_cookie_jar.diagnostics import async_get_config_entry_diagnostics
 
 pytestmark = pytest.mark.usefixtures("mock_bluetooth")
 
+LOADED = ConfigEntryState.LOADED
 BOARD = "02:00:00:00:00:01"
 OTHER = "02:00:00:00:00:02"
 OPEN = f"{DOMAIN}/board/open"
@@ -433,3 +440,65 @@ async def test_the_app_learns_that_its_token_is_refused(air, app_boards):
         await app_boards.bluetooth(BOARD, "nus")()
     with pytest.raises(HaDevicesError):
         await app_boards.heard(0.1)
+
+
+# -- without a Biscuit (what loads the integration then) ------------------------------
+
+
+@pytest.fixture
+async def only_boards(hass, app_client, link):
+    """A Home Assistant with the integration in place and no Biscuit; its set-up as the app
+    reaches it, less the Supervisor's part of the address."""
+    assert await async_setup_component(hass, "config", {})
+    with patch.object(ha_devices, "FLOW_PATH", ha_devices.FLOW_PATH.removeprefix("/core")):
+        yield app_client
+
+
+async def test_the_app_has_it_loaded_where_nobody_has_a_biscuit(hass, only_boards, app_boards):
+    air = Air()
+    air.boards[BOARD] = (Nordic, Bruce())
+    with patch("bleak_retry_connector.establish_connection", air.establish):
+        with pytest.raises(LinkLost, match="integration_missing"):
+            await app_boards.bluetooth(BOARD, "nus")()
+        await only_boards.load_for_boards()
+        await only_boards.load_for_boards()  # it is there now
+        opened = await app_boards.bluetooth(BOARD, "nus")()
+        await opened.close()
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    assert (entry.title, dict(entry.data), entry.state) == ("Other boards", {}, LOADED)
+    assert not dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    # It is no Biscuit, neither for the list nor for the step that comes next.
+    assert (await only_boards.devices(), await only_boards.added()) == ([], 0)
+    assert await async_get_config_entry_diagnostics(hass, entry) == {
+        "entry": {"state": "loaded", "version": 1}
+    }
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_biscuit_loads_it_too_and_is_counted(hass, only_boards):
+    await add_entry(hass)
+    await only_boards.load_for_boards()
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+    assert await only_boards.added() == 1
+
+
+async def test_an_entry_that_was_disabled_is_left_alone(hass, only_boards):
+    MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="boards",
+        title="Other boards",
+        disabled_by=ConfigEntryDisabler.USER,
+    ).add_to_hass(hass)
+    await only_boards.load_for_boards()
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    assert entry.state is not LOADED
+
+
+async def test_an_integration_that_does_not_know_the_choice_is_not_left_asking(hass, only_boards):
+    with (
+        patch.object(ha_devices, "_ONLY_BOARDS", ADDRESS),  # taken for a Biscuit, as before
+        pytest.raises(HaDevicesError, match="integration_outdated"),
+    ):
+        await only_boards.load_for_boards()
+    assert hass.config_entries.async_entries(DOMAIN) == []
+    assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []

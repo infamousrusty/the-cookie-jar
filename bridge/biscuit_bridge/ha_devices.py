@@ -51,7 +51,7 @@ import itertools
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -63,11 +63,15 @@ from .heard import FINDS, MAX_ASKS, PLACES
 from .scan_state import IDLE, NOTHING_TOLD
 from .scans import TOPIC_IDS
 from .sighting import FOUND, KINDS
-from .supervisor import Access
+from .supervisor import Access, Way
 
 log = logging.getLogger("biscuit_bridge.ha_devices")
 
 WS_PATH = "/core/websocket"
+FLOW_PATH = "/core/api/config/config_entries/flow"
+# What the integration's set-up form takes for "no Biscuit, only other boards"
+# (``config_flow.py`` there).
+_ONLY_BOARDS = "boards"
 
 _TIMEOUT_SECONDS = 10.0
 # The integration may have to connect to the Biscuit before it can send it a command.
@@ -91,6 +95,7 @@ _KEY = re.compile(rf"[a-z0-9_]{{1,{_MAX_KEY}}}")
 
 # Home Assistant device ids are 32 lower-case hex digits.
 _DEVICE_ID = re.compile(r"[0-9a-f]{32}")
+_FLOW = re.compile(r"[0-9A-Za-z]{16,64}")
 _ADDRESS = re.compile(r"[0-9A-F]{2}(?::[0-9A-F]{2}){5}|[0-9A-Fa-f-]{32,40}")
 _PATHS = frozenset({"proxy", "local", "unknown"})
 _CLOSED = frozenset(
@@ -457,13 +462,10 @@ def _capture_page(raw: object, since: int) -> CapturePage:
     )
 
 
-async def sign_in(
-    access: Access, path: str = WS_PATH, *, max_message: int = _MAX_MESSAGE_BYTES
-) -> tuple[aiohttp.ClientSession, aiohttp.ClientWebSocketResponse]:
-    """A new connection to Home Assistant, over the first way that can be connected to.
-
-    Whoever gets it closes both, the session last.
-    """
+async def _over_a_way[T](
+    access: Access, use: Callable[[aiohttp.ClientSession, Way], Awaitable[T]]
+) -> tuple[aiohttp.ClientSession, T]:
+    """``use`` the first way that can be connected to. Whoever gets the session closes it."""
     unreachable: aiohttp.ClientConnectorError | None = None
     failed = ""
     for way in access.ways:
@@ -471,15 +473,7 @@ async def sign_in(
             connector=aiohttp.UnixConnector(path=way.socket) if way.socket else None
         )
         try:
-            # Plain WebSocket by necessity: the Supervisor serves its API, and this
-            # proxy, only over plain HTTP, on its socket and on the host's internal
-            # network. There is no TLS endpoint to use, so the Semgrep
-            # insecure-WebSocket rule is suppressed on this line only.
-            url = f"ws://{way.authority}{path}"  # nosemgrep
-            ws = await session.ws_connect(
-                url, max_msg_size=max_message, autoping=True, heartbeat=30
-            )
-            await _authenticate(ws, way.token)
+            got = await use(session, way)
         except aiohttp.ClientConnectorError as err:
             await session.close()
             unreachable, failed = err, type(err.os_error).__name__
@@ -490,8 +484,70 @@ async def sign_in(
                 access.took(way, failed)  # it was reached, and refused
             raise
         access.took(way, failed)
-        return session, ws
+        return session, got
     raise unreachable or HaDevicesError(UNAVAILABLE)
+
+
+async def sign_in(
+    access: Access, path: str = WS_PATH, *, max_message: int = _MAX_MESSAGE_BYTES
+) -> tuple[aiohttp.ClientSession, aiohttp.ClientWebSocketResponse]:
+    """A new connection to Home Assistant, over the first way that can be connected to.
+
+    Whoever gets it closes both, the session last.
+    """
+
+    async def connect(session: aiohttp.ClientSession, way: Way) -> aiohttp.ClientWebSocketResponse:
+        # Plain WebSocket by necessity: the Supervisor serves its API, and this
+        # proxy, only over plain HTTP, on its socket and on the host's internal
+        # network. There is no TLS endpoint to use, so the Semgrep
+        # insecure-WebSocket rule is suppressed on this line only.
+        url = f"ws://{way.authority}{path}"  # nosemgrep
+        ws = await session.ws_connect(url, max_msg_size=max_message, autoping=True, heartbeat=30)
+        await _authenticate(ws, way.token)
+        return ws
+
+    return await _over_a_way(access, connect)
+
+
+async def _add_for_boards(session: aiohttp.ClientSession, way: Way) -> None:
+    """Fill in the integration's set-up form as an administrator would who has no Biscuit."""
+    # Plain HTTP by necessity, as above.
+    flows = f"http://{way.authority}{FLOW_PATH}"
+    headers = {"Authorization": f"Bearer {way.token}"} if way.token else {}
+
+    async def post(url: str, fields: dict[str, str]) -> dict[str, Any]:
+        async with session.post(url, json=fields, headers=headers) as answer:
+            if answer.status in (401, 403):
+                raise HaDevicesError(UNAUTHORIZED)
+            if answer.status != 200:
+                raise HaDevicesError(BAD_RESPONSE)
+            body = bytearray()
+            async for part in answer.content.iter_any():
+                body += part
+                if len(body) > _MAX_MESSAGE_BYTES:
+                    raise HaDevicesError(BAD_RESPONSE)
+            try:
+                said = json.loads(body)
+            except ValueError:
+                raise HaDevicesError(BAD_RESPONSE) from None
+            if not isinstance(said, dict):
+                raise HaDevicesError(BAD_RESPONSE)
+            return said
+
+    form = await post(flows, {"handler": INTEGRATION})
+    flow = form.get("flow_id")
+    if form.get("step_id") != "user" or not isinstance(flow, str) or not _FLOW.fullmatch(flow):
+        raise HaDevicesError(BAD_RESPONSE)
+    done = await post(f"{flows}/{flow}", {"address": _ONLY_BOARDS})
+    if done.get("type") not in ("create_entry", "abort"):
+        # An integration that does not know the choice asks on. Do not leave its form open.
+        async with session.delete(f"{flows}/{flow}", headers=headers):
+            raise HaDevicesError(INTEGRATION_OUTDATED)
+
+
+def _of_a_biscuit(entry: dict[str, Any]) -> bool:
+    """Not the one for other boards, which has no settings. Only a loaded one says so."""
+    return entry.get("state") != "loaded" or entry.get("supports_options") is not False
 
 
 async def _authenticate(ws: aiohttp.ClientWebSocketResponse, token: str) -> None:
@@ -559,6 +615,7 @@ class HaDevices:
         self._readers: set[asyncio.Task[None]] = set()
         self._ids = itertools.count(1)
         self._lock = asyncio.Lock()
+        self._loading = asyncio.Lock()
 
     @property
     def fit(self) -> str | None:
@@ -720,17 +777,36 @@ class HaDevices:
 
     async def added(self) -> int:
         """How many Biscuits are set up in Home Assistant, running or not."""
-        return await self._entries(INTEGRATION)
+        return sum(map(_of_a_biscuit, await self._entries(INTEGRATION)))
 
     async def left_behind(self) -> int:
         """How many Biscuits are still set up under the integration's old name."""
-        return await self._entries(LEGACY_INTEGRATION)
+        return len(await self._entries(LEGACY_INTEGRATION))
 
-    async def _entries(self, name: str) -> int:
+    async def load_for_boards(self) -> None:
+        """Have Home Assistant load the integration also where nobody has a Biscuit.
+
+        Home Assistant loads an integration that has an entry, and one is made here when
+        there is none. It has no settings, no device and no entity, and is listed under
+        Devices & services as "Other boards". Nothing is done while the integration is
+        not in place, or when an administrator has disabled an entry of it.
+        """
+        async with self._loading:
+            if await self._entries(INTEGRATION) or await self.loaded_version() is None:
+                return
+            try:
+                async with asyncio.timeout(_COMMAND_SECONDS):
+                    session, _ = await _over_a_way(self._access, _add_for_boards)
+            except (aiohttp.ClientError, OSError):
+                raise HaDevicesError(UNAVAILABLE) from None
+        await session.close()
+        log.info("added an entry for other boards to The Cookie Jar in Home Assistant")
+
+    async def _entries(self, name: str) -> list[dict[str, Any]]:
         entries = await self._request({"type": "config_entries/get", "domain": name})
         if not isinstance(entries, list):
             raise HaDevicesError(BAD_RESPONSE)
-        return sum(isinstance(e, dict) and e.get("source") != "ignore" for e in entries)
+        return [e for e in entries if isinstance(e, dict) and e.get("source") != "ignore"]
 
     async def serial_ports(self) -> object:
         """Home Assistant's list of serial ports, for ``ports.read_ports``.

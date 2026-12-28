@@ -29,6 +29,7 @@ class House:
         self.listed: list[dict[str, Any]] | HaDevicesError = []
         self.air: list[dict[str, Any]] | HaDevicesError = []
         self.min_rssi = -100
+        self.wanted = 0  # how often Home Assistant was to load the integration
         self.service = self.start()
 
     def start(self) -> BoardService:
@@ -37,7 +38,7 @@ class House:
             lambda table: Policy("raw", b"", self.min_rssi, table.ref_key),
             self._transport,
             allowed_ports=("/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyACM2"),
-            ports=self,
+            ha=self,
             radios=self,
             app="local_the_cookie_jar",
             pace=PACE,
@@ -62,6 +63,10 @@ class House:
         if isinstance(self.listed, HaDevicesError):
             raise self.listed
         return self.listed
+
+    async def load_for_boards(self) -> None:
+        self.wanted += 1
+        raise HaDevicesError("ha_unavailable")
 
     async def heard(self, seconds: float = 5.0) -> list[dict[str, Any]]:
         if isinstance(self.air, HaDevicesError):

@@ -26,6 +26,7 @@ from .const import (
     CONF_CLAIM_BY_MAC,
     CONF_FIRMWARE,
     CONF_MAC_HASH_KEY,
+    ONLY_BOARDS,
     OPT_ATTACKS_ENABLED,
     OPT_REGION,
 )
@@ -49,6 +50,7 @@ TO_REDACT = {
     # Not included in the snapshot today; listed so that it cannot leak if the
     # entry's data is ever added to it.
     CONF_MAC_HASH_KEY,
+    ONLY_BOARDS,
 }
 
 # Six octets separated by colons or hyphens, not part of a longer hex run.
@@ -71,6 +73,8 @@ def _scrub_addresses(value: Any) -> Any:
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
+    if entry.unique_id == ONLY_BOARDS:
+        return {"entry": {"state": entry.state.value, "version": entry.version}}
     # None while the entry is not loaded: Home Assistant offers the download all the same.
     conn: BiscuitConnection | None = getattr(entry, "runtime_data", None)
     address = entry.data[CONF_ADDRESS]

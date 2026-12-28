@@ -37,6 +37,7 @@ from .const import (
     CONF_SERIAL,
     DEFAULT_MIN_RSSI,
     DOMAIN,
+    ONLY_BOARDS,
     OPT_ATTACKS_ENABLED,
     OPT_KEEP_CONNECTED,
     OPT_MAC_MODE,
@@ -63,6 +64,10 @@ GUIDE = (
     "https://github.com/infamousrusty/the-cookie-jar/blob/main/docs/quickstart.md"
     "#coming-from-biscuit-recon"
 )
+
+# The entry without a Biscuit, and the choice that leads to it.
+BOARDS_TITLE = "Other boards"
+NO_BISCUIT = "No Biscuit, only other boards"
 
 _ADDRESS_SEPARATORS = re.compile(r"[:\-.\s]")
 _TWELVE_HEX_DIGITS = re.compile(r"[0-9A-Fa-f]{12}")
@@ -111,9 +116,17 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
         return await self._async_claim_or_take_over()
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Choose a Biscuit that Home Assistant knows of, or enter an address."""
+        """Choose a Biscuit that Home Assistant knows of, or enter an address.
+
+        The third choice is for whoever has other boards and no Biscuit. The app makes
+        it too, by itself, when it is asked to reach one (``ha_devices.py``).
+        """
         names = self._known_biscuits()
         if user_input is not None:
+            if user_input[CONF_ADDRESS] == ONLY_BOARDS:
+                await self.async_set_unique_id(ONLY_BOARDS, raise_on_progress=False)
+                self._abort_if_unique_id_configured()
+                return self.async_create_entry(title=BOARDS_TITLE, data={})
             address = canonical_address(user_input[CONF_ADDRESS])
             # Home Assistant has as a rule discovered it too, and asks about it
             # in a dialog of its own. That one is closed when this one is done.
@@ -123,15 +136,19 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
             self._discovered_address = address
             self._discovered_name = names.get(address, f"Biscuit {address}")
             return await self._async_claim_or_take_over()
-        if not names:
+        options = [
+            SelectOptionDict(value=address, label=f"{name} ({address})")
+            for address, name in names.items()
+        ]
+        if not self._added():
+            # Any entry loads the integration, so this one is of use only without another.
+            options.append(SelectOptionDict(value=ONLY_BOARDS, label=NO_BISCUIT))
+        if not options:
             schema = vol.Schema({vol.Required(CONF_ADDRESS): str})
             return self.async_show_form(step_id="user", data_schema=schema)
         choice = SelectSelector(
             SelectSelectorConfig(
-                options=[
-                    SelectOptionDict(value=address, label=f"{name} ({address})")
-                    for address, name in names.items()
-                ],
+                options=options,
                 custom_value=True,  # any other address can still be entered
                 mode=SelectSelectorMode.DROPDOWN,
             )
@@ -306,6 +323,12 @@ class BiscuitConfigFlow(ConfigFlow, domain=DOMAIN):
     @callback
     def async_get_options_flow(entry: ConfigEntry) -> OptionsFlow:
         return BiscuitOptionsFlow()
+
+    @classmethod
+    @callback
+    def async_supports_options_flow(cls, entry: ConfigEntry) -> bool:
+        """The entry without a Biscuit has nothing to set. The app tells it by that."""
+        return entry.unique_id != ONLY_BOARDS
 
 
 class BiscuitOptionsFlow(OptionsFlow):
