@@ -222,6 +222,25 @@ class Machine:
             self.process.wait()
             self.process = None
 
+    def on_disk(self) -> str:
+        """What the firmware finds, beside what the image holds, and the room that is left."""
+        image = self.folder / "image.raw"
+        run("zstd", "--quiet", "--force", "--decompress", self.image, "-o", image, timeout=300)
+        said = [run("df", "--human-readable", self.folder)]
+        for file in (image, self.disk):
+            for command in (
+                ("fdisk", "--list", file),
+                ("mdir", "-/", "-b", "-i", f"{file}@@{ESP_OFFSET}", "::"),
+                ("cmp", image, self.disk),
+            ):
+                done = subprocess.run(
+                    [str(part) for part in command], capture_output=True, text=True, timeout=120
+                )
+                said.append(
+                    f"{command[0]} {file.name}: {done.returncode}\n{done.stdout}{done.stderr}"
+                )
+        return "\n".join(said)
+
     def journal(self) -> str:
         """What the machine wrote down. From its disk, and without power, if nobody gets in."""
         done = self.ssh("sudo journalctl --no-pager --boot all", check=False)

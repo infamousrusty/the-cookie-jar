@@ -54,4 +54,5 @@ def keep(machine: vm.Machine, target: Path) -> None:
         # which everybody can read who can see the run.
         print((machine.folder / "serial.log").read_text(errors="replace")[-3000:], file=sys.stderr)
         print(f"the last screen, a PNG: {base64.b64encode(screen).decode()}", file=sys.stderr)
+        print(machine.on_disk(), file=sys.stderr)
         print("\n".join(journal.splitlines()[-150:]), file=sys.stderr)
