@@ -16,8 +16,9 @@
 # merge those there; apply the same bump on `dev` (docs/security/governance.md).
 version: 2
 updates:
-  # Root Python tooling: requirements-dev.txt, requirements-docs.txt,
-  # requirements-lock-tool.txt, and the current Home Assistant for the
+  # Root Python tooling: requirements-dev.in, requirements-docs.in and
+  # requirements-lock-tool.in, each with the hashed lock compiled from it
+  # (the .txt of the same name), and the current Home Assistant for the
   # integration's tests (requirements-ha-test.txt). The oldest one that is
   # supported (requirements-ha-test-min.txt) is chosen by hand.
   - package-ecosystem: pip

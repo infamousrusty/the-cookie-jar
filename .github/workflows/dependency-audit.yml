@@ -50,8 +50,8 @@ jobs:
       # names no version, so OSV-Scanner filters every entry as unscannable
       # and reports "No issues found" whatever is installed. The dev/CI
       # toolchain (requirements-dev.txt, requirements-docs.txt) is scanned too
-      # but ADVISORY: those are speculative transitive resolutions of pinned
-      # tools (semgrep, mkdocs) that never reach a deployed node, are kept
+      # but ADVISORY: those are the hashed locks of pinned tools (semgrep,
+      # mkdocs) and what they need, which never reach a deployed node, are kept
       # current by weekly Dependabot (now with a cooldown), and otherwise churn
       # the gate on CVEs in code that is never executed in production.
       - name: Scan shipped dependencies (blocking)

@@ -98,7 +98,8 @@ runs:
         IMAGE: the-cookie-jar-addon:ci-${{ inputs.arch }}
         PLATFORM: ${{ inputs.platform }}
       run: |
-        pip install "$(grep -E '^PyYAML==' requirements-dev.txt | awk '{print $1}')"
+        scripts/locked_pin.sh requirements-dev.txt pyyaml >"${RUNNER_TEMP}/pyyaml.txt"
+        pip install --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps -r "${RUNNER_TEMP}/pyyaml.txt"
         scripts/addon_smoke.sh "${IMAGE}" "${PLATFORM}"
 
     - name: Trivy image scan

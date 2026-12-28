@@ -57,6 +57,8 @@ gates check (see `docs/security/governance.md` §1a and §4):
   [Scorecard viewer](https://scorecard.dev/viewer/?uri=github.com/infamousrusty/the-cookie-jar).
 - **Supply chain** — all third-party Actions pinned to full-length commit SHAs;
   Dependabot proposes updates with a cooldown (`.github/dependabot.yml`).
+  Python tools are installed in CI from hashed locks with `--require-hashes`,
+  and both container base images are pinned by digest.
 - **Least privilege** — workflows default to `permissions: contents: read`.
 - **Unit tests + coverage** — pytest with coverage gates on the
   hardware-independent bridge core and on the wardrive receiver core, plus

@@ -51,7 +51,8 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install docs tooling
-        run: pip install -r requirements-docs.txt
+        run: |
+          pip install --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r requirements-docs.txt
       - name: Build (strict)
         run: mkdocs build --strict
       - name: Upload site artefact

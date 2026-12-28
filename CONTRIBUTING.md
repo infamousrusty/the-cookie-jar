@@ -8,10 +8,14 @@ should be run locally before you open a pull request.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt -r bridge/requirements.txt
+pip install --require-hashes -r requirements-dev.txt
 # Docs tooling (optional, only for docs work):
-pip install -r requirements-docs.txt
+pip install --require-hashes -r requirements-docs.txt
 ```
+
+`requirements-dev.txt` is a lock compiled for Python 3.12, the version CI
+runs. It holds the tools and the bridge's and the receiver's runtime
+dependencies.
 
 The bridge targets **Python 3.12**. The Home Assistant integration runs on
 whatever Python the current Home Assistant release ships.
@@ -92,10 +96,33 @@ lock with a SHA-256 for every file, compiled from the version ranges in
 `bridge/requirements.txt` and `receiver/requirements.txt`. Never edit it by
 hand. After changing a range, or to take newer versions, run
 `scripts/lock_addon.sh` (`--upgrade` moves every pin) on the image's Python
-version, after `pip install -r requirements-lock-tool.txt`, and commit the
-result with the change; the packaging tests fail while the lock and the ranges
-disagree. The script asks PyPI only and skips anything uploaded in the last 7
-days.
+version, after `pip install --require-hashes -r requirements-lock-tool.txt`,
+and commit the result with the change; the packaging tests fail while the lock
+and the ranges disagree. The script asks PyPI only and skips anything uploaded
+in the last 7 days.
+
+The tools CI installs are locked the same way. In each pair below, edit the
+first file and never the second, which `scripts/lock_tools.sh` generates:
+
+| You edit | Generated lock | Installed by |
+| --- | --- | --- |
+| `requirements-dev.in` | `requirements-dev.txt` | every CI job that runs a Python tool, and contributors |
+| `requirements-docs.in` | `requirements-docs.txt` | the docs build |
+| `requirements-lock-tool.in` | `requirements-lock-tool.txt` | whoever regenerates a lock |
+| `bridge/requirements.txt` | `bridge/requirements-lock.txt` | `bridge/Dockerfile` |
+
+To add or move a tool, change its line in the `.in` file, run
+`scripts/lock_tools.sh` and commit both files. The script needs Python 3.12
+and the app image's Python (3.13), each with the pinned pip-tools; set
+`PYTHON_CI` and `PYTHON_IMAGE` if they are not `python3.12` and `python3.13`.
+`bridge/tests/test_tool_locks.py` fails while a lock and its input disagree,
+or when a workflow installs anything without `--require-hashes`. If that test
+fails on a Dependabot pull request, run `scripts/lock_tools.sh` on its branch
+and commit the locks: the bridge's lock, for one, is not a pair that Dependabot
+is known to recompile. The Home
+Assistant test environments (`scripts/ha_test_env.sh`) are not locked: Home
+Assistant resolves its components against its own constraints file when they
+are installed.
 
 Container images are pinned by tag **and digest**. Dependabot proposes bumps
 for the base images in `addon/Dockerfile` and `bridge/Dockerfile`. Three pins it

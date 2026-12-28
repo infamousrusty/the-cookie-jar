@@ -66,8 +66,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install Bandit
-        run: pip install "$(grep -E '^bandit' requirements-dev.txt | awk '{print $1}')"
+      - name: Install the locked tools (Bandit)
+        run: |
+          pip install --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r requirements-dev.txt
       - name: Bandit scan (human-readable log)
         run: bandit -r addon/install_integration.py addon/start_receiver.py bridge/biscuit_bridge custom_components/the_cookie_jar receiver/wardrive_receiver -c pyproject.toml
       - name: Bandit SARIF
@@ -98,8 +99,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install Semgrep
-        run: pip install "$(grep -E '^semgrep==' requirements-dev.txt | awk '{print $1}')"
+      - name: Install the locked tools (Semgrep)
+        run: |
+          pip install --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r requirements-dev.txt
       - name: Semgrep scan
         # Curated + Python security rule packs. --error gates on findings; no
         # SARIF upload to code scanning (needs GHAS on a private repo).

@@ -42,9 +42,10 @@ jobs:
           cache: pip
 
       - name: Install tooling and runtime dependencies
+        # The hashed lock of requirements-dev.in, which includes the bridge's
+        # and the receiver's runtime dependencies (scripts/lock_tools.sh).
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt
+          pip install --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r requirements-dev.txt
 
       - name: Ruff lint
         run: ruff check addon bridge custom_components scripts receiver tests
