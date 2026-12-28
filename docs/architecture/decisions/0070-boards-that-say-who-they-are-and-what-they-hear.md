@@ -92,6 +92,17 @@ is computed once, before the start, and is the same for the same choice, so that
 person can see and predict it. A command from elsewhere ends a device's part in the group.
 The [list of commands](../../devices/commands.md) shows both.
 
+**Every way in.** How bytes get to a device is one small interface, `ByteLink`: read,
+write, close. A cable, a network connection, Home Assistant's Bluetooth proxies and its
+ESPHome serial ports each have an opener for it. Everything above exists once: opening
+again, giving way to somebody else, never sending half a command.
+
+A Bluetooth proxy can be used only from inside Home Assistant, so the integration passes
+lines on for the app. It looks at each and sends only those on a shared list of what
+receives. The app checks as well, but the integration must not depend on that: until now
+nothing of the app's could start an attack in Home Assistant without passing the
+interlocks there, and that stays so. The [ways in](../../devices/transit.md) have a page.
+
 ### Why not the others
 
 - **More optional fields** would make every new radio change what all kinds look
@@ -100,6 +111,11 @@ The [list of commands](../../devices/commands.md) shows both.
   topic unchecked.
 - **An adapter with its own task** brings a clock and a port into the part that has
   to be tested line by line.
+- **Raw Bluetooth writes for the app**, instead of lines from a list, would be shorter
+  and serve any device. They would also make the app's token the only thing between a
+  fault in the app and the attack commands of these boards.
+- **A Bluetooth stack of the app's own** reaches the host's adapter and no proxy, and the
+  proxies are what most people have.
 - **A script of commands** cannot depend on the answers, and Evil-M5's next question
   does.
 
@@ -113,6 +129,8 @@ The [list of commands](../../devices/commands.md) shows both.
 - Trade-off: opening a port that belongs to a Zigbee or Thread stick still disturbs
   that stick. The question alone can do so. The page has to warn before a port is
   chosen, and the port is opened for this app alone.
+- Residual risk: the consoles that Bruce and GhostESP offer over Bluetooth know no pairing.
+  Whoever is near can use them, whatever this app does. The page says so.
 - Residual risk: a firmware can give another's name. The adapter then sends it its
   few receiving commands, and what comes back passes the same checks as ever.
 - Nothing uses this yet. The boards can be chosen once the app runs its devices on
@@ -124,7 +142,9 @@ The [list of commands](../../devices/commands.md) shows both.
   [ADR-0024](0024-contract-versioning.md).
 - Code: `bridge/biscuit_bridge/platform/details/`, `platform/session.py`,
   `platform/adapter.py`, `adapters/ghostesp.py`, `adapters/sniffer802154.py`,
-  `adapters/evil_m5.py`.
+  `adapters/evil_m5.py`, `transports/link.py`, `routes.py`, `board_links.py`, `ha_boards.py`,
+  `nearby.py`, and `boards.py` in the integration.
 - Tests: `bridge/tests/test_session.py`, `test_platform_contracts.py`,
   `test_board_adapters.py` and one file for each adapter. `bridge/tests/boards/` has
   stand-ins for the firmwares, written from their sources, behind the real serial code.
+  `tests/ha_integration/test_boards.py` runs the app through a real Home Assistant core to them.

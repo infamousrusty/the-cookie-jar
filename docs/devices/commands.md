@@ -12,19 +12,10 @@ command of any firmware is in the code of the boards.
 
 ## Ways to reach a board
 
-| Way | What it needs | Carries | State |
-| --- | --- | --- | --- |
-| **Bluetooth, through a proxy or the host's adapter** | Nothing on the host | A Biscuit | In use |
-| **Bluetooth gateway** | A second ESP32 wired to the board, with the project's firmware | Any board that prints lines | Design approved ([ADR-0030](../architecture/decisions/0030-reach-boards-through-a-bluetooth-gateway-firmware-of-our-own.md)), firmware not written |
-| **Serial cable** | A free USB port on the host, allowed in the app's options | Any board here | Code written, not in the app yet |
-| **Serial over Wi-Fi** | An ESP32 with ESPHome's `serial_proxy`, and Home Assistant 2026.5 | Any board here | Ports are listed; the relay is not written. ESPHome calls this component experimental |
-
-The adapter for a board is the same in every way: it sees lines (or frames) and does not
-know how they came.
-
-GhostESP, Marauder, Bruce, Evil-M5 and the sniffers do not send their results over Bluetooth
-in a form that a proxy could pass on. A Bluetooth proxy alone therefore reaches a
-Biscuit and nothing else in this table. The gateway is what gives the others that way.
+By cable, over the radio's own network, over Bluetooth through a proxy, or over Wi-Fi
+through an ESPHome device. [Every radio, every way in](transit.md) says which board has
+which, and how safe each is. The commands on this page are the same in every way: an
+adapter sees lines (or frames) and does not know how they came.
 
 ## Who is there
 
@@ -50,8 +41,9 @@ not count: only a whole line of its own does, or an answer to our own question.
 
 | Board | To hear | Start | Stop |
 | --- | --- | --- | --- |
-| GhostESP | Wi-Fi networks | `wdstream stop`, `wdstream start -wifi -ch auto` | `wdstream stop` |
-| GhostESP | Bluetooth | `wdstream stop`, `wdstream start -ble` | `wdstream stop` |
+| GhostESP | Wi-Fi networks | `stop`, `wdstream stop`, `wdstream start -wifi -ch auto` | `stop`, `wdstream stop` |
+| GhostESP | Wi-Fi clients | `stop`, `wdstream stop`, `scansta` | `stop`, `wdstream stop` |
+| GhostESP | Bluetooth | `stop`, `wdstream stop`, `wdstream start -ble` | `stop`, `wdstream stop` |
 | Evil-M5 | Wi-Fi networks | `json on`, `state`, then `scan_wifi`, then `detail_ssid <n>` for each | `json off` |
 | 802.15.4 sniffer | Zigbee and Thread | `sleep`, `channel 11`, `channel`, `receive`, then the next channel | `sleep` |
 | Marauder | Networks and stations | `scanall` | `stopscan` |
@@ -113,7 +105,7 @@ Every board does one job at a time. The operator chooses **what** to listen for 
 | Networks, Bluetooth | Two GhostESP | One on Wi-Fi, one on Bluetooth, no turns |
 | Networks, clients, Bluetooth | Biscuit and GhostESP | Biscuit `scan_all`, GhostESP Bluetooth |
 | Networks, Zigbee | GhostESP and a sniffer | Each its own |
-| Clients, Zigbee | One GhostESP | Nothing: neither can be heard, and the page says so |
+| Probe requests, Zigbee | One GhostESP | Nothing: neither can be heard, and the page says so |
 
 One device that refuses or drops out does not stop the others. After it is plugged in
 again it goes on with its part. When somebody sends another command to a device of a group,
@@ -121,7 +113,8 @@ that person's command wins and the group leaves this device alone. Sixteen devic
 
 ## From a plugged-in board to a device in the app
 
-1. **The board shows up.** Home Assistant lists the serial ports of its machine and those of
+1. **The board shows up.** A board with Bluetooth is suggested when a proxy hears it. For
+   the others, Home Assistant lists the serial ports of its machine and those of
    ESPHome serial proxies (from 2026.5), and from 2026.9 on who uses each. The app's
    Devices page shows that list. A Zigbee or Z-Wave stick in use appears with the name of
    its user, and cannot be chosen.
@@ -161,6 +154,5 @@ In the order in which it is built:
 2. The option for ports, the list on the Devices page, asking and adding.
 3. The choice of devices and topics for a group.
 4. A pass of the hardware check for each board, and the corrections that it brings.
-5. Marauder's results.
-6. The relay for serial over Wi-Fi, in the integration.
-7. The Bluetooth gateway's firmware.
+5. More functions of the boards, in the [order given there](transit.md#what-each-board-adds-in-order).
+6. The Bluetooth gateway's firmware.

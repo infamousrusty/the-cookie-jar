@@ -11,6 +11,8 @@ that comes with the change that runs all devices on the platform layer.
 
 **[Commands](commands.md)** lists what is sent to each board, how the app finds out which
 firmware is on a port, and how several devices share one scan.
+**[Every radio, every way in](transit.md)** shows the ways to reach each board, by cable,
+Bluetooth proxy or network, and what each adds.
 
 ## Comparison
 
@@ -39,7 +41,7 @@ still be imported.
 
 ## What every serial board shares
 
-- **Host access.** One entry on the allow-list: the serial device the operator
+- **Host access**, for a cable. One entry on the allow-list: the serial device the operator
   picks, through an app option that is a list of `device(subsystem=tty)`. The
   Supervisor then gives the app that device and no other. `uart: true` is not
   used: it would grant every serial port on the host, including a Zigbee or

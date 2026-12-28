@@ -42,7 +42,11 @@ _NETWORKS = Scan("wifi.scan.ap", ("networks",))
 MENUS: Mapping[str, tuple[Scan, ...]] = MappingProxyType(
     {
         "biscuit": SCANS,
-        "ghostesp": (_NETWORKS, Scan("ble.scan", ("bluetooth",))),
+        "ghostesp": (
+            _NETWORKS,
+            Scan("wifi.scan.sta", ("clients",)),
+            Scan("ble.scan", ("bluetooth",)),
+        ),
         "evil_m5": (_NETWORKS,),
         "sniffer802154": (Scan("ieee802154.scan", (ZIGBEE,)),),
     }

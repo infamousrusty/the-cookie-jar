@@ -58,8 +58,8 @@ moment.
 | `ts` | When, in UTC |
 | `event` | What became of it, below |
 | `node` | The app's node id. Empty when the Biscuit is one that Home Assistant is connected to |
-| `device` | The Bluetooth address of the Biscuit. For a command that did not reach Home Assistant, the id that the device has there |
-| `command` | The key in the [command catalogue](command-catalogue.md), or `capture.start`, `capture.read`, `capture.stop`, `capture.clear` |
+| `device` | The Bluetooth address of the Biscuit. For a command that did not reach Home Assistant, the id that the device has there. For `board.open` and `board.send` the board's address or serial port |
+| `command` | The key in the [command catalogue](command-catalogue.md), or `capture.start`, `capture.read`, `capture.stop`, `capture.clear`, `board.open`, `board.send` |
 | `class` | `active`, `managing`, `attack`, `passive` (a scan that captures) or `capture` |
 | `source` | Who asked, below |
 | `user` | The id that Home Assistant gives the user, or `null` |
@@ -97,6 +97,11 @@ Most of what stands in `detail` is the error that the command was answered with
 | `other_biscuit` | It was meant for a Biscuit that the app's own Bluetooth was no longer connected to |
 | `admin_required` | The action was called by somebody who is not an administrator |
 | `send_failed` | The Biscuit could not be reached, or the link failed |
+| `not_allowed` | The app wanted to send a board a line that is not on the [list of what receives](devices/transit.md#the-relay-in-home-assistant). That should never happen: please report it |
+| `not_seen` | No link to a board: no Bluetooth adapter or proxy hears it |
+| `passive_only` | The same: only proxies that make no connections hear it |
+| `connect_failed` | The same: it did not answer |
+| `home_assistant_too_old` | The same: serial ports of ESPHome devices need Home Assistant 2026.5 |
 
 ## Who asked
 

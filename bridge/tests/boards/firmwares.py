@@ -39,6 +39,16 @@ class GhostEsp(Board):
             else:
                 self.print("WD:END reason=stop")
             self.running = None
+        elif line == "stop":
+            if self.running == "clients":
+                self.print("Station Scan Stopped. Found 0 stations.\nNo stations found.")
+            elif self.running is not None:
+                self.print("WD:END reason=stop")
+            self.running = None
+        elif line == "scansta":
+            self.running = "clients"
+            self.print("Using previously scanned AP list (1 APs).")
+            self.print("Started Station Scan (Channel Hopping Enabled)...")
         elif line.startswith("wdstream start"):
             if self.running is not None:
                 self.print("WD:ERROR error=already_running")
@@ -51,6 +61,12 @@ class GhostEsp(Board):
         self.print(
             f"WD:AP ts=12345 bssid={bssid} ssid_hex={ssid.hex()} rssi={rssi} ch={channel}"
             f" auth=WPA2_WPA3 hidden={int(not ssid)}"
+        )
+
+    def hears_client(self, address: str, bssid: str, ssid: str) -> None:
+        self.print(
+            f"New Station:\nStation: {address},\n     STA Vendor: Unknown,\n"
+            f"     Associated AP: {ssid},\n     AP BSSID: {bssid},\n     AP Vendor: Unknown"
         )
 
     def hears_bluetooth(self, address: str, name: bytes, rssi: int) -> None:

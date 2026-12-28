@@ -31,7 +31,7 @@ def _find(board: Board, frames: Sequence[FrameQuestion] = (), **options: float) 
 @pytest.mark.parametrize(
     ("board", "adapter", "version", "capabilities"),
     [
-        (GhostEsp(), "ghostesp", "2.2.2", {"wifi.scan.ap", "ble.scan"}),
+        (GhostEsp(), "ghostesp", "2.2.2", {"wifi.scan.ap", "wifi.scan.sta", "ble.scan"}),
         (EvilM5(), "evil_m5", "2", {"wifi.scan.ap"}),
         (Sniffer802154(), "sniffer802154", None, {"ieee802154.scan"}),
         (

@@ -1,8 +1,10 @@
 """GhostESP adapter (DEV-02). Design and research: ``docs/devices/ghostesp.md``.
 
 GhostESP has a command made for programs, ``wdstream``: one record a line, every field
-named, the names of networks and devices in hexadecimal. This adapter speaks that and
-nothing else; every other line of the console is ignored.
+named, the names of networks and devices in hexadecimal. Networks and Bluetooth come from
+that. Wi-Fi clients it does not have, so for those the adapter reads what ``scansta``
+prints for a person: five lines for each client, once in a scan, without a signal. Every
+other line of the console is ignored.
 
 It covers the ESP32, S3, C3, C5 (with 5 GHz) and C6. Written from the firmware's source
 at ``v2.2.2``, and the same at ``v2.2.3-pre4``; not yet compared with a real board.
@@ -26,12 +28,15 @@ from .events import event, observation
 
 ADAPTER_NAME = "ghostesp"
 
-# ``stop`` first: a second ``start`` is refused while a stream runs, and with nothing
-# running ``stop`` does nothing. The firmware carries out one line after the other.
-_STOP = "wdstream stop\n"
+# First, before every start: a second one is refused while another runs. ``stop`` ends
+# whatever runs, and ``wdstream stop`` says in the stream's own words that nothing does.
+# With nothing running neither does anything. The firmware carries out one line after the
+# other.
+_STOP = "stop\nwdstream stop\n"
 _START: dict[str, str] = {
     "wifi.scan.ap": "wdstream start -wifi -ch auto\n",
     "ble.scan": "wdstream start -ble\n",
+    "wifi.scan.sta": "scansta\n",
 }
 DECLARED: frozenset[str] = frozenset(_START)
 
@@ -51,6 +56,12 @@ _AUTH: dict[str, str | None] = {
     "WPA2_WPA3": "WPA2/WPA3",
     "UNKNOWN": None,
 }
+# The lines about one client, in their order. The prompt can stand before the first. The
+# name of its network is on a line of its own and is not read: anybody can choose one.
+_CLIENT = re.compile(r"(?:.{0,120}\s)?Station: ([0-9A-Fa-f:]{17}),")
+_CLIENT_NETWORK = re.compile(r"AP BSSID: ([0-9A-Fa-f:]{17}),")
+_CLIENT_MORE = re.compile(r"(?:STA Vendor|Associated AP): .*,")
+_CLIENTS_BEGIN = "Started Station Scan (Channel Hopping Enabled)..."
 _HEX_NAME = re.compile(r"(?:[0-9a-f]{2}){0,32}")
 _COMPANY = re.compile(r"[0-9A-F]{4}")
 _WHOLE = re.compile(r"-?\d{1,10}")
@@ -84,9 +95,13 @@ Fields = dict[str, str]
 
 
 class GhostEspAdapter:
-    """Translate GhostESP's stream to the platform contracts, and two scans to it."""
+    """Translate GhostESP's stream to the platform contracts, and three scans to it."""
 
     name: ClassVar[str] = ADAPTER_NAME
+
+    def __init__(self) -> None:
+        # The client whose lines are being read.
+        self._client: str | None = None
 
     # -- identity and capabilities --------------------------------------------
 
@@ -132,9 +147,24 @@ class GhostEspAdapter:
 
     def decode(self, line: str, ctx: DecodeContext) -> Sequence[Envelope]:
         record = _read(line)
-        if record is None or (decode := _DECODERS.get(record[0])) is None:
-            return []
-        return decode(record[1], ctx)
+        if record is None:
+            return self._person(plain(line), ctx)
+        decode = _DECODERS.get(record[0])
+        return [] if decode is None else decode(record[1], ctx)
+
+    def _person(self, line: str, ctx: DecodeContext) -> Sequence[Envelope]:
+        """What ``scansta`` prints. Only lines that follow each other make a client."""
+        client, self._client = self._client, None
+        if line == _CLIENTS_BEGIN:
+            return [event(ctx, "status", {"scan": "running"})]
+        if (first := _CLIENT.fullmatch(line)) is not None:
+            self._client = address(first[1])
+        elif client is not None and _CLIENT_MORE.fullmatch(line):
+            self._client = client
+        elif client is not None and (last := _CLIENT_NETWORK.fullmatch(line)) is not None:
+            network = address(last[1])
+            return observation(ctx, "wifi_sta", client, raw=f"bssid={network}") if network else []
+        return []
 
 
 def _read(line: str) -> tuple[str, Fields] | None:

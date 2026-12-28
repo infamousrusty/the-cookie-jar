@@ -457,6 +457,72 @@ def _capture_page(raw: object, since: int) -> CapturePage:
     )
 
 
+async def sign_in(
+    access: Access, path: str = WS_PATH, *, max_message: int = _MAX_MESSAGE_BYTES
+) -> tuple[aiohttp.ClientSession, aiohttp.ClientWebSocketResponse]:
+    """A new connection to Home Assistant, over the first way that can be connected to.
+
+    Whoever gets it closes both, the session last.
+    """
+    unreachable: aiohttp.ClientConnectorError | None = None
+    failed = ""
+    for way in access.ways:
+        session = aiohttp.ClientSession(
+            connector=aiohttp.UnixConnector(path=way.socket) if way.socket else None
+        )
+        try:
+            # Plain WebSocket by necessity: the Supervisor serves its API, and this
+            # proxy, only over plain HTTP, on its socket and on the host's internal
+            # network. There is no TLS endpoint to use, so the Semgrep
+            # insecure-WebSocket rule is suppressed on this line only.
+            url = f"ws://{way.authority}{path}"  # nosemgrep
+            ws = await session.ws_connect(
+                url, max_msg_size=max_message, autoping=True, heartbeat=30
+            )
+            await _authenticate(ws, way.token)
+        except aiohttp.ClientConnectorError as err:
+            await session.close()
+            unreachable, failed = err, type(err.os_error).__name__
+            continue
+        except BaseException as err:
+            await session.close()  # and the connection with it
+            if isinstance(err, aiohttp.ClientError | HaDevicesError):
+                access.took(way, failed)  # it was reached, and refused
+            raise
+        access.took(way, failed)
+        return session, ws
+    raise unreachable or HaDevicesError(UNAVAILABLE)
+
+
+async def _authenticate(ws: aiohttp.ClientWebSocketResponse, token: str) -> None:
+    if (await receive(ws)).get("type") != "auth_required":
+        raise HaDevicesError(BAD_RESPONSE)
+    # The Supervisor waits for this message on its socket too, where it knows
+    # already who is asking and reads nothing in it.
+    await ws.send_str(json.dumps({"type": "auth"} | ({"access_token": token} if token else {})))
+    verdict = (await receive(ws)).get("type")
+    if verdict == "auth_invalid":
+        log.warning("Home Assistant refused this app")
+        raise HaDevicesError(UNAUTHORIZED)
+    if verdict != "auth_ok":
+        raise HaDevicesError(BAD_RESPONSE)
+
+
+async def receive(ws: aiohttp.ClientWebSocketResponse) -> dict[str, Any]:
+    msg = await ws.receive()
+    if msg.type in _CLOSED:
+        raise HaDevicesError(UNAVAILABLE)
+    if msg.type is not aiohttp.WSMsgType.TEXT:
+        raise HaDevicesError(BAD_RESPONSE)
+    try:
+        data = json.loads(msg.data)
+    except ValueError:
+        raise HaDevicesError(BAD_RESPONSE) from None
+    if not isinstance(data, dict):
+        raise HaDevicesError(BAD_RESPONSE)
+    return data
+
+
 class _Link:
     """An open connection to Home Assistant, and who waits for an answer on it."""
 
@@ -851,7 +917,7 @@ class HaDevices:
     async def _connection(self) -> _Link:
         if self._link is not None:
             return self._link
-        session, ws = await self._open()
+        session, ws = await sign_in(self._access, self._path)
         log.info("connected to Home Assistant for proxied Biscuits")
         link = self._link = _Link(session, ws)
         link.reader = asyncio.create_task(self._read(link))
@@ -859,57 +925,12 @@ class HaDevices:
         link.reader.add_done_callback(self._readers.discard)
         return link
 
-    async def _open(self) -> tuple[aiohttp.ClientSession, aiohttp.ClientWebSocketResponse]:
-        """A connection over the first way to the Supervisor that can be connected to."""
-        unreachable: aiohttp.ClientConnectorError | None = None
-        failed = ""
-        for way in self._access.ways:
-            session = aiohttp.ClientSession(
-                connector=aiohttp.UnixConnector(path=way.socket) if way.socket else None
-            )
-            try:
-                # Plain WebSocket by necessity: the Supervisor serves its API, and this
-                # proxy, only over plain HTTP, on its socket and on the host's internal
-                # network. There is no TLS endpoint to use, so the Semgrep
-                # insecure-WebSocket rule is suppressed on this line only.
-                url = f"ws://{way.authority}{self._path}"  # nosemgrep
-                ws = await session.ws_connect(
-                    url, max_msg_size=_MAX_MESSAGE_BYTES, autoping=True, heartbeat=30
-                )
-                await self._authenticate(ws, way.token)
-            except aiohttp.ClientConnectorError as err:
-                await session.close()
-                unreachable, failed = err, type(err.os_error).__name__
-                continue
-            except BaseException as err:
-                await session.close()  # and the connection with it
-                if isinstance(err, aiohttp.ClientError | HaDevicesError):
-                    self._access.took(way, failed)  # it was reached, and refused
-                raise
-            self._access.took(way, failed)
-            return session, ws
-        raise unreachable or HaDevicesError(UNAVAILABLE)
-
-    async def _authenticate(self, ws: aiohttp.ClientWebSocketResponse, token: str) -> None:
-        hello = await self._receive(ws)
-        if hello.get("type") != "auth_required":
-            raise HaDevicesError(BAD_RESPONSE)
-        # The Supervisor waits for this message on its socket too, where it knows
-        # already who is asking and reads nothing in it.
-        await ws.send_str(json.dumps({"type": "auth"} | ({"access_token": token} if token else {})))
-        verdict = await self._receive(ws)
-        if verdict.get("type") == "auth_invalid":
-            log.warning("Home Assistant refused this app")
-            raise HaDevicesError(UNAUTHORIZED)
-        if verdict.get("type") != "auth_ok":
-            raise HaDevicesError(BAD_RESPONSE)
-
     async def _read(self, link: _Link) -> None:
         """Hand every answer to whoever waits for it, until the connection ends."""
         code = UNAVAILABLE
         try:
             while True:
-                answer = await self._receive(link.ws)
+                answer = await receive(link.ws)
                 link.answers += 1
                 number = answer.get("id")
                 waiting = link.waiting.get(number) if isinstance(number, int) else None
@@ -927,17 +948,3 @@ class HaDevices:
                     waiting.set_exception(HaDevicesError(code))
             await link.ws.close()
             await link.session.close()
-
-    async def _receive(self, ws: aiohttp.ClientWebSocketResponse) -> dict[str, Any]:
-        msg = await ws.receive()
-        if msg.type in _CLOSED:
-            raise HaDevicesError(UNAVAILABLE)
-        if msg.type is not aiohttp.WSMsgType.TEXT:
-            raise HaDevicesError(BAD_RESPONSE)
-        try:
-            data = json.loads(msg.data)
-        except ValueError:
-            raise HaDevicesError(BAD_RESPONSE) from None
-        if not isinstance(data, dict):
-            raise HaDevicesError(BAD_RESPONSE)
-        return data

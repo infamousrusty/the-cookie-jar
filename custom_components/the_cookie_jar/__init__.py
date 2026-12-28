@@ -31,6 +31,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util.hass_dict import HassKey
 
+from .boards import async_register as _async_register_boards
 from .const import (
     AUDIT_LOG_FILENAME,
     CONF_ADDRESS,
@@ -139,6 +140,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """
     _async_register_services(hass)
     _async_register_websocket(hass)
+    # And links to boards with another firmware (ADR-0070).
+    _async_register_boards(hass)
     return True
 
 

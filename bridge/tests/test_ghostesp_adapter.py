@@ -35,10 +35,11 @@ def _one(line: str) -> dict:
 def test_every_byte_that_can_be_sent():
     adapter = GhostEspAdapter()
     assert {capability: adapter.encode(capability, {}) for capability in DECLARED} == {
-        "wifi.scan.ap": b"wdstream stop\nwdstream start -wifi -ch auto\n",
-        "ble.scan": b"wdstream stop\nwdstream start -ble\n",
+        "wifi.scan.ap": b"stop\nwdstream stop\nwdstream start -wifi -ch auto\n",
+        "ble.scan": b"stop\nwdstream stop\nwdstream start -ble\n",
+        "wifi.scan.sta": b"stop\nwdstream stop\nscansta\n",
     }
-    assert adapter.encode_stop() == b"wdstream stop\n"
+    assert adapter.encode_stop() == b"stop\nwdstream stop\n"
     assert adapter.identify_request() == b"\nversion\n"
     assert adapter.probe_request() == b"wdstream status\n"
 
@@ -47,7 +48,7 @@ def test_every_byte_that_can_be_sent():
     ("capability", "args", "code"),
     [
         ("wifi.attack.deauth", {}, "not_offered"),
-        ("wifi.scan.sta", {}, "not_offered"),
+        ("wifi.sniff.probe", {}, "not_offered"),
         ("wifi.scan.ap", {"channel": "6\nreboot"}, "unknown_param"),
         ("ble.scan", {"type": "airtag"}, "unknown_param"),
     ],
@@ -194,3 +195,58 @@ def test_a_record_that_lost_a_piece_never_becomes_another_device(a, b):
     for kind, seen in _decode(AP[:first] + AP[last:]):
         if kind == "observation":
             assert seen["id"] == "02:00:00:00:00:0A"
+
+
+# -- Wi-Fi clients, from the lines meant for a person ------------------------------------
+
+
+CLIENT = [
+    "New Station:",
+    "Station: 02:00:00:00:00:0C,",
+    "STA Vendor: Example, Inc.,",
+    "Associated AP: Example,",
+    "AP BSSID: 02:00:00:00:00:0a,",
+    "AP Vendor: Unknown",
+]
+
+
+def _all(lines: list[str]) -> list[tuple[str, dict]]:
+    adapter = GhostEspAdapter()
+    return [(e.type, dict(e.payload or {})) for line in lines for e in adapter.decode(line, CTX)]
+
+
+def test_a_client_and_the_network_it_is_on():
+    ((kind, seen),) = _all(CLIENT)
+    assert kind == "observation"
+    assert (seen["kind"], seen["id"], seen["rssi"]) == ("wifi_sta", "02:00:00:00:00:0C", None)
+    assert seen["raw"] == "bssid=02:00:00:00:00:0A"
+    assert seen["ssid"] is None
+    assert len(_all(["\x1b[1;32mghost\x1b[0m:/ $ " + CLIENT[1], *CLIENT[2:]])) == 1
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        CLIENT[2:],  # no client
+        CLIENT[:4],  # no network
+        [CLIENT[1], "something else", *CLIENT[2:]],  # not one after the other
+        [CLIENT[1], "AP BSSID: FF:FF:FF:FF:FF:FF,"],
+        ["Station: FF:FF:FF:FF:FF:FF,", CLIENT[4]],
+        # A network that is named to look like another client.
+        [*CLIENT[:3], "Associated AP: Station: 02:00:00:00:00:0E,,", CLIENT[1]],
+    ],
+)
+def test_half_a_client_is_none(lines):
+    assert _all(lines) == []
+
+
+def test_a_name_that_looks_like_an_address_line_changes_nothing():
+    forged = [*CLIENT[:3], "Associated AP: AP BSSID: 02:00:00:00:00:0E,,", *CLIENT[4:]]
+    ((_, seen),) = _all(forged)
+    assert seen["raw"] == "bssid=02:00:00:00:00:0A"
+
+
+def test_that_it_listens_for_clients_is_said():
+    assert _all(["Started Station Scan (Channel Hopping Enabled)..."]) == [
+        ("status", {"scan": "running"})
+    ]

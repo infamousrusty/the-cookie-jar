@@ -39,7 +39,7 @@ def test_two_boards_that_can_do_the_same_do_one_thing_each() -> None:
 
 def test_a_board_takes_work_from_a_biscuit_so_that_neither_has_to_take_turns() -> None:
     plan = share(["networks", "clients", "bluetooth"], {"biscuit": BISCUIT, "ghost": GHOST})
-    # Only the Biscuit hears clients, and hears the networks with them.
+    # The Biscuit hears clients and networks in one scan, so the other board does the rest.
     assert _keys(plan) == {"biscuit": ["scan_all"], "ghost": ["ble.scan"]}
 
 
@@ -50,9 +50,9 @@ def test_one_device_takes_turns() -> None:
 
 
 def test_what_nobody_hears_is_said() -> None:
-    plan = share(["networks", "zigbee", "clients"], {"a": GHOST})
+    plan = share(["networks", "zigbee", "probes"], {"a": GHOST})
     assert _keys(plan) == {"a": ["wifi.scan.ap"]}
-    assert plan.unheard == ("clients", "zigbee")
+    assert plan.unheard == ("probes", "zigbee")
 
 
 def test_a_device_with_nothing_to_do_helps_where_it_can() -> None:
@@ -105,9 +105,9 @@ def test_the_menus_offer_what_the_adapters_do_and_nothing_that_attacks() -> None
 
 
 def test_turns_of_another_menu() -> None:
-    assert turns(["bluetooth"], GHOST) == (GHOST[1],)
+    assert turns(["bluetooth"], GHOST) == (GHOST[2],)
     with pytest.raises(ValueError):
-        turns(["clients"], GHOST)
+        turns(["probes"], GHOST)
     assert turns(["networks"]) == turns(["networks"], SCANS)
 
 
@@ -246,7 +246,7 @@ def test_a_board_that_was_away_starts_again(tmp_path) -> None:
     board = GhostEsp()
 
     async def check(player, dispatcher, device_id) -> None:
-        await player.play((GHOST[1],), 60)
+        await player.play((GHOST[2],), 60)
         await _until(lambda: _starts(board))
         board.unplug()
         await _until(lambda: not dispatcher.session(device_id).transport.health().open)

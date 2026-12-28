@@ -61,19 +61,20 @@ first capture from a new version has to be compared with a known device.
 
 | Capability | Command | Notes |
 | --- | --- | --- |
-| `wifi.scan.ap` | `wdstream stop`, `wdstream start -wifi -ch auto` | Complete observation |
-| `ble.scan` | `wdstream stop`, `wdstream start -ble` | Without `type`: the filtered scans print text for people |
-| stop | `wdstream stop` | Can take about 4 seconds |
+| `wifi.scan.ap` | `stop`, `wdstream stop`, `wdstream start -wifi -ch auto` | Complete observation |
+| `wifi.scan.sta` | `stop`, `wdstream stop`, `scansta` | Text for people, five lines for each client. Each is printed once in a scan, without a signal or channel. Needs networks in range, which it looks for first |
+| `ble.scan` | `stop`, `wdstream stop`, `wdstream start -ble` | Without `type`: the filtered scans print text for people |
+| stop | `stop`, `wdstream stop` | The first ends whatever runs, the second says in the stream's words that nothing does. Can take about 4 seconds |
 
 Not offered, with the reason:
 
-- `wifi.scan.sta`, `wifi.scan.all`: `scanall` prints a chart, and its format is
+- `wifi.scan.all`: `scanall` prints a chart, and its format is
   not a contract.
 - `wifi.sniff.beacon`, `wifi.sniff.probe`: `capture` writes PCAP to the SD card
   or a binary stream. Full frames are beyond what the platform collects.
 - `gnss.read`: `gpsinfo` prints text whose fields were not established.
 - `bt.classic.scan`: no such command.
-- `remoteid.scan`: `aerialscan` exists; its output has to be captured first.
+- `remoteid.scan`: `aerialscan` exists, and is [next](transit.md#what-each-board-adds-in-order).
 - 802.15.4: `capture -802154` writes PCAP. See [ESP32-C6 and H2](esp32-c6-h2.md).
 
 ## 5. Decoding
@@ -82,6 +83,9 @@ Not offered, with the reason:
   replacement, `rssi`, `ch`, `auth`. An empty or hidden name becomes none.
 - `WD:BLE` becomes `ble`: `mac` turned around, `name_hex`, `rssi`, and `mfg` as raw
   detail.
+- The lines of `scansta` become `wifi_sta`, with the network's address as raw detail. They
+  have to follow each other. The network's name is not read from them, because anybody can
+  choose one that looks like another line.
 - A line that lacks a field, repeats one, or carries a value out of range is
   dropped and counted, never raised.
 - `WD:ERROR` becomes a fixed error code; its text is not passed on.
@@ -94,8 +98,8 @@ Not offered, with the reason:
   that is already running identifies the board too.
 - `wdstream status` shows whether this version has the command. One before v2.2.2
   has not: it is recognised, and offers nothing.
-- On connecting: ask for the version, then the status, then send `wdstream stop` in
-  case a stream from an earlier session is running.
+- On connecting: ask for the version, then the status, then stop, in
+  case a scan from an earlier session is running.
 - Host access: the chosen serial device, and nothing else.
 - Starting the stream makes the board drop its own access point and restore it
   at the end. The page has to say so, because the operator loses the board's own
