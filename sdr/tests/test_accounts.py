@@ -14,6 +14,7 @@ from cookie_jar_sdr.controller import accounts as handlers
 from cookie_jar_sdr.controller import desk as desks
 from cookie_jar_sdr.controller import passwords as hashing
 from cookie_jar_sdr.controller.attempts import PER_ADDRESS
+from cookie_jar_sdr.controller.notices import LISTENING
 from cookie_jar_sdr.controller.service import Controller
 from cookie_jar_sdr.interface import OPERATIONS, Role
 from cookie_jar_sdr.link import LOCAL_OPERATIONS, Call, Caller
@@ -59,7 +60,13 @@ BODIES = {
         "sample_rate_sps": 1_000_000,
     },
     "scan_jobs.control": {"action": "stop"},
-    "notices.accept": {"version": 1},
+    "notices.accept": {"version": LISTENING.version},
+    "recordings.start": {
+        "device_id": new_id(IdKind.DEVICE),
+        "frequency_hz": 100_000_000,
+        "bandwidth_hz": 12_500,
+        "mode": "nfm",
+    },
     "decoders.create": {
         "kind": "rtl-433",
         "name": "Sensors",
@@ -81,6 +88,7 @@ def places(name: str) -> dict[str, str]:
         "profile_id": IdKind.PROFILE,
         "job_id": IdKind.JOB,
         "decoder_id": IdKind.DECODER,
+        "recording_id": IdKind.RECORDING,
     }
     return {
         place: "listening" if place == "notice" else new_id(kinds[place])
@@ -91,7 +99,11 @@ def places(name: str) -> dict[str, str]:
 def test_every_operation_has_a_handler_and_a_body_here():
     async def check() -> None:
         async with platform() as p:
-            assert set(p.controller.desk._handlers) == set(OPERATIONS) | set(LOCAL_OPERATIONS)
+            # A file is no answer of the desk. The service passes it on as it comes.
+            files = {name for name, one in OPERATIONS.items() if one.file}
+            assert files == {"recordings.file"}
+            known = set(OPERATIONS) | set(LOCAL_OPERATIONS)
+            assert set(p.controller.desk._handlers) == known - files
 
     run(check())
     assert set(BODIES) == {name for name, op in OPERATIONS.items() if op.takes}
@@ -578,6 +590,8 @@ def test_settings_keep_what_is_not_named():
                 "band_plan": "",
                 "history_days": 30,
                 "idle_hours": 24,
+                "recording_days": 7,
+                "recordings_mb": 2_000,
             }
             await p.ask("settings.change", {"idle_hours": 3}, cookie=admin)
             assert (await p.ask("settings.read", cookie=admin)).data == {
@@ -585,6 +599,8 @@ def test_settings_keep_what_is_not_named():
                 "band_plan": "",
                 "history_days": 30,
                 "idle_hours": 3,
+                "recording_days": 7,
+                "recordings_mb": 2_000,
             }
             for wrong in ({}, {"idle_hours": 0}, {"idle_hours": None}, {"other": 1}):
                 got = await p.ask("settings.change", wrong, cookie=admin)

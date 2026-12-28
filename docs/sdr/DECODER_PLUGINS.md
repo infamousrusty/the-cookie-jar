@@ -55,7 +55,7 @@ These are the other decoders that OpenWebRX+ and similar receivers offer:
 | Pagers (POCSAG, FLEX) | Not offered. Pages are messages to one person, often about patients. multimon-ng can decode them, and the platform never starts it with that option |
 | ACARS, HFDL, VDL2 | Locked. Messages between an aircraft and its airline. Until a lawyer has looked at it the kind is in the list with the reason, no setting opens it, and no image has the program |
 | Digital speech (DMR, D-Star, NXDN, TETRA, P25, YSF) | Not offered. Much of it is private or encrypted, and the common speech codecs are under patents or licences that do not fit |
-| Weather satellites (APT, LRPT) | Can follow. Sent for everybody. They need a recording of a whole pass, so not before recording exists (PR11) |
+| Weather satellites (APT, LRPT) | Can follow. Sent for everybody. They need a recording of a whole pass, which the platform can make now, and a decoder that works on it |
 | FT8, WSPR, PSK31, RTTY, Morse | Can follow. Amateurs send them for everybody to hear. They need radios for short wave, and WSJT-X's programs, which decode a whole period at once |
 | RDS, the text beside FM radio | Can follow, as part of the signal processing and not as a decoder |
 | DAB | Can follow. A broadcast, but a whole ensemble is a receiver of its own |

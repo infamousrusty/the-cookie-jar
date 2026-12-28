@@ -198,6 +198,11 @@ and stay.
 
 `GET /events` reads them, by radio, scan, time and frequency.
 
+A scan that was started with `record` also records the sound of each signal that it stays with,
+one recording for one signal. That needs what every [recording](OPERATIONS.md#1-recordings)
+needs, for the person who has started the scan: if they may not use radios any more, the scan
+goes on and records nothing. `recording_id` of the event leads to the file.
+
 ## 8. How well it finds
 
 Measured with made signals, by a test that runs with the others:

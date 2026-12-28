@@ -95,7 +95,8 @@ export function missingBetween(before, now) {
  * The connection. `on` has functions for what happens, each of them optional: `line(code)`
  * when it is there or lost, with the reason if the platform gave one; `radios()` when
  * something about them is new, and that includes the line; `scans(job)` the same about scans,
- * with the job if one has ended; `decoders()` the same about decoders; `results(message)`;
+ * with the job if one has ended; `decoders()` the same about decoders; `recordings(one)` about
+ * recordings, with the one that is told of; `results(message)`;
  * `signals(message)`; `frame(frame)`; `peaks(message)`;
  * `refused(message)`; for sound the same three: `sound(frame)`, `silent(message)` and
  * `unheard(message)`; `strange(code)` once for a connection, if a frame cannot be read;
@@ -112,6 +113,8 @@ export class Stream {
     /** The scans that have not ended. */
     this.scans = new Map();
     this.decoders = new Map();
+    /** The recordings that are being made. */
+    this.recordings = new Map();
     this.watches = new Map();
     this.last = 0;
     this.up = false;
@@ -136,6 +139,7 @@ export class Stream {
     this.radios.clear();
     this.scans.clear();
     this.decoders.clear();
+    this.recordings.clear();
     this.complete = false;
   }
 
@@ -187,7 +191,7 @@ export class Stream {
     const socket = this.connect(this.url);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
-    /** The radios, scans and decoders that were told since, or `null` once all of them are. */
+    /** The radios, scans, decoders and recordings that were told since, or `null` once all of them are. */
     this.told = new Set();
     this.code = "";
     this.puzzled = false;
@@ -279,7 +283,7 @@ export class Stream {
     } else if (message.type === "all_told") {
       if (!this.told) return;
       // What was there before the break and was not told again is gone.
-      for (const known of [this.radios, this.scans, this.decoders]) {
+      for (const known of [this.radios, this.scans, this.decoders, this.recordings]) {
         for (const id of [...known.keys()]) if (!this.told.has(id)) known.delete(id);
       }
       this.told = null;
@@ -287,6 +291,7 @@ export class Stream {
       this.tell("radios");
       this.tell("scans");
       this.tell("decoders");
+      this.tell("recordings");
     } else if (message.type === "status") {
       const radio = this.radios.get(message.status.device_id);
       if (!radio) return;
@@ -309,6 +314,12 @@ export class Stream {
     } else if (message.type === "decoder_removed") {
       this.decoders.delete(message.decoder_id);
       this.tell("decoders");
+    } else if (message.type === "recording") {
+      const { recording: one } = message;
+      this.told?.add(one.recording_id);
+      if (one.state === "writing") this.recordings.set(one.recording_id, one);
+      else this.recordings.delete(one.recording_id);
+      this.tell("recordings", one);
     } else if (message.type === "results") {
       this.tell("results", message);
     } else if (message.type === "signals") {

@@ -19,7 +19,13 @@ SERVICES = COMPOSE["services"]
 #: The machine near the antenna.
 NODE = yaml.safe_load((SDR / "compose.node.yaml").read_text(encoding="utf-8"))
 DECODERS = [name for name in SERVICES if name.startswith("decoder-")]
-OURS = {**SERVICES, "uplink": NODE["services"]["uplink"]}
+#: What a broker needs besides.
+BROKER = yaml.safe_load((SDR / "compose.mqtt.yaml").read_text(encoding="utf-8"))
+OURS = {
+    **SERVICES,
+    "uplink": NODE["services"]["uplink"],
+    "mqtt": BROKER["services"]["mqtt"],
+}
 DOCKERFILE = (SDR / "docker" / "Dockerfile").read_text(encoding="utf-8")
 DOCKER_SOCKET = "docker.sock"
 
@@ -149,6 +155,32 @@ def test_a_machine_elsewhere_has_the_radios_and_one_way_out():
     assert folders == {name: COMPOSE["volumes"][name] for name in given}
 
 
+def test_a_broker_is_reached_by_one_service_that_is_only_there_if_somebody_wants_it():
+    assert "mqtt" not in str(COMPOSE).lower()
+    services = dict(BROKER["services"])
+    mqtt = services.pop("mqtt")
+    # The controller opens a socket for it, and nothing else of the platform changes.
+    assert services == {
+        "controller": {
+            "environment": {"SDR_MQTT": "on"},
+            "volumes": ["run-mqtt:/run/sdr/mqtt"],
+        }
+    }
+    way = f"size=1m,uid={number('controller')},gid={number('mqtt')},mode=2750"
+    assert BROKER["volumes"]["run-mqtt"]["driver_opts"]["o"] == way
+    assert "ports" not in mqtt
+    assert mqtt["networks"] == list(BROKER["networks"]) == ["broker"]
+    assert "broker" not in COMPOSE["networks"]
+    way_in, files = mqtt["volumes"]
+    assert way_in == "run-mqtt:/run/sdr/mqtt"
+    assert (files["target"], files["read_only"]) == ("/etc/sdr-mqtt", True)
+    # A folder that is not there is a mistake, and Docker would make one for root.
+    assert files["bind"] == {"create_host_path": False}
+    # Whoever says nothing gets encryption, and a password is never a setting.
+    assert mqtt["environment"]["SDR_MQTT_TLS"] == "${SDR_MQTT_TLS:-on}"
+    assert not [name for name in mqtt["environment"] if "PASSWORD" in name]
+
+
 def test_the_images_are_fixed_and_know_the_users():
     bases = re.findall(r"^FROM (\S+)", DOCKERFILE, flags=re.M)
     stages = set(re.findall(r"^FROM \S+ AS (\S+)$", DOCKERFILE, flags=re.M))
@@ -164,11 +196,11 @@ def test_the_images_are_fixed_and_know_the_users():
     versions = {v for base in bases for v in re.findall(r"^python:([\d.]+)", base)}
     assert len(versions) == 1
     assert re.findall(r"^USER (\d+):\1$", DOCKERFILE, flags=re.M) == [
-        str(number(name)) for name in ("agent", "decoder-rtl433", "controller", "web")
+        str(number(name)) for name in ("agent", "decoder-rtl433", "mqtt", "controller", "web")
     ]
 
 
-@pytest.mark.parametrize("name", ["agent", "service", "build"])
+@pytest.mark.parametrize("name", ["agent", "service", "mqtt", "build"])
 def test_every_package_of_an_image_has_its_hashes(name):
     lock = (SDR / "docker" / f"{name}.txt").read_text(encoding="utf-8")
     packages = re.split(r"\n(?=\S)", re.sub(r"^\s*#.*\n", "", lock, flags=re.M).strip())

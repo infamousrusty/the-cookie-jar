@@ -42,3 +42,5 @@ built_in
 nothing_to_scan
 notice_needed
 not_for_everyone
+storage_full
+storage_failed

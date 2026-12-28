@@ -109,10 +109,11 @@ class Platform:
         decoders = (f"decoder-{kind}" for kind in KINDS)
         for name in (
             *("controller", "local", "api", "node", "agent", "scanner", "gate", "serial"),
+            "mqtt",
             *decoders,
         ):
             (self.paths.run / name).mkdir(parents=True, exist_ok=True)
-        self.controller = Controller(self.paths, authority, in_house=in_house)
+        self.controller = self._controller()
         self.pace = Pace(burst=100_000)
         self.address = ""
         self._http: aiohttp.ClientSession | None = None
@@ -120,6 +121,9 @@ class Platform:
         self.link = CallClient(self.paths.controller_socket)
         self.nodes = Local(self.paths.controller_socket)
         self.local = CallClient(self.paths.local_socket)
+
+    def _controller(self) -> Controller:
+        return Controller(self.paths, self.authority, in_house=self.in_house, with_broker=True)
 
     async def start(self) -> None:
         await self.controller.start()
@@ -162,14 +166,15 @@ class Platform:
     async def restart_controller(self) -> None:
         """A new controller on the same folder, as after a new start."""
         await self.controller.stop()
-        self.controller = Controller(self.paths, self.authority, in_house=self.in_house)
+        self.controller = self._controller()
         await self.controller.start()
 
     async def raw(self, method: str, path: str, **options: Any) -> Answered:
         assert self._http
         async with self._http.request(method, self.address + BASE + path, **options) as response:
             raw = await response.read()
-            data = await response.json() if raw else None
+            is_json = response.content_type == "application/json"
+            data = (await response.json() if is_json else raw.decode()) if raw else None
             morsel = response.cookies.get(COOKIE)
             return Answered(response.status, response.headers, morsel and morsel.value, data)
 

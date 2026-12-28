@@ -75,6 +75,97 @@
         }
       }
     },
+    "/metrics": {
+      "get": {
+        "operationId": "metrics.read",
+        "summary": "How the platform does, as numbers for Prometheus",
+        "tags": [
+          "metrics"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "viewer",
+        "x-password-again": false,
+        "responses": {
+          "200": {
+            "description": "The text",
+            "content": {
+              "text/plain; version=0.0.4; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/login": {
       "post": {
         "operationId": "account.sign_in",
@@ -5881,7 +5972,7 @@
             }
           },
           "403": {
-            "description": "Refused: not_allowed, foreign_request",
+            "description": "Refused: notice_needed, not_allowed, foreign_request",
             "content": {
               "application/json": {
                 "schema": {
@@ -6423,6 +6514,684 @@
           },
           "503": {
             "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/recordings": {
+      "get": {
+        "operationId": "recordings.list",
+        "summary": "All recordings, the newest first, and how much room they take",
+        "tags": [
+          "recordings"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "viewer",
+        "x-password-again": false,
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?:r_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          {
+            "name": "recording_id",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?:r_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          {
+            "name": "deleted",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "recordings.start",
+        "summary": "Record a channel of an open radio, where that is allowed",
+        "tags": [
+          "recordings"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "operator",
+        "x-password-again": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recording"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: notice_needed, not_for_everyone, not_allowed, foreign_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Refused: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused: not_running, too_many",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Refused: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: out_of_range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "Refused: storage_full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/recordings/{recording_id}/stop": {
+      "post": {
+        "operationId": "recordings.stop",
+        "summary": "End a recording, and keep it",
+        "tags": [
+          "recordings"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "operator",
+        "x-password-again": false,
+        "parameters": [
+          {
+            "name": "recording_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recording"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: not_allowed, foreign_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Refused: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused: not_running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/recordings/{recording_id}/file": {
+      "get": {
+        "operationId": "recordings.file",
+        "summary": "The file of a recording that has ended: WAV, or a SigMF archive",
+        "tags": [
+          "recordings"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "operator",
+        "x-password-again": false,
+        "parameters": [
+          {
+            "name": "recording_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The whole file",
+            "content": {
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/x-tar": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The part that was asked for",
+            "content": {
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/x-tar": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "The file has no such part"
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Refused: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/recordings/{recording_id}": {
+      "delete": {
+        "operationId": "recordings.remove",
+        "summary": "Delete a recording. An operator can delete their own",
+        "tags": [
+          "recordings"
+        ],
+        "security": [
+          {
+            "signIn": []
+          },
+          {
+            "token": []
+          }
+        ],
+        "x-role": "operator",
+        "x-password-again": false,
+        "parameters": [
+          {
+            "name": "recording_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "400": {
+            "description": "Refused: bad_record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: not_signed_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: not_allowed, foreign_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Refused: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: too_many_requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Refused: internal_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: unavailable, storage_failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -10179,6 +10948,18 @@
             "type": "string",
             "pattern": "^(?:|bp_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)",
             "default": ""
+          },
+          "recording_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365,
+            "default": 7
+          },
+          "recordings_mb": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 10000000,
+            "default": 2000
           }
         },
         "required": [],
@@ -10773,6 +11554,291 @@
           "unsettled"
         ]
       },
+      "Recording": {
+        "title": "Recording",
+        "description": "A recording and where it came from. The file's name is its id.",
+        "type": "object",
+        "properties": {
+          "v": {
+            "const": 1
+          },
+          "recording_id": {
+            "type": "string",
+            "pattern": "^(?:r_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RecordingKind"
+          },
+          "content": {
+            "$ref": "#/components/schemas/ContentClass"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RecordingState"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "device_id": {
+            "type": "string",
+            "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+          },
+          "frequency_hz": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 300000000000
+          },
+          "bandwidth_hz": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReceiveMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "sample_rate_sps": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000000000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "started_at": {
+            "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+            "type": "string",
+            "format": "date-time"
+          },
+          "length_s": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 31536000,
+            "default": 0.0
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "default": 0
+          },
+          "lost_samples": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "default": 0
+          },
+          "overload": {
+            "type": "boolean",
+            "default": false
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:[0-9a-f]{64})$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "started_by": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:j_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:e_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "delete_after": {
+            "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+            "type": "string",
+            "format": "date-time"
+          },
+          "simulated": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "v",
+          "recording_id",
+          "kind",
+          "content",
+          "state",
+          "device_id",
+          "frequency_hz",
+          "bandwidth_hz",
+          "started_at",
+          "started_by",
+          "delete_after"
+        ],
+        "additionalProperties": false
+      },
+      "RecordingKind": {
+        "title": "RecordingKind",
+        "description": "What a recording holds.",
+        "enum": [
+          "audio",
+          "iq"
+        ]
+      },
+      "RecordingPage": {
+        "title": "RecordingPage",
+        "description": "Recordings, the newest first, and the room that there is for all of them.",
+        "type": "object",
+        "properties": {
+          "recordings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Recording"
+            }
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:r_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "used_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "limit_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "recordings",
+          "used_bytes",
+          "limit_bytes"
+        ],
+        "additionalProperties": false
+      },
+      "RecordingRequest": {
+        "title": "RecordingRequest",
+        "description": "Record a channel of an open radio. It needs no reservation and changes nothing at the\nradio. Sound has a mode, and the samples themselves have none.",
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RecordingKind",
+            "default": "audio"
+          },
+          "frequency_hz": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 300000000000
+          },
+          "bandwidth_hz": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200000
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReceiveMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "squelch_dbfs": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": -200,
+                "maximum": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "longest_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 21600,
+            "default": 600
+          }
+        },
+        "required": [
+          "device_id",
+          "frequency_hz",
+          "bandwidth_hz"
+        ],
+        "additionalProperties": false
+      },
+      "RecordingState": {
+        "title": "RecordingState",
+        "description": "The life of a recording.",
+        "enum": [
+          "complete",
+          "deleted",
+          "partial",
+          "writing"
+        ]
+      },
       "Refusal": {
         "type": "object",
         "required": [
@@ -10831,7 +11897,9 @@
                   "built_in",
                   "nothing_to_scan",
                   "notice_needed",
-                  "not_for_everyone"
+                  "not_for_everyone",
+                  "storage_full",
+                  "storage_failed"
                 ]
               },
               "detail": {
@@ -11209,6 +12277,10 @@
             ],
             "default": null
           },
+          "records": {
+            "type": "boolean",
+            "default": false
+          },
           "channel": {
             "anyOf": [
               {
@@ -11521,6 +12593,10 @@
             "minimum": -1000,
             "maximum": 1000,
             "default": 0.0
+          },
+          "record": {
+            "type": "boolean",
+            "default": false
           }
         },
         "required": [
@@ -11698,6 +12774,32 @@
               {
                 "type": "string",
                 "pattern": "^(?:|bp_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "recording_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 365
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "recordings_mb": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 10000000
               },
               {
                 "type": "null"

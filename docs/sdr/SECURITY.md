@@ -61,8 +61,10 @@ notices about listening and decoding, the choice of a band plan and every change
 | Flooding with requests | *Now*: a pace for each address, 64 KiB and ten seconds for a body, more only for whoever is signed in and two at a time, two password hashes at a time, 20 refusals of strangers in the audit log in a minute. Limits for the streams, the views and the points in a second of each person, so nobody can take a radio's spectrum away from the others. No more frames than a page has drawn. A node that sends what nobody asked for is slowed down | Without `web` in front nothing limits the number of open connections |
 | Reading the log of a service | *Now*: what the HTTP library says about a broken request is left out, because it can hold a cookie | |
 | The key of a machine near the antenna is stolen | *Now*: `uplink` alone can read it. It has no radio and no samples, and what works on them has no key and no network | Whoever has it speaks for this machine until an administrator shuts it out |
+| A file of a recording that a page of the console opens | *Now*: it comes as a download, with its type fixed, and with rules that let it run nothing. In the app it takes the same way, and the app sets these rules anew | |
+| The service `mqtt`, or the broker, is taken over | *Now*: the service has the password of the broker and what the broker is told anyway. It subscribes to nothing, and the controller reads nothing that it says. The certificate of the broker is checked unless somebody switches encryption off | Whoever has the broker can lie to whoever reads there |
 | Somebody with the right of root on the machine | None. They have the database | Everything |
-| A full disk | *Now*: reading goes on, changes are refused, and `/health` says so. Limits by age and size; recording stops first | |
+| A full disk | *Now*: reading goes on, changes are refused, and `/health` says so. Limits by age and size; recordings end while 512 MB are still free, so that everything else goes on | |
 
 ## 4. What is off at the start
 
@@ -74,7 +76,8 @@ notices about listening and decoding, the choice of a band plan and every change
 | Sensors | weather and garden sensors | the same, and a sensor is named by a keyed hash |
 | Identifiers of people's things | tyre sensors, key fobs | left out: only that one was heard, and its model |
 | Message content | speech in other bands, pagers, aircraft text messages | off: no program for them is in the images, and it is not available in a published version before the legal review |
-| Recording | audio, samples | off; deleted after 7 days |
+| Recording | audio, samples | off until an administrator accepts a notice of its own; deleted after 7 days |
+| A broker for MQTT | signals, scans, readings of sensors | not there; no content, no positions, no names |
 
 *Now*: a scan notes frequency, width, level and time of a signal, and nothing that was in
 it. Even that can say when somebody uses their radio, so it is kept for `history_days` and
@@ -85,8 +88,8 @@ forgotten. Everybody who may sign in can read it.
 the password, and a band plan says which bands are meant for everybody. What the plan calls
 private or unsettled, or does not name, is silent
 ([ADR-0058](../architecture/decisions/0058-let-people-hear-and-keep-only-what-is-meant-for-everyone.md)).
-The plan for the United Kingdom comes with the platform, and an administrator has to choose it. Sound is never
-stored: it goes to whoever listens and is gone. The audit log says who began to listen to
+The plan for the United Kingdom comes with the platform, and an administrator has to choose it.
+Sound is stored only by a recording: otherwise it goes to whoever listens and is gone. The audit log says who began to listen to
 which radio, and not to what frequency.
 
 *Now*: only a beacon can be named as it was sent; every other class is named by a
@@ -95,7 +98,15 @@ sentence fits only into a result of the class *message*. Whether a *number* iden
 somebody cannot be seen from its form. So each kind of decoder has a [list of
 fields](DECODER_PLUGINS.md#4-what-is-kept) that it may tell, and everything else is left out.
 
-No message content goes to MQTT, whatever is switched on.
+*Now*: a recording follows the rule of listening, and the rule is asked again at every change of
+a role, a notice, a plan or the correction of the radio. A file has a random name, can be read
+by the controller's user alone, is fetched by operators only, and the audit log says by whom. It
+is never in a backup, and one that the list does not know is deleted at the next start. The
+platform does not encrypt it: its key would lie beside it
+([ADR-0064](../architecture/decisions/0064-keep-recordings-as-files-and-tell-others-only-facts.md)).
+
+*Now*: no message content goes to MQTT, whatever is switched on. The controller chooses what the
+service `mqtt` hears, from a list of fields.
 
 ## 5. The law in the United Kingdom
 

@@ -62,6 +62,10 @@ tests are left out, but never on GitHub.
 | Decoders, their life | A program that ends, hangs, is slow, floods, eats memory or is missing; restarts and their end; samples that are lost; what is left of it afterwards |
 | Decoders and radios | A person, a scan and several decoders with one radio, in every order; the notice given and withdrawn; a machine that goes and comes back; the limits |
 | The LoRa detector | Made transmissions of every width and speed, clear and at the limit, off their frequency, two at once; noise, and signals of the other kinds |
+| Recordings | Sound and samples compared with the signal that was sent, also by a reader that knows only the format; everybody and everything that may not record; rights, notices and plans that change in the middle; silence, holes, another rate, a radio that is gone; a full disk, a broken one, a crash, a restored backup, files that nobody knows; the end of their time |
+| Recordings in the console | Chromium: the notice, the button, playing, fetching a part, deleting, the limits, a scan that records, at three widths, and through the app |
+| Numbers for Prometheus | Their form, line by line; what they say of an open radio; who gets them |
+| A broker for MQTT | Mosquitto, with and without encryption: what is told and what must not be, a broker that is away for long, a wrong password and a wrong certificate, a service that is stopped or killed. Left out where Mosquitto is not installed, but never on GitHub |
 | Decoders in the console | Every state, reason and unit has words; Chromium: set up, change, stop, what is heard, at three widths |
 | The history | Every way to ask for signals; age, number and radios that are gone, and that nothing of them is left in any file; a file that is damaged, foreign or from a newer version |
 | The simulated radio | Frequency, level, noise and crystal error of its signals, measured |
@@ -79,6 +83,9 @@ for them: the spectrum and the waterfall for ten minutes, with a look at the mem
 page, and a look at every page on a wide screen and on a phone. The run of ten minutes on
 27 December 2026 showed 25.8 pictures a second to its end, and between 2.8 and 3.4 MB in
 use.
+
+Recorded samples were also read and checked once, on 28 December 2026, by the package `sigmf`
+1.16.1 of the people who made the format.
 
 ## 2. What follows
 

@@ -1153,9 +1153,9 @@ def test_what_the_last_run_has_left_is_brought_in_order(caplog):
             database, signals_ = p.controller._database, p.controller._history
 
             def leave(connection: sqlite3.Connection) -> None:
-                stored.add(connection, good, work)
-                stored.add(connection, strange, '{"profile": 1}')
-                stored.add(connection, broken, work)
+                stored.add(connection, good, work, "nobody")
+                stored.add(connection, strange, '{"profile": 1}', "nobody")
+                stored.add(connection, broken, work, "nobody")
                 connection.execute(
                     "UPDATE scans SET record = '{}' WHERE job_id = ?", (broken.job_id,)
                 )
@@ -1188,7 +1188,7 @@ def test_scans_that_ended_long_ago_are_forgotten():
 
             def work(connection: sqlite3.Connection) -> list[int]:
                 for job in (old, going):
-                    stored.add(connection, job, "{}")
+                    stored.add(connection, job, "{}", "nobody")
                 stored.save(connection, over)
                 [row] = connection.execute("SELECT work FROM scans WHERE job_id = ?", (old.job_id,))
                 assert row["work"] is None
@@ -1196,7 +1196,7 @@ def test_scans_that_ended_long_ago_are_forgotten():
                 return [stored.forget(connection, ended), stored.forget(connection, ended + DAY)]
 
             assert await database.run(work) == [0, 1]
-            assert [job for job, _ in await database.run(stored.unfinished)] == [going]
+            assert [job for job, *_ in await database.run(stored.unfinished)] == [going]
 
     run(check())
 

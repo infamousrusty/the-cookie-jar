@@ -16,6 +16,7 @@ from ..contracts import (
     ReceiverConfiguration,
     ReceiverLease,
     ReceiverSession,
+    Recording,
     ScanJob,
     ScanProfile,
     SDRNode,
@@ -25,6 +26,7 @@ from . import catalogue as c
 from . import decoders as d
 from . import notices as n
 from . import radios as r
+from . import recordings as rc
 from . import scans as s
 
 #: How each refusal is told in HTTP. The code in the body is what counts.
@@ -72,6 +74,8 @@ _STATUS: Final[dict[str, int]] = {
     "notice_needed": 403,
     "not_for_everyone": 403,
     "interrupted": 503,
+    "storage_full": 507,
+    "storage_failed": 503,
     "no_answer": 504,
 }
 
@@ -85,6 +89,12 @@ class Health(Part, frozen=True, kw_only=True):
     """Whether the platform works, and nothing about it."""
 
     status: Annotated[Literal["ok"], Meta(description="ok")] = "ok"
+
+
+class Metrics(Part, frozen=True, kw_only=True):
+    """Numbers for Prometheus. The API gives the text itself and not this record."""
+
+    text: str
 
 
 #: The longest body of most operations, in bytes.
@@ -117,6 +127,10 @@ class Operation(NamedTuple):
     logged: bool = True
     #: Asked by a program that has no key yet, so nobody looks for a page of the console.
     by_machine: bool = False
+    #: What a file is that is given instead of a record. A part of it can be asked for.
+    file: str | None = None
+    #: What an answer is that a program reads as it stands. It is the ``text`` of ``gives``.
+    plain: str | None = None
     #: How long a body may be, in bytes. Where that is more than usual, the body is read
     #: only for somebody who may do this.
     largest: int = USUAL_BODY
@@ -152,6 +166,15 @@ _RADIO: Final = (
 )
 _ALL: Final = (
     Operation("health.read", "GET", "/health", "Whether the platform works", None, gives=Health),
+    Operation(
+        "metrics.read",
+        "GET",
+        "/metrics",
+        "How the platform does, as numbers for Prometheus",
+        _VIEW,
+        gives=Metrics,
+        plain="text/plain; version=0.0.4; charset=utf-8",
+    ),
     Operation(
         "account.sign_in",
         "POST",
@@ -563,7 +586,7 @@ _ALL: Final = (
         _USE,
         takes=s.ScanRequest,
         gives=ScanJob,
-        refuses=("not_found", "in_use", "not_enabled", *_SETTINGS),
+        refuses=("not_found", "in_use", "not_enabled", "notice_needed", *_SETTINGS),
     ),
     Operation(
         "scan_jobs.read",
@@ -591,6 +614,53 @@ _ALL: Final = (
         _VIEW,
         query=s.EventQuery,
         gives=s.EventPage,
+    ),
+    Operation(
+        "recordings.list",
+        "GET",
+        "/recordings",
+        "All recordings, the newest first, and how much room they take",
+        _VIEW,
+        query=rc.RecordingQuery,
+        gives=rc.RecordingPage,
+    ),
+    Operation(
+        "recordings.start",
+        "POST",
+        "/recordings",
+        "Record a channel of an open radio, where that is allowed",
+        _USE,
+        takes=rc.RecordingRequest,
+        gives=Recording,
+        refuses=(
+            *("not_found", "not_running", "too_many", "storage_full"),
+            *("notice_needed", "not_for_everyone", "out_of_range"),
+        ),
+    ),
+    Operation(
+        "recordings.stop",
+        "POST",
+        "/recordings/{recording_id}/stop",
+        "End a recording, and keep it",
+        _USE,
+        gives=Recording,
+        refuses=("not_running",),
+    ),
+    Operation(
+        "recordings.file",
+        "GET",
+        "/recordings/{recording_id}/file",
+        "The file of a recording that has ended: WAV, or a SigMF archive",
+        _USE,
+        file="audio/wav, application/x-tar",
+    ),
+    Operation(
+        "recordings.remove",
+        "DELETE",
+        "/recordings/{recording_id}",
+        "Delete a recording. An operator can delete their own",
+        _USE,
+        refuses=("storage_failed",),
     ),
     Operation(
         "decoder_kinds.list",
@@ -655,6 +725,8 @@ _NOT_IN_THE_HOUSE: Final = frozenset(
         *("account.sign_in", "account.sign_out", "account.prove", "account.password"),
         *("users.list", "users.create", "users.change", "users.remove"),
         *("tokens.list", "tokens.create", "tokens.remove", "nodes.join"),
+        # A program needs a token for it, and there are none.
+        "metrics.read",
     }
 )
 #: The operations where the platform lies inside the app of Home Assistant. People have signed

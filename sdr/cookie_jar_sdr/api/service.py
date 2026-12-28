@@ -15,7 +15,14 @@ from aiohttp import HttpVersion11, web
 from aiohttp.http_exceptions import HttpProcessingError
 
 from ..contracts import ContractError, from_mapping
-from ..interface.operations import HOUSE_OPERATIONS, OPERATIONS, STREAM, Operation, status_of
+from ..interface.operations import (
+    HOUSE_OPERATIONS,
+    OPERATIONS,
+    STREAM,
+    Metrics,
+    Operation,
+    status_of,
+)
 from ..interface.stream import Ended
 from ..link import (
     Allowed,
@@ -31,7 +38,7 @@ from ..link import (
     network_of,
 )
 from ..link.between import pass_on
-from ..link.calls import ADDRESS_HEADER, SECRET_HEADER, STREAM_PATH, result_of, whole
+from ..link.calls import ADDRESS_HEADER, FILE_PATH, SECRET_HEADER, STREAM_PATH, result_of, whole
 from ..link.media import MEDIA_PATH
 from ..link.nodes import HEARTBEAT_S, KEY_HEADER, NODE_PATH, SERIAL_PATH, write
 from ..link.ways import API as BASE
@@ -76,6 +83,13 @@ _HEADERS: Final = {
     "Server": "sdr",
     "X-Content-Type-Options": "nosniff",
 }
+#: What says which part of a file somebody wants, and what a file says about itself.
+_OF_A_PART: Final = ("Range", "If-Range")
+_OF_A_FILE: Final = (
+    *("Content-Type", "Content-Length", "Content-Range", "Content-Disposition"),
+    *("Accept-Ranges", "ETag", "Last-Modified"),
+)
+_A_PIECE: Final = 64 * 1024
 _Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 
@@ -123,7 +137,7 @@ class Api:
             self.app.router.add_route(
                 operation.method,
                 BASE + operation.path,
-                self._route(operation),
+                self._route(operation) if operation.file is None else self._file_route(operation),
                 expect_handler=_expected,
             )
         #: What needs no counting, because it is only read out of the memory.
@@ -265,6 +279,11 @@ class Api:
                 if answer.problem.code == "not_signed_in" and key.from_cookie and key.secret:
                     _forget(response)
                 return response
+            if operation.plain is not None:
+                return web.Response(
+                    body=result_of(answer, Metrics).text.encode(),
+                    headers={"Content-Type": operation.plain},
+                )
             empty = answer.result is None
             response = web.Response(status=204) if empty else _json(answer.result)
             if answer.secret is not None:
@@ -276,6 +295,67 @@ class Api:
             return response
 
         return handle
+
+    def _file_route(self, operation: Operation) -> _Handler:
+        """What gives a file and no record. It is passed on as it comes, so however large it
+        is, no more than a piece of it is ever here."""
+
+        async def handle(request: web.Request) -> web.StreamResponse:
+            if request.query:
+                raise ContractError("bad_record", "no query expected")
+            path = f"{FILE_PATH}/{next(iter(request.match_info.values()))}"
+            headers = {
+                name: request.headers[name] for name in _OF_A_PART if name in request.headers
+            }
+            if self._house is not None:
+                return await self._fetch_in_house(self._house, request, path, headers)
+            key = key_of(request)
+            headers[ADDRESS_HEADER] = self._address_of(request)
+            if key.secret is not None:
+                headers[SECRET_HEADER] = key.secret
+            return await self._fetch(request, path, headers)
+
+        return handle
+
+    async def _fetch_in_house(
+        self, house: House, request: web.Request, path: str, headers: dict[str, str]
+    ) -> web.StreamResponse:
+        person = person_of(request)
+        secret = await house.secret_of(person)
+        try:
+            return await self._fetch(request, path, {**headers, SECRET_HEADER: secret})
+        except ContractError as exc:
+            if exc.code != "not_signed_in":
+                raise
+        house.forget(person, secret)
+        secret = await house.secret_of(person)
+        return await self._fetch(request, path, {**headers, SECRET_HEADER: secret})
+
+    async def _fetch(
+        self, request: web.Request, path: str, headers: dict[str, str]
+    ) -> web.StreamResponse:
+        try:
+            async with self._controller.fetch(headers, path=path) as inner:
+                response = web.StreamResponse(status=inner.status)
+                for name in _OF_A_FILE:
+                    if name in inner.headers:
+                        response.headers[name] = inner.headers[name]
+                response.headers.update(_HEADERS)
+                await response.prepare(request)
+                try:
+                    async for piece in inner.content.iter_chunked(_A_PIECE):
+                        await response.write(piece)
+                    await response.write_eof()
+                except (aiohttp.ClientError, OSError) as exc:
+                    # Half of the file is out already. A refusal would become a part of it,
+                    # so the connection ends, and whoever reads knows that something is
+                    # missing. Often it is the reader who has gone.
+                    log.info("a file was not sent to its end: %s", type(exc).__name__)
+                    if request.transport is not None:
+                        request.transport.abort()
+                return response
+        except Unreachable:
+            raise ContractError("unavailable") from None
 
     async def _ask_much(self, operation: Operation, call: Call, request: web.Request) -> Answer:
         """Ask for something with a long body. Nobody reads that for a stranger, or for

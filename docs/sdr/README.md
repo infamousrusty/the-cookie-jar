@@ -2,15 +2,15 @@
 
 !!! warning "Status: not usable yet"
     This page describes what is being built. So far the repository holds the formats,
-    accounts and rights, the drivers for RTL-SDR sticks, the part that finds, reserves
-    and opens radios, the one that works out their spectrum and their sound, a scanner, and
-    a console for all of it. It starts with Docker Compose, or inside The Cookie Jar app. No real stick has been tested,
-    and nothing is decoded or recorded yet. The [roadmap](DEVELOPMENT_ROADMAP.md) says what is done, partly done and
+    accounts and rights, the drivers for sticks and ESP32 boards, the part that finds, reserves
+    and opens radios, the one that works out their spectrum and their sound, a scanner,
+    decoders, recordings, and a console for all of it. It starts with Docker Compose, or inside
+    The Cookie Jar app. No real radio has been tested. The [roadmap](DEVELOPMENT_ROADMAP.md) says what is done, partly done and
     outstanding.
 
 One web console for several radio receivers: USB sticks, ESP32 boards and
-receivers on the network. It shows spectrum and waterfall, plays audio, scans and keeps a
-history of signals, and will decode them. It is **receive-only**.
+receivers on the network. It shows spectrum and waterfall, plays and records audio, scans,
+keeps a history of signals, and decodes some of them. It is **receive-only**.
 
 It is a set of small services of its own in `sdr/`. There are two ways to run them:
 
@@ -31,6 +31,7 @@ It is a set of small services of its own in `sdr/`. There are two ways to run th
 | [Scanner](SCANNER_ENGINE.md) | What a scan does, what counts as a signal, who comes first, and what it can miss |
 | [Data schemas](DATA_SCHEMAS.md) | Records, stream frames, ids and error codes |
 | [API reference](API_REFERENCE.md) | What a program or a page can ask for, and who may |
+| [Operations](OPERATIONS.md) | Recordings and their limits, numbers for Prometheus, a broker for MQTT |
 | [Security and privacy](SECURITY.md) | Threats, boundaries, and what is off at the start |
 | [Testing](TESTING.md) | What is tested, and how to run it |
 | [Roadmap](DEVELOPMENT_ROADMAP.md) | The pull requests, in order, with their state |
@@ -50,9 +51,10 @@ comes with PR12.
 | The console of a radio | Spectrum and waterfall, tuning, and the settings of the radio |
 | Scanner | Scans that go on now, earlier ones, and the profiles that say what to scan and how |
 | Activity | The signals that scans have heard, as they come and from the last 30 days, or for as long as `history_days` says |
+| Recordings | What was recorded: play, fetch, delete, and how long and how much is kept |
 | Decoders | Programs that make sense of weather sensors, aircraft, ships and more, and what they have heard |
 | Bookmarks | Frequencies to come back to, and the files for them |
-| Band plans | Who uses which band, which plan is in use, and the notices about listening and decoding |
+| Band plans | Who uses which band, which plan is in use, and the notices about listening, recording and decoding |
 | Hardware | Putting radios into service, names, drivers, what each radio can do, when it was open; the machines that radios are plugged into |
 | My account | Password, signing out |
 
@@ -97,6 +99,7 @@ is about 0.3 seconds late.
 | Move | drag, or Page up and Page down |
 | Width of the channel | drag its edge, or `[` and `]` |
 | Listen, or stop that | `L` |
+| Record, or stop that | `R` |
 | Peak hold, marker, pause | `P`, `M`, space |
 
 The keys work when the picture is chosen, by a click or with Tab. Everything in the
@@ -135,6 +138,13 @@ on by itself when the radio is free. A scan takes no radio from a person.
 *Activity* shows when and where something was heard, and how strong: no sound, and nothing
 of what it was. *Tune* goes there with the radio that heard it. *Longer than* stands where
 the scan came or went before the signal did.
+
+**Recording.** *Record* beside *Listen* keeps the sound of the channel, or its samples, in a
+file. It needs a notice of its own, because it keeps what people have said, and works only
+where you may listen. The recording is made by the platform, so it goes on when the page is
+closed, for as long as the radio is open. When you start a scan, a tick lets it record what it
+stays with. *Recordings* plays them, and every file is deleted after seven days unless an
+administrator says something else ([more](OPERATIONS.md#1-recordings)).
 
 **Decoding.** An administrator accepts the notice about decoding, and then *New decoder*
 under *Decoders* asks what to decode, with which radio and where. It works by itself from then

@@ -11,6 +11,8 @@ that lets in nobody but this app.
   platform checks each request as if it came from a stranger.
 * **What comes back** is JSON or nothing. Of its headers the app keeps the one that says how
   long to wait, and the others stay here.
+* **A recording** is a file. It goes through piece by piece, as sound or as an archive and as
+  nothing else, whatever the platform calls it.
 * **The stream** is a WebSocket, which can carry no header from a page. So the page asks for
   a ticket first, which is a request that changes something and has to have the header that
   no other site can send. It works once, for one person, for half a minute.
@@ -56,6 +58,17 @@ _TIMEOUT: Final = aiohttp.ClientTimeout(total=60, sock_connect=5)
 _LARGEST_REQUEST: Final = 9 * 1024 * 1024
 _LARGEST_ANSWER: Final = 16 * 1024 * 1024
 _LARGEST_FROM_A_PAGE: Final = 4096
+#: What a recording can be, and what is said of it. A browser asks for parts of it, so that
+#: somebody can listen from the middle.
+_RECORDINGS: Final = frozenset({"audio/wav", "application/x-tar"})
+_OF_A_PART: Final = ("Range", "If-Range")
+_OF_A_FILE: Final = (
+    *("Content-Type", "Content-Length", "Content-Range", "Content-Disposition"),
+    *("Accept-Ranges", "ETag", "Last-Modified"),
+)
+_A_PIECE: Final = 64 * 1024
+#: However long somebody takes to fetch one, the platform has to go on giving.
+_FILE_TIMEOUT: Final = aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=60)
 _LARGEST_CHOICE: Final = 1024
 _TICKET_S: Final = 30.0
 _MOST_TICKETS: Final = 64
@@ -166,6 +179,11 @@ class Radio:
             web.post("/api/radio/gate/close", guarded(self._close_gate)),
             web.post("/api/radio/ticket", guarded(self._ticket)),
             web.get("/api/radio/v1/stream", guarded(self._stream, pages=True)),
+            web.get(
+                "/api/radio/v1/{path:recordings/[A-Za-z0-9_-]{1,64}/file}",
+                guarded(self._file, pages=True),
+                allow_head=False,
+            ),
             web.route("*", "/api/radio/v1/{path:.+}", guarded(self._ask, pages=True)),
         ]
         if self._pages and Path(self._pages).is_dir():
@@ -315,6 +333,59 @@ class Radio:
             response.content_type = "application/json"
         if wait is not None and wait.isdecimal():
             response.headers["Retry-After"] = wait
+        return response
+
+    async def _file(self, request: web.Request) -> web.StreamResponse:
+        """A recording, or a part of it, as it comes."""
+        if not self._socket:
+            return _refused(404, "not_found")
+        if request.rel_url.raw_query_string:
+            return _refused(400, "bad_record")
+        headers = _headers(request)
+        for name in _OF_A_PART:
+            if name in request.headers:
+                headers[name] = request.headers[name]
+        url = URL(_BASE + request.match_info["path"], encoded=True)
+        try:
+            async with self._session().get(
+                url, headers=headers, allow_redirects=False, timeout=_FILE_TIMEOUT
+            ) as answer:
+                if answer.status in (200, 206) and answer.content_type in _RECORDINGS:
+                    return await self._give(request, answer)
+                raw = await read_limited(answer.content, _LARGEST_CHOICE)
+                status = answer.status
+        except (aiohttp.ClientError, TimeoutError, OSError):
+            if request.writer.output_size > 0:
+                # Part of it is there already. Cutting the connection tells the browser.
+                raise
+            return _refused(503, "unavailable")
+        if status < 400 or (raw and len(raw) > _LARGEST_CHOICE):
+            return _refused(502, "unavailable")
+        response = web.Response(status=status, body=raw or None)
+        if raw:
+            response.content_type = "application/json"
+        return response
+
+    @staticmethod
+    async def _give(request: web.Request, answer: aiohttp.ClientResponse) -> web.StreamResponse:
+        response = web.StreamResponse(status=answer.status)
+        for name in _OF_A_FILE:
+            if name in answer.headers:
+                response.headers[name] = answer.headers[name]
+        # The headers go out before the app would add its own.
+        response.headers.update(
+            {
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "Cross-Origin-Resource-Policy": "same-origin",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+            }
+        )
+        await response.prepare(request)
+        async for piece in answer.content.iter_chunked(_A_PIECE):
+            await response.write(piece)
+        await response.write_eof()
         return response
 
     # --- the stream ---

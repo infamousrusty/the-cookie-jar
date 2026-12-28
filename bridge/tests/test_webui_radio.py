@@ -725,3 +725,75 @@ def test_the_pages_of_the_radio_come_from_their_folder_and_take_the_app_s_helper
         assert (await bench.raw("GET", "assets/radio/link.js")).status in (403, 404)
 
     serve(scenario)
+
+
+RECORDING = "r_" + "0" * 26
+
+
+def test_a_recording_goes_through_as_a_file_and_in_parts():
+    async def scenario(bench: Bench) -> None:
+        async def answer(request: web.Request) -> web.StreamResponse:
+            headers = {
+                "Content-Type": "audio/wav",
+                "Content-Range": "bytes 4-7/8",
+                "Content-Disposition": 'attachment; filename="one.wav"',
+                "Set-Cookie": "sdr=1",
+                "Cache-Control": "public",
+            }
+            return web.Response(status=206, body=b"data", headers=headers)
+
+        bench.platform.answer = answer
+        path = f"api/radio/v1/recordings/{RECORDING}/file"
+        sent = {"Range": "bytes=4-", "Cookie": "ingress_session=secret", "Accept": "audio/*"}
+        response = await bench.ask("GET", path, headers=sent)
+        assert (response.status, await response.read()) == (206, b"data")
+        assert response.headers["Content-Range"] == "bytes 4-7/8"
+        assert response.headers["Content-Type"] == "audio/wav"
+        assert response.headers["Content-Disposition"] == 'attachment; filename="one.wav"'
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["Content-Security-Policy"].endswith("sandbox")
+        assert "Set-Cookie" not in response.headers
+        [(method, address, headers, _)] = bench.platform.asked
+        assert (method, address) == ("GET", f"/api/v1/recordings/{RECORDING}/file")
+        assert (headers["Range"], headers["X-Sdr-Person"]) == ("bytes=4-", ALEX)
+        assert "Cookie" not in headers
+
+    serve(scenario)
+
+
+@pytest.mark.parametrize(
+    ("kind", "status", "told"),
+    [("text/html", 200, 502), ("audio/wav", 302, 502), ("application/json", 404, 404)],
+)
+def test_what_is_no_recording_is_not_passed_on_as_one(kind, status, told):
+    async def scenario(bench: Bench) -> None:
+        async def answer(_: web.Request) -> web.StreamResponse:
+            headers = {"Content-Type": kind, "Location": "http://elsewhere/"}
+            return web.Response(status=status, body=b'{"error": {}}', headers=headers)
+
+        bench.platform.answer = answer
+        response = await bench.ask("GET", f"api/radio/v1/recordings/{RECORDING}/file")
+        assert response.status == told
+        assert response.content_type == "application/json"
+        assert "Location" not in response.headers
+
+    serve(scenario)
+
+
+def test_a_recording_that_breaks_off_is_not_taken_for_a_whole_one():
+    async def scenario(bench: Bench) -> None:
+        async def answer(request: web.Request) -> web.StreamResponse:
+            response = web.StreamResponse(headers={"Content-Type": "audio/wav"})
+            response.content_length = 200_000
+            await response.prepare(request)
+            await response.write(bytes(100_000))
+            assert request.transport is not None
+            request.transport.close()
+            return response
+
+        bench.platform.answer = answer
+        with pytest.raises(aiohttp.ClientError):
+            await bench.ask("GET", f"api/radio/v1/recordings/{RECORDING}/file")
+
+    serve(scenario)

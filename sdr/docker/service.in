@@ -1,3 +1,6 @@
 # What the image of the other services installs. Regenerate service.txt with
 # scripts/lock_sdr.sh, never by hand.
--r ../requirements.txt
+-c ../requirements.txt
+aiohttp
+msgspec
+numpy

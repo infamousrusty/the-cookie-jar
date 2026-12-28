@@ -120,6 +120,10 @@
           ],
           "default": null
         },
+        "records": {
+          "type": "boolean",
+          "default": false
+        },
         "channel": {
           "anyOf": [
             {

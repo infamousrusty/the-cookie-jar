@@ -138,6 +138,7 @@ def content_security_policy(tile_origin: str | None = None) -> str:
             images,
             "font-src 'self'",
             "connect-src 'self'",
+            "media-src 'self'",
             "manifest-src 'self'",
             "require-trusted-types-for 'script'",
         ]

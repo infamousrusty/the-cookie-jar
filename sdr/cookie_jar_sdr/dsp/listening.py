@@ -17,14 +17,16 @@ import msgspec
 from ..contracts import ContractError, SessionState
 from ..contracts.frames import numbered
 from ..contracts.streaming import AudioChannel
-from ..link.decoders import DecoderWork, WorkerIs
+from ..link.decoders import DecoderChannel, DecoderWork, WorkerIs, renumbered
 from ..link.media import (
     KEPT_AT_A_NODE,
+    KEPT_FOR_A_RECORDING,
     SOUNDS_PER_S,
     Decode,
     FrameWire,
     Listen,
     MediaDown,
+    Record,
     Silent,
     Strongest,
     Unwatch,
@@ -173,6 +175,10 @@ class Listening:
         elif isinstance(message, Decode):
             self._unwatch(message.number)
             self._begin(message.number, message.device_id, message.work.channel, message.work)
+        elif isinstance(message, Record):
+            self._unwatch(message.number)
+            self._begin(message.number, message.device_id, message.wanted)
+            wire.outbox.open(message.number, SOUNDS_PER_S, KEPT_FOR_A_RECORDING)
         else:
             self._listen(wire, message)
 
@@ -242,7 +248,9 @@ class Listening:
                 self._workers.show(one.watch, one.frame)
             elif one.frame is not None:
                 sequence, watched.sequence = watched.sequence, (watched.sequence + 1) % 2**32
-                self._wire.show(one.watch, sequence, numbered(one.frame, one.watch, sequence))
+                samples = isinstance(watched.wanted, DecoderChannel)
+                number = renumbered if samples else numbered
+                self._wire.show(one.watch, sequence, number(one.frame, one.watch, sequence))
             if isinstance(one.note, Silence):
                 silent = Silent(number=one.watch, code=one.note.code, detail=one.note.detail)
                 self._wire.note(one.watch, silent)

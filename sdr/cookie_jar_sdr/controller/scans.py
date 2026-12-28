@@ -48,6 +48,7 @@ from ..store.times import DAY, as_time, now_us
 from .catalogue import PROFILES
 from .desk import Desk, Handler, Reply, Request, Work
 from .feeds import Feeds, Viewer
+from .notices import LISTENING, RECORDING, need_accepted
 from .registry import Registry
 from .signals import Signals
 
@@ -82,8 +83,10 @@ _WITH_NONE: Final = {"event_id": None, "channel": None}
 class LiveScan:
     """A scan that has not ended."""
 
-    def __init__(self, job: ScanJob, work: link.Work, number: int) -> None:
+    def __init__(self, job: ScanJob, work: link.Work, number: int, user_id: str | None) -> None:
         self.job = job
+        #: Who has started it.
+        self.user_id = user_id
         self.work = work
         #: Its frames have this number.
         self.number = number
@@ -142,6 +145,9 @@ class Scans:
         self._unsaved: dict[str, ScanJob] = {}
         self._save_at = clock()
         self._tasks: set[asyncio.Task[None]] = set()
+        #: Called with every scan as it is now and with who has started it, for whoever
+        #: records what it finds.
+        self.follow: Callable[[ScanJob, str | None], None] = lambda *_: None
 
     def handlers(self) -> dict[str, Handler]:
         return {
@@ -158,9 +164,9 @@ class Scans:
 
     async def load(self) -> None:
         """Go on with what had not ended when the controller stopped."""
-        for job, work in await self._database.run(store.unfinished):
+        for job, work, user_id in await self._database.run(store.unfinished):
             try:
-                scan = self._add(job, decode(link.Work, work))
+                scan = self._add(job, decode(link.Work, work), user_id)
             except ContractError as exc:
                 log.warning("the scan %s cannot go on: %s", job.job_id, exc)
                 self._save(_ended(job, ScanState.FAILED, "interrupted"), at_once=True)
@@ -217,7 +223,9 @@ class Scans:
         if device_id in self._starting:
             raise ContractError("in_use")
 
-        def begin(on: Work) -> tuple[ScanJob, link.Work]:
+        def begin(on: Work) -> tuple[ScanJob, link.Work, str]:
+            if wanted.record:
+                need_accepted(on.connection, RECORDING, LISTENING)
             work = _work(on.connection, wanted.profile_id, settings)
             moment = as_time(on.now_us)
             job = ScanJob(
@@ -226,12 +234,14 @@ class Scans:
                 name=work.profile.name,
                 device_id=device_id,
                 state=ScanState.IDLE,
+                records=wanted.record,
                 started_at=moment,
                 changed_at=moment,
             )
             on.object_id = job.job_id
-            store.add(on.connection, job, encode(work).decode())
-            return job, work
+            user_id = on.person.user.user_id
+            store.add(on.connection, job, encode(work).decode(), user_id)
+            return job, work, user_id
 
         self._starting.add(device_id)
         try:
@@ -326,15 +336,16 @@ class Scans:
 
     # --- how a scan is ---
 
-    def _add(self, job: ScanJob, work: link.Work) -> LiveScan:
+    def _add(self, job: ScanJob, work: link.Work, user_id: str | None) -> LiveScan:
         self._last_number = (self._last_number + 1) % 2**32
-        scan = self._live[job.job_id] = LiveScan(job, work, self._last_number)
+        scan = self._live[job.job_id] = LiveScan(job, work, self._last_number, user_id)
         return scan
 
     def _change(self, scan: LiveScan, **changes: object) -> None:
         scan.job = msgspec.structs.replace(
             scan.job, **changes, changed_at=max(now(), scan.job.started_at)
         )
+        self.follow(scan.job, scan.user_id)
         if scan.over_at is None:
             self._save(scan.job)
 
@@ -348,6 +359,7 @@ class Scans:
         del self._live[job_id]
         self._cut_signals(scan)
         scan.job = _ended(scan.job, state, reason)
+        self.follow(scan.job, scan.user_id)
         self._ended[job_id] = (scan.job, self._clock() + _FAREWELL_S)
         self._save(scan.job, at_once=True)
         if self._link is not None:

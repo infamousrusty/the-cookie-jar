@@ -2,7 +2,7 @@
 
 !!! warning "Status: no real stick has been tried yet"
     The Radio section works in the app's image with a stand-in for the USB stick.
-    Nothing is decoded or recorded yet. [Section 7](#7-the-first-run-with-a-real-stick) is
+    [Section 7](#7-the-first-run-with-a-real-stick) is
     the list for the first run with a real one.
 
 The Cookie Jar app can receive with an RTL-SDR stick in the machine that runs Home
@@ -92,7 +92,8 @@ says who they are, and nobody has a password here. The audit log of the radio ha
 name in Home Assistant. Actions that count for everybody, such as accepting the notice, ask
 once more.
 
-Tokens for programs are not offered in the app.
+Tokens for programs are not offered in the app, and neither are the numbers for Prometheus and
+the topics for a broker, which are for programs.
 
 ## 5. What it takes
 
@@ -108,7 +109,8 @@ and the rest of the app.
 ## 6. Settings, backups and faults
 
 - Settings, bookmarks, plans and scan profiles are in Home Assistant's backups of the app.
-  What scans have heard is not. The certificate of the port for other machines is in them too,
+  What scans have heard is not, and recordings are not: they would outlast their time there.
+  The list of them comes back, and says that they are deleted. The certificate of the port for other machines is in them too,
   with its key: so a restored app is known to its machines. After a restore they wait until
   an administrator lets them in again, and the notice about listening has to be accepted again.
 - The app notices a restore by a file that is in no backup (`this-copy`). It cannot notice that

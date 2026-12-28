@@ -3,15 +3,26 @@
 from __future__ import annotations
 
 import sqlite3
+from typing import NamedTuple
 
 from ..contracts import ContractError, ScanJob, decode, encode
 from .times import as_us
 
 
-def add(connection: sqlite3.Connection, job: ScanJob, work: str) -> None:
+class Unfinished(NamedTuple):
+    """A scan that has not ended."""
+
+    job: ScanJob
+    #: What the scanner is told of it.
+    work: str
+    #: Who has started it.
+    user_id: str | None
+
+
+def add(connection: sqlite3.Connection, job: ScanJob, work: str, user_id: str) -> None:
     connection.execute(
-        "INSERT INTO scans VALUES (?, ?, NULL, ?, ?)",
-        (job.job_id, job.device_id, encode(job).decode(), work),
+        "INSERT INTO scans (job_id, device_id, record, work, user_id) VALUES (?, ?, ?, ?, ?)",
+        (job.job_id, job.device_id, encode(job).decode(), work, user_id),
     )
 
 
@@ -52,13 +63,14 @@ def page(
     return [decode(ScanJob, row["record"]) for row in found]
 
 
-def unfinished(connection: sqlite3.Connection) -> list[tuple[ScanJob, str]]:
-    """The scans that have not ended, each with its work. One that this program cannot read
+def unfinished(connection: sqlite3.Connection) -> list[Unfinished]:
+    """The scans that have not ended. One that this program cannot read
     is forgotten."""
-    found = list[tuple[ScanJob, str]]()
+    found = list[Unfinished]()
     for row in connection.execute("SELECT * FROM scans WHERE ended_us IS NULL").fetchall():
         try:
-            found.append((decode(ScanJob, row["record"]), row["work"]))
+            job = decode(ScanJob, row["record"])
+            found.append(Unfinished(job, row["work"], row["user_id"]))
         except ContractError:
             connection.execute("DELETE FROM scans WHERE job_id = ?", (row["job_id"],))
     return found

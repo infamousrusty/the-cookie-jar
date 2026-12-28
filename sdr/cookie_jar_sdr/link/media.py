@@ -5,11 +5,12 @@ Nobody waits for a slow reader. A reader confirms what it has taken in, and a fe
 be on their way without that. Of the other spectra only the newest one is kept, and of the
 sound a short piece.
 
-What a decoder has understood comes the same way. Its samples never leave the machine.
+What a decoder has understood comes the same way. Its samples never leave the machine. The
+only samples that do are those of one narrow channel that somebody records.
 
-**Down** go :class:`Watch`, :class:`Listen`, :class:`Decode`, :class:`Unwatch` and
-:class:`Took`. **Up** go binary frames, whose subscription is the number of the watch,
-:class:`Strongest`, :class:`Silent`, :class:`WorkerIs` and :class:`Understood`.
+**Down** go :class:`Watch`, :class:`Listen`, :class:`Record`, :class:`Decode`,
+:class:`Unwatch` and :class:`Took`. **Up** go binary frames, whose subscription is the number
+of the watch, :class:`Strongest`, :class:`Silent`, :class:`WorkerIs` and :class:`Understood`.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from ..contracts import Part
 from ..contracts.base import Code
 from ..contracts.devices import DeviceId
 from ..contracts.streaming import AudioChannel, Peaks, SpectrumView
-from .decoders import DecoderWork, Understood, WorkerIs
+from .decoders import DecoderChannel, DecoderWork, Understood, WorkerIs
 from .wire import Numbered, Took, Wire
 
 #: Where this connection is made: at the socket for nodes, and below the api.
@@ -36,6 +37,8 @@ SOUNDS_PER_S: Final = 17
 #: the way from a node, and a whole one on the way to a page.
 KEPT_AT_A_NODE: Final = 8
 KEPT_FOR_A_PAGE: Final = 16
+#: A recording can be late, and shall be whole. That is four seconds.
+KEPT_FOR_A_RECORDING: Final = 68
 
 
 class Watch(Part, frozen=True, kw_only=True, tag_field="type", tag="watch"):
@@ -54,6 +57,28 @@ class Listen(Part, frozen=True, kw_only=True, tag_field="type", tag="listen"):
     number: Numbered
     device_id: DeviceId
     channel: AudioChannel
+
+
+class Record(Part, frozen=True, kw_only=True, tag_field="type", tag="record"):
+    """Send this channel for a recording, its sound or its samples, whenever the radio is open
+    and hears it. Samples come in the frames that a decoder gets."""
+
+    number: Numbered
+    device_id: DeviceId
+    sound: AudioChannel | None = None
+    samples: DecoderChannel | None = None
+
+    def __post_init__(self) -> None:
+        if (self.sound is None) == (self.samples is None):
+            raise ValueError("a recording is either of sound or of samples")
+
+    @property
+    def wanted(self) -> AudioChannel | DecoderChannel:
+        """What it is of."""
+        found = self.sound or self.samples
+        if found is None:
+            raise ValueError("a recording is of something")
+        return found
 
 
 class Unwatch(Part, frozen=True, kw_only=True, tag_field="type", tag="unwatch"):
@@ -87,11 +112,12 @@ class Silent(Part, frozen=True, kw_only=True, tag_field="type", tag="silent"):
     detail: Annotated[str, Meta(max_length=80)] = ""
 
 
-MediaDown = Watch | Listen | Decode | Unwatch | Took
+MediaDown = Watch | Listen | Record | Decode | Unwatch | Took
 MediaUp = Strongest | Silent | WorkerIs | Understood
 MEDIA_DOWN: Final[dict[str, type[MediaDown]]] = {
     "watch": Watch,
     "listen": Listen,
+    "record": Record,
     "decode": Decode,
     "unwatch": Unwatch,
     "took": Took,

@@ -36,6 +36,8 @@ MAY_IMPORT: dict[str, set[str]] = {
     "uplink": {"contracts", "interface", "link", "runtime"},
     # It sees spectra, and never a radio or the database.
     "scanner": {"contracts", "interface", "link", "runtime"},
+    # It has the network and the broker's password. What it may know is chosen elsewhere.
+    "mqtt": {"contracts", "interface", "link", "runtime"},
     # They get samples, and give words. Neither a radio nor the database is within reach.
     "decoders": {"contracts", "link", "runtime"},
     # Our own programs for them. They know nothing at all of the platform.
@@ -62,6 +64,7 @@ LIBRARIES: dict[str, set[str]] = {
     "gate": {"aiohttp"},
     "uplink": {"aiohttp"},
     "scanner": {"aiohttp", "msgspec"},
+    "mqtt": {"aiohttp", "paho"},
     "decoders": {"aiohttp", "msgspec"},
     "detectors": {"numpy"},
     # Each driver may need a library of its own, and only its image has it.

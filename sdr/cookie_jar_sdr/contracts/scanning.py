@@ -222,6 +222,8 @@ class ScanJob(Contract, frozen=True, kw_only=True):
     signals: Count = 0
     #: The signal that the scan stays with.
     event_id: Annotated[str, Meta(pattern=ids.pattern(ids.IdKind.EVENT))] | None = None
+    #: Whether the sound of the signals that it stays with is recorded.
+    records: bool = False
     #: What this signal is received as, for whoever listens along. The squelch lies between
     #: the noise and the signal, because the scan stays for a while when that is over.
     channel: AudioChannel | None = None

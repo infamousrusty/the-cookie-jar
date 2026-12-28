@@ -10,6 +10,7 @@ from typing import Final
 
 from .activity import (
     DECODER_REASONS,
+    RECORDING_REASONS,
     AuditEvent,
     ContentClass,
     DecoderInstance,
@@ -107,6 +108,7 @@ __all__ = [
     "DECODER_REASONS",
     "ERROR_CODES",
     "PRIORITY",
+    "RECORDING_REASONS",
     "RECORDS",
     "VERSION",
     "AudioChannel",

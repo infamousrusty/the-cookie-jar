@@ -24,8 +24,9 @@
 | `agent` | USB and serial radios | **yes** | **none** |
 | `agent-net` | The same program for radios on the network | no | yes; it calls listed addresses only |
 | `decoder-*` | One kind of [decoder](DECODER_PLUGINS.md) each, and the program that it runs | no | none |
-| `mqtt`, optional | Publishes events | no | the broker |
-| `metrics`, optional | Numbers for Prometheus | no | its own |
+| `mqtt`, optional | Tells a broker [facts](OPERATIONS.md#3-tell-a-broker-for-mqtt) that the controller has chosen, and hears nothing from it | no | the broker |
+
+Numbers for Prometheus are an operation of the interface, with the same rights as every other.
 
 On one machine every connection is a Unix socket in a directory of its own. The
 kernel tells the receiving side which service is calling, so there are no internal
@@ -98,7 +99,10 @@ that of an ordinary user, and a limit on memory and processes.
   nothing else, and of these the ones that belong to the group `sdr-usb`.
 - The folder of each socket is a volume in memory. It belongs to the service that
   listens there, and only the group of the one that calls can enter it.
-- `state` is the only volume that lasts.
+- `state` is the only volume that lasts. It has the database and the recordings.
+
+`sdr/compose.mqtt.yaml` adds `mqtt` with an image and a network of its own, and one more socket
+at the controller. Without this file neither is there.
 
 `sdr/compose.node.yaml` is for a machine near the antenna. It starts `agent`, `dsp`, the
 decoders and `uplink`, with the same limits, and opens no port.
@@ -115,7 +119,9 @@ its own to this machine gets nothing.
 | `interface`, the table of operations with their requests and answers | `contracts` |
 | `link`, the sockets between the processes | `contracts`, `interface` |
 | `store`, the database | `contracts`, `interface` |
-| `controller` | `contracts`, `interface`, `link`, `runtime`, `store` |
+| `kinds`, `plans`, the decoders and the band plans that come with the platform, as data | `contracts` |
+| `controller` | `contracts`, `interface`, `kinds`, `link`, `plans`, `runtime`, `store` |
+| `mqtt` | `contracts`, `interface`, `link`, `runtime` |
 | `api` | `contracts`, `interface`, `link`, `runtime` |
 | `scanner` | `contracts`, `interface`, `link`, `runtime` |
 | `drivers`, one module for each kind of radio | `contracts`, `hardware` |

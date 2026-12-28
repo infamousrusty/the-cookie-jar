@@ -15,7 +15,7 @@ from cookie_jar_sdr.contracts.scanning import REASONS
 from cookie_jar_sdr.controller import feeds, streams
 from cookie_jar_sdr.dsp.windows import shape
 from cookie_jar_sdr.hardware import esp32
-from cookie_jar_sdr.interface import OPERATIONS, stream
+from cookie_jar_sdr.interface import OPERATIONS, facts, stream
 from cookie_jar_sdr.interface.scans import ScanAction
 
 PAGES = export.TARGET.parent
@@ -23,6 +23,7 @@ API = (PAGES / "API_REFERENCE.md").read_text(encoding="utf-8")
 SCHEMAS = (PAGES / "DATA_SCHEMAS.md").read_text(encoding="utf-8")
 PIPELINE = (PAGES / "DSP_PIPELINE.md").read_text(encoding="utf-8")
 SCANNER = (PAGES / "SCANNER_ENGINE.md").read_text(encoding="utf-8")
+OPERATING = (PAGES / "OPERATIONS.md").read_text(encoding="utf-8")
 HARDWARE = (PAGES / "HARDWARE_SUPPORT.md").read_text(encoding="utf-8")
 CELL = re.compile(r"\s*\|\s*")
 
@@ -210,3 +211,20 @@ def test_every_command_of_the_machine_is_on_the_page():
     )
     (rows,) = _table(API, "Command")
     assert [row[0].strip("`").split()[1] for row in rows] == list(commands)
+
+
+def test_the_tables_about_operations():
+    (reasons,) = _table(OPERATING, "`reason`")
+    assert {row[0].strip("`"): f"{row[1]}." for row in reasons} == c.RECORDING_REASONS
+    (topics,) = _table(OPERATING, "Topic, after the prefix")
+    assert _words(topics) == [facts.STATUS_TOPIC, *facts.FACTS]
+    (kept,) = [[row[0] for row in topics if row[2] == "yes"]]
+    assert kept == ["`status`", "`state`"]
+    (names,) = _table(OPERATING, "Name, after `cookie_jar_sdr_`")
+    source = (export.REPO / "sdr/cookie_jar_sdr/controller/metrics.py").read_text("utf-8")
+    for name in _words(names):
+        # Some of the names are put together from two parts.
+        assert name.removesuffix("_total").split("_", 1)[-1] in source, name
+    (settings,) = _table(OPERATING, "In `sdr/.env`")
+    compose = (export.REPO / "sdr" / "compose.mqtt.yaml").read_text("utf-8")
+    assert set(_words(settings)) == set(re.findall(r"\$\{(SDR_MQTT[A-Z_]*)", compose))

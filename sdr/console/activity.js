@@ -270,6 +270,7 @@ class Activity {
     if (radio && !["found", "disabled"].includes(radio.state)) {
       acts.push(h("a", { class: "btn secondary", text: "Tune", href: toPage("console", event.device_id, event.frequency_hz) }));
     }
+    if (event.recording_id) acts.push(h("a", { class: "btn secondary", text: "Recording", href: toPage("recordings", event.recording_id) }));
     if (this.operator) acts.push(button("Bookmark", () => this.mark(event), "secondary"));
     keyed(acts, event.event_id, text.frequency);
     const cells = [

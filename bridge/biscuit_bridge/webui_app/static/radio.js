@@ -19,6 +19,7 @@ export const RADIO_PAGES = [
   ["scanner", "Scanner"],
   ["activity", "Activity"],
   ["decoders", "Decoders"],
+  ["recordings", "Recordings"],
   ["bookmarks", "Bookmarks"],
   ["bands", "Band plans"],
   ["hardware", "Hardware"],

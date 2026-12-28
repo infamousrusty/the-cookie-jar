@@ -127,6 +127,8 @@ backup_post: "/backup.sh end"
 backup_exclude:
   - "radio/history.db*"
   - "this-copy"
+  # Recordings are larger still, and are deleted after some days.
+  - "radio/recordings"
 # The oldest Home Assistant the integration is tested on, at each change
 # (requirements-ha-test-min.txt; hacs.json says the same).
 homeassistant: "2026.3.0"

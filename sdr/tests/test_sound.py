@@ -286,12 +286,12 @@ def test_only_what_is_meant_for_everybody_is_heard(hertz, width, allowed):
     rule = Rule(accepted=True, plan=plan)
     for refused in (Rule(), Rule(plan=plan), Rule(accepted=True)):
         with pytest.raises(ContractError):
-            refused.check(wanted)
+            refused.check(*wanted.band)
     if allowed:
-        rule.check(wanted)
+        rule.check(*wanted.band)
     else:
         with pytest.raises(ContractError) as told:
-            rule.check(wanted)
+            rule.check(*wanted.band)
         assert told.value.code == ("out_of_range" if hertz < 6_250 else "not_for_everyone")
 
 
@@ -303,13 +303,13 @@ def test_near_zero_all_of_the_channel_counts(mode):
     )
     wanted = AudioChannel(frequency_hz=0, mode=mode, bandwidth_hz=8_000)
     if mode is M.USB:
-        Rule(accepted=True, plan=plan).check(wanted)
+        Rule(accepted=True, plan=plan).check(*wanted.band)
     else:
         with pytest.raises(ContractError, match="frequency_hz"):
-            Rule(accepted=True, plan=plan).check(wanted)
+            Rule(accepted=True, plan=plan).check(*wanted.band)
     # And without a plan there is nothing at all.
     with pytest.raises(ContractError):
-        Rule(accepted=True).check(wanted)
+        Rule(accepted=True).check(*wanted.band)
 
 
 @pytest.mark.parametrize(
@@ -333,13 +333,13 @@ def test_near_zero_all_of_the_channel_counts(mode):
 def test_a_correction_moves_nothing_into_what_can_be_heard(hertz, ppm, allowed):
     rule = Rule(accepted=True, plan=a_plan())
     wanted = AudioChannel(frequency_hz=hertz, mode=M.NFM, bandwidth_hz=12_500)
-    rule.check(wanted)
-    rule.check(wanted, {0.0})
+    rule.check(*wanted.band)
+    rule.check(*wanted.band, {0.0})
     if allowed:
-        rule.check(wanted, {0.0, ppm})
+        rule.check(*wanted.band, {0.0, ppm})
     else:
         with pytest.raises(ContractError) as told:
-            rule.check(wanted, {0.0, ppm})
+            rule.check(*wanted.band, {0.0, ppm})
         assert (told.value.code, told.value.detail) == ("not_for_everyone", "correction_ppm")
 
 
@@ -347,11 +347,11 @@ def test_a_sideband_counts_where_it_is():
     """The place that is chosen is that of the carrier, at one end of the channel."""
     rule = Rule(accepted=True, plan=a_plan())
     edge = {"frequency_hz": 101 * MHZ, "bandwidth_hz": 3_000}
-    rule.check(AudioChannel(mode=M.LSB, **edge))
+    rule.check(*AudioChannel(mode=M.LSB, **edge).band)
     with pytest.raises(ContractError):
-        rule.check(AudioChannel(mode=M.USB, **edge))
+        rule.check(*AudioChannel(mode=M.USB, **edge).band)
     with pytest.raises(ContractError):
-        rule.check(AudioChannel(mode=M.CW, **edge))
+        rule.check(*AudioChannel(mode=M.CW, **edge).band)
 
 
 def test_who_may_only_look_hears_nothing():
@@ -651,7 +651,7 @@ def test_what_was_read_first_is_not_taken_for_the_newest(monkeypatch):
             await until(lambda: p.controller.feeds._feeds or one.got(stream.WatchRefused))
             await early
             assert one.got(stream.WatchRefused) == []
-            hub._rule.check(FIRST)
+            hub._rule.check(*FIRST.band)
 
     run(check())
 
@@ -884,7 +884,7 @@ def test_a_notice_is_read_accepted_and_taken_back():
             async def ask(name, body=None, cookie=admin, notice="listening"):
                 return await p.ask(name, body, cookie=cookie, places={"notice": notice})
 
-            notice, _ = (await ask("notices.list")).data["notices"]
+            notice, *_ = (await ask("notices.list")).data["notices"]
             assert (notice["name"], notice["version"]) == ("listening", LISTENING.version)
             assert "accepted" not in notice or notice["accepted"] is None
             assert "Wireless Telegraphy Act 2006" in " ".join(notice["text"])
@@ -896,10 +896,10 @@ def test_a_notice_is_read_accepted_and_taken_back():
             assert other.code == "changed_meanwhile"
             done = (await ask("notices.accept", right)).data
             assert done["accepted"]["user_name"] == "alex"
-            notice, _ = (await ask("notices.list")).data["notices"]
+            notice, *_ = (await ask("notices.list")).data["notices"]
             assert notice == done
             assert (await ask("notices.withdraw")).status == 204
-            notice, _ = (await ask("notices.list")).data["notices"]
+            notice, *_ = (await ask("notices.list")).data["notices"]
             assert notice.get("accepted") is None
             log = [(e["action"], e["object_id"], e["outcome"]) for e in await p.log(admin)]
             version = LISTENING.version

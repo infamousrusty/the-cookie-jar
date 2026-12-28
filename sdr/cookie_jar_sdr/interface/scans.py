@@ -28,6 +28,8 @@ class ScanRequest(Part, frozen=True, kw_only=True):
     automatic_gain: bool = False
     gain: Gain | None = None
     correction_ppm: Ppm = 0.0
+    #: Record the sound of every signal that the scan stays with, where that is allowed.
+    record: bool = False
 
     def __post_init__(self) -> None:
         if (self.delivery is Delivery.SPECTRUM) != (self.spectrum_size is not None):

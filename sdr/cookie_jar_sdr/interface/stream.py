@@ -1,9 +1,9 @@
 """The messages between a page and the platform on ``/stream``.
 
 A page sends :class:`Watch`, :class:`Listen`, :class:`Unwatch` and :class:`Drawn`. It gets
-everything about the radios, the scans, the signals and the decoders without asking, spectra
-of what it watches and the sound of what it listens to as binary frames, and the rest of the
-messages here. Every message is a JSON object with its kind in ``type``.
+everything about the radios, the scans, the signals, the decoders and the recordings without
+asking, spectra of what it watches and the sound of what it listens to as binary frames, and the
+rest of the messages here. Every message is a JSON object with its kind in ``type``.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from ..contracts import (
     DeviceStatus,
     Part,
     ReceiverLease,
+    Recording,
     ScanJob,
     SignalEvent,
     SpectrumView,
@@ -135,10 +136,18 @@ class ResultsHeard(Part, frozen=True, kw_only=True, tag_field="type", tag="resul
     missed: bool = False
 
 
+class RecordingNow(Part, frozen=True, kw_only=True, tag_field="type", tag="recording"):
+    """How a recording is: at first of each one that is being made, whenever its state changes,
+    also when it is deleted, and every other second while its file grows."""
+
+    recording: Recording
+
+
 class AllTold(Part, frozen=True, kw_only=True, tag_field="type", tag="all_told"):
-    """Every radio and every decoder that there is, and every scan that has not ended, has been
-    told of on this connection. What else a page remembers from before a break is gone. Sent at
-    first, and every other second, so a page that hears nothing for longer is cut off."""
+    """Every radio and every decoder that there is, and every scan and every recording that has
+    not ended, has been told of on this connection. What else a page remembers from before a
+    break is gone. Sent at first, and every other second, so a page that hears nothing for longer
+    is cut off."""
 
 
 class StrongestSignals(Part, frozen=True, kw_only=True, tag_field="type", tag="peaks"):
@@ -183,6 +192,7 @@ ToPage = (
     | DecoderNow
     | DecoderRemoved
     | ResultsHeard
+    | RecordingNow
     | AllTold
     | StrongestSignals
     | Silent
@@ -204,6 +214,7 @@ TO_PAGE: Final[dict[str, type[ToPage]]] = {
     "decoder": DecoderNow,
     "decoder_removed": DecoderRemoved,
     "results": ResultsHeard,
+    "recording": RecordingNow,
     "all_told": AllTold,
     "peaks": StrongestSignals,
     "silent": Silent,

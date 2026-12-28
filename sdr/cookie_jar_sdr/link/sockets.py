@@ -42,12 +42,14 @@ class Service(IntEnum):
     APRS = 7113
     ACARS = 7114
     LORA = 7115
+    #: Not a decoder.
+    MQTT = 7116
 
 
 def decoder_user(kind: str) -> Service:
     """The user of the decoder of this kind."""
     service = Service.__members__.get(kind.upper())
-    if service is None or service < Service.RTL433:
+    if service is None or not Service.RTL433 <= service <= Service.LORA:
         raise ValueError(f"no such decoder: {kind}")
     return service
 

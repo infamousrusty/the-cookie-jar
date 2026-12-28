@@ -32,6 +32,9 @@ class Kind(NamedTuple):
     kept_every_s: float = 60.0
     #: Each time the program says everything that it knows of a thing.
     tells_all: bool = False
+    #: Of which sorts of things a broker for MQTT may hear, if there is one. Measurements may
+    #: leave, and nothing that shows where somebody is or what a thing was called on the air.
+    outside: tuple[str, ...] = ()
 
     def place(self, frequency_hz: int) -> DecoderPlace | None:
         """The place at this frequency."""
@@ -77,6 +80,7 @@ _ALL: Final = (
                 DecoderSubject(kind="device", id_mode=IdMode.NONE, fields=("model",)),
             ),
         ),
+        outside=("sensor",),
     ),
     Kind(
         DecoderKind(
@@ -203,6 +207,7 @@ _ALL: Final = (
         # Each of them counts.
         every_s=0.0,
         kept_every_s=0.0,
+        outside=("transmission",),
     ),
 )
 

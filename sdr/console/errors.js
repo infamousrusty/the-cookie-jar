@@ -51,6 +51,8 @@ const ERRORS = {
   nothing_to_scan: "Nothing is left to scan: there is no channel, or all of them are locked out.",
   notice_needed: "An administrator has to accept the notice about listening first. It is under Band plans.",
   not_for_everyone: "Silent: the band plan in use does not say that this is meant for everyone.",
+  storage_full: "There is no room for more recordings.",
+  storage_failed: "The disk does not take or give the file. The log of the platform says why.",
   not_renewed: "Nobody held on to this radio, so it was closed.",
 };
 
@@ -67,10 +69,14 @@ const IN_HOUSE = {
 
 /** What says more than the code does. */
 const DETAILS = {
+  "notice_needed recording": "Somebody has to accept the notice about recording first. It is under Recordings.",
   "notice_needed decoding": "Somebody has to accept the notice about decoding first. It is under Decoders.",
   "not_for_everyone correction_ppm":
     "Silent: the frequency of this radio is corrected, and so near to the edge of a band it may hear what is not meant for everyone.",
 };
+
+/** Whether there is a sentence of its own for what the platform says about this code. */
+export const saysMore = (code, detail) => Object.hasOwn(DETAILS, code + " " + detail);
 
 /** The sentence for a code, and perhaps for what the platform says about it. */
 export function errorText(code, detail = "") {

@@ -295,3 +295,18 @@ def test_the_real_libusb_begins_without_any_rights():
         timeout=50,
     )
     assert (done.stdout, done.returncode) == ("0 True\n", 0), done.stderr
+
+
+def test_the_image_for_a_broker_has_all_that_it_needs():
+    """It wants to know which broker, so everything that it imports is there."""
+    done = subprocess.run(
+        [
+            *("docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL"),
+            *("--security-opt", "no-new-privileges:true", "cookie-jar-sdr-mqtt:local"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=50,
+    )
+    assert done.returncode == 2, done.stderr
+    assert done.stderr.startswith("mqtt: SDR_MQTT_HOST")

@@ -2,7 +2,7 @@
 
 "use strict";
 
-import { errorText } from "./errors.js";
+import { errorText, saysMore } from "./errors.js";
 import { place } from "./place.js";
 
 /** After this long there is no answer to come. A request that takes longer says so. */
@@ -12,11 +12,12 @@ const PATH = /^(\/[A-Za-z0-9_-]+)+(\?[^#\s]*)?$/;
 /** What the platform refused, or what kept the request from it. */
 export class Refused extends Error {
   constructor(code, detail = "") {
-    super(code ? errorText(code) : "The platform does not answer.");
+    super(code ? errorText(code, detail) : "The platform does not answer.");
     /** Empty if there was no answer. */
     this.code = code;
-    /** Names a field or a person. It comes from the platform and is shown as text only. */
-    this.detail = detail;
+    /** Names a field or a person, unless the sentence says that already. It comes from the
+     * platform and is shown as text only. */
+    this.detail = saysMore(code, detail) ? "" : detail;
   }
 }
 

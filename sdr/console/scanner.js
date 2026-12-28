@@ -6,7 +6,7 @@
 "use strict";
 
 import { button, confirmButton, field, formatNumber, h, once, placeholder, render, select, setText, table, viewHeader } from "./ui.js";
-import { number, keyIn, keyed, radioControls, rewriting, seenAs, sheet, toggle, why, withKey } from "./controls.js";
+import { number, keyIn, keyed, radioControls, rewriting, seenAs, sheet, tick, toggle, why, withKey } from "./controls.js";
 import { oneOf, recall, remember } from "./notes.js";
 import { toPage } from "./place.js";
 import { profileFields } from "./profile.js";
@@ -179,7 +179,7 @@ class Scanner {
         about.set("Has heard", heardText(job));
         about.set("One round", roundText(job));
         about.set("Rounds", formatNumber(job.rounds));
-        about.set("Signals", formatNumber(job.signals));
+        about.set("Signals", formatNumber(job.signals) + (job.records ? ", recorded where the band is for everyone" : ""));
         about.set("Since", formatMoment(job.started_at));
       },
     };
@@ -308,16 +308,18 @@ class Scanner {
     };
     which.addEventListener("change", offer);
     offer();
+    let records = false;
     this.dialog = sheet("Scan: " + profile.name, [
       field("With this radio", which),
       place,
+      tick("Record the sound of the signals that it stays with", records, (on) => (records = on)).row,
       h("p", { class: "muted", text: "The higher the sample rate, the more the radio hears at once. The scan goes on when this page is closed, and gives way to everybody who wants the radio." }),
     ], "Start", async () => {
       const device_id = which.value;
       const { sample_rate_sps, delivery, spectrum_size, gain, automatic_gain, correction_ppm } = settings;
       const radio = { delivery, spectrum_size, ...(automatic_gain ? { automatic_gain } : { gain }) };
       try {
-        await this.app.ask("POST", "/scan-jobs", { profile_id: profile.profile_id, device_id, sample_rate_sps, correction_ppm, ...radio });
+        await this.app.ask("POST", "/scan-jobs", { profile_id: profile.profile_id, device_id, sample_rate_sps, correction_ppm, ...radio, ...(records ? { record: true } : {}) });
       } catch (refusal) {
         if (refusal.code === "in_use") refusal.message = "This radio scans already.";
         throw refusal;

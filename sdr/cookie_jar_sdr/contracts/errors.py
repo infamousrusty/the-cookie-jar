@@ -61,6 +61,8 @@ ERROR_CODES: Final[dict[str, str]] = {
     "nothing_to_scan": "There is nothing to scan: no channel is left, or all are locked out.",
     "notice_needed": "An administrator has to accept the notice about this first.",
     "not_for_everyone": "The band plan does not say that this is meant for everyone.",
+    "storage_full": "There is no room for more recordings.",
+    "storage_failed": "The disk does not take or give the file. The log says why.",
 }
 
 

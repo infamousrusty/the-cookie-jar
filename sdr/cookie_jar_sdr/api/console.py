@@ -46,7 +46,16 @@ OWN: Final = (
         "profile.js",
         "radio.js",
     ),
-    *("receivers.js", "scale.js", "scanner.js", "scanning.js", "server.js", "sound.js"),
+    *(
+        "receivers.js",
+        "recording.js",
+        "recordings.js",
+        "scale.js",
+        "scanner.js",
+        "scanning.js",
+        "server.js",
+        "sound.js",
+    ),
     *("spectrum.js", "stream.js", "surface.js", "waterfall.js"),
 )
 #: What it has in common with the app. They come from there, so there is one of each.
@@ -58,7 +67,8 @@ _HEADERS: Final = {
     "Cache-Control": "no-cache",
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
-        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+        "connect-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; "
+        "frame-ancestors 'none'; "
         "require-trusted-types-for 'script'; trusted-types 'none'"
     ),
     "Cross-Origin-Opener-Policy": "same-origin",

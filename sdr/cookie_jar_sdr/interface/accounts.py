@@ -155,6 +155,11 @@ Days = Annotated[int, Meta(ge=30, le=3650)]
 Hours = Annotated[int, Meta(ge=1, le=720)]
 
 
+#: How long a recording is kept. Unlike the other records it holds what people have said.
+RecordingDays = Annotated[int, Meta(ge=1, le=365)]
+Megabytes = Annotated[int, Meta(ge=10, le=10_000_000)]
+
+
 class PlatformSettings(Part, frozen=True, kw_only=True):
     """Settings of the whole platform."""
 
@@ -166,6 +171,10 @@ class PlatformSettings(Part, frozen=True, kw_only=True):
     history_days: Days = 30
     #: The band plan that the console shows below the spectrum. Empty for none.
     band_plan: PlanInUse = ""
+    #: After how long recordings are deleted.
+    recording_days: RecordingDays = 7
+    #: The room for all of them together. Once it is full nothing more is recorded.
+    recordings_mb: Megabytes = 2_000
 
 
 class SettingsChange(Part, frozen=True, kw_only=True):
@@ -175,3 +184,5 @@ class SettingsChange(Part, frozen=True, kw_only=True):
     idle_hours: Hours | None = None
     history_days: Days | None = None
     band_plan: PlanInUse | None = None
+    recording_days: RecordingDays | None = None
+    recordings_mb: Megabytes | None = None

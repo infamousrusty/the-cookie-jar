@@ -42,8 +42,8 @@ RUN /src/native/build-decoders.sh /opt/sdr /tmp/work \
 # --isolated        no other index than the one named here
 # --only-binary     no package runs a script of its own while the image is built
 FROM python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS packages
-COPY docker/agent.txt docker/service.txt /src/
-RUN for name in agent service; do \
+COPY docker/agent.txt docker/service.txt docker/mqtt.txt /src/
+RUN for name in agent service mqtt; do \
       pip install --isolated --no-cache-dir --disable-pip-version-check \
         --root-user-action=ignore --index-url https://pypi.org/simple \
         --only-binary=:all: --require-hashes --target "/out/${name}" -r "/src/${name}.txt" \
@@ -82,6 +82,15 @@ LABEL org.opencontainers.image.title="The Cookie Jar SDR platform, decoders" \
       org.opencontainers.image.licenses="GPL-3.0-or-later"
 USER 7110:7110
 CMD ["python", "-m", "cookie_jar_sdr.decoders"]
+
+# It has the network, and with it one library more than any other service.
+FROM base AS mqtt
+COPY --from=packages /out/mqtt/ /opt/sdr/packages/
+RUN python -m compileall -q /opt/sdr/app /opt/sdr/packages
+LABEL org.opencontainers.image.title="The Cookie Jar SDR platform, mqtt" \
+      org.opencontainers.image.licenses="Apache-2.0"
+USER 7116:7116
+CMD ["python", "-m", "cookie_jar_sdr.mqtt"]
 
 # Nothing is in here. The second build context takes its place.
 FROM scratch AS app

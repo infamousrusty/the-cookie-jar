@@ -245,6 +245,8 @@ def records() -> dict[str, c.Contract]:
             state=c.RecordingState.COMPLETE,
             device_id=DEVICE,
             frequency_hz=95_800_000,
+            bandwidth_hz=200_000,
+            mode=c.ReceiveMode.WFM,
             sample_rate_sps=48_000,
             started_at=START,
             length_s=30.0,

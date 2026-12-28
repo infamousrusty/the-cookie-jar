@@ -86,7 +86,11 @@ def test_names_that_an_account_can_have(given, expected):
 
 def test_what_belongs_to_passwords_is_not_there():
     gone = set(OPERATIONS) - set(HOUSE_OPERATIONS)
-    assert {name.split(".")[0] for name in gone} == {"account", "users", "tokens", "nodes"}
+    assert {name.split(".")[0] for name in gone} == {
+        *("account", "users", "tokens", "nodes"),
+        # Only a program with a token would ask for them.
+        "metrics",
+    }
 
     async def check() -> None:
         async with platform(in_house=True) as p:
@@ -127,7 +131,8 @@ def test_every_operation_has_a_handler():
     async def check() -> None:
         async with platform(in_house=True) as p:
             handled = set(p.controller.desk._handlers)
-            assert set(HOUSE_OPERATIONS) | {"house.enter"} <= handled
+            files = {name for name, one in HOUSE_OPERATIONS.items() if one.file}
+            assert (set(HOUSE_OPERATIONS) - files) | {"house.enter"} <= handled
 
     run(check())
 
@@ -165,7 +170,7 @@ def test_a_confirmation_stands_where_a_password_would():
 
             async def accept(person: tuple[str, str]) -> Any:
                 places = {"notice": "listening"}
-                return await p.ask("notices.accept", {"version": 1}, places=places, person=person)
+                return await p.ask("notices.accept", {"version": 2}, places=places, person=person)
 
             assert (await accept(ALEX)).code == "password_needed"
             before = (await p.ask("account.read", person=ALEX)).data

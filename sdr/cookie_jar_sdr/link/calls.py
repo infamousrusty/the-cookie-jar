@@ -20,6 +20,8 @@ CALL_PATH: Final = "/call"
 #: Where a page is connected to the controller, and the headers by which ``api`` tells
 #: whose page it is.
 STREAM_PATH: Final = "/stream"
+#: Where the file of a recording is, with its id behind this. It takes the same headers.
+FILE_PATH: Final = "/file"
 SECRET_HEADER: Final = "X-Sdr-Secret"  # nosec B105 - the name of a header
 ADDRESS_HEADER: Final = "X-Sdr-Address"
 #: The controller answers a sign-in in about a second on a slow machine.

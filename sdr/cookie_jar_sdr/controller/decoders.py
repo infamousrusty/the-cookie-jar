@@ -330,7 +330,7 @@ class Decoders:
 
     def _stop_work(self, one: LiveDecoder) -> None:
         if one.decoding is not None:
-            self._feeds.stop_decoding(one.decoding)
+            self._feeds.call_back(one.decoding)
             one.decoding = None
         one.forget_work()
 

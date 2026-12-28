@@ -164,7 +164,9 @@ The records that go through the public interface alone, such as an account or a
 token, have no version of their own. The version of the interface is in its path.
 They are in [openapi.v1.json](schemas/openapi.v1.json), and the
 [API reference](API_REFERENCE.md) explains them. The messages of a stream, besides its
-frames, are in [stream-messages.v1.schema.json](schemas/stream-messages.v1.schema.json).
+frames, are in [stream-messages.v1.schema.json](schemas/stream-messages.v1.schema.json), and
+what a broker is told is in
+[mqtt-messages.v1.schema.json](schemas/mqtt-messages.v1.schema.json).
 
 ## 6. Error codes
 
@@ -198,22 +200,24 @@ another meaning. The list is `docs/sdr/schemas/error-codes.v1.txt`.
 | `not_enabled` | The radio is not in service |
 | `not_running` | The radio is not open |
 | `changed_meanwhile` | This has been changed since it was read. Read it again |
-| `still_used` | Something else needs this. Remove it there first |
-| `built_in` | This comes with the platform and stays as it is. A copy can be changed |
 | `node_offline` | The machine with this radio is not connected |
 | `node_not_admitted` | An administrator has not let this machine in |
 | `join_refused` | The code to join is wrong, used or too old |
 | `no_answer` | The radio did not answer in time |
 | `radio_lost` | The radio is gone |
 | `radio_busy` | Another program has the radio open |
+| `held_by_system` | A driver of the system has the radio, such as the one for television |
 | `no_permission` | The service may not open the radio |
 | `radio_failed` | The radio does not work. The log of the agent says why |
-| `held_by_system` | A driver of the system has the radio, such as the one for television |
 | `driver_missing` | A library of the driver is missing. The log of the agent says which |
 | `driver_failed` | The driver has stopped, and is started again |
 | `wrong_setting` | A setting of the driver is not understood |
 | `interrupted` | The service was started again in the meantime |
 | `not_renewed` | Nobody has renewed the reservation |
+| `still_used` | Something else needs this. Remove it there first |
+| `built_in` | This comes with the platform and stays as it is. A copy can be changed |
 | `nothing_to_scan` | There is nothing to scan: no channel is left, or all are locked out |
 | `notice_needed` | An administrator has to accept the notice about this first |
 | `not_for_everyone` | The band plan does not say that this is meant for everyone |
+| `storage_full` | There is no room for more recordings |
+| `storage_failed` | The disk does not take or give the file. The log says why |

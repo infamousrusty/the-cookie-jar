@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 632" role="img" aria-labelledby="t d" font-family="system-ui, sans-serif" font-size="13" fill="#1b2430">
   <title id="t">On one machine, every connection is a Unix socket</title>
-  <desc id="d">A browser and remote nodes reach the web service over HTTPS. The web service passes them to the api, which talks to the controller. The controller owns the database and the recordings; scanner, MQTT and metrics call it. Beside the radio, the agent holds the USB and serial devices without any network, and a second agent reaches listed network radios. Both give samples to dsp, which sends spectrum, audio and results to the controller. Decoders reach only dsp.</desc>
+  <desc id="d">A browser and remote nodes reach the web service over HTTPS. The web service passes them to the api, which talks to the controller. The controller owns the database and the recordings; scanner and MQTT call it. Beside the radio, the agent holds the USB and serial devices without any network, and a second agent reaches listed network radios. Both give samples to dsp, which sends spectrum, audio and results to the controller. Decoders reach only dsp.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4a5a6e"/></marker>
   </defs>
@@ -22,7 +22,7 @@
   <text x="160" y="301" text-anchor="middle" font-weight="600">api</text>
   <text x="160" y="319" text-anchor="middle" font-size="11.5" fill="#33465c">input checks, limits; no network of its own</text>
   <rect x="336" y="152" width="560" height="196" rx="10" fill="#f2f6fb" stroke="#b7c4d4"/>
-  <text x="352" y="174" font-size="12" font-weight="600" fill="#4a5a6e">CORE: no network, except for mqtt and metrics</text>
+  <text x="352" y="174" font-size="12" font-weight="600" fill="#4a5a6e">CORE: no network, except for mqtt</text>
   <rect x="352" y="196" width="236" height="128" rx="8" fill="#e6f0ff" stroke="#1f5fbf" stroke-width="2"/>
   <text x="470" y="230" text-anchor="middle" font-weight="600">controller</text>
   <text x="470" y="248" text-anchor="middle" font-size="11.5" fill="#33465c">devices, leases, nodes</text>
@@ -36,7 +36,7 @@
   <text x="770" y="256.5" text-anchor="middle" font-weight="600">database, recordings</text>
   <text x="770" y="273" text-anchor="middle" font-size="11.5" fill="#33465c">volumes</text>
   <rect x="660" y="292" width="220" height="42" rx="8" fill="#ffffff" stroke="#4a5a6e" stroke-dasharray="5 4"/>
-  <text x="770" y="308.5" text-anchor="middle" font-weight="600">mqtt, metrics</text>
+  <text x="770" y="308.5" text-anchor="middle" font-weight="600">mqtt</text>
   <text x="770" y="325" text-anchor="middle" font-size="11.5" fill="#33465c">optional, own networks</text>
   <rect x="24" y="392" width="872" height="216" rx="10" fill="#f2f6fb" stroke="#b7c4d4"/>
   <text x="40" y="414" font-size="12" font-weight="600" fill="#4a5a6e">BESIDE THE RADIO</text>

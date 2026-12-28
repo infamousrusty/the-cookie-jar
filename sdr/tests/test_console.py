@@ -32,7 +32,7 @@ from cookie_jar_sdr.contracts import (
     ScanState,
     Timing,
 )
-from cookie_jar_sdr.contracts.activity import DECODER_REASONS
+from cookie_jar_sdr.contracts.activity import DECODER_REASONS, RECORDING_REASONS, RecordingState
 from cookie_jar_sdr.contracts.frames import numbered
 from cookie_jar_sdr.contracts.scanning import REASONS
 from cookie_jar_sdr.kinds import KINDS
@@ -226,6 +226,21 @@ def test_the_console_knows_every_state_of_a_decoder_and_every_unit(tmp_path):
         *("sort", "squawk", "status", "symbol", "uv_index"),
     }
     assert len({tuple(one) for one in read}) == len(fields)
+
+
+def test_the_console_knows_every_state_of_a_recording(tmp_path):
+    states = json.dumps(sorted(RecordingState))
+    script = (
+        'import { recordingReason, recordingState } from "./recording.js";'
+        f"const words = {states}.map((state) => recordingState({{ state }})[0]);"
+        f"const said = {json.dumps([*RECORDING_REASONS, 'made_up'])}"
+        ".map((reason) => recordingReason({ reason }));"
+        "console.log(JSON.stringify([words, said]));"
+    )
+    (tmp_path / "ask.js").write_text(script, "utf-8")
+    words, said = json.loads(_node(tmp_path, "ask.js"))
+    assert len(set(words)) == len(RecordingState)
+    assert said == [*RECORDING_REASONS.values(), "The platform refused this."]
 
 
 def test_every_code_of_the_platform_has_a_text(tmp_path):

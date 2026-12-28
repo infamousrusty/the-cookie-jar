@@ -224,7 +224,10 @@ jobs:
           pip install -r requirements-dev.txt -r sdr/requirements.txt
 
       - name: Build
-        run: docker compose --file sdr/compose.yaml build
+        run: |
+          docker compose --file sdr/compose.yaml build
+          # It is only used where there is a broker, and its settings are missing here.
+          docker build --file sdr/docker/Dockerfile --target mqtt --tag cookie-jar-sdr-mqtt:local sdr
 
       # The stand-in for libusb is compiled against its headers.
       - name: Take the radio libraries out of the build

@@ -1,8 +1,8 @@
 # API reference
 
 !!! info "Status: accounts, machines, using a radio, its spectrum and sound, bookmarks, scans"
-    These work and are tested, with radios that do not exist. Decoding and recording are
-    added by the next pull requests of the [roadmap](DEVELOPMENT_ROADMAP.md).
+    These work and are tested, with radios that do not exist, and so do decoders and
+    recordings. The [roadmap](DEVELOPMENT_ROADMAP.md) says what follows.
 
 All paths are below `/api/v1`. The machine-readable form is
 [openapi.v1.json](schemas/openapi.v1.json). It, the routes, the checks of the rights
@@ -70,6 +70,7 @@ says that they mean it, for the next five minutes.
 | Request | What it does | Least role | Also |
 | --- | --- | --- | --- |
 | `GET /health` | Whether the platform works | everyone |  |
+| `GET /metrics` | How the platform does, as numbers for Prometheus | viewer |  |
 | `POST /login` | Sign in with name and password | everyone |  |
 | `POST /logout` | End this sign-in | viewer | no token |
 | `GET /me` | Who I am | viewer |  |
@@ -123,6 +124,11 @@ says that they mean it, for the next five minutes.
 | `GET /scan-jobs/{job_id}` | One scan | viewer |  |
 | `POST /scan-jobs/{job_id}/action` | Pause a scan, let it go on, pass over something, or stop it | operator |  |
 | `GET /events` | Which signals were heard, the newest first | viewer |  |
+| `GET /recordings` | All recordings, the newest first, and how much room they take | viewer |  |
+| `POST /recordings` | Record a channel of an open radio, where that is allowed | operator |  |
+| `POST /recordings/{recording_id}/stop` | End a recording, and keep it | operator |  |
+| `GET /recordings/{recording_id}/file` | The file of a recording that has ended: WAV, or a SigMF archive | operator |  |
+| `DELETE /recordings/{recording_id}` | Delete a recording. An operator can delete their own | operator |  |
 | `GET /decoder-kinds` | The decoders that this platform has, and what each of them may tell | viewer |  |
 | `GET /decoders` | The decoders that were set up, and how they are | viewer |  |
 | `POST /decoders` | Let a decoder work with a radio, whenever no person has it | administrator |  |
@@ -130,9 +136,12 @@ says that they mean it, for the next five minutes.
 | `DELETE /decoders/{decoder_id}` | Forget a decoder. What it has understood stays until it is too old | administrator |  |
 | `GET /decoder-results` | What the decoders have understood, the newest first | viewer |  |
 
-`GET /audit`, `GET /sessions`, `GET /scan-jobs`, `GET /events` and `GET /decoder-results`
-take `limit` (up to 500, for the last two 1,000) and `before`, the id that the answer before
-gave as `next`. All but the first also take `device_id`.
+`GET /audit`, `GET /sessions`, `GET /scan-jobs`, `GET /recordings`, `GET /events` and
+`GET /decoder-results` take `limit` (up to 500, for the last two 1,000) and `before`, the id
+that the answer before gave as `next`. All but the first also take `device_id`.
+
+`GET /metrics` answers with text and not with JSON, for
+[Prometheus](OPERATIONS.md#2-numbers-for-prometheus).
 
 Four connections are not in the table, because they are WebSockets. `GET /stream` is for
 pages and programs, and has [a section of its own](#6-the-stream). `GET /node`,
@@ -229,6 +238,7 @@ come as [binary frames](DATA_SCHEMAS.md#4-stream-frame).
 | `decoder` | platform | How a decoder is: first of all for each, then at every change of its state, and every other second if only its counts have changed |
 | `decoder_removed` | platform | A decoder was forgotten |
 | `results` | platform | What decoders have understood, also what is not stored. `missed` says that there was more |
+| `recording` | platform | How a recording is: first of all for each that has not ended, then at every change of its state, and every other second while its file grows. One that has ended comes once more |
 | `all_told` | platform | You know every radio, every scan and every decoder now. It comes after the first ones, and then every two seconds, also when there is none |
 | `peaks` | platform | The strongest signals of a view, once a second, if the view asks for `peaks` |
 | `silent` | platform | Why there is no sound of what you listen to, although the radio is open. Without a code there is sound again |
@@ -400,6 +410,25 @@ notice `decoding` the answer is `notice_needed`. How a decoder gets its radio, w
 and reasons mean and what it keeps is under [Decoders](DECODER_PLUGINS.md#3-set-one-up).
 `GET /decoder-results` also takes `decoder_id`, `subject_kind`, `subject`, `since` and `until`.
 
+### Recordings
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"device_id": "d_…", "frequency_hz": 145500000, "bandwidth_hz": 12500, "mode": "nfm", "longest_s": 60}' \
+  http://127.0.0.1:8460/api/v1/recordings
+curl -H "Authorization: Bearer $TOKEN" --remote-name --remote-header-name \
+  http://127.0.0.1:8460/api/v1/recordings/r_…/file
+```
+
+The radio has to be open, by whomever. For the samples of the channel instead of its sound,
+say `"kind": "iq"` and no `mode`. `POST /scan-jobs` with `"record": true` records what the scan
+stays with. What has to be so before, the limits, and how a recording ends are under
+[Operations](OPERATIONS.md#1-recordings).
+
+`GET /recordings/{recording_id}/file` understands `Range`, so a download goes on after a
+break. As long as a recording goes on, and when its file is deleted, the answer is
+`not_found`. `GET /recordings` with `deleted=true` also names those that are gone.
+
 ## 9. What is written down
 
 Every change has one line in the audit log: when, who, what and from which address.
@@ -420,6 +449,8 @@ import has one line for all of it. What is in them is not written there.
 Whoever listens to a radio has a line, `stream.listen`, for each radio and connection to the
 stream. It names the radio and not the frequency, and is written before there is any sound.
 Accepting a notice and taking that back have a line, too.
+Starting, stopping, fetching and deleting a recording have a line with its id. One that a scan
+makes, and one that is deleted because its time is over, have none.
 Setting up, changing and removing a decoder has a line; that it takes a radio has none.
 Starting a scan has a line, and so has everything that a person does with it. That it takes
 the radio and tunes it has none.
@@ -545,4 +576,11 @@ service `web` stands in front.
 | `SDR_GATE_LISTEN` | For `gate`, in the app: the IPv4 address and the port where other machines call | `gate` does not start |
 | `SDR_GATE_CERTIFICATE` | For `gate`: the file with its certificate | `gate` does not start |
 | `SDR_GATE_KEY` | For `gate`: the file with the key of that certificate | `gate` does not start |
+| `SDR_MQTT` | For `controller`: `on` if there is a service `mqtt` that shall hear [what may be told](OPERATIONS.md#3-tell-a-broker-for-mqtt) | no socket for it |
+| `SDR_MQTT_HOST` | For `mqtt`: the name or the address of the broker | `mqtt` does not start |
+| `SDR_MQTT_PORT` | For `mqtt`: its port | 8883, or 1883 without encryption |
+| `SDR_MQTT_TLS` | For `mqtt`: `off` to speak to the broker without encryption | `on` |
+| `SDR_MQTT_USER` | For `mqtt`: the name at the broker | no name and no password |
+| `SDR_MQTT_DIR` | For `mqtt`: the folder with `password`, and `ca.pem` for an authority of your own | `/etc/sdr-mqtt` |
+| `SDR_MQTT_PREFIX` | For `mqtt`: how the topics begin | `cookie-jar-sdr` |
 | `SDR_SIMULATED` | For the driver `simulated`: a folder in which each file is a radio | the driver does not load |

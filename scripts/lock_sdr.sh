@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate sdr/docker/{agent,service,build}.txt, the hashed locks that the images of
+# Regenerate sdr/docker/{agent,service,mqtt,build}.txt, the hashed locks that the images of
 # the SDR platform install.
 #
 # Usage: scripts/lock_sdr.sh [pip-compile option...]
@@ -29,10 +29,10 @@ docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp "${options[@]}" \
     python -m venv /tmp/tool
     /tmp/tool/bin/pip install --quiet --disable-pip-version-check "$1"
     shift
-    for name in agent service build; do
+    for name in agent service mqtt build; do
       /tmp/tool/bin/python -m piptools compile --quiet --generate-hashes --strip-extras \
         --no-emit-index-url --no-emit-trusted-host --index-url https://pypi.org/simple \
         --uploaded-prior-to P7D --output-file="${name}.txt" "$@" "${name}.in"
     done
   ' lock "${tool}" "$@"
-grep -c -E '^[A-Za-z0-9_.-]+==' "${repo}"/sdr/docker/{agent,service,build}.txt
+grep -c -E '^[A-Za-z0-9_.-]+==' "${repo}"/sdr/docker/{agent,service,mqtt,build}.txt

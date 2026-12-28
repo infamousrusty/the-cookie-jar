@@ -91,6 +91,9 @@ class Tap:
         self._channel: Channel | None = None
         self._receiver: _Receiver | None = None
         self._pieces = _PIECES
+        #: Of the samples of the radio, since the last frame.
+        self._lost = 0
+        self._overload = False
         self._begin_frame()
 
     def _begin_frame(self) -> None:
@@ -125,8 +128,10 @@ class Tap:
         self._pieces = _PIECES if wanted.sound else min(_PIECES, max(1, most))
 
     def note(self, lost: int, *, overload: bool) -> None:
-        """How the samples are that come next. A decoder has no use for that: what is missing
-        is silence, or a hole in the places."""
+        """How the samples are that come next. A decoder has no use for that, because what is
+        missing is silence or a hole in the places. A recording says it."""
+        self._lost += lost
+        self._overload |= overload
 
     def feed(self, spectrum: Spectrum) -> bytes | None:
         """Take in a piece of the band. Now and then that completes a frame."""
@@ -155,6 +160,12 @@ class Tap:
         )
         # In samples of the channel. A piece holds a whole number of them.
         each = (len(out) if self._receiver else len(heard)) / (step * self._pieces)
+        lost, overload = self._lost, self._overload
+        self._lost, self._overload = 0, False
         return written(
-            math.floor((place + band.overlap) * each + 0.5), stamp.time_us, out.tobytes()
+            math.floor((place + band.overlap) * each + 0.5),
+            stamp.time_us,
+            out.tobytes(),
+            lost=min(len(out), math.ceil(lost * each)),
+            overload=overload,
         )

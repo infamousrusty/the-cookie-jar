@@ -469,13 +469,17 @@ def test_the_supervisor_asks_for_the_copy_and_leaves_the_other_files_out():
         "/backup.sh end",
     )
     # The Supervisor compares with the whole path on its side, which ends the same way.
-    history, mark = MANIFEST["backup_exclude"]
+    history, mark, recordings = MANIFEST["backup_exclude"]
     slug = Path("/data/addons/data/abc_the_cookie_jar")
     for name in ("history.db", "history.db-wal", "history.db-shm"):
         assert (slug / "radio" / name).match(history), name
     assert (slug / "this-copy").match(mark)
+    # They can be gigabytes, and what somebody has recorded shall not outlast its time there.
+    assert recordings == "radio/recordings"
+    assert (slug / "radio" / "recordings").match(recordings)
     for name in ("radio/sdr.db", "radio/settled", "radio/backups/manual-1.db", "options.json"):
-        assert not (slug / name).match(history) and not (slug / name).match(mark), name
+        for pattern in (history, mark, recordings):
+            assert not (slug / name).match(pattern), name
 
 
 # -- the services --------------------------------------------------------------

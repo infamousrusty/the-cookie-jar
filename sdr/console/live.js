@@ -10,10 +10,11 @@
 
 import { button, confirmButton, field, h, once, render, select, setText, stat, table, viewHeader } from "./ui.js";
 import { MODES, RECEPTION, WIDTHS, bandAt, channelText, found, modeChoices } from "./catalogue.js";
-import { PERHAPS, choose, number, radioControls, replace, tick, toggle, unanswered, why } from "./controls.js";
+import { PERHAPS, choose, number, radioControls, replace, sheet, tick, toggle, unanswered, why } from "./controls.js";
 import { between, oneOf, orNull, recall, remember } from "./notes.js";
 import { toPage } from "./place.js";
 import { homeOf, isInDoubt, nearestCentre } from "./radio.js";
+import { LONGEST, lengthText, wish } from "./recording.js";
 import { wantedOf } from "./sound.js";
 import {
   FEWEST_POINTS, centreFor, channelPower, fittingRange, formatFrequency, formatLevel, formatWidth, heard, hzAt,
@@ -155,6 +156,8 @@ class Live {
     app.sound.tune(deviceId, wantedOf(this.channel));
     app.sound.changed = () => this.listens?.setAttribute("aria-pressed", String(app.sound.plays(deviceId)));
     app.sound.changed();
+    app.stream.on.recordings = () => this.showRecording();
+    this.showRecording();
     if (this.control.missed) this.fail(this.control.missed);
     this.control.missed = null;
   }
@@ -166,10 +169,11 @@ class Live {
     clearTimeout(this.saying);
     cancelAnimationFrame(this.request);
     document.removeEventListener("visibilitychange", this.turned);
-    for (const what of ["radios", "frame", "peaks", "refused", "strange"]) delete stream.on[what];
+    for (const what of ["radios", "frame", "peaks", "refused", "strange", "recordings"]) delete stream.on[what];
     if (this.number !== null) stream.unwatch(this.number);
     for (const surface of this.surfaces) surface.destroy();
     this.app.sound.changed = () => {};
+    this.dialog?.close();
     this.gone = true;
   }
 
@@ -239,6 +243,8 @@ class Live {
       if (on) this.app.sound.listen(this.id, wantedOf(this.channel));
       else this.app.sound.stop();
     });
+    this.records = this.app.me.role === "viewer" ? null : button("Record", () => once(this.records, () => this.record()), "secondary chip");
+    this.recordText = h("p", { class: "muted tuner-record", attrs: { hidden: true } });
     return h("div", { class: "card tuner" }, [
       h("div", { class: "tuner-frequency" }, [
         field("Frequency (MHz)", this.frequency),
@@ -250,6 +256,8 @@ class Live {
       this.width.row,
       widths,
       this.listens,
+      this.records,
+      this.recordText,
       this.bandRow,
       h("p", { id: "frequency-help", class: "sr-only", text: "Megahertz, or with a unit, such as 7074 kHz. Up and down change it by one step." }),
     ]);
@@ -302,7 +310,7 @@ class Live {
           text:
             "Click to tune, and click the name of a bookmark to receive it as it was saved. Drag to move, and drag an edge of the channel to make it wider. Turn the wheel or pinch to zoom. " +
             "With the picture chosen: left and right tune by one step, with Shift by ten; + and − zoom; Page up and Page down move; " +
-            "0 shows the whole band, C goes to the channel; [ and ] change its width; L listens, P holds the peaks, M sets a marker, Space pauses.",
+            "0 shows the whole band, C goes to the channel; [ and ] change its width; L listens, R records, P holds the peaks, M sets a marker, Space pauses.",
         }),
       ]),
     ]);
@@ -733,8 +741,63 @@ class Live {
     this.channel.width = Math.max(NARROWEST, Math.min(WIDEST, this.channel.width));
     remember("channel " + this.id, this.channel);
     this.app.sound.tune(this.id, wantedOf(this.channel));
+    this.showRecording();
     this.showChannel();
     this.draw();
+  }
+
+  // --- recording ---
+
+  /** The one that is made of this channel, by whoever it is. */
+  recording() {
+    const { hz, mode } = this.channel;
+    return [...this.app.stream.recordings.values()].find((one) =>
+      one.device_id === this.id && one.frequency_hz === hz && (one.kind === "iq" || one.mode === mode));
+  }
+
+  showRecording() {
+    if (!this.records) return;
+    const present = this.recording();
+    const others = [...this.app.stream.recordings.values()].filter((one) => one.device_id === this.id && one !== present);
+    setText(this.records, present ? "Stop recording" : "Record");
+    this.records.setAttribute("aria-pressed", String(Boolean(present)));
+    const told = [
+      present ? "Records this channel: " + lengthText(present) + "." : "",
+      others.length ? "This radio is recorded elsewhere in its band, too: " + others.map((one) => formatFrequency(one.job_id ? rounded(one.frequency_hz, 100) : one.frequency_hz)).join(", ") + "." : "",
+    ].filter(Boolean).join(" ");
+    setText(this.recordText, told);
+    this.recordText.hidden = !told;
+  }
+
+  /** Begin a recording of this channel, or end the one that there is. */
+  async record() {
+    const present = this.recording();
+    setText(this.trouble, "");
+    if (present) {
+      try {
+        await this.app.ask("POST", "/recordings/" + present.recording_id + "/stop");
+      } catch (refusal) {
+        // It has ended by itself just now.
+        if (refusal.code !== "not_running") this.fail(refusal);
+      }
+      return;
+    }
+    const { channel } = this;
+    const kept = recall("record", { kind: "audio", longest: LONGEST[1][0] }, { kind: oneOf(["audio", "iq"]), longest: oneOf(LONGEST.map(([seconds]) => seconds)) });
+    const kinds = select([["audio", "Sound, as it is heard (WAV)"], ["iq", "Samples of the channel (SigMF)"]], kept.kind);
+    const longest = select(LONGEST, kept.longest);
+    this.dialog = sheet("Record " + formatFrequency(channel.hz), [
+      field("What", kinds), field("For at most", longest),
+      h("p", { class: "muted", text: "It ends by itself after that time, and when the radio is closed or tuned away. It goes on when this page is closed. What was recorded is under Recordings." }),
+    ], "Start", async () => {
+      const [kind, seconds] = [kinds.value, Number(longest.value)];
+      const one = await this.app.ask("POST", "/recordings", wish(this.id, channel, seconds, kind));
+      remember("record", { kind, longest: seconds });
+      if (this.gone) return;
+      // The stream says it a moment later.
+      if (!this.app.stream.recordings.has(one.recording_id)) this.app.stream.recordings.set(one.recording_id, one);
+      this.showRecording();
+    }, () => this.records);
   }
 
   typed() {
@@ -1078,6 +1141,7 @@ class Live {
         "[": [() => this.setWidth(Math.round(width / 1.25)), wide],
         "]": [() => this.setWidth(Math.round(width * 1.25)), wide],
         l: [() => this.listens?.click(), null],
+        r: [() => this.records?.click(), null],
         p: [() => this.holds.click(), () => (this.picture.hold ? "Peak hold is on" : "Peak hold is off")],
         m: [() => this.mark(""), null],
         " ": [() => this.pauses.click(), () => (this.paused ? "Paused" : "Goes on")],

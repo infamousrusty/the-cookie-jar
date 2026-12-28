@@ -55,6 +55,7 @@ _PLACES: Final = {
     "profile_id": re.compile(ids.pattern(IdKind.PROFILE)),
     "job_id": re.compile(ids.pattern(IdKind.JOB)),
     "decoder_id": re.compile(ids.pattern(IdKind.DECODER)),
+    "recording_id": re.compile(ids.pattern(IdKind.RECORDING)),
     "notice": re.compile(r"[a-z_]{1,32}\Z"),
 }
 

@@ -16,7 +16,6 @@ from typing import Final, NamedTuple
 import msgspec
 
 from ..contracts import BandPlan, ContractError, Reception
-from ..contracts.streaming import AudioChannel
 from ..interface.notices import Notice, NoticeList
 from ..plans import BUILT_IN
 from ..store import catalogue, notices, settings
@@ -25,7 +24,7 @@ from .desk import Desk, Handler, Reply, Request, Work
 LISTENING: Final = Notice(
     name="listening",
     # One more with each change of what the text says.
-    version=1,
+    version=2,
     title="Listening to radio",
     text=(
         "Once you accept this, everybody with the role operator or administrator can hear "
@@ -40,7 +39,29 @@ LISTENING: Final = Notice(
         "The band plan says what somebody has entered there. Whether a band is really meant "
         "for everyone is for you to check. This text is no legal advice.",
         "The platform writes down who accepts this, and who begins to listen to which radio. "
-        "It does not write down to what frequency, and keeps nothing of what is heard.",
+        "It does not write down to what frequency. Listening keeps nothing of what is heard. "
+        "Recording does, and has a notice of its own.",
+    ),
+)
+RECORDING: Final = Notice(
+    name="recording",
+    version=1,
+    title="Recording radio",
+    text=(
+        "Once you accept this as well as the notice about listening, everybody with the role "
+        "operator or administrator can record what they may listen to: as sound, or as the "
+        "samples of one channel. A scan can record the signals that it finds, by itself.",
+        "Unlike listening, a recording keeps what people have said. Each one is deleted after "
+        "the number of days in the settings, and anybody with the role operator can fetch it "
+        "until then. What happens to a file after somebody has fetched it is in their hands.",
+        "In the United Kingdom, section 48 of the Wireless Telegraphy Act 2006 also forbids to "
+        "disclose what a message says that was not meant for you or for the public. Copyright "
+        "applies to what broadcasters send, and the UK GDPR may apply to recorded voices if "
+        "you use them for more than your own household. Other countries have rules of their "
+        "own. This text is no legal advice.",
+        "The platform writes down who accepts this, and who begins, fetches or deletes a "
+        "recording. If you withdraw it, all recordings that are being made end at once, and "
+        "those that there are stay until they are too old or somebody deletes them.",
     ),
 )
 DECODING: Final = Notice(
@@ -64,7 +85,7 @@ DECODING: Final = Notice(
         "it, all decoders stop at once, and what they have stored stays until it is too old.",
     ),
 )
-NOTICES: Final = {notice.name: notice for notice in (LISTENING, DECODING)}
+NOTICES: Final = {notice.name: notice for notice in (LISTENING, RECORDING, DECODING)}
 #: A correction that moves a channel by less than this part of its width makes no difference.
 _HARMLESS: Final = 1 / 20
 
@@ -75,8 +96,8 @@ class Rule(NamedTuple):
     accepted: bool = False
     plan: BandPlan | None = None
 
-    def check(self, channel: AudioChannel, corrections_ppm: Iterable[float] = ()) -> None:
-        """Refuse a channel that is not, over its whole width, meant for everybody.
+    def check(self, low: int, high: int, corrections_ppm: Iterable[float] = ()) -> None:
+        """Refuse a channel that is not, from here to there, meant for everybody.
 
         Whoever sets a radio says how far its crystal is off, and nobody can check that. With
         a wrong correction it hears another place than the one that is named. So the channel
@@ -85,14 +106,13 @@ class Rule(NamedTuple):
         """
         if not self.accepted:
             raise ContractError("notice_needed", LISTENING.name)
-        low, high = channel.band
         if low < 0:
             raise ContractError("out_of_range", "frequency_hz")
         if not self._is_general(low, high):
             raise ContractError("not_for_everyone")
         for ppm in corrections_ppm:
             true = 1 / (1 + ppm * 1e-6)
-            if abs(true - 1) * channel.frequency_hz <= channel.bandwidth_hz * _HARMLESS:
+            if abs(true - 1) * high <= (high - low) * _HARMLESS:
                 continue
             if not self._is_general(
                 min(low, math.floor(low * true)), max(high, math.ceil(high * true))
@@ -121,6 +141,13 @@ def is_accepted(connection: sqlite3.Connection, notice: Notice) -> bool:
     """Whether an administrator has accepted this version of it."""
     found = notices.accepted(connection, notice.name)
     return found is not None and found.version == notice.version
+
+
+def need_accepted(connection: sqlite3.Connection, *some: Notice) -> None:
+    """Refuse what needs these notices, unless all of them are accepted."""
+    for notice in some:
+        if not is_accepted(connection, notice):
+            raise ContractError("notice_needed", notice.name)
 
 
 def _as_it_is(connection: sqlite3.Connection, notice: Notice) -> Notice:

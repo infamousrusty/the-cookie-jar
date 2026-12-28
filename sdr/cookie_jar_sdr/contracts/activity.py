@@ -29,6 +29,7 @@ from .base import (
     whole,
 )
 from .capabilities import Gain
+from .catalogue import ReceiveMode
 from .devices import DeviceId
 from .scanning import JobId
 
@@ -265,6 +266,15 @@ class DecoderResult(Contract, frozen=True, kw_only=True):
             raise ValueError("a text is longer than its length")
 
 
+#: Why a recording has ended before its time, besides the error codes. Like those they are
+#: never renamed.
+RECORDING_REASONS: Final[dict[str, str]] = {
+    "nothing_came": "Nothing came from the radio for a while. Its machine may have been away.",
+    "other_rate": "The radio was set to another rate, and a file has only one.",
+    "largest_file": "The file has reached the largest size that there is.",
+}
+
+
 class RecordingKind(StrEnum):
     """What a recording holds."""
 
@@ -290,22 +300,39 @@ class Recording(Contract, frozen=True, kw_only=True):
     kind: RecordingKind
     content: ContentClass
     state: RecordingState
+    #: Why it broke off, or why there is nothing in it: an error code, or a word of
+    #: ``RECORDING_REASONS``.
+    reason: Code | None = None
     device_id: DeviceId
     frequency_hz: Hertz
-    sample_rate_sps: SampleRate
+    bandwidth_hz: Width
+    #: How it was received. Absent where the samples themselves were written.
+    mode: ReceiveMode | None = None
+    #: Of the file. Absent as long as nothing was heard.
+    sample_rate_sps: SampleRate | None = None
     started_at: UtcTime
     length_s: Seconds = 0.0
+    #: Of the file as it can be fetched.
     size_bytes: Count = 0
+    #: Samples of the file that nobody has heard. There is silence in their place.
     lost_samples: Count = 0
+    #: The converter of the radio was at its limit at some moment.
+    overload: bool = False
+    #: Of the file as it can be fetched.
     sha256: Sha256 | None = None
     #: Who or what started it.
     started_by: Name
+    #: The scan that has made it, and the signal that it was made of.
+    job_id: JobId | None = None
+    event_id: EventId | None = None
     delete_after: UtcTime
     simulated: bool = False
 
     def __post_init__(self) -> None:
         if (self.state is RecordingState.COMPLETE) and self.sha256 is None:
             raise ValueError("a complete recording has a checksum")
+        if (self.kind is RecordingKind.AUDIO) != (self.mode is not None):
+            raise ValueError("a mode is given exactly for sound")
 
 
 class Outcome(StrEnum):

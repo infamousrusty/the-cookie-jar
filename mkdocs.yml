@@ -95,6 +95,7 @@ nav:
       - Decoders: sdr/DECODER_PLUGINS.md
       - Data schemas: sdr/DATA_SCHEMAS.md
       - API reference: sdr/API_REFERENCE.md
+      - Operations: sdr/OPERATIONS.md
       - Security and privacy: sdr/SECURITY.md
       - Testing: sdr/TESTING.md
       - Roadmap: sdr/DEVELOPMENT_ROADMAP.md

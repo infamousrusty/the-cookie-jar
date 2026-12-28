@@ -32,9 +32,10 @@ MOST_READINGS: Final = 100
 EVERY_S: Final = 0.25
 
 _MAGIC: Final = b"CJSD"
-#: Magic, number, sequence, reserved, place of the first sample, its time in microseconds
-#: since 1970.
-_HEAD: Final = struct.Struct("<4sIIIQQ")
+#: Magic, number, sequence, how many samples are missing in it, whether the converter was at
+#: its limit, place of the first sample, its time in microseconds since 1970.
+_HEAD: Final = struct.Struct("<4sIIHHQQ")
+_MOST_LOST: Final = 2**16 - 1
 _Micros = Annotated[int, Meta(ge=0, le=2**53 - 1)]
 
 
@@ -130,11 +131,17 @@ class Piece(NamedTuple):
     place: int
     time_us: int
     data: memoryview
+    #: So many of these samples nobody has heard, and there is silence in their place.
+    lost: int = 0
+    #: The converter of the radio was at its limit.
+    overload: bool = False
 
 
-def written(place: int, time_us: int, data: bytes) -> bytes:
+def written(
+    place: int, time_us: int, data: bytes, *, lost: int = 0, overload: bool = False
+) -> bytes:
     """A frame that has no numbers yet."""
-    return _HEAD.pack(_MAGIC, 0, 0, 0, place, time_us) + data
+    return _HEAD.pack(_MAGIC, 0, 0, min(lost, _MOST_LOST), overload, place, time_us) + data
 
 
 def renumbered(frame: bytes, number: int, sequence: int) -> bytes:
@@ -142,10 +149,16 @@ def renumbered(frame: bytes, number: int, sequence: int) -> bytes:
     return b"".join((frame[:4], struct.pack("<II", number, sequence), memoryview(frame)[12:]))
 
 
+def is_piece(raw: bytes) -> bool:
+    """Whether this is such a frame, and not one for a person."""
+    return raw.startswith(_MAGIC)
+
+
 def read_piece(raw: bytes) -> Piece:
     if len(raw) <= _HEAD.size:
         raise ContractError("bad_frame", "samples")
-    magic, number, sequence, _, place, time_us = _HEAD.unpack_from(raw)
+    magic, number, sequence, lost, overload, place, time_us = _HEAD.unpack_from(raw)
     if magic != _MAGIC:
         raise ContractError("bad_frame", "samples")
-    return Piece(number, sequence, place, time_us, memoryview(raw)[_HEAD.size :])
+    data = memoryview(raw)[_HEAD.size :]
+    return Piece(number, sequence, place, time_us, data, lost, bool(overload))

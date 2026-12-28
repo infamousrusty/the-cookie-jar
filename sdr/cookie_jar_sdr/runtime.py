@@ -40,6 +40,11 @@ class Paths(NamedTuple):
         return paths
 
     @property
+    def recordings(self) -> Path:
+        """Where the files of the recordings are."""
+        return self.state / "recordings"
+
+    @property
     def controller_socket(self) -> Path:
         """Where ``api`` reaches the controller. Each socket has its own folder,
         because the folder decides who can come near."""
@@ -76,6 +81,11 @@ class Paths(NamedTuple):
         """Where the controller reaches the bridge of the app, which works with the serial
         devices of gateways."""
         return self.run / "serial" / "bridge.sock"
+
+    @property
+    def facts_socket(self) -> Path:
+        """Where ``mqtt`` reaches the controller."""
+        return self.run / "mqtt" / "controller.sock"
 
     def decoder_socket(self, kind: str) -> Path:
         """Where the decoder of this kind reaches ``dsp``."""

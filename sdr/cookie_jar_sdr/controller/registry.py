@@ -177,6 +177,10 @@ class Registry:
 
     # --- what is there ---
 
+    def is_connected(self, node_id: str) -> bool:
+        """Whether the machine is here at the moment."""
+        return node_id in self._links
+
     def radio(self, device_id: str) -> LiveRadio:
         found = self.radios.get(device_id)
         if found is None:

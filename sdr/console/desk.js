@@ -16,6 +16,7 @@ import { streamAddress } from "./place.js";
 import { decoders } from "./decoders.js";
 import { Controls } from "./radio.js";
 import { receivers } from "./receivers.js";
+import { recordings } from "./recordings.js";
 import { scanner } from "./scanner.js";
 import { Refused, ask } from "./server.js";
 import { Sound } from "./sound.js";
@@ -26,6 +27,7 @@ export const PAGES = [
   { route: "scanner", label: "Scanner", view: scanner },
   { route: "activity", label: "Activity", view: activity },
   { route: "decoders", label: "Decoders", view: decoders },
+  { route: "recordings", label: "Recordings", view: recordings },
   { route: "bookmarks", label: "Bookmarks", view: bookmarks },
   { route: "bands", label: "Band plans", view: bands },
   { route: "hardware", label: "Hardware", view: hardware },
@@ -45,6 +47,9 @@ export function pageAt(address) {
   }
   if (name === "activity" && /^j_[0-9A-Z]{26}$/.test(id)) {
     return { route: "activity/" + id, name, label: "Activity", view: (root, desk) => activity(root, desk, id) };
+  }
+  if (name === "recordings" && /^r_[0-9A-Z]{26}$/.test(id)) {
+    return { route: "recordings/" + id, name, label: "Recordings", view: (root, desk) => recordings(root, desk, id) };
   }
   const page = PAGES.find((one) => one.route === name);
   return page ? { ...page, name } : null;

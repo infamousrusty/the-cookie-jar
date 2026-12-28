@@ -12,7 +12,7 @@
   "$defs": {
     "AllTold": {
       "title": "AllTold",
-      "description": "Every radio and every decoder that there is, and every scan that has not ended, has been\ntold of on this connection. What else a page remembers from before a break is gone. Sent at\nfirst, and every other second, so a page that hears nothing for longer is cut off.",
+      "description": "Every radio and every decoder that there is, and every scan and every recording that has\nnot ended, has been told of on this connection. What else a page remembers from before a\nbreak is gone. Sent at first, and every other second, so a page that hears nothing for longer\nis cut off.",
       "type": "object",
       "properties": {
         "type": {
@@ -1494,6 +1494,209 @@
       ],
       "additionalProperties": false
     },
+    "Recording": {
+      "title": "Recording",
+      "description": "A recording and where it came from. The file's name is its id.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "recording_id": {
+          "type": "string",
+          "pattern": "^(?:r_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "kind": {
+          "$ref": "#/$defs/RecordingKind"
+        },
+        "content": {
+          "$ref": "#/$defs/ContentClass"
+        },
+        "state": {
+          "$ref": "#/$defs/RecordingState"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "frequency_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "bandwidth_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiveMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sample_rate_sps": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "started_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "length_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 31536000,
+          "default": 0.0
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "lost_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "overload": {
+          "type": "boolean",
+          "default": false
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[0-9a-f]{64})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "started_by": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:j_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "event_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:e_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "delete_after": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "simulated": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "v",
+        "recording_id",
+        "kind",
+        "content",
+        "state",
+        "device_id",
+        "frequency_hz",
+        "bandwidth_hz",
+        "started_at",
+        "started_by",
+        "delete_after"
+      ],
+      "additionalProperties": false
+    },
+    "RecordingKind": {
+      "title": "RecordingKind",
+      "description": "What a recording holds.",
+      "enum": [
+        "audio",
+        "iq"
+      ]
+    },
+    "RecordingNow": {
+      "title": "RecordingNow",
+      "description": "How a recording is: at first of each one that is being made, whenever its state changes,\nalso when it is deleted, and every other second while its file grows.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "recording"
+          ]
+        },
+        "recording": {
+          "$ref": "#/$defs/Recording"
+        }
+      },
+      "required": [
+        "type",
+        "recording"
+      ],
+      "additionalProperties": false
+    },
+    "RecordingState": {
+      "title": "RecordingState",
+      "description": "The life of a recording.",
+      "enum": [
+        "complete",
+        "deleted",
+        "partial",
+        "writing"
+      ]
+    },
     "ResultsHeard": {
       "title": "ResultsHeard",
       "description": "What the decoders have understood. Not all of it is stored.",
@@ -1765,6 +1968,10 @@
             }
           ],
           "default": null
+        },
+        "records": {
+          "type": "boolean",
+          "default": false
         },
         "channel": {
           "anyOf": [
@@ -2155,6 +2362,9 @@
         },
         {
           "$ref": "#/$defs/ResultsHeard"
+        },
+        {
+          "$ref": "#/$defs/RecordingNow"
         },
         {
           "$ref": "#/$defs/AllTold"

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import ssl
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -28,6 +29,10 @@ REFUSED_HEADER: Final = "X-Sdr-Refused"
 #: What OpenSSL says of a certificate that is not valid yet, and of one that has expired.
 _OTHER_TIME: Final = (9, 10)
 _PATIENCE: Final = aiohttp.ClientTimeout(total=20, connect=10)
+#: Nobody has to read fast, but whoever sends has to go on.
+_FOR_A_FILE: Final = aiohttp.ClientTimeout(total=None, sock_connect=2, sock_read=30)
+#: All of it, a part of it, or none because there is no such part.
+_A_FILE: Final = (200, 206, 416)
 _LARGEST_ANSWER: Final = 64 * 1024
 _BACKOFF_S: Final = (0.25, 0.5, 1.0, 2.0, 5.0)
 #: A connection that ends sooner than this has failed, too.
@@ -114,6 +119,25 @@ class Local:
     ) -> aiohttp.ClientWebSocketResponse:
         """A connection, by default the one for the messages of a node."""
         return await _open(self._session, f"http://local{path}", headers or {})
+
+    @contextlib.asynccontextmanager
+    async def fetch(
+        self, headers: dict[str, str], *, path: str
+    ) -> AsyncIterator[aiohttp.ClientResponse]:
+        """A file or a part of it, or the refusal. It can take as long as its reader likes."""
+        try:
+            response = await self._session.get(
+                f"http://local{path}", headers=headers, timeout=_FOR_A_FILE, allow_redirects=False
+            )
+        except (TimeoutError, aiohttp.ClientError, OSError) as exc:
+            raise _nobody(exc) from None
+        async with response:
+            code = response.headers.get(REFUSED_HEADER, "")
+            if code in ERROR_CODES:
+                raise ContractError(code)
+            if response.status not in _A_FILE:
+                raise Unreachable(f"it answers with status {response.status}")
+            yield response
 
 
 class Remote:

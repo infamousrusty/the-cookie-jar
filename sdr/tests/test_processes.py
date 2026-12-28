@@ -32,7 +32,7 @@ class Machine:
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
-        for name in ("controller", "local", "api", "node", "agent", "scanner", "gate"):
+        for name in ("controller", "local", "api", "node", "agent", "scanner", "gate", "mqtt"):
             (folder / "run" / name).mkdir(parents=True)
         self.environment = {
             "PATH": os.environ["PATH"],

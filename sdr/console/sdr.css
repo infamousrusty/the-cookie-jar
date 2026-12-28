@@ -217,6 +217,8 @@ html:has(.sound-bar:not([hidden])) { scroll-padding-bottom: calc(var(--sound-hei
 .live-bookmarks { max-height: 18rem; overflow-y: auto; }
 .live-bookmarks:empty { display: none; }
 .tuner-band { flex: 1 1 100%; margin: 0; }
+.sdr audio { display: block; width: 100%; max-width: 40rem; }
+.tuner-record { flex: 1 1 100%; margin: 0; font-variant-numeric: tabular-nums; }
 .tuner-band p { flex: 1 1 12rem; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .marker-new { align-items: end; }
 .marker-new > .field { flex: 1 1 8rem; }

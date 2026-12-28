@@ -19,6 +19,7 @@ from ..contracts import (
     DecoderResult,
     DeviceStatus,
     ReceiverLease,
+    Recording,
     ScanJob,
     SessionState,
     SignalEvent,
@@ -121,6 +122,8 @@ class PageStream(Viewer[stream.FromPage]):
         self.told: dict[str, _Told] = {}
         #: The same about the scans.
         self.told_scans: dict[str, ScanJob] = {}
+        #: And about the recordings, with the time.
+        self.told_recordings: dict[str, tuple[Recording, float]] = {}
         #: And about the decoders, with the time.
         self.told_decoders: dict[str, tuple[DecoderInstance, float]] = {}
         #: When it heard last that this is all.
@@ -175,6 +178,8 @@ class Streams:
         self.scans: Callable[[], Iterable[ScanJob]] = lambda: ()
         #: The decoders that there are.
         self.decoders: Callable[[], Iterable[DecoderInstance]] = lambda: ()
+        #: The recordings that are being made, and those that have changed just now.
+        self.recordings: Callable[[], Iterable[Recording]] = lambda: ()
         self._signals = _News[SignalEvent](
             stream.MOST_SIGNALS,
             lambda some, missed: stream.SignalsHeard(events=some, missed=missed),
@@ -193,8 +198,6 @@ class Streams:
         self._looked_at = clock()
         #: What may be listened to. Before it is read, nothing.
         self._rule = Rule()
-
-        registry.corrected = self._corrected
 
     async def load(self) -> None:
         """Read what may be listened to."""
@@ -282,7 +285,7 @@ class Streams:
         if not page.principal.role.includes(Role.OPERATOR):
             raise ContractError("not_allowed", "needs the role operator")
         radio = self._registry.radios.get(device_id)
-        self._rule.check(channel, () if radio is None else radio.corrections_ppm)
+        self._rule.check(*channel.band, () if radio is None else radio.corrections_ppm)
 
     def heard(self, event: SignalEvent) -> None:
         """Tell every page of this signal soon."""
@@ -378,7 +381,7 @@ class Streams:
             if page.told_scans.get(job.job_id) != job:
                 page.send(stream.ScanNow(job=job))
         page.told_scans = {job.job_id: job for job in scans}
-        if not self._tell_decoders(page, moment):
+        if not self._tell_decoders(page, moment) or not self._tell_recordings(page, moment):
             return
         if page.all_told_at is None or moment - page.all_told_at >= _REPEAT_S:
             page.all_told_at = moment
@@ -400,6 +403,22 @@ class Streams:
                 continue
             page.send(stream.DecoderNow(decoder=one))
             page.told_decoders[decoder_id] = one, moment
+        return True
+
+    def _tell_recordings(self, page: PageStream, moment: float) -> bool:
+        """Gives whether this page knows all of them now."""
+        there = {one.recording_id: one for one in self.recordings()}
+        for recording_id, one in there.items():
+            if page.waiting >= _ENOUGH:
+                return False
+            before, at = page.told_recordings.get(recording_id, (None, 0.0))
+            same = before is not None and before.state is one.state
+            # If only the file has grown, that is told now and then.
+            if same and (before == one or moment - at < _REPEAT_S):
+                continue
+            page.send(stream.RecordingNow(recording=one))
+            page.told_recordings[recording_id] = one, moment
+        page.told_recordings = {i: told for i, told in page.told_recordings.items() if i in there}
         return True
 
     def rights_changed(self) -> None:
@@ -452,7 +471,7 @@ class Streams:
                     page.heard.pop(feed.device_id, None)
                     page.refuse(number, exc)
 
-    def _corrected(self, device_id: str) -> None:
+    def corrected(self, device_id: str) -> None:
         """The frequencies of a radio are other ones from now on."""
         for page in self._pages:
             if any(feed.device_id == device_id for feed in page.watches.values()):

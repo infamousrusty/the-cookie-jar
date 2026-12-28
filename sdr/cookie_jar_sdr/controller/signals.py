@@ -6,6 +6,8 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
+import msgspec
+
 from ..contracts import SignalEvent
 from ..interface.scans import EventPage
 from ..store import History, signals
@@ -21,6 +23,8 @@ class Signals:
     def __init__(self, history: History, clock: Callable[[], float]) -> None:
         self._history = history
         self.keeper = Keeper(history, signals.TABLE, signals.save, clock)
+        #: The recording of a signal, if there is one.
+        self.recording_of: Callable[[str | None, str], str | None] = lambda _, __: None
         #: Called with every signal as it comes, for the pages.
         self.tell: Callable[[SignalEvent], None] = lambda _: None
 
@@ -35,6 +39,9 @@ class Signals:
 
     def add(self, event: SignalEvent) -> None:
         """This is what there is to say about a signal now."""
+        recording_id = self.recording_of(event.job_id, event.event_id)
+        if recording_id is not None:
+            event = msgspec.structs.replace(event, recording_id=recording_id)
         self.tell(event)
         self.keeper.keep(event.event_id, event)
 

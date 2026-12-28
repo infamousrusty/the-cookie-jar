@@ -42,7 +42,7 @@ from cookie_jar_sdr.contracts import (  # noqa: E402
     frames,
 )
 from cookie_jar_sdr.hardware import esp32, rtl2832u  # noqa: E402
-from cookie_jar_sdr.interface import OPERATIONS, Operation, status_of, stream  # noqa: E402
+from cookie_jar_sdr.interface import OPERATIONS, Operation, facts, status_of, stream  # noqa: E402
 from cookie_jar_sdr.interface.operations import STREAM  # noqa: E402
 
 TARGET = REPO / "docs" / "sdr" / "schemas"
@@ -118,6 +118,18 @@ def _closed(kinds: list[Any], place: str) -> tuple[list[dict[str, Any]], dict[st
         elif "properties" in schema:
             schema["additionalProperties"] = False
     return list(references), parts
+
+
+def mqtt_messages() -> dict[str, Any]:
+    """The JSON Schema of what a broker is told, by the last word of the topic."""
+    references, parts = _closed(list(facts.FACTS.values()), "#/$defs/")
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": f"https://the-cookie-jar/contracts/sdr/mqtt-messages.v{VERSION}.schema.json",
+        "title": "What a broker for MQTT is told, each at the topic that is its type",
+        "oneOf": references,
+        "$defs": parts,
+    }
 
 
 def stream_messages() -> dict[str, Any]:
@@ -215,6 +227,24 @@ def _described(operation: Operation, names: dict[Any, dict[str, Any]]) -> dict[s
             "of its binary frames is in stream-frame.v1.json."
         )
         entry["responses"] = {"101": {"description": "The connection is open"}}
+    elif operation.file is not None:
+        files = {
+            kind: {"schema": {"type": "string", "format": "binary"}}
+            for kind in operation.file.split(", ")
+        }
+        entry["parameters"].append({"name": "Range", "in": "header", "schema": {"type": "string"}})
+        entry["responses"] = {
+            "200": {"description": "The whole file", "content": files},
+            "206": {"description": "The part that was asked for", "content": files},
+            "416": {"description": "The file has no such part"},
+        }
+    elif operation.plain is not None:
+        entry["responses"] = {
+            "200": {
+                "description": "The text",
+                "content": {operation.plain: {"schema": {"type": "string"}}},
+            }
+        }
     elif operation.gives is None:
         entry["responses"] = {"204": {"description": "Done"}}
     else:
@@ -233,7 +263,12 @@ def _described(operation: Operation, names: dict[Any, dict[str, Any]]) -> dict[s
 def openapi() -> dict[str, Any]:
     """The public interface as OpenAPI 3.1, made from the table of operations."""
     kinds = sorted(
-        {kind for op in OPERATIONS.values() for kind in (op.takes, op.gives) if kind is not None},
+        {
+            kind
+            for op in OPERATIONS.values()
+            for kind in (op.takes, op.gives if op.plain is None else None)
+            if kind is not None
+        },
         key=lambda kind: kind.__name__,
     )
     schemas, components = _closed(kinds, "#/components/schemas/")
@@ -287,6 +322,7 @@ def artefacts() -> dict[str, str]:
     }
     files[f"stream-frame.v{frames.FRAME_VERSION}.json"] = _json(frame_layout())
     files[f"stream-messages.v{VERSION}.schema.json"] = _json(stream_messages())
+    files[f"mqtt-messages.v{VERSION}.schema.json"] = _json(mqtt_messages())
     files[f"error-codes.v{VERSION}.txt"] = "".join(f"{code}\n" for code in ERROR_CODES)
     files[f"openapi.v{VERSION}.json"] = _json(openapi())
     for name, example in capability_examples().items():

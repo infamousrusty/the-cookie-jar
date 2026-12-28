@@ -14,10 +14,18 @@ from typing import Final
 
 from aiohttp import web
 
-from ..contracts import ContractError, decode, encode
+from ..contracts import ContractError, DecoderResult, SignalEvent, decode, encode
 from ..interface.operations import OPERATIONS, STREAM, status_of
 from ..link import Answer, Call, Problem, Service, UnixListener, connects_as, expected_uid
-from ..link.calls import ADDRESS_HEADER, CALL_PATH, SECRET_HEADER, STREAM_PATH, Caller
+from ..link.calls import (
+    ADDRESS_HEADER,
+    CALL_PATH,
+    FILE_PATH,
+    SECRET_HEADER,
+    STREAM_PATH,
+    Caller,
+)
+from ..link.facts import FACTS_PATH
 from ..link.media import MEDIA_PATH
 from ..link.nodes import HEARTBEAT_S, KEY_HEADER, NODE_PATH, SERIAL_PATH
 from ..link.scans import SCANNER_PATH
@@ -32,6 +40,7 @@ from ..store import (
     audit,
     devices,
     nodes,
+    recordings,
     scans,
     settings,
 )
@@ -47,14 +56,17 @@ from .gateways import Gateways
 from .house import HANDLERS as HOUSE
 from .joining import Joining
 from .links import NodeLink
+from .metrics import Measuring
 from .notices import HANDLERS as NOTICES
 from .passwords import Passwords
 from .radios import Radios
+from .recordings import CLEAN_EVERY_S, Recordings
 from .records import HANDLERS
 from .registry import Registry
 from .scans import Scans
 from .signals import Signals
 from .streams import PageStream, Streams
+from .telling import Telling
 
 log = logging.getLogger(__name__)
 
@@ -76,11 +88,18 @@ class Controller:
     """Open between :meth:`start` and :meth:`stop`."""
 
     def __init__(
-        self, paths: Paths, authority: Path | None = None, *, in_house: bool = False
+        self,
+        paths: Paths,
+        authority: Path | None = None,
+        *,
+        in_house: bool = False,
+        with_broker: bool = False,
     ) -> None:
         self._paths = paths
         #: Whether people come in through Home Assistant.
         self._in_house = in_house
+        #: Whether there is a service that passes some of this on to a broker for MQTT.
+        self._with_broker = with_broker
         self._database = Database(paths.state)
         self._passwords = Passwords()
         self.registry = Registry(self._database, time.monotonic, serve_own=in_house)
@@ -97,6 +116,10 @@ class Controller:
         self.decoders = Decoders(
             self._database, self._history, self.registry, self.feeds, time.monotonic
         )
+        self.recordings = Recordings(
+            self._database, self.registry, self.feeds, paths.recordings, time.monotonic
+        )
+        measuring = Measuring(self.registry, self.scans, self.decoders, self.recordings)
         self.desk = Desk(
             self._database,
             {
@@ -109,13 +132,23 @@ class Controller:
                 **self.scans.handlers(),
                 **self.signals.handlers(),
                 **self.decoders.handlers(),
+                **self.recordings.handlers(),
+                # A program needs a token for them, and in the house there are none.
+                **({} if in_house else measuring.handlers()),
             },
         )
         self.streams = Streams(self.desk, self.registry, self.feeds, time.monotonic)
         self.streams.scans = self.scans.jobs
         self.streams.decoders = self.decoders.records
-        self.signals.tell = self.streams.heard
-        self.decoders.tell = self.streams.understood
+        self.streams.recordings = self.recordings.records
+        self.telling = Telling(
+            self.registry, self.scans, self.decoders, self.recordings, time.monotonic
+        )
+        self.scans.follow = self.recordings.follow
+        self.signals.recording_of = self.recordings.of_signal
+        self.registry.corrected = self._corrected
+        self.signals.tell = self._heard
+        self.decoders.tell = self._understood
         self.desk.rights_changed = self._rights_changed
         self._runners: list[web.AppRunner] = []
         self._chores: list[asyncio.Task[None]] = []
@@ -123,6 +156,19 @@ class Controller:
     def _rights_changed(self) -> None:
         self.streams.rights_changed()
         self.decoders.rights_changed()
+        self.recordings.rights_changed()
+
+    def _heard(self, event: SignalEvent) -> None:
+        self.streams.heard(event)
+        self.telling.heard(event)
+
+    def _understood(self, result: DecoderResult) -> None:
+        self.streams.understood(result)
+        self.telling.understood(result)
+
+    def _corrected(self, device_id: str) -> None:
+        self.streams.corrected(device_id)
+        self.recordings.corrected(device_id)
 
     async def start(self) -> None:
         await self._database.open()
@@ -132,6 +178,7 @@ class Controller:
             await self.signals.load()
             await self.scans.load()
             await self.decoders.load()
+            await self.recordings.load()
             await self.streams.load()
             api = expected_uid(Service.API, listener=Service.CONTROLLER)
             await self._listen(self._paths.controller_socket, {api}, self._for_api)
@@ -142,6 +189,9 @@ class Controller:
             await self._listen(self._paths.node_socket, {dsp}, self._for_dsp)
             scanner = expected_uid(Service.SCANNER, listener=Service.CONTROLLER)
             await self._listen(self._paths.scanner_socket, {scanner}, self._for_scanner)
+            if self._with_broker:
+                mqtt = expected_uid(Service.MQTT, listener=Service.CONTROLLER)
+                await self._listen(self._paths.facts_socket, {mqtt}, self._for_mqtt)
             # Whoever may become this user or root on the machine has the
             # database anyway, so this socket gives nothing away.
             own = {os.getuid(), _ROOT}
@@ -155,6 +205,9 @@ class Controller:
             asyncio.create_task(self._ticking("scans", _OFTEN_S, self.scans.tick)),
             asyncio.create_task(self._ticking("signals", _OFTEN_S, self.signals.keeper.tick)),
             asyncio.create_task(self._ticking("decoders", _OFTEN_S, self.decoders.tick)),
+            asyncio.create_task(self._ticking("recordings", _OFTEN_S, self.recordings.tick)),
+            asyncio.create_task(self._ticking("old files", CLEAN_EVERY_S, self.recordings.clean)),
+            asyncio.create_task(self._ticking("broker", _TICK_S, self.telling.tick)),
             asyncio.create_task(self.streams.run()),
         ]
         total, administrators = await self._database.run(accounts.count)
@@ -170,8 +223,10 @@ class Controller:
         self._chores.clear()
         await self.scans.stop()
         await self.decoders.stop()
+        await self.recordings.stop()
         self.registry.disconnect_all()
         self.streams.disconnect_all()
+        self.telling.disconnect()
         self.feeds.disconnect_all()
         self._gateways.end_all()
         for runner in self._runners:
@@ -212,6 +267,7 @@ class Controller:
     def _for_api(self, router: web.UrlDispatcher) -> None:
         router.add_post(CALL_PATH, self._asked())
         router.add_get(STREAM_PATH, self._page)
+        router.add_get(FILE_PATH + "/{recording_id}", self._file)
         self._for_nodes(router)
 
     def _for_machines(self, router: web.UrlDispatcher) -> None:
@@ -253,11 +309,21 @@ class Controller:
                 return _refused(exc.code)
         return await self._node(request, row.node_id)
 
+    async def _file(self, request: web.Request) -> web.StreamResponse:
+        caller = _caller(request)
+        try:
+            principal = await self.desk.let_in(OPERATIONS["recordings.file"], caller)
+            return await self.recordings.fetch(
+                self.desk, principal, caller.address, request.match_info["recording_id"]
+            )
+        except ContractError as exc:
+            return _refused(exc.code)
+        except StoreError:
+            log.exception("the database failed at a file")
+            return _refused("unavailable")
+
     async def _page(self, request: web.Request) -> web.StreamResponse:
-        caller = Caller(
-            secret=request.headers.get(SECRET_HEADER),
-            address=request.headers.get(ADDRESS_HEADER, ""),
-        )
+        caller = _caller(request)
         try:
             principal = await self.desk.let_in(STREAM, caller)
         except ContractError as exc:
@@ -282,6 +348,15 @@ class Controller:
             return socket
 
         router.add_get(SCANNER_PATH, scanner)
+
+    def _for_mqtt(self, router: web.UrlDispatcher) -> None:
+        async def mqtt(request: web.Request) -> web.StreamResponse:
+            socket = new_socket(HEARTBEAT_S, _LARGEST_FROM_A_PAGE)
+            await socket.prepare(request)
+            await self.telling.serve(socket)
+            return socket
+
+        router.add_get(FACTS_PATH, mqtt)
 
     async def _serve(self, app: web.Application, path: Path, mode: int) -> None:
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=10)
@@ -340,7 +415,16 @@ def tidy(connection: sqlite3.Connection) -> list[str]:
     before_us = at_us - platform.history_days * DAY
     devices.forget_sessions(connection, before_us)
     scans.forget(connection, before_us)
+    recordings.forget(connection, at_us - platform.audit_days * DAY)
     return devices.forget_found(connection, before_us)
+
+
+def _caller(request: web.Request) -> Caller:
+    """On whose behalf ``api`` asks for something that is no call."""
+    return Caller(
+        secret=request.headers.get(SECRET_HEADER),
+        address=request.headers.get(ADDRESS_HEADER, ""),
+    )
 
 
 def _json(answer: Answer) -> web.Response:
@@ -359,6 +443,7 @@ async def serve(environment: Mapping[str, str]) -> None:
         Paths.read(environment),
         Path(authority) if authority else None,
         in_house=in_home_assistant(environment),
+        with_broker=environment.get("SDR_MQTT") == "on",
     )
     await controller.start()
     try:
