@@ -1,0 +1,27 @@
+# The project dashboard's own settings. Copy it to /etc/cookie-jar-dashboard/
+# config.toml and pass it with --config. Without a file every default below holds.
+
+# Where the snapshot and the cached answers are kept. Created with mode 0700.
+state_dir = "/var/lib/cookie-jar-dashboard"
+
+[server]
+host = "127.0.0.1"
+port = 8765
+refresh_minutes = 30
+# Any other address needs both of these: a password file, and your word that a
+# reverse proxy in front of it speaks HTTPS. The dashboard refuses to start
+# otherwise.
+# password_file = "/run/credentials/cookie-jar-dashboard.service/password"
+# behind_https_proxy = true
+# allowed_hosts = ["dashboard.example.internal"]
+
+[github]
+# One of the two. Neither: public data only, at GitHub's anonymous rate.
+#
+# 1. A GitHub App (recommended): read-only, for this repository only.
+# app_id = 123456
+# installation_id = 12345678
+# private_key_file = "/run/credentials/cookie-jar-dashboard.service/github-app.pem"
+#
+# 2. A fine-grained personal access token, read-only, in a file.
+# token_file = "/run/credentials/cookie-jar-dashboard.service/github-token"

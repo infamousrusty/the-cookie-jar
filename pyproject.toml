@@ -47,7 +47,7 @@ ignore = [
 "receiver/wardrive_receiver/database.py" = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["biscuit_bridge", "wardrive_receiver"]
+known-first-party = ["biscuit_bridge", "wardrive_receiver", "project_dashboard"]
 
 # ---------------------------------------------------------------------------
 # mypy — static type analysis. Scoped to the bridge, the receiver and the app's
@@ -56,7 +56,7 @@ known-first-party = ["biscuit_bridge", "wardrive_receiver"]
 # ---------------------------------------------------------------------------
 [tool.mypy]
 python_version = "3.12"
-files = ["bridge/biscuit_bridge", "receiver/wardrive_receiver", "addon/install_integration.py", "addon/start_receiver.py"]
+files = ["bridge/biscuit_bridge", "receiver/wardrive_receiver", "addon/install_integration.py", "addon/start_receiver.py", "dashboard/project_dashboard"]
 warn_unused_ignores = true
 warn_redundant_casts = true
 warn_return_any = true

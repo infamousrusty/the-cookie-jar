@@ -1,0 +1,56 @@
+# systemd unit for the project dashboard on a maintainer's Linux host.
+# Set-up: docs/project-dashboard.md, "Run it as a service".
+# The credential stays in a root-owned file; systemd hands a copy to this service only.
+[Unit]
+Description=The Cookie Jar project dashboard (read-only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=cookie-jar-dashboard
+StateDirectoryMode=0700
+WorkingDirectory=/opt/cookie-jar-dashboard/repo/dashboard
+ExecStart=/opt/cookie-jar-dashboard/venv/bin/python -m project_dashboard \
+  --config /etc/cookie-jar-dashboard/config.toml \
+  --repo /opt/cookie-jar-dashboard/repo serve
+LoadCredential=github-app.pem:/etc/cookie-jar-dashboard/github-app.pem
+# The clone belongs to somebody else, and git refuses that unless it is told.
+Environment=GIT_CONFIG_COUNT=1
+Environment=GIT_CONFIG_KEY_0=safe.directory
+Environment=GIT_CONFIG_VALUE_0=/opt/cookie-jar-dashboard/repo
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=30
+# A setting that cannot hold does not get better by trying again.
+RestartPreventExitStatus=78
+
+# Hardening
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=512M
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+TasksMax=64
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

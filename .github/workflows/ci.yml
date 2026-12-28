@@ -47,10 +47,10 @@ jobs:
           pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt
 
       - name: Ruff lint
-        run: ruff check addon bridge custom_components scripts receiver tests
+        run: ruff check addon bridge custom_components dashboard scripts receiver tests
 
       - name: Ruff format check
-        run: ruff format --check addon bridge custom_components scripts receiver tests
+        run: ruff format --check addon bridge custom_components dashboard scripts receiver tests
 
       - name: Type analysis (mypy)
         run: mypy
@@ -99,6 +99,16 @@ jobs:
           --cov=wardrive_receiver
           --cov-report=term-missing
           --cov-fail-under=83
+
+      # The project dashboard is a tool for whoever maintains the repository and
+      # is in no image. Its tests need no network, and nothing that the steps
+      # above have not installed: aiohttp, packaging and PyYAML.
+      - name: Project dashboard tests + coverage
+        run: >-
+          pytest dashboard/tests
+          --cov=project_dashboard
+          --cov-report=term-missing
+          --cov-fail-under=88
 
       - name: Upload coverage report
         if: ${{ always() }}

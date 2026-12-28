@@ -19,11 +19,12 @@ whatever Python the current Home Assistant release ships.
 ## Run the checks locally
 
 ```bash
-ruff check addon bridge custom_components scripts receiver tests           # lint
-ruff format --check addon bridge custom_components scripts receiver tests  # formatting
-mypy                                         # type analysis (bridge, receiver, installer)
-bandit -r addon/install_integration.py addon/start_receiver.py bridge/biscuit_bridge custom_components/the_cookie_jar -c pyproject.toml
+ruff check addon bridge custom_components dashboard scripts receiver tests           # lint
+ruff format --check addon bridge custom_components dashboard scripts receiver tests  # formatting
+mypy                                         # type analysis (bridge, receiver, installer, dashboard)
+bandit -r addon/install_integration.py addon/start_receiver.py bridge/biscuit_bridge custom_components/the_cookie_jar dashboard/project_dashboard -c pyproject.toml
 pytest --cov                                 # unit tests + coverage gate (MQTT tests need mosquitto installed)
+pytest dashboard/tests                       # the project dashboard's tests
 yamllint --strict .                          # YAML
 npx --yes markdownlint-cli2 "**/*.md"        # Markdown (or use your editor plug-in)
 ```

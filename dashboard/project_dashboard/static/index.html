@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>The Cookie Jar: project dashboard</title>
+  <link rel="stylesheet" href="assets/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#main" id="skip">Skip to content</a>
+  <header class="top">
+    <div class="brand">
+      <button class="btn nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+      <span class="brand-name">The Cookie Jar <span class="brand-sub">project dashboard</span></span>
+    </div>
+    <form class="find" id="find" role="search">
+      <label class="sr-only" for="find-text">Search everything</label>
+      <input id="find-text" type="search" placeholder="Search everything" autocomplete="off" maxlength="100">
+      <button class="btn" type="submit">Search</button>
+    </form>
+  </header>
+  <div class="body">
+    <nav class="nav" id="nav" aria-label="Sections"></nav>
+    <div class="page">
+      <section class="freshness" id="freshness" aria-label="How fresh the data is"></section>
+      <p class="sr-only" id="announce" role="status"></p>
+      <main id="main" tabindex="-1">
+        <p class="loading" id="loading">Reading the snapshot…</p>
+        <noscript><p class="banner warn">This page needs JavaScript. It loads nothing from other sites.</p></noscript>
+      </main>
+    </div>
+  </div>
+  <script type="module" src="assets/app.js"></script>
+</body>
+</html>

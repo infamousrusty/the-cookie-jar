@@ -1,0 +1,122 @@
+# What the dashboard has to be told about this project, because no source says it
+# in a form a program can read. Everything else is collected.
+#
+# A [[service]] names a line that has to be in its source file. When it is not
+# there any more, the dashboard says so instead of showing the entry as fact.
+
+[project]
+repository = "infamousrusty/the-cookie-jar"
+trunk = "dev"                             # feature work merges here (docs/security/governance.md, 1)
+release_branch = "main"
+promotion = ["dev", "staging", "main"]
+human = "infamousrusty"
+claude_branch_prefix = "claude/"
+order_issue = 89                          # the machine-readable order of work
+roadmap = "docs/ROADMAP.md"
+backlog = "docs/architecture/unified-recon-integration/implementation-backlog.csv"
+risks = "docs/architecture/unified-recon-integration/14-risk-register.md"
+hardware = "docs/testing-hardware.md"
+
+[thresholds]
+stale_pull_days = 14
+stale_branch_days = 10
+recent_days = 14
+stale_data_hours = 24
+quiet_release_months = 24
+recurring_failures = 3
+
+# --- What the software talks to ---------------------------------------------
+
+[[service]]
+name = "Home Assistant Core and Supervisor"
+usage = "Hosts the app and its integration; ingress signs the operator in"
+file = "addon/config.yaml"
+line = "homeassistant_api: true"
+runtime = true
+single_point = "Without the Supervisor the app cannot be installed, opened or updated. The standalone bridge does not need it."
+
+[[service]]
+name = "MQTT broker"
+usage = "Carries entities and commands between the bridge and Home Assistant"
+file = "addon/config.yaml"
+line = "mqtt:want"
+runtime = true
+single_point = "One broker per install. The bridge starts without it and reconnects with back-off."
+
+[[service]]
+name = "GitHub Container Registry"
+usage = "Serves the signed app image to every install"
+file = "addon/config.yaml"
+line = "image: ghcr.io/infamousrusty/the-cookie-jar-addon"
+runtime = true
+single_point = "There is no mirror by decision (ADR-0013); the release bundle builds from source instead."
+
+[[service]]
+name = "raw.githubusercontent.com, gist.githubusercontent.com, github.com"
+usage = "Lookup lists that an administrator adds, pinned by SHA-256"
+file = "receiver/wardrive_receiver/lookup_lists.py"
+line = "raw.githubusercontent.com"
+runtime = true
+
+[[service]]
+name = "Map tile server"
+usage = "Optional background of the map; off until a server is configured"
+file = "bridge/biscuit_bridge/map_tiles.py"
+line = "map_tile_url"
+runtime = true
+
+[[service]]
+name = "PyPI"
+usage = "Source of every Python package, by hash for the app image"
+file = "addon/Dockerfile"
+line = "https://pypi.org/simple"
+runtime = false
+
+[[service]]
+name = "OpenSSF Scorecard API"
+usage = "Publishes the supply-chain score behind the README badge"
+file = ".github/workflows/scorecard.yml"
+line = "publish_results: true"
+runtime = false
+
+# --- End of support, from the publisher's own page ----------------------------
+
+[[lifecycle]]
+product = "python"
+cycle = "3.12"
+ends = "2028-10-31"
+source = "https://peps.python.org/pep-0693/"
+
+[[lifecycle]]
+product = "python"
+cycle = "3.13"
+ends = "2029-10-31"
+source = "https://peps.python.org/pep-0719/"
+
+# --- Jobs that end red by design ------------------------------------------------
+
+[[expected_failure]]
+workflow = "Promote"
+step = "Require Code Owner approval"
+reason = "The first run opens the promotion pull request and stops until it is approved. The second run promotes."
+source = "docs/security/governance.md"
+
+# --- Corrections -------------------------------------------------------------
+# A task whose owner or priority the rules get wrong is corrected here, by its
+# id (it is shown with the task), with the reason. The id follows from the text of
+# the source, so a reworded row has a new one; the dashboard ignores the old.
+
+[[override]]
+task = "ROAD-92ba10"
+owner = "me"
+reason = "Only the owner can take on a second maintainer"
+
+[[override]]
+task = "ROAD-ec8d24"
+owner = "me"
+reason = "It waits for the owner's own validation of the hardware"
+
+[[override]]
+task = "ROAD-68fdd4"
+owner = "me"
+reason = "Leaving alpha is a release decision"

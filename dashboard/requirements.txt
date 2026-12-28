@@ -1,0 +1,9 @@
+# Runtime dependencies of the project dashboard, a tool for whoever maintains
+# this repository. Nothing here is in the app image: addon/requirements.in does
+# not include this file.
+#
+# The aiohttp floor is the receiver's, for the same reason
+# (receiver/requirements.txt): older releases never close an idle connection.
+aiohttp>=3.14.4,<4.0     # HTTP client of the collectors and the read-only server
+packaging>=24.0          # version and requirement comparison (PEP 440, PEP 508)
+PyYAML>=6.0.2,<7.0       # reads the workflow files
