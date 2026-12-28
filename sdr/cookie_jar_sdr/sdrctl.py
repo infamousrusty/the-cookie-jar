@@ -35,7 +35,7 @@ from urllib.parse import urlsplit
 import msgspec
 
 from . import __version__
-from .contracts import ERROR_CODES, ContractError, as_data
+from .contracts import ERROR_CODES, ContractError, Delivery, as_data
 from .interface import Joined, JoinRequest, User
 from .link import Call, CallClient, NewAdministrator
 from .link.calls import BackupFile, BackupWish, Status, result_of
@@ -172,6 +172,8 @@ def _probe(_: Paths, arguments: argparse.Namespace) -> None:
         minutes=arguments.minutes,
         centre_hz=arguments.frequency,
         sample_rate_sps=arguments.rate,
+        delivery=arguments.delivery,
+        spectrum_size=arguments.size,
         unplug=not arguments.keep_plugged_in,
     )
     if not probe(os.environ, wishes):
@@ -221,8 +223,15 @@ def _parser() -> argparse.ArgumentParser:
     probe.add_argument("--driver", default="", help="one of SDR_DRIVERS; by default the first")
     probe.add_argument("--place", default="", help="which radio, if there is more than one")
     probe.add_argument("--minutes", type=float, default=10, help="how long to listen (10)")
-    probe.add_argument("--frequency", type=int, default=100_000_000, help="in Hz (100000000)")
-    probe.add_argument("--rate", type=int, default=2_400_000, help="samples/s (2400000)")
+    probe.add_argument("--frequency", type=int, help="in Hz; by default what fits the driver")
+    probe.add_argument("--rate", type=int, help="samples/s; by default what fits the driver")
+    probe.add_argument(
+        "--delivery",
+        type=Delivery,
+        choices=list(Delivery),
+        help="what the radio delivers, if it has a choice",
+    )
+    probe.add_argument("--size", type=int, help="points of a spectrum that the radio works out")
     probe.add_argument(
         "--keep-plugged-in", action="store_true", help="leave out what needs your hands"
     )

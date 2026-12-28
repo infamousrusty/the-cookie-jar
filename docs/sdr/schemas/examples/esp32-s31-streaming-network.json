@@ -3,7 +3,8 @@
   "device_id": "d_00000000000000000000000000",
   "reported_at": "2026-12-27T00:00:00Z",
   "transport": "network",
-  "chip": "",
+  "chip": "ESP32-S31",
+  "firmware": "",
   "operations": [
     "capture",
     "set_frequency",

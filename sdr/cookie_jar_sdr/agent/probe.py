@@ -26,6 +26,8 @@ from .. import __version__
 from ..contracts import (
     ERROR_CODES,
     ContractError,
+    Delivery,
+    DeviceCapabilities,
     FoundRadio,
     IdKind,
     ReceiverConfiguration,
@@ -33,7 +35,7 @@ from ..contracts import (
     Transport,
     new_id,
 )
-from ..drivers import Driver, OpenRadio, RadioError, chosen, load
+from ..drivers import Block, Driver, OpenRadio, RadioError, chosen, load
 from ..runtime import ConfigError, machine_name
 from .pipe import Failed, FromChild, Open, Opened, Status
 from .processes import Child
@@ -50,10 +52,15 @@ _WAIT_S: Final = 120.0
 _CHANGES: Final = 10
 #: So many milliseconds of the new kind in a row are no accident.
 _SURE: Final = 10
+_SURE_OF_BURSTS: Final = 3
 #: Two places differ enough to be told apart in a millisecond: 6 dB.
 _DIFFER: Final = 4.0
-#: The band in which there is something to hear almost everywhere, in hertz.
-_BAND: Final = range(88_000_000, 108_000_001, 2_000_000)
+#: The bands in which there is something to hear almost everywhere, in hertz: radio
+#: stations, and what everything without wires uses at home.
+_BANDS: Final = (
+    range(88_000_000, 108_000_001, 2_000_000),
+    range(2_405_000_000, 2_480_000_001, 15_000_000),
+)
 #: How a number is written in each format: its code, and its middle.
 _NUMBERS: Final[dict[SampleFormat, tuple[Literal["B", "b", "h", "f"], float]]] = {
     SampleFormat.CU8: ("B", 127.5),
@@ -69,9 +76,24 @@ class Wishes(NamedTuple):
     driver: str = ""
     place: str = ""
     minutes: float = 10.0
-    centre_hz: int = 100_000_000
-    sample_rate_sps: int = 2_400_000
+    #: Without these it takes what fits the driver.
+    centre_hz: int | None = None
+    sample_rate_sps: int | None = None
+    delivery: Delivery | None = None
+    spectrum_size: int | None = None
     unplug: bool = True
+
+
+class _Usual(NamedTuple):
+    """What radios with one driver can do for sure."""
+
+    centre_hz: int
+    sample_rate_sps: int
+    delivery: Delivery
+
+
+_USUAL: Final = {"espsdr": _Usual(2_440_000_000, 40_000_000, Delivery.BURST)}
+_ANY: Final = _Usual(100_000_000, 2_400_000, Delivery.STREAM)
 
 
 class Report:
@@ -170,6 +192,16 @@ class Probe:
         except ValueError as exc:
             raise ConfigError(str(exc)) from None
         self._device_id = new_id(IdKind.DEVICE)
+        usual = _USUAL.get(self._name, _ANY)
+        self._wanted = ReceiverConfiguration(
+            device_id=self._device_id,
+            run=0,
+            revision=0,
+            centre_hz=wishes.centre_hz or usual.centre_hz,
+            sample_rate_sps=wishes.sample_rate_sps or usual.sample_rate_sps,
+            delivery=wishes.delivery or usual.delivery,
+            spectrum_size=wishes.spectrum_size,
+        )
 
     def _here(self, radio: FoundRadio) -> FoundRadio | None:
         """The same radio in the same place, if it is there now."""
@@ -187,14 +219,9 @@ class Probe:
         return found[0]
 
     def _order(self, radio: FoundRadio) -> Open:
-        wanted = ReceiverConfiguration(
-            device_id=self._device_id,
-            run=0,
-            revision=0,
-            centre_hz=self._wishes.centre_hz,
-            sample_rate_sps=self._wishes.sample_rate_sps,
+        return Open(
+            device_id=self._device_id, driver=self._name, radio=radio, run=1, wanted=self._wanted
         )
-        return Open(device_id=self._device_id, driver=self._name, radio=radio, run=1, wanted=wanted)
 
     async def run(self) -> bool:
         """Every step. Whether nothing has failed."""
@@ -205,6 +232,10 @@ class Probe:
         try:
             began = time.monotonic()
             opened = await run.begin(self._environment, self._order(radio))
+            if isinstance(opened, Failed) and self._fits(opened.capabilities):
+                await run.stop()
+                run = _Run()
+                opened = await run.begin(self._environment, self._order(radio))
             if isinstance(opened, Failed):
                 report.result("opened", _why(opened), good=False)
             else:
@@ -229,6 +260,19 @@ class Probe:
         report.end(f"{kind} | {self._name}")
         return not report.failed
 
+    def _fits(self, offer: DeviceCapabilities | None) -> bool:
+        """Take a rate that the radio has, if nobody asked for one and the usual one was
+        refused. Whether there is another one now."""
+        if offer is None or self._wishes.sample_rate_sps is not None:
+            return False
+        for mode in offer.modes:
+            if mode.delivery is self._wanted.delivery and self._wanted.spectrum_size in mode.sizes:
+                rate = mode.sample_rate[-1].high_sps
+                changed = rate != self._wanted.sample_rate_sps
+                self._wanted = msgspec.structs.replace(self._wanted, sample_rate_sps=rate)
+                return changed
+        return False
+
     async def _play(self, run: _Run) -> None:
         """Listen for a while, and count."""
         await _until(lambda: run.last is not None or run.over.is_set(), 5)
@@ -248,7 +292,17 @@ class Probe:
         passed = time.monotonic() - began
         came = run.last.samples - first.samples
         lost = run.last.dropped + run.last.missing - first.dropped - first.missing
-        rate = self._wishes.sample_rate_sps
+        rate = self._wanted.sample_rate_sps
+        if self._wanted.delivery is not Delivery.STREAM:
+            # It hears now and then, so nothing can be said about its clock.
+            self._report.result(
+                "played",
+                f"{passed / 60:.1f} minutes at {rate / 1_000_000:g} MS/s, {came} samples in"
+                f" single moments and {lost} damaged or left out,"
+                f" {_cpu_s(run) - used:.1f} s of processor time",
+                good=came > 0,
+            )
+            return
         ppm = ((came + lost) / passed / rate - 1) * 1_000_000
         self._report.result(
             "played",
@@ -346,16 +400,18 @@ class Probe:
             if gain is None:
                 return False, one.capabilities.retune_guard_s, []
             steps = gain.values
-            wanted = msgspec.structs.replace(self._order(found).wanted, gain=steps[len(steps) // 2])
+            wanted = msgspec.structs.replace(self._wanted, gain=steps[len(steps) // 2])
             one.apply(wanted, None)
             one.start()
             allowed = one.capabilities.retune_guard_s
-            ear = _Ear(one, wanted.sample_rate_sps)
-            levels = {}
-            for hertz in filter(one.capabilities.tunes, _BAND):
-                one.set_frequency(hertz)
-                levels[hertz] = ear.level()
-            if levels:
+            ear = _Ear(one, wanted)
+            for band in _BANDS:
+                levels = {}
+                for hertz in filter(one.capabilities.receives, band):
+                    one.set_frequency(hertz)
+                    levels[hertz] = ear.level()
+                if not levels:
+                    continue
                 loud = max(levels, key=levels.__getitem__)
                 calm = min(levels, key=levels.__getitem__)
                 if old_s := ear.old_after(one.set_frequency, loud, calm):
@@ -379,37 +435,50 @@ def _cpu_s(run: _Run) -> float:
 
 
 class _Ear:
-    """Hears how strong everything together is, a millisecond at a time."""
+    """Hears how strong everything together is, a millisecond or a burst at a time."""
 
-    def __init__(self, radio: OpenRadio, samples_per_s: int) -> None:
+    def __init__(self, radio: OpenRadio, wanted: ReceiverConfiguration) -> None:
         self._radio = radio
-        self._rate = samples_per_s
-        sample_format = radio.capabilities.modes[0].sample_format
-        if sample_format is None:
-            raise RadioError("not_offered", "samples")
-        self._code, self._middle = _NUMBERS[sample_format]
+        self._rate = wanted.sample_rate_sps
+        sample_format = radio.capabilities.mode(wanted).sample_format
+        self._numbers = None if sample_format is None else _NUMBERS[sample_format]
+        # A serial line carries five bursts a second.
+        self._enough, self._sure = (
+            (60, _SURE) if wanted.delivery is Delivery.STREAM else (5, _SURE_OF_BURSTS)
+        )
 
     def _next(self) -> list[tuple[float, float]]:
-        """End and strength of each millisecond in the next block, if there is one."""
+        """End and strength of each part of the next block, if there is one."""
         block = self._radio.read(0.1)
         if block is None:
             return []
-        numbers = memoryview(block.data).cast("B").cast(self._code)
-        each = max(1, self._rate // 1000)
+        if self._numbers is None or block.finished is not None:
+            return [self._drawn(block)]
+        code, middle = self._numbers
+        numbers = memoryview(block.data).cast("B").cast(code)
+        each = min(block.samples, max(1, self._rate // 1000))
         found = []
         for first in range(0, block.samples - each + 1, each):
             # Some hundred numbers say enough about the strength.
             some = numbers[first * 2 : first * 2 + min(400, each * 2)]
-            power = sum((value - self._middle) ** 2 for value in some) / len(some)
+            power = sum((value - middle) ** 2 for value in some) / len(some)
             found.append((block.start_us / 1_000_000 + (first + each) / self._rate, power))
         return found
+
+    def _drawn(self, block: Block) -> tuple[float, float]:
+        """The same of a spectrum that the radio has worked out."""
+        if block.finished is None:
+            raise RadioError("radio_failed", "a spectrum without its scale")
+        floor, step, spanned, _ = block.finished
+        power = sum(10 ** ((floor + step * level) / 10) for level in block.data)
+        return block.start_us / 1_000_000 + spanned / self._rate, power
 
     def level(self) -> float:
         """The usual strength now, when everything old is gone."""
         self._radio.discard()
         powers: list[float] = []
         end = time.monotonic() + 3
-        while len(powers) < 60:
+        while len(powers) < self._enough:
             if time.monotonic() > end:
                 raise RadioError("no_answer", "no samples")
             powers += [power for _, power in self._next()]
@@ -440,7 +509,7 @@ class _Ear:
             for at, power in self._next():
                 if (power > border) is louder:
                     new += 1
-                    if new == _SURE:
+                    if new == self._sure:
                         return last - done
                 else:
                     last, new = max(last, at), 0

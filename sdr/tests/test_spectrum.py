@@ -380,6 +380,17 @@ def test_the_noise_floor_is_right_whatever_is_averaged(window, size, frames_per_
     assert np.std(floors) < 0.6
 
 
+@pytest.mark.parametrize("heard", [0.25, 0.6, 0.85])
+def test_the_quiet_beside_a_filter_is_not_the_noise_floor(heard):
+    (line, *_) = lines(noise(200_000, -50), size=1024)
+    whole = noise_floor(line.power, line.looks)
+    power = line.power.copy()
+    edge = round(len(power) * (1 - heard) / 2)
+    power[:edge] /= 300
+    power[-edge:] /= 300
+    assert decibels(noise_floor(power, line.looks, heard) / whole) == pytest.approx(0, abs=0.6)
+
+
 def test_a_noise_floor_does_not_rise_with_what_is_heard():
     samples = noise(200_000, -50)
     for n in range(40):

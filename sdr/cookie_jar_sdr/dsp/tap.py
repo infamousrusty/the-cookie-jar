@@ -102,6 +102,9 @@ class Tap:
         self._room, self._channel, self.problem = room, None, None
         self._begin_frame()
         wanted = self.wanted
+        if not room.streams:
+            self.problem = ContractError("not_offered", "delivery")
+            return
         if wanted.sound and wanted.sample_rate_sps != SOUND_SPS:
             self.problem = ContractError("out_of_range", "sample_rate_sps")
             return

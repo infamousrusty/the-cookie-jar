@@ -87,6 +87,7 @@ function percent(share) {
 export function heardText({ heard_share: share, windows }) {
   if (share === null || share === undefined) return "not known before the first round is over";
   if (share === 1) return "everything, without a break";
+  if (share === 0) return "0 % that is certain. Perhaps nobody has shown that such a radio receives there";
   if (windows === 1) return percent(share) + " of the time";
   return percent(share) + " of all there was. The radio moves, and hears one place at a time";
 }

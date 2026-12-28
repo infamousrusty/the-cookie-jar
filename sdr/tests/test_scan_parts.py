@@ -11,6 +11,7 @@ from air import RATE, configuration, offer, places, profile
 import cookie_jar_sdr.contracts as c
 from cookie_jar_sdr.contracts import ScanState as S
 from cookie_jar_sdr.contracts.scanning import MOST_CHANNELS, REASONS
+from cookie_jar_sdr.hardware import esp32
 from cookie_jar_sdr.scanner.detect import (
     Bar,
     Found,
@@ -24,7 +25,7 @@ from cookie_jar_sdr.scanner.detect import (
     spread_db,
 )
 from cookie_jar_sdr.scanner.machine import Impossible, can_follow, step
-from cookie_jar_sdr.scanner.plan import ASIDE, USABLE, Channel, make_plan
+from cookie_jar_sdr.scanner.plan import ASIDE, USABLE, Channel, aside_hz, make_plan
 
 M = c.ScanMode
 
@@ -227,6 +228,75 @@ def test_a_radio_with_a_narrow_filter_has_more_places():
     narrow = offer(modes=(c.DeliveryMode(**{**_fields(mode), "widest_span_hz": 1_000_000}),))
     wide = profile(ranges=(a_range(100, 104),))
     assert len(plan(wide, offers=narrow).looks) == 4 > len(plan(wide).looks) == 3
+
+
+BOARDS = [
+    (chip, transport)
+    for chip in esp32.CHIPS.values()
+    for transport in (c.Transport.USB, c.Transport.SERIAL)
+    if chip.native_usb or transport is c.Transport.SERIAL
+]
+
+
+@pytest.mark.parametrize(("chip", "transport"), BOARDS, ids=lambda one: getattr(one, "name", one))
+def test_every_board_can_scan_at_every_rate_and_hears_all_of_it(chip, transport):
+    """They are tuned in steps of a megahertz, and some of them hear little more at once."""
+    board = esp32.ordinary(chip, transport, configuration().device_id, c.now())
+    band = 2_400_000_000, 2_480_000_000
+    profiles = {
+        "search": profile(ranges=(a_range(2400, 2480, bandwidth_hz=1_000_000),)),
+        "channels": profile(
+            M.RANGE, ranges=(a_range(2400.5, 2479.5, 1_000_000, bandwidth_hz=1_000_000),)
+        ),
+    }
+    ways = [
+        (mode, rate.high_sps, size)
+        for mode in board.modes
+        for rate in mode.sample_rate
+        for size in mode.sizes
+        if mode.widest_span_hz > 4_000_000
+    ]
+    assert ways
+    for (mode, rate, size), wanted in itertools.product(ways, profiles.values()):
+        settings = c.ReceiverConfiguration(
+            **{
+                **_fields(configuration(rate)),
+                "delivery": mode.delivery,
+                "spectrum_size": size,
+                "centre_hz": 2_442_000_000,
+            }
+        )
+        made = make_plan(wanted, (), settings, board)
+        reach, aside = min(rate, mode.widest_span_hz) / 2, aside_hz(settings, board)
+        for look in made.looks:
+            assert board.tunes(look.centre_hz)
+            assert any(board.tunes(look.centre_hz + away) for away in (aside, -aside))
+            for centre in (look.centre_hz - aside, look.centre_hz, look.centre_hz + aside):
+                assert centre - reach <= look.low_hz
+                assert look.high_hz <= centre + reach
+        places = sorted(
+            (one.low_hz, one.high_hz) for look in made.looks for one in look[1] + look[2]
+        )
+        assert (places[0][0], places[-1][1]) == band
+        assert all(a[1] == b[0] for a, b in itertools.pairwise(places))
+
+
+def test_where_nobody_has_heard_anything_nothing_is_called_heard():
+    board = esp32.ordinary(
+        esp32.CHIPS["ESP32-S3"], c.Transport.USB, configuration().device_id, c.now()
+    )
+
+    def share(low_mhz, high_mhz):
+        settings = c.ReceiverConfiguration(
+            **{**_fields(configuration(80_000_000)), "delivery": c.Delivery.BURST}
+        )
+        made = make_plan(profile(ranges=(a_range(low_mhz, high_mhz),)), (), settings, board)
+        return sum(look.heard_hz for look in made.looks) / made.wanted_hz
+
+    assert share(863, 870) == 0
+    assert share(2400, 2480) == 1
+    # Its measured range ends at 2750 MHz.
+    assert share(2740, 2760) == 0.5
 
 
 def _fields(record):

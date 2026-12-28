@@ -140,6 +140,8 @@ def test_a_library_of_a_driver_is_loaded_by_that_driver_alone():
             continue
         if path.parent.name == "drivers" and path.stem not in ("__init__", "base", "registry"):
             continue
+        if path.parent.name == "espsdr":
+            continue
         assert "numpy" not in outside, path
         assert _part(path) != "agent" or "drivers.simulated" not in path.read_text("utf-8"), parts
 

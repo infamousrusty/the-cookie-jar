@@ -21,6 +21,7 @@ class Hall:
 
     def __init__(self, centre_hz=CENTRE, rate=RATE, revision=1):
         self.band, self.centre_hz, self.revision = Band(rate), centre_hz, revision
+        self.streams = True
 
     def place_of(self, frequency_hz):
         return frequency_hz - self.centre_hz

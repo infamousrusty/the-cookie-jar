@@ -220,6 +220,7 @@ class Registry:
     def radio_record(self, radio: LiveRadio, *, with_place: bool) -> Radio:
         """Everything about a radio. Its serial number and place are not for everyone."""
         row, found, report = radio.row, radio.row.found, radio.report
+        offer = row.capabilities
         session = radio.open_session
         if session is None:
             report = None
@@ -235,8 +236,9 @@ class Registry:
                 state=radio.state,
                 connected=radio.connected,
                 model=row.model or found.model,
-                chip=found.chip,
-                firmware=found.firmware,
+                # Some radios say what they are only to whoever opens them.
+                chip=found.chip or (offer.chip if offer else ""),
+                firmware=found.firmware or (offer.firmware if offer else ""),
                 locator=found.locator[:200] if with_place else "",
                 antenna=row.antenna,
                 simulated=found.simulated,

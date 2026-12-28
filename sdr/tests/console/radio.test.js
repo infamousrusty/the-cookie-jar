@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { allHeld, held, hold, letGo } from "./notes.js";
-import { Control, Controls, decidesGain, nearestCentre, ratesOf, settingsFor, waysOf } from "./radio.js";
+import { Control, Controls, decidesGain, homeOf, nearestCentre, ratesOf, settingsFor, usualWay, waysOf } from "./radio.js";
 import { Refused } from "./server.js";
 
 const STICK = {
@@ -20,6 +20,19 @@ const CHIP = {
   tuning_step_hz: 5_000_000,
   modes: [{ delivery: "spectrum", spectrum_sizes: [128, 256], experimental: true, sample_rate: [{ low_sps: 20_000_000, high_sps: 20_000_000, reliable: true }] }],
   gain: { unit: "index", values: [0, 1, 2, 3, 4], automatic: false },
+};
+
+/** A board that hears wide bands now and then, and a narrow one without a break. */
+const BOARD = {
+  frequency: [{ low_hz: 1_850_000_000, high_hz: 2_750_000_000, verified: true }, { low_hz: 100_000_000, high_hz: 6_000_000_000, verified: false }],
+  tuning_step_hz: 1_000,
+  modes: [
+    { delivery: "burst", spectrum_sizes: [], experimental: false, continuous_capture: false, sample_rate: [{ low_sps: 80_000_000, high_sps: 80_000_000, reliable: true }] },
+    { delivery: "spectrum", spectrum_sizes: [256, 2048], experimental: false, continuous_capture: true, sample_rate: [{ low_sps: 80_000_000, high_sps: 80_000_000, reliable: true }] },
+    { delivery: "stream", spectrum_sizes: [], experimental: false, continuous_capture: true, sample_rate: [{ low_sps: 125_000, high_sps: 125_000, reliable: true }] },
+    { delivery: "stream", spectrum_sizes: [], experimental: false, continuous_capture: true, sample_rate: [{ low_sps: 250_000, high_sps: 250_000, reliable: true }] },
+  ],
+  gain: null,
 };
 
 test("only what a radio offers is offered", () => {
@@ -47,6 +60,21 @@ test("a radio is started with what it takes, as near as it can to what was wishe
   });
   assert.equal(nearestCentre(CHIP, 9e9), 2_470_000_000);
   assert.equal(nearestCentre(CHIP, 2_441_000_000), 2_440_000_000);
+});
+
+test("a radio with several ways begins with the one that shows most, and where it hears something", () => {
+  assert.deepEqual(waysOf(BOARD).map(({ delivery, size }) => delivery + " " + size), ["burst null", "spectrum 256", "spectrum 2048", "stream null"]);
+  assert.deepEqual(ratesOf(BOARD, "stream", null).map(({ sps }) => sps), [125_000, 250_000]);
+  assert.deepEqual([usualWay(BOARD).delivery, usualWay(BOARD).size], ["spectrum", 2048]);
+  assert.equal(usualWay({ ...BOARD, modes: BOARD.modes.toSpliced(1, 1) }).delivery, "burst");
+  assert.equal(usualWay(STICK).delivery, "stream");
+  assert.equal(homeOf(BOARD), 2_300_000_000);
+  assert.equal(homeOf(STICK), 100_000_000);
+  assert.deepEqual(settingsFor(BOARD), {
+    centre_hz: 2_300_000_000, sample_rate_sps: 80_000_000, delivery: "spectrum", correction_ppm: 0, spectrum_size: 2048,
+  });
+  // What somebody has chosen counts, also where nobody has tried it.
+  assert.equal(settingsFor(BOARD, { centre_hz: 868_000_000, delivery: "stream" }).centre_hz, 868_000_000);
 });
 
 test("without a word about its gain a radio decides for itself, if it can", () => {

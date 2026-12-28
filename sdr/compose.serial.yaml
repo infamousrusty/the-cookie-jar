@@ -1,0 +1,21 @@
+# For an ESP32 board with ESP-SDR at a serial port, besides compose.yaml or
+# compose.node.yaml:
+#
+#   docker compose -f sdr/compose.yaml -f sdr/compose.serial.yaml up --detach
+#
+# and in sdr/.env the port by its name that stays, and the group that it belongs to:
+#
+#   SDR_SERIAL_DEVICE=/dev/serial/by-id/usb-Espressif_...
+#   SDR_SERIAL_GROUP=20
+#
+# The agent gets this one port and no other. Docker looks for it once, when the container
+# starts. So the board has to be there then, and once it was pulled out and is back, the
+# agent has to be started again: docker compose restart agent.
+services:
+  agent:
+    devices:
+      - "${SDR_SERIAL_DEVICE:?the port of the board, such as /dev/serial/by-id/...}:/dev/ttySDR0:rw"
+    group_add: ["${SDR_SERIAL_GROUP:-20}"]
+    environment:
+      SDR_DRIVERS: ${SDR_DRIVERS:-rtlsdr,soapy,espsdr}
+      SDR_SERIAL: /dev/ttySDR0

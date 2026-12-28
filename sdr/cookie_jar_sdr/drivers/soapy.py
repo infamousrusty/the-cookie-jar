@@ -8,7 +8,7 @@ every server that answers in the network. So:
 * anything else is looked for only where ``SDR_SOAPY`` says so. That is a list of
   arguments as SoapySDR knows them, with a semicolon between two radios::
 
-      driver=remote,remote=tcp://192.0.2.5:55132; driver=airspy
+      driver=remote,remote=tcp://192.0.2.5:55132; driver=espsdr,usb=1; driver=airspy
 
   A server is asked again only now and then, because it opens its own radios for that.
   One that takes the call and says nothing holds the library up for half a minute or for
@@ -30,6 +30,8 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any, Final, NamedTuple
 
+import msgspec
+
 from ..contracts import (
     CorrectionRange,
     Delivery,
@@ -48,7 +50,7 @@ from ..contracts import (
     as_plain,
     now,
 )
-from ..hardware import rtl2832u
+from ..hardware import esp32, rtl2832u
 from .base import Block, Driver, OpenRadio, RadioError
 from .native import Function, library, overheard
 from .rtlsdr import as_found
@@ -58,6 +60,12 @@ log = logging.getLogger(__name__)
 
 NAME: Final = "soapy"
 _LIBRARY: Final = "libSoapySDR.so.0.9"
+#: The module for the streaming firmware of the ESP32-S31, and how its chip is called there.
+_S31: Final = "espsdr"
+_S31_KEY: Final = "ESP32-S31 RX"
+_S31_BY_USB: Final = frozenset({"usb", "usb_serial"})
+#: What it has counted of samples that got lost.
+_S31_LOST: Final = b"rx_missing_samples"
 #: The only direction that is ever used.
 _RECEIVE: Final = 1
 _CHANNEL: Final = 0
@@ -120,6 +128,7 @@ FUNCTIONS: Final[tuple[Function, ...]] = (
     ("SoapySDRDevice_setGainMode", _int, (*_ONE, _bool)),
     ("SoapySDRDevice_setGain", _int, (*_ONE, _double)),
     ("SoapySDRDevice_setFrequencyCorrection", _int, (*_ONE, _double)),
+    ("SoapySDRDevice_readSensor", _Pointer, (_Pointer, _Text)),
     (
         "SoapySDRDevice_setupStream",
         _Pointer,
@@ -178,7 +187,7 @@ _MOST_BEHIND_ONE: Final = 8
 #: the kernel does not give without being told to.
 _WINDOW: Final = 1 << 21
 
-_ENTRY: Final = re.compile(r"[a-z:]+=[^=,;\s]+(,[a-z:]+=[^=,;\s]+)*\Z")
+_ENTRY: Final = re.compile(r"[a-z:_]+=[^=,;\s]+(,[a-z:_]+=[^=,;\s]+)*\Z")
 
 
 def _plain(text: bytes | None) -> str:
@@ -201,6 +210,9 @@ def listed(text: str) -> tuple[str, ...]:
             raise ValueError(f"SDR_SOAPY: not understood: {entry}")
         if wanted["driver"] == "rtlsdr":
             raise ValueError("SDR_SOAPY: RTL-SDR sticks are found without being listed")
+        if wanted["driver"] == _S31 and ("host" in wanted) == bool(wanted.keys() & _S31_BY_USB):
+            # With neither, the module calls a name that anybody on the network can answer to.
+            raise ValueError("SDR_SOAPY: driver=espsdr needs either usb=1 or host=ADDRESS")
     return entries
 
 
@@ -282,15 +294,19 @@ class SoapyDriver(Driver):
         for index in range(count.value):
             answer = answers[index].read()
             remote = "remote" in answer
+            # The streaming ESP32-S31 is reached directly, by USB or by its own address.
+            direct = answer.get("driver") == _S31 and not remote
             if remote and not answer.get("remote:driver"):
                 # The module gives this out when it has not understood the answer.
                 nameless += 1
                 continue
             found.append(
                 FoundRadio(
-                    transport=Transport.NETWORK if remote else Transport.USB,
+                    transport=Transport.NETWORK
+                    if remote or (direct and "host" in answer)
+                    else Transport.USB,
                     product=answer.get("remote:driver" if remote else "driver", ""),
-                    serial=answer.get("serial", ""),
+                    serial=answer.get("usb_serial" if direct else "serial", ""),
                     place=entry,
                     drivers=(NAME,),
                     # Its "label" is no name of a model, because it often has the
@@ -323,10 +339,11 @@ class SoapyDriver(Driver):
                 raise RadioError("radio_lost", "there is no such stick in this socket")
         elif radio.place in self._entries:
             wanted = self._wanted(radio.place)
-            if radio.transport is Transport.NETWORK:
+            served = "remote" in wanted
+            if served:
                 wanted["remote:driver"] = radio.product
             if radio.serial:
-                wanted["serial"] = radio.serial
+                wanted["usb_serial" if wanted["driver"] == _S31 else "serial"] = radio.serial
         else:
             raise RadioError("radio_lost", "it is not in SDR_SOAPY any more")
         before = open_here()
@@ -445,6 +462,8 @@ class SoapyRadio(OpenRadio):
         if soapy.SoapySDRDevice_getNumChannels(device, _RECEIVE) < 1:
             raise RadioError("radio_failed", "it does not receive")
         self._remote = radio.transport is Transport.NETWORK
+        #: Whether it counts itself what gets lost on the way.
+        self._counts = False
         self.capabilities = self._ask(radio, device_id)
         (mode,) = self.capabilities.modes
         self._format, self._name, self._size = next(
@@ -515,6 +534,8 @@ class SoapyRadio(OpenRadio):
         RTL-SDR sticks is known to promise too much."""
         soapy, device = self._soapy, self._device
         chip = self._text(soapy.SoapySDRDevice_getHardwareKey(device))
+        if chip == _S31_KEY and radio.product == _S31:
+            return self._ask_s31(radio, device_id)
         rates = self._ranges("SoapySDRDevice_getSampleRateRange")
         frequencies = self._ranges("SoapySDRDevice_getFrequencyRange")
         limitations = []
@@ -583,6 +604,42 @@ class SoapyRadio(OpenRadio):
             limitations=tuple(limitations),
         )
 
+    def _ask_s31(self, radio: FoundRadio, device_id: str) -> DeviceCapabilities:
+        """The streaming firmware of the ESP32-S31. What is known of it is written down, and
+        it says itself which rates and gains it has."""
+        self._counts = "driver=remote" not in radio.place
+        known = esp32.s31_stream(radio.transport, device_id, now())
+        rates = self._ranges("SoapySDRDevice_getSampleRateRange")
+        gains = self._gains()
+        (mode,) = known.modes
+        offered = tuple(one for one in mode.sample_rate if (one.low_sps, one.high_sps) in rates)
+        if not offered or len(gains) < 2:
+            raise RadioError("radio_failed", "it does not say what it receives")
+        return msgspec.structs.replace(
+            known,
+            modes=(
+                msgspec.structs.replace(
+                    mode,
+                    sample_rate=offered,
+                    widest_span_hz=offered[-1].high_sps,
+                    full_scale=128.0,
+                ),
+            ),
+            gain=GainRange(
+                unit=GainUnit.INDEX,
+                values=gains,
+                automatic=self._soapy.SoapySDRDevice_hasGainMode(self._device, _RECEIVE, _CHANNEL),
+            ),
+            limitations=(
+                *known.limitations,
+                *(
+                    ("Its samples cross the network, and nothing encrypts them.",)
+                    if self._remote
+                    else ()
+                ),
+            ),
+        )
+
     @staticmethod
     def _reliably(rates: list[tuple[int, int]], is_stick: bool) -> tuple[RateRange, ...]:
         """The rates, and where samples get lost, those apart."""
@@ -636,6 +693,7 @@ class SoapyRadio(OpenRadio):
 
     def start(self) -> None:
         self._flows = self._hole = False
+        self._lost = 0
         self._heard_until = time.monotonic()
         self._count = max(1024, min(_MOST_IN_BLOCK, int(self._rate * _BLOCK_S)))
         self._buffer = ctypes.create_string_buffer(self._count * self._size)
@@ -693,9 +751,7 @@ class SoapyRadio(OpenRadio):
             if got > 0:
                 if moment - got / self._rate >= self._not_before:
                     if self._hole:
-                        # Nobody says how many there were, so the clock has to.
-                        began = moment - got / self._rate
-                        dropped = max(1, round((began - self._heard_until) * self._rate))
+                        dropped = self._missing(moment - got / self._rate)
                         self._hole = False
                     have += got
                     self._heard_until = moment
@@ -718,6 +774,16 @@ class SoapyRadio(OpenRadio):
             overload=self._format is SampleFormat.CS8
             and data.count(b"\x7f") + data.count(b"\x80") > rtl2832u.OVERLOAD * len(data),
         )
+
+    def _missing(self, began: float) -> int:
+        """How many samples got lost before those that began at this moment."""
+        if self._counts:
+            said = self._text(self._soapy.SoapySDRDevice_readSensor(self._device, _S31_LOST))
+            if said.isdecimal():
+                before, self._lost = self._lost, int(said)
+                return max(1, self._lost - before)
+        # Nobody says how many there were, so the clock has to.
+        return max(1, round((began - self._heard_until) * self._rate))
 
     def discard(self) -> None:
         # What waits already is read without being looked at.

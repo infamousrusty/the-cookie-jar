@@ -4,6 +4,7 @@
   "reported_at": "2026-12-27T00:00:00Z",
   "transport": "usb",
   "chip": "RTL2832U with R820T",
+  "firmware": "",
   "operations": [
     "capture",
     "set_frequency",

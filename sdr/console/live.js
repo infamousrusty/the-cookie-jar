@@ -13,7 +13,7 @@ import { MODES, RECEPTION, WIDTHS, bandAt, channelText, found, modeChoices } fro
 import { PERHAPS, choose, number, radioControls, replace, tick, toggle, unanswered, why } from "./controls.js";
 import { between, oneOf, orNull, recall, remember } from "./notes.js";
 import { toPage } from "./place.js";
-import { nearestCentre } from "./radio.js";
+import { homeOf, isInDoubt, nearestCentre } from "./radio.js";
 import { wantedOf } from "./sound.js";
 import {
   FEWEST_POINTS, centreFor, channelPower, fittingRange, formatFrequency, formatLevel, formatWidth, heard, hzAt,
@@ -567,6 +567,7 @@ class Live {
     if (this.fields && settings && (blank || !this.control.busy)) this.fields.show(settings);
     this.radioFields.disabled = this.middle.disabled = !up || !this.here || !settings;
     const facts = [device.model, device.chip, settings && "tuned to " + formatFrequency(settings.centre_hz)];
+    if (settings && capabilities && isInDoubt(capabilities, settings.centre_hz)) facts.push("nobody has shown that such a radio receives there");
     if (status.locked === false) facts.push("the tuner does not hold its frequency");
     setText(this.about, facts.filter(Boolean).join(", "));
     if (up) {
@@ -692,14 +693,27 @@ class Live {
   async open() {
     const wished = Object.fromEntries(Object.entries(this.settings).filter(([, value]) => value !== null));
     const { capabilities } = this.radio;
+    if (capabilities) this.goHome(capabilities);
     const rate = wished.sample_rate_sps ?? 2_048_000;
     const centre = capabilities && centreFor(passband(this.channel), rate, capabilities.frequency, capabilities.tuning_step_hz);
     this.view = null;
     await this.control.start({ ...wished, centre_hz: centre ?? this.channel.hz });
+    // Only now it is known where a radio hears something that was never open before.
+    if (!capabilities && this.radio.capabilities && this.goHome(this.radio.capabilities)) {
+      await this.moveRadio(this.channel.hz);
+    }
     const { settings } = this.control;
     if (settings && !heard(passband(this.channel), { centre: settings.centre_hz, rate: settings.sample_rate_sps })) {
       this.fail({ message: "This radio does not receive " + formatFrequency(this.channel.hz) + "." });
     }
+  }
+
+  /** Nobody has chosen a frequency yet, and the radio hears nothing at the usual one. */
+  goHome(capabilities) {
+    const home = homeOf(capabilities);
+    if (this.channel.hz !== USUAL.channel.hz || home === USUAL.channel.hz) return false;
+    this.keepChannel({ hz: home });
+    return true;
   }
 
   /** Change settings of the radio, and remember them for the next time. */

@@ -47,10 +47,24 @@ class RadioError(Exception):
         super().__init__(detail or code)
 
 
+class Finished(NamedTuple):
+    """What there is to know of a spectrum that the radio has worked out itself. Its data
+    is one byte for each point, the lowest frequency first."""
+
+    #: The level of byte 0, and the step from one to the next.
+    floor_dbfs: float
+    step_db: float
+    #: The samples from the first to the last one that went into it. Most of them did not.
+    spanned: int
+    #: So many transforms were averaged. The window of each was that of Hann.
+    transforms: int
+
+
 class Block(NamedTuple):
     """What a radio delivered: samples as its mode says, or one finished spectrum."""
 
     data: bytes | memoryview
+    #: Of a finished spectrum those that went into it.
     samples: int
     #: Time of the first sample, in microseconds since 1970.
     start_us: int
@@ -58,6 +72,7 @@ class Block(NamedTuple):
     #: that there were some, this is an estimate.
     dropped: int = 0
     overload: bool = False
+    finished: Finished | None = None
 
 
 class Driver(abc.ABC):

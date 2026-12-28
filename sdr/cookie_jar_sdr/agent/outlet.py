@@ -14,12 +14,36 @@ from collections import deque
 from typing import Final
 
 from ..drivers.base import Block
-from ..link.samples import Tuned, samples_head, tuned_piece
+from ..link.samples import Tuned, samples_head, spectrum_head, tuned_piece
 from ..link.sockets import caller_uid
 
 log = logging.getLogger(__name__)
 
 _WAITING: Final = 8
+#: But if they are short, as many as are heard in this time. A chip that works out spectra
+#: itself sends some thousand in a second, and not evenly.
+_WAITING_US: Final = 150_000
+_MOST: Final = 2048
+
+
+def _head(piece: Block) -> bytes:
+    if piece.finished is None:
+        return samples_head(
+            len(piece.data),
+            start_us=piece.start_us,
+            lost=piece.dropped,
+            overload=piece.overload,
+        )
+    return spectrum_head(
+        len(piece.data),
+        start_us=piece.start_us,
+        lost=piece.dropped,
+        overload=piece.overload,
+        spanned=piece.finished.spanned,
+        transforms=piece.finished.transforms,
+        floor_dbfs=piece.finished.floor_dbfs,
+        step_db=piece.finished.step_db,
+    )
 
 
 class Outlet:
@@ -54,7 +78,8 @@ class Outlet:
                 return 0
             waiting.append(block)
             self._change.notify()
-            if len(waiting) <= _WAITING:
+            passed_us = block.start_us - waiting[0].start_us
+            if len(waiting) <= _WAITING or (0 <= passed_us < _WAITING_US and len(waiting) <= _MOST):
                 return 0
             old = waiting.popleft()
             missed = waiting[0].dropped + old.dropped + old.samples
@@ -97,12 +122,5 @@ class Outlet:
                 for part in tuned_piece(tuned):
                     end.sendall(part)
             if piece is not None:
-                end.sendall(
-                    samples_head(
-                        len(piece.data),
-                        start_us=piece.start_us,
-                        lost=piece.dropped,
-                        overload=piece.overload,
-                    )
-                )
+                end.sendall(_head(piece))
                 end.sendall(piece.data)

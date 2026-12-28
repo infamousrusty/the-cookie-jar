@@ -591,3 +591,21 @@ int libusb_bulk_transfer(libusb_device_handle *handle, unsigned char endpoint,
 	*given = 0;
 	return LIBUSB_ERROR_NOT_SUPPORTED;
 }
+
+/* What the module for the ESP32-S31 asks for besides. It must load, and finds none here. */
+
+const char *libusb_error_name(int code)
+{
+	return code ? "LIBUSB_ERROR" : "LIBUSB_SUCCESS";
+}
+
+int libusb_get_device_speed(libusb_device *device)
+{
+	(void)device;
+	return LIBUSB_SPEED_HIGH;
+}
+
+int libusb_handle_events_timeout(libusb_context *context, struct timeval *patience)
+{
+	return libusb_handle_events_timeout_completed(context, patience, NULL);
+}

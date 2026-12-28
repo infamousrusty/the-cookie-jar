@@ -32,7 +32,8 @@ class Meter:
 
     def begin(self, samples_per_s: int) -> None:
         """Count against the clock from the next samples on. After a change the radio
-        pauses, and what it heard until then is thrown away on purpose."""
+        pauses, and what it heard until then is thrown away on purpose. A rate of 0 is for a
+        radio that has no stream: between its bursts nothing is missing."""
         self._rate, self._start, self._came = samples_per_s, None, 0
         self._least_late = None
 

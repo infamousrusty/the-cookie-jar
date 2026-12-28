@@ -3,7 +3,8 @@
   "device_id": "d_00000000000000000000000000",
   "reported_at": "2026-12-27T00:00:00Z",
   "transport": "usb",
-  "chip": "",
+  "chip": "ESP32-S3",
+  "firmware": "",
   "operations": [
     "capture",
     "set_frequency",
@@ -37,7 +38,7 @@
       "longest_burst": 16380,
       "spectrum_sizes": [],
       "experimental": false,
-      "full_scale": null
+      "full_scale": 512.0
     },
     {
       "delivery": "spectrum",
@@ -103,7 +104,7 @@
       "longest_burst": null,
       "spectrum_sizes": [],
       "experimental": false,
-      "full_scale": null
+      "full_scale": 16384.0
     },
     {
       "delivery": "stream",
@@ -228,13 +229,14 @@
   },
   "correction": null,
   "lock_report": "unknown",
-  "retune_boundary": "unknown",
-  "retune_guard_s": 0.5,
+  "retune_boundary": "exact",
+  "retune_guard_s": 0.0,
   "simulated": false,
   "limitations": [
     "Receives only round the bands of its own chip. It is not a general receiver.",
     "Listens without a break and analyses a few percent of what it hears.",
     "A burst or a snapshot is a single moment, and nothing is heard between two.",
-    "Gain is an index and not a number of decibels."
+    "Gain is an index and not a number of decibels.",
+    "It has no command to transmit. Its makers say that the chip still can, for a moment, when it calibrates itself."
   ]
 }

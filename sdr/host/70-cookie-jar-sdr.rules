@@ -1,4 +1,4 @@
-# RTL-SDR sticks belong to the group sdr-usb, and to nobody else besides root. The
+# RTL-SDR sticks and streaming ESP32-S31 boards belong to the group sdr-usb, and to nobody else besides root. The
 # container with the agent is in it (SDR_USB_GROUP in sdr/.env). install.sh puts this
 # file into /etc/udev/rules.d. The numbers are those that librtlsdr knows
 # (cookie_jar_sdr/hardware/rtl2832u.py).
@@ -16,5 +16,8 @@ ATTR{idVendor}=="185b", ATTR{idProduct}=="0620|0650|0680", GROUP="sdr-usb", MODE
 ATTR{idVendor}=="1b80", ATTR{idProduct}=="d393|d394|d395|d397|d398|d39d|d3a4|d3a8|d3af|d3b0", GROUP="sdr-usb", MODE="0660"
 ATTR{idVendor}=="1d19", ATTR{idProduct}=="1101|1102|1103|1104", GROUP="sdr-usb", MODE="0660"
 ATTR{idVendor}=="1f4d", ATTR{idProduct}=="a803|b803|c803|d286|d803", GROUP="sdr-usb", MODE="0660"
+# An ESP32-S31 with the streaming firmware of ESP-SDR, which has these numbers for itself.
+# Boards with a serial port are not here: their numbers belong to every other board too.
+ATTR{idVendor}=="303a", ATTR{idProduct}=="4531", GROUP="sdr-usb", MODE="0660"
 
 LABEL="cookie_jar_sdr_end"

@@ -42,7 +42,7 @@ from .detect import (
     still_z,
 )
 from .machine import step
-from .plan import ASIDE, Channel, Look, Plan, Stretch, gap_s, make_plan
+from .plan import Channel, Look, Plan, Stretch, aside_hz, gap_s, make_plan
 from .signals import OCCUPIED, News, Signal
 
 log = logging.getLogger(__name__)
@@ -463,7 +463,7 @@ class Scan:
 
     def _from_aside(self, look: Look) -> Look:
         """The same places, with the middle of the radio at another one."""
-        aside = round(ASIDE * self._work.configuration.sample_rate_sps)
+        aside = aside_hz(self._work.configuration, self._offer)
         for centre in (look.centre_hz + aside, look.centre_hz - aside):
             if self._offer is None or self._offer.tunes(centre):
                 return look._replace(centre_hz=centre)

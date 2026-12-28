@@ -41,6 +41,9 @@ mkdir -p "$work/build-libusb"
   exit 1
 }
 
+# What is linked into one library and not handed out as a file of its own.
+inside="$work/inside"
+
 with_cmake() { # NAME OPTION...
   local name=$1
   shift
@@ -48,9 +51,9 @@ with_cmake() { # NAME OPTION...
     # Libraries of the same prefix find each other wherever the prefix is put.
     cmake -S "$work/$name" -B "$work/build-$name" \
       -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_INSTALL_PREFIX="$prefix" \
+      -DCMAKE_INSTALL_PREFIX="${into:-$prefix}" \
       -DCMAKE_INSTALL_LIBDIR=lib \
-      -DCMAKE_PREFIX_PATH="$prefix" \
+      -DCMAKE_PREFIX_PATH="$prefix;$inside" \
       -DCMAKE_INSTALL_RPATH="$prefix/lib" \
       "$@"
     cmake --build "$work/build-$name" -j"$jobs"
@@ -70,5 +73,25 @@ rtl=$!
 # Avahi would announce and search in the network. Only listed addresses are used.
 with_cmake SoapyRemote -DCMAKE_DISABLE_FIND_PACKAGE_Avahi=ON
 wait $rtl
+
+# The streaming firmware of the ESP32-S31 (experimental). Its control interface speaks
+# HTTP without encryption, so curl gets that and nothing else: no other protocol, no
+# cookies, no sign-in, no redirect to elsewhere, no settings from the environment.
+into=$inside with_cmake jsoncpp -DBUILD_SHARED_LIBS=OFF -DBUILD_OBJECT_LIBS=OFF \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DJSONCPP_WITH_TESTS=OFF \
+  -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF
+without=()
+for part in ALTSVC AWS COOKIES DICT DOH FILE FTP GOPHER HSTS HTTP_AUTH HTTPSIG IMAP IPFS LDAP \
+  LDAPS MQTT NETRC POP3 PROXY RTSP SMTP TELNET TFTP WEBSOCKETS; do
+  without+=("-DCURL_DISABLE_$part=ON")
+done
+into=$inside with_cmake curl -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
+  -DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF \
+  -DCURL_ENABLE_SSL=OFF -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF \
+  -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF -DENABLE_UNIX_SOCKETS=OFF \
+  "${without[@]}"
+PKG_CONFIG_PATH="$inside/lib/pkgconfig:$PKG_CONFIG_PATH" \
+  with_cmake SoapyESPSDR -DBUILD_TESTING=OFF
 
 built sources.txt

@@ -58,6 +58,23 @@ def test_only_the_agent_gets_devices():
     assert {v.split(":")[0] for v in named} == set(COMPOSE["volumes"])
 
 
+def test_a_board_at_a_serial_port_gets_that_port_and_nothing_else_changes():
+    added = yaml.safe_load((SDR / "compose.serial.yaml").read_text(encoding="utf-8"))
+    assert list(added) == ["services"]
+    assert list(added["services"]) == ["agent"]
+    agent = added["services"]["agent"]
+    assert set(agent) == {"devices", "group_add", "environment"}
+    [port] = agent["devices"]
+    # Without a port Compose says so, and starts nothing.
+    assert port.startswith("${SDR_SERIAL_DEVICE:?")
+    assert port.endswith("}:/dev/ttySDR0:rw")
+    assert agent["environment"]["SDR_SERIAL"] == "/dev/ttySDR0"
+    # Everything that the agent can do without it, it still can.
+    [before] = re.findall(r":-(.*)}", SERVICES["agent"]["environment"]["SDR_DRIVERS"])
+    [now] = re.findall(r":-(.*)}", agent["environment"]["SDR_DRIVERS"])
+    assert now == f"{before},espsdr"
+
+
 def test_only_two_services_have_a_network_and_only_this_machine_reaches_one():
     networks = {n: s.get("networks") for n, s in SERVICES.items() if "network_mode" not in s}
     assert networks == {"web": ["web"], "agent-net": ["radios"]}
@@ -175,5 +192,9 @@ def test_the_host_gives_exactly_the_sticks_that_the_driver_knows():
         rules,
         flags=re.M,
     )
-    assert {f"{maker}:{p}" for maker, products in given for p in products.split("|")} == USB_IDS
+    assert {f"{maker}:{p}" for maker, products in given for p in products.split("|")} == {
+        *USB_IDS,
+        # The streaming firmware of the ESP32-S31, and no other board of its maker.
+        "303a:4531",
+    }
     assert rules.count("ATTR{idVendor}") == len(given)

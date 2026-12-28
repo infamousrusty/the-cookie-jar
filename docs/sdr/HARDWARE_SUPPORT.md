@@ -16,7 +16,7 @@
 | Gain | 29 steps in dB | An index, not dB | An index | An index |
 | Frequency correction | Yes, in ppm | No | No | No |
 | Says when tuning fails | With the driver `rtlsdr` | No | No | No |
-| State | Built, not tested on hardware | Planned | Planned | Planned, experimental |
+| State | Built, not tested on hardware | Built, not tested on hardware | Built, not tested on hardware | Built, experimental, not tested on hardware |
 
 A stick on another machine is reached through SoapyRemote or rtl_tcp. That is built as
 well, and not tested on hardware. Other receivers that SoapySDR has a module for are
@@ -66,7 +66,8 @@ heard goes into a spectrum. By serial line every spectrum is a snapshot.
 
 A continuous stream of **samples** exists on two chips only: on the S3 by native USB
 with the ordinary firmware, and on the S31 with a program of its own that replaces
-the ordinary one. The two are drivers of their own. The S3 streams 16-bit samples up
+the ordinary one and is reached through SoapySDR. How to set up either is under
+[ESP32 boards](ESP32_INTEGRATION.md). The S3 streams 16-bit samples up
 to 125 kS/s; at 250 kS/s only 8-bit samples arrive whole. It is also the only chip
 that tunes in steps of 1 kHz. The others have steps of 1 MHz.
 
@@ -76,7 +77,8 @@ authors of ESP-SDR say that this can still transmit. Opening the port of some bo
 restarts them, and with that the calibration.
 
 ESP-SDR is licensed under GPL-3.0-or-later. This platform speaks its documented
-protocol and contains none of its code.
+protocol and contains none of its code. The image of the agent holds SoapyESPSDR, which is
+under the same licence, with its source.
 
 ## 4. Runs on real hardware
 

@@ -8848,6 +8848,12 @@
             "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
             "default": ""
           },
+          "firmware": {
+            "type": "string",
+            "maxLength": 80,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+            "default": ""
+          },
           "operations": {
             "type": "array",
             "items": {
@@ -11460,7 +11466,7 @@
       },
       "ScanRequest": {
         "title": "ScanRequest",
-        "description": "Begin to scan with this radio and these settings of it. There is one scan for each\nradio at most. The higher the rate, the more is heard at once.",
+        "description": "Begin to scan with this radio and these settings of it. There is one scan for each\nradio at most. The higher the rate, the more is heard at once. A radio that delivers in\nanother way than as a stream, and the size of its own spectra, are named here too.",
         "type": "object",
         "properties": {
           "profile_id": {
@@ -11475,6 +11481,23 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 1000000000
+          },
+          "delivery": {
+            "$ref": "#/components/schemas/Delivery",
+            "default": "stream"
+          },
+          "spectrum_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 16,
+                "maximum": 65536
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "automatic_gain": {
             "type": "boolean",

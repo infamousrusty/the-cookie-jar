@@ -255,6 +255,8 @@ class Scans:
             revision=0,
             centre_hz=0,
             sample_rate_sps=wanted.sample_rate_sps,
+            delivery=wanted.delivery,
+            spectrum_size=wanted.spectrum_size,
             automatic_gain=wanted.automatic_gain,
             gain=wanted.gain,
             correction_ppm=wanted.correction_ppm,

@@ -135,13 +135,15 @@ async def browser():
 
 
 @contextlib.asynccontextmanager
-async def console(**description):
+async def console(board=None, **description):
     """A platform with one radio in service, and people in front of it. ``visit`` gives
-    one more, and at the end nothing may have gone wrong in any of their browsers."""
+    one more, and at the end nothing may have gone wrong in any of their browsers. The
+    radio is a simulated one, or this ESP32 board."""
     visitors = []
-    async with platform(console=Console(CONSOLE)) as p, Machine(p.paths) as machine:
+    async with platform(console=Console(CONSOLE)) as p, _machine(p, board) as machine:
         admin = await p.administrator()
-        machine.plug(**{"signals": SIGNALS, "noise_dbfs": -70, **description})
+        if board is None:
+            machine.plug(**{"signals": SIGNALS, "noise_dbfs": -70, **description})
         radio = (await until(lambda: _radios(p, admin)))[0]
         desk = Desk(p, admin, radio["device"]["device_id"])
         desk.machine = machine
@@ -155,6 +157,13 @@ async def console(**description):
 
             yield p, desk, visit
             assert [one.complaints for one in visitors] == [[] for _ in visitors]
+
+
+def _machine(p, board):
+    machine = Machine(p.paths)
+    if board is not None:
+        board.beside(machine)
+    return machine
 
 
 async def _radios(p, cookie):

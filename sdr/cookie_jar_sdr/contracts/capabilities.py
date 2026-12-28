@@ -208,6 +208,8 @@ class DeviceCapabilities(Contract, frozen=True, kw_only=True):
     transport: Transport
     #: What receives in it, as the radio says after it was opened, such as its tuner.
     chip: Label = ""
+    #: The program on it, for a radio that has one of its own.
+    firmware: Label = ""
     operations: Annotated[tuple[Operation, ...], Meta(min_length=1, max_length=len(Operation))]
     #: A delivery can be there more than once. The ESP32-C6 listens without a break
     #: at 256 points and in snapshots at the larger sizes. The ESP32-S3 has its
@@ -278,6 +280,12 @@ class DeviceCapabilities(Contract, frozen=True, kw_only=True):
         """Whether the radio accepts the frequency."""
         return hertz % self.tuning_step_hz == 0 and any(
             r.low_hz <= hertz <= r.high_hz for r in self.frequency
+        )
+
+    def receives(self, hertz: int) -> bool:
+        """Whether it also hears something there, as far as anybody has tried."""
+        return self.tunes(hertz) and any(
+            r.verified and r.low_hz <= hertz <= r.high_hz for r in self.frequency
         )
 
     def check(self, wanted: ReceiverConfiguration) -> None:

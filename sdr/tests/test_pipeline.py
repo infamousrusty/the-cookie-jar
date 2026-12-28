@@ -150,6 +150,30 @@ def test_a_slow_listener_misses_the_oldest_and_is_told_how_much(side):
         assert number >= _WAITING
 
 
+def test_many_short_pieces_may_wait_as_long_as_a_few_long_ones(side):
+    """A chip sends the spectra that it works out as fast as the line takes them."""
+
+    def spectrum(number, every_us=330):
+        return block(number)._replace(data=bytes(256), start_us=1_000_000 + number * every_us)
+
+    side.outlet.tune(tuned())
+    with side.fetch() as end:
+        side.listened()
+        while side.outlet._waiting:
+            time.sleep(0.01)
+        # Nobody reads yet, and what the socket takes meanwhile is no part of this.
+        end.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1)
+        assert {side.outlet.send(spectrum(number)) for number in range(400)} == {0}
+        thrown_away = [side.outlet.send(spectrum(number)) for number in range(400, 9_000)]
+        assert sum(thrown_away) > 0
+        assert len(side.outlet._waiting) <= 150_000 // 330 + 2
+        side.outlet.tune(tuned(revision=2))
+        # Also if the clock of the board stands still there is an end.
+        for _ in range(5_000):
+            side.outlet.send(spectrum(1, 0))
+        assert len(side.outlet._waiting) <= 2_049
+
+
 def test_a_new_setting_does_not_wait_behind_samples_of_the_old_one(side):
     side.outlet.tune(tuned())
     with side.fetch() as end:
@@ -505,13 +529,13 @@ def test_the_samples_of_another_radio_are_not_taken(side, caplog):
         side.listened(False)
 
 
-def test_a_radio_that_gives_no_samples_is_not_worked_out(side, caplog):
-    spectra = tuned(delivery=Delivery.SPECTRUM, spectrum_size=256, sample_format=None)
-    side.outlet.tune(spectra)
+@pytest.mark.parametrize("delivery", [Delivery.STREAM, Delivery.BURST])
+def test_samples_of_no_known_format_are_not_worked_out(side, caplog, delivery):
+    side.outlet.tune(tuned(delivery=delivery, sample_format=None))
     one = Listened(side.path)
     one.pipeline.start()
     until(lambda: not one.pipeline.works)
-    assert "cannot be understood: delivery" in caplog.text
+    assert "cannot be understood: samples without a format" in caplog.text
 
 
 def test_it_can_be_stopped_at_any_time(side, tmp_path):
@@ -682,7 +706,9 @@ def test_signals_are_told_once_a_second_also_with_one_line_a_second(monkeypatch)
         assert np.diff(ends).min() > 0.6 * RATE
         assert np.mean(np.diff(ends)) == pytest.approx(RATE, rel=0.05)
     # On a slow machine a line can be longer. Even then there are no more of them.
-    lines = [Line(np.empty(0), i * 700_000, 700_000, 1, 0, False, 1.0) for i in range(100)]
+    lines = [
+        Line(np.empty(0), i * 700_000, 700_000, 1, 0, False, 1.0, Window.HANN) for i in range(100)
+    ]
     assert sum(setting.is_list_due(2, line) for line in lines) == 70
     # After a break the next one is told, and not all that were missed.
     list(setting.spectrometer.feed(np.zeros(20_000, np.complex64), lost=5 * RATE))

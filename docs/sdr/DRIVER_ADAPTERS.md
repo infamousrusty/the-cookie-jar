@@ -13,13 +13,14 @@ does not know which one is behind it.
 | Name | Radios | Library | Which agent |
 | --- | --- | --- | --- |
 | `rtlsdr` | Sticks with an RTL2832U, such as the NESDR SMArt v4 | librtlsdr | `agent` |
-| `soapy` | The same sticks, and SoapyRemote servers | SoapySDR with its modules for both | `agent`, `agent-net` |
+| `soapy` | The same sticks, SoapyRemote servers, and the ESP32-S31 with the streaming firmware | SoapySDR with its modules for these | `agent`, `agent-net` |
+| `espsdr` | ESP32 boards with the ordinary firmware of ESP-SDR, at a serial port | none | `agent` |
 | `rtltcp` | A stick on another machine behind the program `rtl_tcp` | none | `agent-net` |
 | `simulated` | None: signals that are described in a file, for tests | none | not in the image of the agent |
 
 `rtlsdr` is the best choice for a stick. It is the only one that says whether the tuner
-holds the frequency, and it can give a stick its exact gain. Drivers for ESP32 boards
-follow with PR10.
+holds the frequency, and it can give a stick its exact gain. Everything about ESP32 boards
+is under [ESP32 boards as receivers](ESP32_INTEGRATION.md).
 
 Other radios that SoapySDR has a module for are possible, but no such module is in
 the image, and none is tested.
@@ -49,6 +50,12 @@ them.
 
 What is *without an answer* is taken as done. If the server has not done it, nobody
 knows.
+
+`espsdr` does the same with what a board has. It finds the ports that `SDR_SERIAL` lists, and
+opens none to look. It tells its capabilities from what the board says when it is opened. It
+gives bursts, spectra or a narrow stream, sets frequency, rate and gain between two of them,
+and has no correction. Damaged and missing frames are counted as lost samples, and one that does not answer any
+more is reported as lost.
 
 ## 3. Choosing a driver
 
@@ -95,6 +102,9 @@ These are the places where a driver does more than pass a call on. Each has a te
   entry in `SDR_SOAPY` gives 8 radios at most, and 20 lines in ten seconds are kept.
 - Two sticks with the same serial number cannot be told apart by it. The second one is
   refused as `radio_busy`. `rtlsdr` can open both.
+- Its module for the **ESP32-S31** calls a name in the network that anybody can answer to if it
+  is told neither a USB board nor an address. So one of them has to be in `SDR_SOAPY`. It counts
+  itself what was lost, and that number is taken in place of the clock.
 - **rtl_tcp** answers nobody while it has a client, and needs five seconds after one. If
   this side is slow, it keeps the samples, so they arrive late and are not lost.
 
@@ -113,7 +123,7 @@ first; the probe opens it itself.
 docker compose -f sdr/compose.yaml exec agent sdrctl probe
 ```
 
-It takes a little more than ten minutes. It asks you to pull the stick out and to put it
+It takes a little more than ten minutes. It asks you to pull the radio out and to put it
 back, unless you add `--keep-plugged-in`. It checks:
 
 1. whether the stick is found and named, and what the tuner is;
@@ -132,12 +142,14 @@ can be passed on. Its last line belongs into the table in
 | `--driver` | One of those in `SDR_DRIVERS` | the first |
 | `--place` | Which radio, if there are several | the only one |
 | `--minutes` | How long to listen | 10 |
-| `--frequency` | In hertz | 100000000 |
-| `--rate` | Samples a second | 2400000 |
+| `--frequency` | In hertz | 100000000; with `espsdr` 2440000000 |
+| `--rate` | Samples a second | 2400000; with `espsdr` 40000000 |
+| `--delivery` | `stream`, `burst` or `spectrum`, for a radio that has several | `stream`; with `espsdr` `burst` |
+| `--size` | Points of a spectrum, needed with `spectrum` | |
 
 ## 6. Where the libraries come from
 
-`sdr/native/build.sh` builds libusb, librtlsdr, SoapySDR and its two modules from the
+`sdr/native/build.sh` builds libusb, librtlsdr, SoapySDR and its three modules from the
 commits in `sdr/native/sources.txt`, because the packages of distributions are older.
 librtlsdr before 2.0.3 can hang when a USB transfer fails, and SoapyRemote before 0.5.4
 does not check the lengths in what a server sends. The reasons are in
@@ -145,7 +157,7 @@ does not check the lengths in what a server sends. The reasons are in
 
 librtlsdr is under the GPL, version 2 or later. Whoever passes the image of the agent on
 passes a program on that contains it, and then the GPL, version 3, holds for the whole of
-it. For that the sources of all five are in the image, in `/opt/sdr/share/sources`. No
+it. For that the sources of all of them are in the image, in `/opt/sdr/share/sources`. No
 image is published yet.
 
 ## 7. Add a driver

@@ -7,26 +7,31 @@ from typing import Annotated
 
 from msgspec import Meta
 
-from ..contracts import Lockout, Part, ScanJob, SignalEvent
+from ..contracts import Delivery, Lockout, Part, ScanJob, SignalEvent
 from ..contracts.activity import EventId
 from ..contracts.base import Hertz, SampleRate, UtcTime
 from ..contracts.devices import DeviceId
 from ..contracts.scanning import JobId, ProfileId
-from .radios import Gain, Ppm
+from .radios import Gain, Points, Ppm
 
 
 class ScanRequest(Part, frozen=True, kw_only=True):
     """Begin to scan with this radio and these settings of it. There is one scan for each
-    radio at most. The higher the rate, the more is heard at once."""
+    radio at most. The higher the rate, the more is heard at once. A radio that delivers in
+    another way than as a stream, and the size of its own spectra, are named here too."""
 
     profile_id: ProfileId
     device_id: DeviceId
     sample_rate_sps: SampleRate
+    delivery: Delivery = Delivery.STREAM
+    spectrum_size: Points | None = None
     automatic_gain: bool = False
     gain: Gain | None = None
     correction_ppm: Ppm = 0.0
 
     def __post_init__(self) -> None:
+        if (self.delivery is Delivery.SPECTRUM) != (self.spectrum_size is not None):
+            raise ValueError("a spectrum size is given exactly when the radio delivers spectra")
         if self.automatic_gain and self.gain is not None:
             raise ValueError("gain is either automatic or a value")
 

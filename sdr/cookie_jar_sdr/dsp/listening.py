@@ -14,7 +14,7 @@ from typing import Final
 
 import msgspec
 
-from ..contracts import ContractError, Delivery, SessionState
+from ..contracts import ContractError, SessionState
 from ..contracts.frames import numbered
 from ..contracts.streaming import AudioChannel
 from ..link.decoders import DecoderWork, WorkerIs
@@ -91,7 +91,7 @@ class Listening:
     def heard(self, agent: str, report: Report) -> Report:
         """An agent says how a radio is. Gives the same with what we know of it."""
         settings, radio = report.configuration, self._radios.get(report.device_id)
-        if settings is None or settings.delivery is not Delivery.STREAM or report.state.ended:
+        if settings is None or report.state.ended:
             self._close(report.device_id)
             return report
         if radio is None or (radio.agent, radio.run) != (agent, settings.run):

@@ -50,6 +50,8 @@ class Line(NamedTuple):
     overload: bool
     #: How many independent pieces the mean is worth.
     looks: float
+    #: How the samples of each piece were weighted.
+    window: Window
 
 
 class _Doubt:
@@ -176,6 +178,7 @@ class _Watcher:
             lost=self._lost,
             overload=self._overload,
             looks=1 / self._doubt.variance,
+            window=self.view.window,
         )
         self._line_end = self._end
         self._sum, self._pieces, self._used, self._lost = None, 0, 0, 0
@@ -183,7 +186,7 @@ class _Watcher:
         return line
 
 
-class _Pieces[K: Hashable]:
+class Pieces[K: Hashable]:
     """The stream cut in one way, for all watchers who want that."""
 
     def __init__(self, cut: Cut, place: int, one_of: int) -> None:
@@ -227,7 +230,7 @@ class Spectrometer[K: Hashable]:
 
     def __init__(self, rate: int, slowed: Mapping[Cut, int] | None = None) -> None:
         self._rate = rate
-        self._cuts: dict[Cut, _Pieces[K]] = {}
+        self._cuts: dict[Cut, Pieces[K]] = {}
         self._kept: Samples = np.empty(0, np.complex64)
         self._first = 0
         #: Of what pieces are left out: one of so many is worked out. This is kept when
@@ -245,7 +248,7 @@ class Spectrometer[K: Hashable]:
         hop = max(1, min(view.size, self._rate // view.frames_per_s))
         cut = (view.size, view.window, hop)
         if cut not in self._cuts:
-            self._cuts[cut] = _Pieces(cut, self.place, self.slowed.get(cut, 1))
+            self._cuts[cut] = Pieces(cut, self.place, self.slowed.get(cut, 1))
         self._cuts[cut].watchers[key] = _Watcher(view, self._rate)
 
     def unwatch(self, key: K) -> None:
@@ -253,6 +256,10 @@ class Spectrometer[K: Hashable]:
             pieces.watchers.pop(key, None)
             if not pieces.watchers:
                 del self._cuts[cut]
+
+    def arrive(self, lost: int, start_us: int) -> int:
+        """The place of samples that come now, after so many lost ones."""
+        return self.place + lost
 
     # --- on a machine that is too slow ---
 
@@ -312,7 +319,7 @@ class Spectrometer[K: Hashable]:
         self._kept = self._kept[needed - self._first :].copy()
         self._first = needed
 
-    def _work(self, pieces: _Pieces[K]) -> Iterator[tuple[K, Line]]:
+    def _work(self, pieces: Pieces[K]) -> Iterator[tuple[K, Line]]:
         step, at_once = pieces.step, max(1, _AT_ONCE // pieces.size)
         while (count := (self.place - pieces.next - pieces.size) // step + 1) > 0:
             count = min(count, at_once)

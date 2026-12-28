@@ -482,7 +482,10 @@ without encryption. From another computer, use a tunnel:
 | --- | --- | --- |
 | `SDR_USB_GROUP` | Number of the group that owns the sticks. Written by `install.sh` | no stick can be opened |
 | `SDR_PORT` | Port on this machine | 8460 |
-| `SDR_DRIVERS` | Drivers for sticks, the first choice first | `rtlsdr,soapy` |
+| `SDR_DRIVERS` | Drivers for sticks and boards, the first choice first | `rtlsdr,soapy`, and `espsdr` with `compose.serial.yaml` |
+| `SDR_USB_SOAPY` | What `soapy` looks for besides sticks at this machine, such as `driver=espsdr,usb=1` | sticks only |
+| `SDR_SERIAL_DEVICE` | With `compose.serial.yaml`: the port of an [ESP32 board](ESP32_INTEGRATION.md), such as `/dev/serial/by-id/…` | Compose says that it is missing |
+| `SDR_SERIAL_GROUP` | Number of the group that this port belongs to | 20, which is `dialout` in Debian |
 | `COMPOSE_PROFILES` | `network` starts `agent-net`, for radios in the network | it does not start |
 | `SDR_AGENTS` | `agent,agent-net` if both run | `agent` |
 | `SDR_NET_DRIVERS` | Drivers for radios in the network | `rtltcp,soapy` |
@@ -527,6 +530,7 @@ service `web` stands in front.
 | `SDR_DRIVERS` | For `agent`: the [drivers](DRIVER_ADAPTERS.md), with commas between them, the first choice first | the agent does not start |
 | `SDR_RTLTCP` | For the driver `rtltcp`: addresses with a port, such as `192.0.2.5:1234`, with semicolons between them | no such radio |
 | `SDR_SOAPY` | For the driver `soapy`: radios besides sticks, as SoapySDR writes them, such as `driver=remote,remote=tcp://192.0.2.5:55132`, with semicolons between them | sticks only |
+| `SDR_SERIAL` | For the driver `espsdr`: the serial ports with a board, such as `/dev/ttyACM0`, with semicolons between them | no such radio |
 | `SDR_NATIVE_DIR` | For `agent`: the folder with the libraries that `sdr/native/build.sh` has built | those of the system |
 | `SDR_SYSFS_DIR` | For `agent`: where Linux describes its devices. For tests | `/sys` |
 | `SDR_SIGN_IN` | For `api` and `controller`: `home-assistant` where the app stands in front and says who somebody is. `api` then has no port and takes nobody but root at its socket | accounts with passwords |

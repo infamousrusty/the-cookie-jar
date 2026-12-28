@@ -133,6 +133,8 @@ services:
     environment:
       <<: *environment
       SDR_DRIVERS: ${SDR_DRIVERS:-rtlsdr,soapy}
+      # What SoapySDR shall look for besides sticks, such as driver=espsdr,usb=1
+      SDR_SOAPY: ${SDR_USB_SOAPY:-}
     volumes:
       - run-agent:/run/sdr/agent
       - type: bind

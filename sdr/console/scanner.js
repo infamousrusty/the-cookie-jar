@@ -7,10 +7,10 @@
 
 import { button, confirmButton, field, formatNumber, h, once, placeholder, render, select, setText, table, viewHeader } from "./ui.js";
 import { number, keyIn, keyed, radioControls, rewriting, seenAs, sheet, toggle, why, withKey } from "./controls.js";
-import { recall, remember } from "./notes.js";
+import { oneOf, recall, remember } from "./notes.js";
 import { toPage } from "./place.js";
 import { profileFields } from "./profile.js";
-import { ratesOf, settingsFor, waysOf } from "./radio.js";
+import { ratesOf, settingsFor } from "./radio.js";
 import { OLD, facts } from "./receivers.js";
 import {
   FRESH, formatDuration, formatMoment, heardText, isOver, isPaused, lockoutOf, roundText, scanReason, scanState,
@@ -314,8 +314,8 @@ class Scanner {
       h("p", { class: "muted", text: "The higher the sample rate, the more the radio hears at once. The scan goes on when this page is closed, and gives way to everybody who wants the radio." }),
     ], "Start", async () => {
       const device_id = which.value;
-      const { sample_rate_sps, gain, automatic_gain, correction_ppm } = settings;
-      const radio = automatic_gain ? { automatic_gain } : { gain };
+      const { sample_rate_sps, delivery, spectrum_size, gain, automatic_gain, correction_ppm } = settings;
+      const radio = { delivery, spectrum_size, ...(automatic_gain ? { automatic_gain } : { gain }) };
       try {
         await this.app.ask("POST", "/scan-jobs", { profile_id: profile.profile_id, device_id, sample_rate_sps, correction_ppm, ...radio });
       } catch (refusal) {
@@ -331,11 +331,14 @@ class Scanner {
 /** The settings for a scan: as the last time with this radio, or with the highest rate that it takes for sure. */
 function wished(deviceId, capabilities) {
   const figure = (value) => typeof value === "number" && Number.isFinite(value);
-  const kept = recall("scan settings " + deviceId, {}, { sample_rate_sps: figure, gain: figure, automatic_gain: (value) => value === true, correction_ppm: figure });
+  const kept = recall("scan settings " + deviceId, {}, {
+    sample_rate_sps: figure, gain: figure, automatic_gain: (value) => value === true, correction_ppm: figure,
+    delivery: oneOf(["stream", "burst", "spectrum"]), spectrum_size: figure,
+  });
   if (!capabilities) return { sample_rate_sps: USUAL_RATE, correction_ppm: 0, ...kept };
-  const { delivery, size } = waysOf(capabilities).find((way) => way.delivery === "stream") ?? waysOf(capabilities)[0];
-  const highest = ratesOf(capabilities, delivery, size).filter(({ reliable }) => reliable).at(-1)?.sps;
-  return settingsFor(capabilities, { sample_rate_sps: highest, ...kept });
+  const { delivery, spectrum_size: size } = settingsFor(capabilities, kept);
+  const highest = ratesOf(capabilities, delivery, size ?? null).filter(({ reliable }) => reliable).at(-1)?.sps;
+  return settingsFor(capabilities, { sample_rate_sps: highest, ...kept, delivery, spectrum_size: size });
 }
 
 function settingRows(capabilities, settings) {
@@ -348,6 +351,7 @@ function settingRows(capabilities, settings) {
   }
   const fields = radioControls(capabilities, (part) => {
     if ("gain" in part) delete settings.automatic_gain;
+    if ("delivery" in part) delete settings.spectrum_size;
     Object.assign(settings, part);
     fields.show(settings);
   });

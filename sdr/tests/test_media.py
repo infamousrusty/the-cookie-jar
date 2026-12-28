@@ -272,9 +272,10 @@ def test_a_thread_works_as_long_as_its_radio_is_open(made):
         assert [one.works for one in made] == [False, False, True]
         heard("agent-net", report(run=2, state=SessionState.CLOSED))
         assert not made[-1].works
+        # One that works out its own spectra is looked after in the same way.
         spectra = report(run=3, delivery=Delivery.SPECTRUM, spectrum_size=256)
-        assert heard("agent", spectra) == spectra
-        assert len(made) == 3
+        assert heard("agent", spectra) == msgspec.structs.replace(spectra, load=0.0)
+        assert (len(made), made[-1].works) == (4, True)
 
     run(check())
 

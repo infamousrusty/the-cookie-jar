@@ -32,7 +32,7 @@ const SILENT = {
   frequency_hz: "The radio is tuned to another place.",
   bandwidth_hz: "The channel is too wide or too narrow for this mode.",
   sample_rate_sps: "The radio is too slow for so wide a channel.",
-  delivery: "This radio gives finished spectra, and those have no sound.",
+  delivery: "The radio hears only single moments now, or gives finished spectra. Those have no sound.",
 };
 
 /** The channel as the platform wants it, from one of the console. */

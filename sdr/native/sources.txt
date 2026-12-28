@@ -7,3 +7,7 @@ rtl-sdr         2.0.3    797f8143266d983c56d8f35d2d442527529dd8a5  GPL-2.0-or-la
 SoapySDR        0.9.0    8b0970debaec4cb206ba76d0a2ef986feaf39534  BSL-1.0           https://github.com/pothosware/SoapySDR
 SoapyRTLSDR     0.3.4    5b544e3d3a7ae97952742f42f8bb110fe62c3cd8  MIT               https://github.com/pothosware/SoapyRTLSDR
 SoapyRemote     0.5.4    bd10a2e4a916bf66f0faa36dca7f043d4268138c  BSL-1.0           https://github.com/pothosware/SoapyRemote
+SoapyESPSDR     0.3.0    81fe16e89ff31601c746a99ce93b05f6a1d1a2f1  GPL-3.0-or-later  https://github.com/ESPARGOS/SoapyESPSDR
+# Two libraries that SoapyESPSDR needs. They are linked into it and nowhere else.
+curl            8.24.0   e84766b621302deca6061aa5687a24e73bfaabbe  curl              https://github.com/curl/curl
+jsoncpp         1.9.7    3455302847cf1e4671f1d8f5fa953fd46a7b1404  MIT               https://github.com/open-source-parsers/jsoncpp

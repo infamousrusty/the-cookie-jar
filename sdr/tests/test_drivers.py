@@ -31,7 +31,9 @@ def way(request, monkeypatch) -> Iterator[Rig]:
 
 
 def test_every_driver_is_among_those_that_are_asked():
-    assert {way.partition("-")[0] for way in WAYS} == set(DRIVERS) == set(TITLES)
+    # An ESP32 hears neither at these frequencies nor without a break. ``test_espsdr`` asks it.
+    asked = {way.partition("-")[0] for way in WAYS} | {"espsdr"}
+    assert asked == set(DRIVERS) == set(TITLES)
 
 
 def test_a_search_finds_the_radio_and_opens_nothing(way):

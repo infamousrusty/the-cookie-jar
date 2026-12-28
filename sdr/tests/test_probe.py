@@ -173,11 +173,10 @@ def test_somebody_who_does_nothing(sockets, monkeypatch):
     assert said["change of frequency"][1] == "The radio is gone."
 
 
-def test_a_radio_that_loses_samples_or_goes_wrong_by_the_clock(monkeypatch):
+def test_a_radio_that_loses_samples_or_goes_wrong_by_the_clock(sockets, monkeypatch):
     lines = []
     report = p.Report(lines.append)
-    one = object.__new__(p.Probe)
-    one._report, one._wishes = report, p.Wishes(minutes=0.0005)
+    one = p.Probe(sockets.environment, p.Wishes(minutes=0.0005), report)
 
     class Played(p._Run):
         def __init__(self, came, dropped):

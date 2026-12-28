@@ -3,7 +3,8 @@
   "device_id": "d_00000000000000000000000000",
   "reported_at": "2026-12-27T00:00:00Z",
   "transport": "serial",
-  "chip": "",
+  "chip": "ESP32-S2",
+  "firmware": "",
   "operations": [
     "capture",
     "set_frequency",
@@ -37,7 +38,7 @@
       "longest_burst": 12284,
       "spectrum_sizes": [],
       "experimental": false,
-      "full_scale": null
+      "full_scale": 512.0
     },
     {
       "delivery": "spectrum",
@@ -182,7 +183,9 @@
   "simulated": false,
   "limitations": [
     "Receives only round the bands of its own chip. It is not a general receiver.",
+    "At 16 and 40 MS/s signals from outside the band appear inside it.",
     "A burst or a snapshot is a single moment, and nothing is heard between two.",
-    "Gain is an index and not a number of decibels."
+    "Gain is an index and not a number of decibels.",
+    "It has no command to transmit. Its makers say that the chip still can, for a moment, when it calibrates itself."
   ]
 }

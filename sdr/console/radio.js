@@ -23,18 +23,36 @@ const COMMON_RATES = [
   2_400_000, 2_560_000, 2_880_000, 3_200_000, 4_000_000, 5_000_000, 8_000_000, 10_000_000,
 ];
 const USUAL_RATE = 2_048_000;
+/** A stream with fewer samples a second shows too little to begin with. */
+const WIDE_ENOUGH = 1_000_000;
 /** For a radio that has never been open: nobody knows yet what it takes. Its refusal tells. */
 const FIRST_TRY = { centre_hz: 100_000_000, sample_rate_sps: USUAL_RATE };
 
 /** The ways in which a radio can deliver, each once: [delivery, size of its own spectra or null]. */
 export function waysOf(capabilities) {
-  return capabilities.modes.flatMap((mode) =>
-    (mode.spectrum_sizes.length ? mode.spectrum_sizes : [null]).map((size) => ({
-      delivery: mode.delivery,
-      size,
-      experimental: mode.experimental,
-    })),
-  );
+  const found = new Map();
+  for (const { delivery, spectrum_sizes: sizes, experimental } of capabilities.modes) {
+    for (const size of sizes.length ? sizes : [null]) {
+      const key = delivery + size;
+      if (!found.has(key)) found.set(key, { delivery, size, experimental });
+    }
+  }
+  return [...found.values()];
+}
+
+/**
+ * The way that shows most, for whoever has not chosen one: every sample, unless that is only
+ * a narrow piece of what the radio can hear, or else the finest spectrum without a break.
+ */
+export function usualWay(capabilities) {
+  const ways = waysOf(capabilities);
+  const highest = (mode) => Math.max(...mode.sample_rate.map((rate) => rate.high_sps));
+  const isNarrow = capabilities.modes.every((mode) => mode.delivery !== "stream" || highest(mode) < WIDE_ENOUGH);
+  const whole = capabilities.modes.find((mode) => mode.delivery === "spectrum" && mode.continuous_capture);
+  const stream = ways.find((way) => way.delivery === "stream");
+  if (stream && !isNarrow) return stream;
+  if (whole) return ways.find((way) => way.delivery === "spectrum" && way.size === whole.spectrum_sizes.at(-1));
+  return ways[0];
 }
 
 /** The rates of one way: [{sps, reliable}], rising. */
@@ -72,20 +90,33 @@ export function nearestCentre(capabilities, hz) {
     .sort((a, b) => Math.abs(a - hz) - Math.abs(b - hz))[0];
 }
 
+/** Where to begin: at the usual place, or else in the middle of where the radio surely hears something. */
+export function homeOf(capabilities) {
+  const usual = FIRST_TRY.centre_hz;
+  const sure = capabilities.frequency.filter(({ verified }) => verified);
+  if (!sure.length || sure.some(({ low_hz: low, high_hz: high }) => low <= usual && usual <= high)) return usual;
+  return nearestCentre(capabilities, (sure[0].low_hz + sure[0].high_hz) / 2);
+}
+
+/** Whether the radio takes this frequency although nobody has shown that it hears something there. */
+export function isInDoubt({ frequency }, hz) {
+  const there = frequency.filter(({ low_hz: low, high_hz: high }) => low <= hz && hz <= high);
+  return there.length > 0 && !there.some(({ verified }) => verified);
+}
+
 /** Settings that the radio takes, as near as it can to those that are wished for. */
 export function settingsFor(capabilities, wished = {}) {
   if (!capabilities) return { ...FIRST_TRY, ...wished };
   const ways = waysOf(capabilities);
   const way =
     ways.find((one) => one.delivery === wished.delivery && one.size === (wished.spectrum_size ?? null)) ||
-    ways.find((one) => one.delivery === "stream") ||
-    ways[0];
+    usualWay(capabilities);
   const rates = ratesOf(capabilities, way.delivery, way.size);
   const distance = (rate) => Math.abs(rate.sps - USUAL_RATE) + (rate.reliable ? 0 : 1e12);
   const usual = rates.toSorted((a, b) => distance(a) - distance(b))[0].sps;
   const { gain } = capabilities;
   const settings = {
-    centre_hz: nearestCentre(capabilities, wished.centre_hz ?? FIRST_TRY.centre_hz),
+    centre_hz: nearestCentre(capabilities, wished.centre_hz ?? homeOf(capabilities)),
     sample_rate_sps: takesRate(capabilities, way.delivery, way.size, wished.sample_rate_sps) ? wished.sample_rate_sps : usual,
     delivery: way.delivery,
     correction_ppm: wished.correction_ppm ?? 0,

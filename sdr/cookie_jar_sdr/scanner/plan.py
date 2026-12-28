@@ -158,6 +158,15 @@ def gap_s(timing: Timing) -> float:
     return timing.resume_after_s if timing.resume is Resume.SILENCE else _GAP_S
 
 
+def aside_hz(configuration: ReceiverConfiguration, offer: DeviceCapabilities | None) -> int:
+    """How far to tune aside for a second look, in steps that the radio has."""
+    width, step = configuration.sample_rate_sps, 1
+    if offer is not None:
+        width = min(width, offer.mode(configuration).widest_span_hz)
+        step = offer.tuning_step_hz
+    return max(1, round(ASIDE * width / step)) * step
+
+
 class _Radio:
     """What the radio can be tuned to, and how much of it can be judged at once."""
 
@@ -168,7 +177,20 @@ class _Radio:
         span = USABLE * self.rate
         if offer is not None:
             span = min(span, offer.mode(configuration).widest_span_hz)
-        self.room = max(1, int(span))
+        #: So much can be judged at once.
+        self.span = max(1, int(span))
+        #: And so much of it without a gap between two tunings. A radio with wide steps can
+        #: rarely be tuned to the middle of a place, and the second look, from aside, has to
+        #: hear all of it as well.
+        self.room = self.span
+        #: As far from where the radio is tuned to can a place reach.
+        self.half = self.span // 2
+        if offer is not None and offer.tuning_step_hz > 1:
+            step, reach = offer.tuning_step_hz, (USABLE + 2 * ASIDE) * self.rate
+            reach = min(reach, offer.mode(configuration).widest_span_hz)
+            reach -= 2 * aside_hz(configuration, offer)
+            self.room = max(1, min(self.span, int(reach)) - step)
+            self.half = (self.room + step) // 2
         self._offer = offer
 
     def _nearest(self, wanted: int, low: int, high: int) -> int | None:
@@ -190,7 +212,7 @@ class _Radio:
     def centre(self, low: int, high: int, gaps: Iterable[int] = ()) -> int:
         """Where to tune to, so that all between the two is heard. The middle of a radio is
         best in a gap, because many radios make a signal of their own there."""
-        middle, half = (low + high) // 2, self.room // 2
+        middle, half = (low + high) // 2, self.half
         first, last = min(high - half, middle), max(low + half, middle)
         for wanted in sorted(gaps, key=lambda gap: abs(gap - middle)):
             if first <= wanted <= last and self._nearest(wanted, wanted, wanted) is not None:
@@ -226,6 +248,25 @@ def _look(channels: tuple[Channel, ...], radio: _Radio) -> Look:
     aside = max(1, radio.rate // 32)
     gaps = [(a[1] + b[0]) // 2 for a, b in itertools.pairwise(taken)]
     return Look.at(radio.centre(low, high, [low - aside, *gaps, high + aside]), channels)
+
+
+def _believed(look: Look, offer: DeviceCapabilities | None) -> Look:
+    """The same look, but a radio that takes a frequency and is not known to receive there
+    has heard nothing there, whatever it delivers."""
+    if offer is None:
+        return look
+    sure = _joined((one.low_hz, one.high_hz) for one in offer.frequency if one.verified)
+    taken = _joined((one.low_hz, one.high_hz) for one in offer.frequency)
+    places = [(one.low_hz, one.high_hz) for one in look.channels]
+    places += [(one.low_hz, one.high_hz) for one in look.stretches]
+    in_doubt = _common(places, taken) - _common(places, sure)
+    return look._replace(heard_hz=max(0, look.heard_hz - in_doubt)) if in_doubt else look
+
+
+def _common(some: Iterable[tuple[int, int]], others: Iterable[tuple[int, int]]) -> int:
+    """How much lies in both, where neither overlaps itself after :func:`_joined`."""
+    pairs = itertools.product(_joined(some), _joined(others))
+    return sum(max(0, min(a[1], b[1]) - max(a[0], b[0])) for a, b in pairs)
 
 
 def _open(one: ScanRange, locked: Locked) -> Iterator[Stretch]:
@@ -319,7 +360,7 @@ def make_plan(
         widths = [one.high_hz - one.low_hz for one in channels]
     counted = []
     for look in looks:
-        counted.append(look)
+        counted.append(_believed(look, offer))
         if len(counted) > _MOST_WINDOWS:
             raise ContractError("too_many", "tunings")
     if not counted:
@@ -339,7 +380,7 @@ def make_plan(
         ),
         view=view,
         lines=lines,
-        narrow=2 * max(widths) >= radio.room,
+        narrow=2 * max(widths) >= radio.span,
         widest_hz=max(widths),
         locked=locked,
     )

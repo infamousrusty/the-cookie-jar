@@ -14,6 +14,7 @@ DRIVERS: Final[dict[str, str]] = {
     "rtlsdr": "rtlsdr",
     "soapy": "soapy",
     "rtltcp": "rtltcp",
+    "espsdr": "espsdr",
     "simulated": "simulated",
 }
 
@@ -22,6 +23,7 @@ TITLES: Final[dict[str, str]] = {
     "rtlsdr": "RTL-SDR stick by USB",
     "soapy": "SoapySDR, also through a SoapyRemote server",
     "rtltcp": "RTL-SDR stick behind an rtl_tcp server",
+    "espsdr": "ESP32 board with ESP-SDR, by USB or serial line",
     "simulated": "Simulated radio",
 }
 

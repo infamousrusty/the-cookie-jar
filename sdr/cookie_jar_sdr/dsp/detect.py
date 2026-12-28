@@ -63,8 +63,13 @@ def level_dbfs(power: float) -> float:
     return min(_LOUDEST_DBFS, decibels(power))
 
 
-def noise_floor(power: Power, looks: float) -> float:
-    """The mean power of the noise in one point."""
+def noise_floor(power: Power, looks: float, heard: float = 1.0) -> float:
+    """The mean power of the noise in one point. ``heard`` is the part of the line, round its
+    middle, that the filter of the radio lets through: the quiet edges beside it are no
+    noise floor, or everything between them would stand out."""
+    if heard < 1:
+        edge = min(round(len(power) * (1 - heard) / 2), len(power) // 2 - 8)
+        power = power[edge : len(power) - edge]
     place = int(len(power) * _QUARTER)
     quarter = float(np.partition(power, place)[place])
     return max(quarter / _spread(looks, _QUARTER_Z), _NOTHING)

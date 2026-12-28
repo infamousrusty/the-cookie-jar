@@ -22,6 +22,7 @@ import msgspec
 
 from ..contracts import (
     ContractError,
+    Delivery,
     DriverReport,
     FoundRadio,
     ReceiverConfiguration,
@@ -120,11 +121,14 @@ class Work:
 
     def _began(self) -> None:
         self._last = time.monotonic()
-        self._meter.begin(self._present.sample_rate_sps)
+        # Only a stream has a number of samples that should have come by now.
+        streams = self._present.delivery is Delivery.STREAM
+        self._meter.begin(self._present.sample_rate_sps if streams else 0)
         if self._outlet is None:
             return
         offer = self._radio.capabilities
         mode = offer.mode(self._present)
+        narrow = mode.widest_span_hz < self._present.sample_rate_sps
         self._outlet.tune(
             Tuned(
                 configuration=self._present,
@@ -132,6 +136,7 @@ class Work:
                 sample_format=mode.sample_format,
                 full_scale=mode.full_scale,
                 simulated=offer.simulated,
+                filter_hz=mode.widest_span_hz if narrow else None,
             )
         )
 

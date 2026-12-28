@@ -88,6 +88,7 @@ nav:
       - Architecture: sdr/ARCHITECTURE.md
       - Hardware support: sdr/HARDWARE_SUPPORT.md
       - Drivers: sdr/DRIVER_ADAPTERS.md
+      - ESP32 boards: sdr/ESP32_INTEGRATION.md
       - Signal processing: sdr/DSP_PIPELINE.md
       - Band plan of the United Kingdom: sdr/BAND_PLANS.md
       - Scanner: sdr/SCANNER_ENGINE.md

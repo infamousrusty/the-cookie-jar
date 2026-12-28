@@ -46,6 +46,10 @@ class Room(Protocol):
     """What the radio hears, for as long as it is not set differently."""
 
     @property
+    def streams(self) -> bool:
+        """Whether it hears without a break. Nothing else has a sound."""
+
+    @property
     def band(self) -> Band:
         """All of it, cut into pieces."""
 
@@ -175,6 +179,9 @@ class Ear:
         room, wanted, before = self._room, self.wanted, self._chain
         self.problem, self._chain = None, None
         if room is None:
+            return
+        if not room.streams:
+            self.problem = ContractError("not_offered", "delivery")
             return
         low, high = wanted.band
         try:

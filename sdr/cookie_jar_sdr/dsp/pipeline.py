@@ -21,13 +21,14 @@ import numpy as np
 
 from ..contracts import ContractError, Delivery
 from ..contracts.frames import Flag, SpectrumFrame, Stamp
-from ..contracts.streaming import AudioChannel, Peak, Peaks, SpectrumView
+from ..contracts.streaming import AudioChannel, Peak, Peaks, SpectrumView, Window
 from ..link.decoders import DecoderChannel
-from ..link.samples import Heard, SamplesReader, Tuned
+from ..link.samples import Drawn, Heard, SamplesReader, Tuned
 from .channel import Band
-from .convert import Samples, converter
+from .convert import Converter, Samples, converter
 from .detect import decibels, level_dbfs, noise_floor, signals
 from .ear import Ear
+from .moments import Moments
 from .spectrum import Cut, Line, Power, Spectrometer
 from .tap import Tap
 from .windows import shape
@@ -92,6 +93,11 @@ def encoded(power: Power) -> tuple[float, bytes]:
     return floor, np.clip(steps, 0, 255).astype(np.uint8).tobytes()
 
 
+def _noise_points(line: Line) -> float:
+    """So many points of noise make the power of one carrier."""
+    return shape(line.window, len(line.power)).noise_points
+
+
 class _Setting:
     """Everything that holds until the radio is set differently."""
 
@@ -99,16 +105,25 @@ class _Setting:
         self.tuned = tuned
         self.configuration = tuned.configuration
         self.rate = tuned.configuration.sample_rate_sps
-        if tuned.sample_format is None or self.configuration.delivery is not Delivery.STREAM:
-            raise ContractError("not_offered", "delivery")
-        self.convert = converter(tuned.sample_format, tuned.full_scale)
+        #: Whether the radio hears without a break. Nothing else has a sound.
+        self.streams = self.configuration.delivery is Delivery.STREAM
+        #: Not there if the radio works out the spectrum itself.
+        self._convert: Converter | None = None
+        if self.configuration.delivery is not Delivery.SPECTRUM:
+            if tuned.sample_format is None:
+                raise ContractError("bad_record", "samples without a format")
+            self._convert = converter(tuned.sample_format, tuned.full_scale)
         # The crystal is off by the wanted correction, and the radio has made up for a
         # part of it. So it hears this much higher than it was told, and its clock runs
         # that much faster.
         true = (1 + self.configuration.correction_ppm * 1e-6) / (1 + tuned.applied_ppm * 1e-6)
         self.centre_hz = self.configuration.centre_hz * true
         self.span_hz = self.rate * true
-        self.spectrometer = Spectrometer[int](self.rate, slowed)
+        #: The part of the band that the filter of the radio lets through.
+        self.filtered = min(1.0, (tuned.filter_hz or self.rate) / self.rate)
+        self.spectrometer: Spectrometer[int] | Moments[int] = (
+            Spectrometer(self.rate, slowed) if self.streams else Moments(self.rate)
+        )
         #: Up to which place in the stream each watcher needs no new list of signals.
         self._listed: dict[int, int] = {}
         #: A place in the stream, and its time.
@@ -118,9 +133,29 @@ class _Setting:
         self._band_from = 0
 
     def hear(self, heard: Heard) -> Samples:
-        samples = self.convert(heard.data)
-        self._anchor = (self.spectrometer.place + heard.lost, heard.start_us)
+        if self._convert is None:
+            raise ContractError("bad_frame", "samples from a radio that gives spectra")
+        samples = self._convert(heard.data)
+        self._arrive(heard)
         return samples
+
+    def see(self, drawn: Drawn) -> Drawn:
+        if self._convert is not None:
+            raise ContractError("bad_frame", "a spectrum from a radio that gives samples")
+        self._arrive(drawn)
+        return drawn
+
+    def _arrive(self, piece: Heard | Drawn) -> None:
+        place = self.spectrometer.arrive(piece.lost, piece.start_us)
+        self._anchor = (place, piece.start_us)
+
+    def lines(self, heard: Samples | Drawn, piece: Heard | Drawn) -> Iterable[tuple[int, Line]]:
+        """The lines that are complete with this."""
+        if isinstance(self.spectrometer, Moments):
+            return self.spectrometer.feed(heard, piece.lost, overload=piece.overload)
+        if isinstance(heard, Drawn):  # see() refuses it
+            return ()
+        return self.spectrometer.feed(heard, piece.lost, overload=piece.overload)
 
     def time_us(self, place: int) -> int:
         anchor, at_us = self._anchor
@@ -173,7 +208,7 @@ class _Setting:
             self._band_from + place, length, frequency_hz=frequency_hz, lost=lost, flags=flags
         )
 
-    def frame(self, line: Line, view: SpectrumView, noise: float) -> bytes:
+    def frame(self, line: Line, noise: float) -> bytes:
         """A line as it goes to the watcher, but for the two numbers."""
         flags = Flag.GAP if line.lost else Flag.NONE
         if line.overload:
@@ -192,7 +227,7 @@ class _Setting:
             floor_dbfs=floor,
             step_db=_STEP_DB,
             noise_dbfs=level_dbfs(noise),
-            point_width_hz=shape(view.window, view.size).noise_points * self.span_hz / view.size,
+            point_width_hz=_noise_points(line) * self.span_hz / len(line.power),
             levels=levels,
         ).encode()
 
@@ -215,12 +250,13 @@ class _Setting:
             line.power,
             noise,
             line.looks,
-            window=view.window,
-            noise_points=shape(view.window, view.size).noise_points,
+            window=line.window,
+            noise_points=_noise_points(line),
             most=view.peaks,
         )
-        point_hz = self.span_hz / view.size
-        middle = view.size / 2
+        # A burst can be too short for the size that somebody wants.
+        point_hz = self.span_hz / len(line.power)
+        middle = len(line.power) / 2
         return Peaks(
             noise_dbfs=level_dbfs(noise),
             peaks=tuple(
@@ -322,10 +358,16 @@ class Pipeline:
                 continue
             if setting is None:
                 raise ContractError("bad_frame", "samples without a setting")
-            samples = setting.hear(piece)
-            self._take_changes(setting, len(samples) / setting.rate)
-            gauge.add(samples)
-            self._hand_over(setting, samples, piece)
+            if isinstance(piece, Heard):
+                samples = setting.hear(piece)
+                self._take_changes(setting, _passed_s(setting, len(samples)))
+                gauge.add(samples)
+                self._hand_over(setting, samples, piece)
+            else:
+                drawn = setting.see(piece)
+                self._take_changes(setting, _passed_s(setting, drawn.spanned))
+                gauge.see(drawn)
+                self._hand_over(setting, drawn, piece)
             if (vitals := gauge.look()) is not None:
                 self.vitals = vitals
                 self._keep_up(setting, vitals.busy)
@@ -363,21 +405,22 @@ class Pipeline:
             self._views[number] = wanted
             setting.spectrometer.watch(number, wanted)
 
-    def _hand_over(self, setting: _Setting, samples: Samples, heard: Heard) -> None:
+    def _hand_over(self, setting: _Setting, heard: Samples | Drawn, piece: Heard | Drawn) -> None:
         # The sound goes first: a line of the picture can wait, and an ear hears it.
-        shown = list(self._sounds(setting, samples, heard))
-        lines = setting.spectrometer.feed(samples, heard.lost, overload=heard.overload)
-        for key, line in lines:
+        shown = list(self._sounds(setting, heard, piece))
+        for key, line in setting.lines(heard, piece):
             view = self._views[key]
-            noise = noise_floor(line.power, line.looks)
+            noise = noise_floor(line.power, line.looks, setting.filtered)
             peaks = None
             if view.peaks and setting.is_list_due(key, line):
                 peaks = setting.peaks(line, view, noise)
-            shown.append(Shown(key, setting.frame(line, view, noise), peaks))
+            shown.append(Shown(key, setting.frame(line, noise), peaks))
         if shown:
             self._show(self, shown)
 
-    def _sounds(self, setting: _Setting, samples: Samples, heard: Heard) -> Iterable[Shown]:
+    def _sounds(
+        self, setting: _Setting, heard: Samples | Drawn, piece: Heard | Drawn
+    ) -> Iterable[Shown]:
         for number, ear in self._ears.items():
             why = Silence(None, "")
             if ear.problem is not None:
@@ -385,11 +428,12 @@ class Pipeline:
             if self._told.get(number) != why:
                 self._told[number] = why
                 yield Shown(number, note=why)
-            ear.note(heard.lost, overload=heard.overload)
-        if any(ear.problem is None for ear in self._ears.values()):
-            for piece in setting.band.feed(samples, heard.lost):
+            ear.note(piece.lost, overload=piece.overload)
+        can_hear = any(ear.problem is None for ear in self._ears.values())
+        if can_hear and not isinstance(heard, Drawn):
+            for part in setting.band.feed(heard, piece.lost):
                 for number, ear in self._ears.items():
-                    frame = ear.feed(piece)
+                    frame = ear.feed(part)
                     if frame is not None:
                         yield Shown(number, frame)
         else:
@@ -411,6 +455,11 @@ class Pipeline:
                 for (size, window, _), one_of in spectrometer.slowed.items()
             )
             log.info("%s: pieces worked out: %s", self.device_id, slowed or "all")
+
+
+def _passed_s(setting: _Setting, samples: int) -> float:
+    """How long this took. What comes now and then leaves time for changes in between."""
+    return samples / setting.rate if setting.streams else _VITALS_S
 
 
 class _Gauge:
@@ -439,6 +488,14 @@ class _Gauge:
     def add(self, samples: Samples) -> None:
         self._power += float(np.vdot(samples, samples).real)
         self._samples += len(samples)
+
+    def see(self, drawn: Drawn) -> None:
+        """The same from a spectrum: all its points together, of which the window has made
+        half as many again."""
+        levels = np.frombuffer(drawn.levels, np.uint8) * (drawn.step_db / 10)
+        power = 10 ** (drawn.floor_dbfs / 10) * float(np.power(10.0, levels).sum())
+        self._power += power / shape(Window.HANN, len(levels)).noise_points * drawn.spanned
+        self._samples += drawn.spanned
 
     def look(self) -> Vitals | None:
         passed = time.monotonic() - self._since
