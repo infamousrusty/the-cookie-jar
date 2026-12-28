@@ -123,6 +123,21 @@ def test_add_persists_and_round_trips(tmp_path) -> None:
     assert got.endpoint.usb == "10c4:ea60"
 
 
+def test_a_device_is_saved_where_a_directory_cannot_be_opened(tmp_path, monkeypatch) -> None:
+    really_open = os.open
+
+    def on_windows(path, *how):
+        if os.path.isdir(path):
+            raise PermissionError(13, "Permission denied")
+        return really_open(path, *how)
+
+    monkeypatch.delattr(os, "O_DIRECTORY")
+    monkeypatch.setattr(os, "open", on_windows)
+    path = tmp_path / "devices.json"
+    device = Registry.load(path).add(label="Shed", adapter="marauder", endpoint=_endpoint())
+    assert device.device_id in Registry.load(path)
+
+
 def test_written_file_is_0600(tmp_path) -> None:
     path = tmp_path / "devices.json"
     reg = Registry.load(path)
