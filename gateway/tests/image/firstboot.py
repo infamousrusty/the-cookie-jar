@@ -13,6 +13,8 @@ for n in range(int(sys.argv[2])):
         time.sleep(.3)
     print(n, f"write {w:.0f}s", "FAILED" if "failed" in said else "starts" if "starting" in said else "nothing", flush=True)
     if "failed" in said:
-        print(m.on_disk()); m.cut_power(); break
+        m.monitor("system_reset")
+        time.sleep(20)
+        print("after a reset:", (f / "serial.log").read_text(errors="replace")[len(said):][-400:])
     m.cut_power(); shutil.rmtree(f)
 net.kill()

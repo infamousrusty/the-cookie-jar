@@ -154,7 +154,7 @@ class Machine:
                 ),
                 *("-drive", f"if=pflash,format=raw,unit=1,file={self.folder}/vars.fd"),
                 *("-drive", f"if=none,id=disk,format=raw,discard=unmap,file={self.disk}"),
-                *("-device", "nvme,drive=disk,serial=gateway,bootindex=1"),
+                *("-device", f"{os.environ.get('DISK', 'nvme')},drive=disk,serial=gateway,bootindex=1"),
                 *("-netdev", f"tap,id=net,ifname={TAP},script=no,downscript=no"),
                 *("-device", f"e1000e,netdev=net,mac={MAC}"),
                 *("-device", "qemu-xhci,id=usb"),

@@ -57,11 +57,12 @@ jobs:
         run: python -m pytest --config-file=/dev/null gateway/tests/unit
 
   hunt:
-    name: Temporary, first starts of the image (${{ matrix.n }})
+    name: Temporary, first starts of the image (${{ matrix.n }}, ${{ matrix.again }})
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6]
+        n: [nvme, ide-hd]
+        again: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -93,8 +94,8 @@ jobs:
 
       - name: Start it again and again
         run: >-
-          sudo timeout 900 unshare --net -- python3 gateway/tests/image/firstboot.py
-          gateway/image/mkosi.output/cookie-jar-gateway_*.raw.zst 15
+          sudo DISK=${{ matrix.n }} timeout 900 unshare --net -- python3 gateway/tests/image/firstboot.py
+          gateway/image/mkosi.output/cookie-jar-gateway_*.raw.zst 25
 
   image:
     name: Gateway image in a virtual machine
