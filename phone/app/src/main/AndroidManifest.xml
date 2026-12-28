@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- So that what waits is still sent after the phone was restarted. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:name=".PhoneApp"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/nothing_leaves"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/icon"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network"
+        android:supportsRtl="true"
+        android:theme="@style/Plain">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Open to every program on the phone, because Flock You asks for no permission that
+             could be checked. So a message is taken for a claim, and each part of it is checked. -->
+        <receiver
+            android:name=".FindingReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver"
+            xmlns:tools="http://schemas.android.com/tools">
+            <intent-filter>
+                <action android:name="com.flockyou.DETECTION" />
+                <action android:name="com.flockyou.CELLULAR_ANOMALY" />
+                <action android:name="com.flockyou.SHANNON_SDM_ANOMALY" />
+                <action android:name="com.flockyou.SATELLITE_ANOMALY" />
+                <action android:name="com.flockyou.WIFI_ANOMALY" />
+                <action android:name="com.flockyou.RF_ANOMALY" />
+                <action android:name="com.flockyou.ULTRASONIC" />
+                <action android:name="com.flockyou.GNSS_ANOMALY" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".UploadJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+    </application>
+</manifest>

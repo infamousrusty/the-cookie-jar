@@ -52,3 +52,4 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0044 | [An export says what it is and can be read again, and each column has a rule for sharing](0044-an-export-says-what-it-is-and-can-be-read-again.md) | accepted | 2026-12-27 |
 | 0047 | [Stop what was started before letting go of a Biscuit](0047-stop-what-was-started-before-letting-go.md) | accepted | 2026-12-28 |
 | 0070 | [Boards say who they are, and each kind of radio has its own record](0070-boards-that-say-who-they-are-and-what-they-hear.md) | proposed | 2026-12-27 |
+| 0090 | [A small app that Flock You feeds, and findings of others as weak evidence](0090-a-small-app-that-flock-you-feeds.md) | proposed | 2026-12-28 |

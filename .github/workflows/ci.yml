@@ -111,3 +111,30 @@ jobs:
           path: coverage.xml
           retention-days: 14
           if-no-files-found: ignore
+
+  # Not required by the rules yet. Java and Android's SDK are the runner's.
+  phone:
+    name: Phone app
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install what the receiver needs
+        run: pip install -r receiver/requirements.txt
+
+      - name: Tests, against a real receiver too
+        run: python phone/tools/test_with_receiver.py
+
+      - name: Android's lint, and the app as it is released
+        working-directory: phone
+        run: ./gradlew --console=plain :app:lintRelease :app:assembleRelease

@@ -54,7 +54,7 @@ One request is one file. The receiver looks at the file to see which it is:
 | --- | --- | --- |
 | WiGLE's CSV, or another table with a line of column names | `MAC`, `SSID`, `CurrentLatitude` and so on. WiGLE's own first line (`WigleWifi-1.6,…`) may stand before it | `text/csv` |
 | A recording of a Biscuit | Its lines as it printed them: `DATA:AP:…`, one to a line | `text/plain` |
-| JSON | A `biscuit-observations` file, a list of records, or an export of this receiver | `application/json` |
+| JSON | A `biscuit-observations` file, a list of records, an export of this receiver, or [findings of the phone app](https://github.com/infamousrusty/the-cookie-jar/blob/main/phone/README.md) | `application/json` |
 
 A file has to say who was heard, or where. Send the bytes as they are: a compressed body
 (`Content-Encoding`) and a form upload (`multipart/form-data`) are refused.

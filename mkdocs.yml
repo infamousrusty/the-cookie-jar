@@ -125,3 +125,4 @@ nav:
       - 0044 An export says what it is: architecture/decisions/0044-an-export-says-what-it-is-and-can-be-read-again.md
       - 0047 Stop what was started before letting go of a Biscuit: architecture/decisions/0047-stop-what-was-started-before-letting-go.md
       - 0070 Boards say who they are: architecture/decisions/0070-boards-that-say-who-they-are-and-what-they-hear.md
+      - 0090 A small app that Flock You feeds: architecture/decisions/0090-a-small-app-that-flock-you-feeds.md
