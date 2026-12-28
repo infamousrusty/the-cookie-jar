@@ -19,6 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+SYSTEM: Final = Path("/sys/bus/usb/devices")
+#: There only with the package for serial devices.
+SERIAL: Final = Path("/usr/sbin/cookie-jar-serial")
 RULES: Final = Path("/etc/cookie-jar-gateway/usb.d")
 DAEMON: Final = "usbguard.service"
 
@@ -204,11 +207,25 @@ def admit(number: int, folder: Path = RULES) -> str:
     return f"Admitted: {device.shown('name') or device.fields['id']}"
 
 
+def stop_serial(device: Device, system: Path = SYSTEM) -> None:
+    """End what the app started on it. Once it is blocked, nothing gets there any more."""
+    port = device.fields.get("via-port", "").strip('"')
+    if not SERIAL.is_file() or not re.fullmatch(r"\d+-\d+(?:\.\d+)*", port):
+        return
+    for interface in system.glob(f"{port}:*"):
+        for tty in (*interface.glob("ttyUSB*"), *interface.glob("tty/ttyACM*")):
+            # What it has to say is for the person who asked. It is blocked either way.
+            subprocess.run(  # nosec B603
+                [str(SERIAL), "lock", tty.name], stdout=subprocess.DEVNULL, timeout=60
+            )
+
+
 def forget(number: int, folder: Path = RULES) -> str:
     device = _one(number)
     target = rule_file(device.rule(), folder)
     if not target.is_file():
         raise Refused("no rule of its own admits this device")
+    stop_serial(device)
     target.unlink()
     reload_rules()
     return f"Forgotten: {device.shown('name') or device.fields['id']}"

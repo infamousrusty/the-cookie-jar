@@ -9,7 +9,7 @@ fail() {
 
 root="$BUILDROOT"
 
-cp "$PACKAGEDIR"/cookie-jar-gateway-os_*.deb "$OUTPUTDIR/"
+cp "$PACKAGEDIR"/cookie-jar-gateway-*.deb "$OUTPUTDIR/"
 
 # Empty and not "uninitialized": the machine gets a name of its own at the first
 # start, without the questions that systemd asks on a machine nobody has set up.

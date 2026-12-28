@@ -1,0 +1,4 @@
+# A ser2net for each serial device. It gets here only after cookie-jar-usb admitted it.
+ACTION=="remove", GOTO="end"
+SUBSYSTEM=="tty", SUBSYSTEMS=="usb", KERNEL=="ttyUSB[0-9]*|ttyACM[0-9]*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="cookie-jar-serial@%k.service"
+LABEL="end"

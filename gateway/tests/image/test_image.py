@@ -11,13 +11,16 @@ import http.server
 import json
 import os
 import re
+import shlex
+import socket
 import ssl
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from archive import Archive
@@ -196,13 +199,14 @@ def test_every_driver_for_a_network_adapter_on_usb_is_blocked(machine: Machine) 
 
 def test_our_services_are_well_sandboxed(machine: Machine) -> None:
     units = machine.root("cd /usr/lib/systemd/system; ls cookie-jar-*.service").split()
-    assert len(units) == 3
+    assert len(units) == 5
     for unit in units:
-        machine.root(f"systemd-analyze security --threshold=25 --no-pager {unit}")
+        name = unit.replace("@.", "@ttyUSB9.")
+        machine.root(f"systemd-analyze security --threshold=25 --no-pager {name}")
 
 
 def test_only_what_the_preset_names_is_enabled(machine: Machine) -> None:
-    text = machine.root("cat /usr/lib/systemd/system-preset/50-cookie-jar-gateway.preset")
+    text = machine.root("cat /usr/lib/systemd/system-preset/[45]0-cookie-jar-*.preset")
     wanted = set(re.findall(r"^enable (\S+)$", text, re.MULTILINE))
     # systemd-networkd.service brings these two along ("Also=").
     along = {"systemd-networkd.socket", "systemd-network-generator.service"}
@@ -312,6 +316,180 @@ def test_a_serial_adapter_is_admitted_and_forgotten(machine: Machine, usb: Path)
     machine.root(f"cookie-jar-usb forget {admitted}")
     assert numbers(machine, "admitted") == []
     assert machine.root("ls /dev | grep ttyUSB || true") == ""
+
+
+class SimulatedBoard(threading.Thread):
+    """Answers a scan, and writes down whatever it hears."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(daemon=True)
+        self.heard = b""
+        self._line = socket.socket(socket.AF_UNIX)
+        self._line.connect(str(path))
+
+    def run(self) -> None:
+        while data := self._line.recv(4096):
+            self.heard += data
+            if b"scanall" in data:
+                self._line.sendall(b"".join(b"network %d\r\n" % at for at in range(2000)))
+
+
+class AppEnd:
+    """What the app says to the guard and hears from it, through ``app.py`` on the machine."""
+
+    def __init__(self, machine: Machine) -> None:
+        self._machine = machine
+        machine.send(Path(__file__).with_name("app.py"), "/run/app.py")
+        machine.root("systemd-run --quiet --unit=app python3 -B /run/app.py")
+
+    def heard(self) -> list[dict[str, Any]]:
+        text = self._machine.root("cat /run/app/log 2>&- || true")
+        return [json.loads(line) for line in text.splitlines()]
+
+    def ask(self, **request: Any) -> None:
+        self._machine.root(f"echo {shlex.quote(json.dumps(request))} > /run/app/ask")
+
+    def answer(self, **wanted: Any) -> dict[str, Any]:
+        def find() -> dict[str, Any] | None:
+            return next((m for m in reversed(self.heard()) if wanted.items() <= m.items()), None)
+
+        return cast("dict[str, Any]", eventually(find))
+
+    def devices_after(self, happens: str) -> None:
+        """Do it, and wait until the guard offers the device again."""
+        before = len(self.heard())
+        self._machine.root(happens)
+        eventually(lambda: any(m.get("devices") for m in self.heard()[before:]))
+
+    def text(self, stream: int) -> str:
+        """What the device said, after a check that nothing is missing."""
+        whole = ""
+        for piece in self.heard():
+            if piece.get("said") == stream:
+                assert piece["at"] == len(whole)
+                whole += piece["text"]
+        return whole
+
+
+def test_a_board_reaches_the_app_and_the_app_only_what_is_allowed(
+    machine: Machine, usb: Path
+) -> None:
+    # A short path of its own: a Unix socket cannot have a long one.
+    with tempfile.TemporaryDirectory(prefix="cj") as name:
+        path = Path(name) / "line"
+        address = {"type": "unix", "data": {"path": str(path)}}
+        line = {"type": "socket", "data": {"addr": address, "server": True, "wait": False}}
+        machine.monitor("chardev-add", id="talks", backend=line)
+        board = SimulatedBoard(path)
+        board.start()
+        machine.monitor(
+            "device_add", driver="usb-serial", id="usb9", bus="usb.0", port="1.6",
+            chardev="talks", serial="BOARD0001",
+        )  # fmt: skip
+        eventually(lambda: numbers(machine, "BOARD0001"))
+        app = AppEnd(machine)
+        assert app.answer(type="devices")["devices"] == []
+        machine.root(f"cookie-jar-usb admit {numbers(machine, 'BOARD0001')[0]}")
+
+        (device,) = eventually(lambda: app.answer(type="devices")["devices"])
+        assert device["vendor"] == "0403" and device["has_serial"] and not device["unlocked"]
+        assert "BOARD0001" not in str(app.heard())
+        ports = machine.root("ss --listening --tcp --udp --no-header --numeric --process")
+        assert "ser2net" not in ports and "python" not in ports
+
+        opens = {"type": "open", "device": device["id"], "stops": ["stopscan"]}
+        app.ask(request=1, mode="commands", **opens)
+        stream = app.answer(request=1)["stream"]
+        app.ask(tell=stream, text="scanall\n")
+        eventually(lambda: app.text(stream).endswith("network 1999\r\n"))
+        assert app.text(stream).count("\n") == 2000
+        app.ask(tell=stream, text="attack -t deauth\n")
+        assert app.answer(type="refused")["why"] == "not_on_the_list"
+        app.ask(request=2, mode="full", **opens)
+        assert app.answer(request=2)["why"] == "not_unlocked"
+        app.ask(request=3, type="close", stream=stream)
+        app.answer(type="closed")
+        assert board.heard == b"scanall\nstopscan\n"
+
+        # Nobody but the guard gets to a device, and the guard cannot unlock one.
+        (tty,) = re.findall(r"ttyUSB\d", machine.root("cookie-jar-serial list"))
+        for user, does in (
+            ("gateway", f"test -r /run/cookie-jar-serial/{tty}/socket"),
+            ("cookie-jar-guard", f"touch /run/cookie-jar-serial-unlocked/{device['id']}"),
+            ("cookie-jar-guard", f"touch /etc/cookie-jar-serial/trusted/{device['id']}"),
+            ("cookie-jar-guard", f"test -r /dev/{tty}"),
+        ):
+            command = f"setpriv --reuid {user} --regid {user} --init-groups {does}"
+            assert machine.ssh(f"sudo {command}", check=False).returncode != 0, command
+
+        # Unlocked at the gateway, and an attack ends with the unlock.
+        assert "for 15 more min" in machine.root(f"cookie-jar-serial unlock {tty}")
+        app.ask(request=4, mode="full", **opens)
+        stream = app.answer(request=4)["stream"]
+        app.ask(tell=stream, text="attack -t deauth\n")
+        eventually(lambda: board.heard.endswith(b"attack -t deauth\n"))
+        machine.root(f"cookie-jar-serial lock {tty}")
+        assert board.heard.endswith(b"deauth\n\nstop\nstopscan\n")
+        assert app.answer(type="closed", stream=stream)["why"] == "unlock_over"
+
+        # And with everything else that can happen to the gateway in the meantime.
+        guard = "cookie-jar-guard.service"
+        for request, happens in enumerate(
+            (
+                f"systemctl kill --signal KILL {guard}",
+                f"systemctl kill --signal KILL cookie-jar-serial@{tty}.service",
+                # Both at once, as when the machine is switched off.
+                f"systemctl stop {guard} cookie-jar-serial@{tty}.service",
+            ),
+            start=20,
+        ):
+            machine.root(f"cookie-jar-serial unlock {tty}")
+            app.ask(request=request, mode="full", **opens)
+            stream = app.answer(request=request)["stream"]
+            app.ask(tell=stream, text="attack -t deauth\n")
+            eventually(lambda: board.heard.endswith(b"attack -t deauth\n"))
+            if "stop" in happens:
+                machine.root(happens)
+                assert board.heard.endswith(b"deauth\n\nstop\nstopscan\n")
+                happens = happens.replace("stop", "start")
+            app.devices_after(happens)
+            eventually(lambda: tty in machine.root("cookie-jar-serial list"))
+            machine.root(f"cookie-jar-serial lock {tty}")
+            assert board.heard.endswith(b"deauth\n\nstop\nstopscan\n")
+        app.ask(request=30, mode="commands", **opens)
+        stream = app.answer(request=30)["stream"]
+
+        # A stop of the service ends a scan, and it comes back by itself.
+        app.ask(tell=stream, text="scanall\n")
+        eventually(lambda: board.heard.endswith(b"scanall\n"))
+        app.devices_after("systemctl restart cookie-jar-guard.service")
+        assert board.heard.endswith(b"scanall\nstopscan\n")
+
+        # Pulled out while in use, and plugged in again: the same board.
+        app.ask(request=5, mode="listen", **{**opens, "stops": []})
+        stream = app.answer(request=5)["stream"]
+        machine.monitor("device_del", id="usb9")
+        assert app.answer(type="closed", stream=stream)["why"] == "unplugged"
+        eventually(lambda: app.answer(type="devices")["devices"] == [])
+        assert machine.root("systemctl --failed --plain --no-legend") == ""
+        machine.monitor(
+            "device_add", driver="usb-serial", id="usb9", bus="usb.0", port="1.7",
+            chardev="talks", serial="BOARD0001",
+        )  # fmt: skip
+        (again,) = eventually(lambda: app.answer(type="devices")["devices"])
+        assert again["id"] == device["id"]
+
+        # Blocked in the middle of an attack.
+        (tty,) = eventually(lambda: re.findall(r"ttyUSB\d", machine.root("cookie-jar-serial list")))
+        machine.root(f"cookie-jar-serial unlock {tty}")
+        app.ask(request=40, mode="full", **opens)
+        app.ask(tell=app.answer(request=40)["stream"], text="attack -t deauth\n")
+        eventually(lambda: board.heard.endswith(b"attack -t deauth\n"))
+        machine.root(f"cookie-jar-usb forget {numbers(machine, 'BOARD0001')[0]}")
+        assert board.heard.endswith(b"deauth\n\nstop\nstopscan\n")
+        eventually(lambda: app.answer(type="devices")["devices"] == [])
+        machine.monitor("device_del", id="usb9")
+        machine.root("systemctl stop app; rm -r /run/app /run/app.py /run/cookie-jar-uplink")
 
 
 # Updates
@@ -432,12 +610,14 @@ def test_the_packages_can_be_installed_again_and_the_machine_still_starts(
     machine: Machine,
 ) -> None:
     """What an update of our package, of the boot loader and of the initramfs does."""
-    (package,) = machine.image.parent.glob("cookie-jar-gateway-os_*.deb")
-    machine.send(package, "/var/tmp/new.deb")
+    packages = sorted(machine.image.parent.glob("cookie-jar-gateway-*.deb"))
+    assert len(packages) == 2
+    for package in packages:
+        machine.send(package, f"/var/tmp/{package.name}")
     machine.root("systemctl disable cookie-jar-gateway-setup.service")
-    machine.root("dpkg --install /var/tmp/new.deb && rm /var/tmp/new.deb", timeout=300)
-    for unit in ("setup", "firewall"):
-        machine.root(f"systemctl is-enabled cookie-jar-gateway-{unit}.service")
+    machine.root("dpkg --install /var/tmp/*.deb && rm /var/tmp/*.deb", timeout=300)
+    for unit in ("gateway-setup", "gateway-firewall", "guard"):
+        machine.root(f"systemctl is-enabled cookie-jar-{unit}.service")
     machine.root("dpkg-reconfigure --frontend noninteractive systemd-boot", timeout=300)
     machine.root("update-initramfs -u", timeout=900)
     assert "+3.conf" in machine.root(f"ls {ENTRIES}")

@@ -40,13 +40,17 @@ jobs:
           cache: pip
 
       - name: Install tooling
-        run: pip install -r requirements-dev.txt
+        # And what the gateway's own programs use, in the version of its Debian.
+        run: pip install -r requirements-dev.txt aiohttp==3.11.16
 
       - name: Lint, format, types and security
         run: |
           ruff check gateway
           ruff format --check gateway
           mypy --strict --python-version 3.13 gateway/package/root/usr/lib/cookie-jar-gateway/*.py
+          cd gateway/package/serial/usr/lib/cookie-jar-serial
+          mypy --strict --python-version 3.13 -- *.py
+          cd "${GITHUB_WORKSPACE}"
           bandit --quiet --configfile pyproject.toml --recursive gateway/package
 
       - name: Unit tests
@@ -103,7 +107,7 @@ jobs:
         run: |
           mkdir collected
           cp gateway/image/mkosi.output/cookie-jar-gateway_*.{raw.zst,SHA256SUMS,manifest} \
-            gateway/image/mkosi.output/cookie-jar-gateway-os_*.deb \
+            gateway/image/mkosi.output/cookie-jar-gateway-*.deb \
             gateway/write-image.sh gateway/setup.example.toml collected/
 
       - name: Keep the image

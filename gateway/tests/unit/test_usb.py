@@ -106,6 +106,24 @@ def test_admit_and_forget(tmp_path: Path, daemon: list[str]) -> None:
     assert daemon == ["reload"] * 3
 
 
+def test_what_runs_on_a_board_is_ended_before_it_is_blocked(
+    tmp_path: Path, daemon: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rules, system, serial = (tmp_path / name for name in ("usb.d", "system", "serial"))
+    for folder in ("1-1.2:1.0/ttyUSB3", "1-1.2:1.1/tty/ttyACM0", "1-1.21:1.0/ttyUSB4"):
+        (system / folder).mkdir(parents=True)
+    rules.mkdir()
+    serial.write_text(f'#!/bin/sh\necho "$@" $(ls {rules} | wc -l) >> {tmp_path}/asked\nexit 1\n')
+    serial.chmod(0o755)
+    monkeypatch.setattr(usb, "SERIAL", serial)
+    monkeypatch.setattr(usb.stop_serial, "__defaults__", (system,))
+    usb.admit(7, rules)
+    assert usb.forget(7, rules) == "Forgotten: Adapter"
+    asked = (tmp_path / "asked").read_text().splitlines()
+    assert asked == ["lock ttyUSB3 1", "lock ttyACM0 1"]  # while the rule was still there
+    assert list(rules.iterdir()) == []
+
+
 @pytest.mark.parametrize("number", [1, 8, 99])
 def test_nothing_is_written_for_what_is_refused(
     tmp_path: Path, daemon: list[str], number: int

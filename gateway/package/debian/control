@@ -39,3 +39,17 @@ Description: The Cookie Jar gateway: settings of the whole machine
  .
  It takes over the machine that it is installed on. It is meant for the gateway
  image and not for a computer that does anything else.
+
+Package: cookie-jar-gateway-serial
+Architecture: all
+Depends:
+ cookie-jar-gateway-os (= ${source:Version}),
+ python3-aiohttp,
+ ser2net,
+ ${misc:Depends},
+Description: The Cookie Jar gateway: serial devices
+ Offers every serial device that somebody admitted to The Cookie Jar, and to nobody
+ else. Each device has a ser2net of its own at a local socket, with no port on the
+ network. A second program, the guard, passes on what the devices say and decides
+ what they may be sent: questions, scans that receive and what ends them. More than
+ that has to be unlocked on the gateway itself.

@@ -1,8 +1,9 @@
 # Gateway for remote devices
 
-!!! info "Status: operating system built, link to the app not yet"
-    The image was tested in a virtual machine only, never on a real PC. It guards
-    USB devices but does not pass them on to the app: that is the next part.
+!!! info "Status: operating system and serial part built, link to the app not yet"
+    The image was tested in a virtual machine with a simulated board only, never on a
+    real PC. Serial devices are ready for the app, but nothing carries them there yet:
+    that is the next part. So leave your devices where they are for now.
 
 A second small PC that holds the radios and serial boards which cannot be plugged into
 the Home Assistant host. Why it is a machine of its own, and why it is built this way:
@@ -52,11 +53,18 @@ partition.
 | See what is plugged in | `sudo cookie-jar-usb list` |
 | Let the gateway use a device | `sudo cookie-jar-usb admit <number>` |
 | Block it again | `sudo cookie-jar-usb forget <number>` |
+| See the serial devices, and what the app may send them | `sudo cookie-jar-serial list` |
+| Let the app send one anything, for 15 minutes | `sudo cookie-jar-serial unlock ttyUSB0`, or with `--minutes 60` |
+| Take that back, and end what is running | `sudo cookie-jar-serial lock ttyUSB0` |
+| Let the app send a LoRa radio anything, for good | `sudo cookie-jar-serial trust ttyUSB0` |
 | See what the firewall stopped | `sudo nft list counters`, `sudo journalctl --dmesg --grep cookie-jar-` |
 | See the last updates | `sudo journalctl --unit apt-daily-upgrade` |
 | Change keys or networks, or get back in | Put a new `setup.toml` into the folder `cookie-jar` on the first partition and restart. On the running gateway that is `/efi/cookie-jar/` |
 
 The numbers in the list are new after every change, so look before the next one.
+
+`trust` is not for boards with attack firmware. `unlock` comes on top of the
+[interlocks in the app](../legal-interlock.md) and replaces none of them.
 
 A device with a serial number of its own is admitted in every socket. One without, or
 with a very short one, is admitted in the socket that it is in now.
@@ -69,12 +77,21 @@ with a very short one, is admitted in the socket that it is in now.
 | A service is taken over and calls home | Each user reaches only what its program needs, everything else is refused and logged |
 | A board or stick turns into a keyboard, disk or network adapter | Everything is blocked until admitted, and these kinds even then. An adapter that does not say what it is can be admitted, but its driver does not load |
 | A board changes what it is after it was admitted | The rule names the exact list of its functions, so it is blocked again |
+| Somebody takes over the app and attacks with a board | The gateway has its own list of what a board may be sent. Attacks are not on it until somebody unlocks that board on the gateway, for 60 minutes at most |
+| An attack goes on after the unlock, a crash or a restart | The gateway writes down that it owes the board a stop, and sends it until it has gone out |
+| Somebody on the network looks for the serial devices | They are at local sockets, with no port on the network |
 | A changed start program | Secure Boot. It covers the shim, the boot loader and the kernel, **not** the initramfs and the start entry |
 | An update breaks the start | Three tries, then the kernel before it |
 | Known faults in Debian's packages | Updates every night, restart at 04:00 |
 
 What remains:
 
+- The gateway can tell a board to stop, but not see whether it did. When `lock` says that
+  the board takes nothing, pull it out.
+- Whether `stop` and `stopscan` end every attack of every firmware has not been tried on a
+  real board. Some ESP32 boards also restart when their port is opened.
+- A device without a serial number is known by its USB socket. Unlock it, and whatever is
+  plugged into that socket in the meantime is unlocked as well. It cannot be trusted.
 - Whoever has the disk in their hands can read and change it. It is not encrypted,
   because the gateway has to start by itself.
 - Until the first new kernel arrives there is only one. A power cut in the few seconds
@@ -87,8 +104,6 @@ What remains:
 | Part | Brings |
 | --- | --- |
 | Link | The gateway signs in to the app. No port opens on the gateway for it |
-| Ports | ser2net behind a guard that knows what may be sent to each device |
 | App | Remote devices in the device list, like those on a cable |
-| Attack commands | Off on the gateway too, until its owner allows them there for a limited time |
 | Software radio | Receivers on the gateway |
 | Release | A signed package archive and images with a release |
