@@ -667,9 +667,9 @@ class Runner:
             attempt = audit.of_command(
                 audit.ATTEMPT, INDEX[p.command], caller, **self._here(), frame=p.shown
             )
-            written = self._put_on_record(attempt)
+            written = self.put_on_record(attempt)
             if p.is_attack and not await audit.on_record(written):
-                self._put_on_record(audit.outcome(attempt, audit.FAILED, audit.AUDIT_UNAVAILABLE))
+                self.put_on_record(audit.outcome(attempt, audit.FAILED, audit.AUDIT_UNAVAILABLE))
                 self.last_error = audit.AUDIT_UNAVAILABLE
                 raise CommandError(audit.AUDIT_UNAVAILABLE)
         self.last_error = ""  # it was about an earlier command
@@ -681,12 +681,12 @@ class Runner:
         except (Exception, asyncio.CancelledError) as exc:
             if attempt is not None:
                 code = exc.code if isinstance(exc, BluetoothError) else INTERNAL_ERROR
-                self._put_on_record(audit.outcome(attempt, audit.FAILED, code))
+                self.put_on_record(audit.outcome(attempt, audit.FAILED, code))
             raise
         if ble is self._ble:  # else the link was lost while the command went out
             self._update_scan_state(p)
         if attempt is not None:
-            self._put_on_record(audit.outcome(attempt, audit.SENT))
+            self.put_on_record(audit.outcome(attempt, audit.SENT))
         self._reply({"command": p.command}, ok=True, extra={"sent": p.shown, "attack": p.is_attack})
 
     def _update_scan_state(self, p) -> None:
@@ -911,7 +911,7 @@ class Runner:
         """What a record says about the Biscuit on this transport."""
         return {"node": self.cfg.node.node_id, "device": self.connected}
 
-    def _put_on_record(self, entry: dict[str, Any]) -> Future[bool]:
+    def put_on_record(self, entry: dict[str, Any]) -> Future[bool]:
         """Write it in another thread: a slow disk must not hold up the loop, or a Stop."""
         written = self._audit.put(entry)
         asyncio.get_running_loop().run_in_executor(None, self._audit.drain)
@@ -919,7 +919,7 @@ class Runner:
 
     def _on_record(self, event: str, key: str, caller: Caller, **about: str) -> None:
         about = {**self._here(), **about}
-        self._put_on_record(audit.of_command(event, INDEX[key], caller, **about))
+        self.put_on_record(audit.of_command(event, INDEX[key], caller, **about))
 
     def _note_refused(self, payload: dict, caller: Caller, code: str) -> None:
         spec = catalogue_entry(payload)

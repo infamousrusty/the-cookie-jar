@@ -42,7 +42,7 @@ from .heard import EXPIRE_EVERY_SECONDS, HeardTable
 from .nearby import Reach
 from .nearby import boards as boards_nearby
 from .platform.bus import EventBus
-from .platform.dispatcher import Dispatcher
+from .platform.dispatcher import Dispatcher, PutOnRecord
 from .platform.envelope import Envelope
 from .platform.errors import CommandError
 from .platform.finder import Finding, Outcome, find, text_adapters
@@ -163,6 +163,7 @@ class BoardService:
         ports: PortList | None = None,
         radios: Radios | None = None,
         app: str = "",
+        put_on_record: PutOnRecord | None = None,
         pace: Mapping[str, Any] = MappingProxyType({}),
         retry: float = RETRY_S,
         asking: Mapping[str, Any] = MappingProxyType({}),
@@ -179,7 +180,7 @@ class BoardService:
         self._retry = retry
         self._asking_for = dict(asking)
         self._bus = EventBus()
-        self._dispatcher = Dispatcher(registry)
+        self._dispatcher = Dispatcher(registry, put_on_record)
         self._boards: dict[str, _Board] = {}
         self._places: dict[str, _Place] = {}
         self._together: _Together | None = None

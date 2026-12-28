@@ -111,6 +111,7 @@ async def _amain(cfg) -> int:
             radios=relay,
             # A container's host name is its app's name, with other dashes.
             app=os.environ.get("HOSTNAME", "").replace("-", "_"),
+            put_on_record=runner.put_on_record,
         )
         runner.look_after("looking after the boards", boards.run)
 

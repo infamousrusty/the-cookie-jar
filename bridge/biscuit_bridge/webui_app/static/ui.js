@@ -135,6 +135,7 @@ export const ERRORS = {
   not_identified: "Ask who it is first.",
   device_not_ready: "The board is not ready. It may be unplugged, out of range or still starting.",
   not_offered: "The board's firmware cannot do that.",
+  rate_limited: "It was given a lot to do in a short time, so this has to wait a moment.",
   in_flight: "It is still busy with the last thing it was asked.",
   // Capture: a short recording of a Biscuit's lines.
   capture_disabled: "Capturing is turned off in this app's configuration.",

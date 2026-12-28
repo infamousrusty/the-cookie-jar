@@ -17,7 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
-from .platform.dispatcher import Dispatcher
+from .platform.dispatcher import EACH_SECONDS, Dispatcher
 from .platform.errors import CommandError
 from .platform.session import Phase
 from .scans import Scan
@@ -33,6 +33,8 @@ AGAIN_S: dict[str, float] = {"evil_m5": 60.0}
 
 # The board is there and busy with what it was asked: not a refusal.
 _STILL_AT_IT = "in_flight"
+# The board was given too much lately. Nothing is wrong with the scan: it has to wait.
+_TOO_SOON = "rate_limited"
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,9 +87,17 @@ class BoardPlayer:
         if not scans:
             raise ValueError("no scan")
         await self.end()
-        await self._send(scans[0])
+        waiting = ""
+        try:
+            await self._send(scans[0])
+        except CommandError as err:
+            if err.code != _TOO_SOON:
+                raise
+            # What was chosen last is what counts, so it is not lost: the board gets it
+            # in a moment, unless somebody gives it something else until then.
+            waiting, self._ours = err.code, self._dispatcher.sent(self._device_id)
         self._scans, self._seconds, self._turn = scans, seconds, 0
-        self._started, self.waiting = asyncio.get_running_loop().time(), ""
+        self._started, self.waiting = asyncio.get_running_loop().time(), waiting
         self._task = asyncio.create_task(self._go_on())
 
     def status(self) -> Status | None:
@@ -150,7 +160,8 @@ class BoardPlayer:
     async def _go_on(self) -> None:
         clock = asyncio.get_running_loop().time
         scans = self._scans
-        due: float | None = None  # when to try again after a refusal
+        # When to try again after a refusal.
+        due: float | None = self._started + EACH_SECONDS if self.waiting else None
         while True:
             await asyncio.sleep(self._look)
             if self._replaced():
@@ -170,13 +181,14 @@ class BoardPlayer:
             if due is None and link == self._board and not over and not again:
                 self.waiting = ""
                 continue
-            if over or due is not None:
+            if self.waiting != _TOO_SOON and (over or due is not None):
                 self._turn = (self._turn + 1) % len(scans)
             try:
                 await self._send(scans[self._turn])
             except CommandError as err:
                 if err.code != _STILL_AT_IT:
-                    self.waiting, due = err.code, now + self._retry
+                    pause = EACH_SECONDS if err.code == _TOO_SOON else self._retry
+                    self.waiting, due = err.code, now + pause
                     continue
             except Exception as exc:
                 log.debug("%s could not be written to (%s)", self._device_id, type(exc).__name__)

@@ -1,6 +1,6 @@
 # The audit log
 
-What was asked of a Biscuit, by whom, and what came of it. The app and the Home
+What was asked of a Biscuit or another board, by whom, and what came of it. The app and the Home
 Assistant integration each keep one, in the same format, one JSON object a line.
 
 | Which | Where |
@@ -33,6 +33,9 @@ sends by itself before it closes a connection
   otherwise: the disk may be full. Nothing else waits for the disk, a stop least of
   all. When one of those records cannot be written, that is in the log of the app or
   of Home Assistant, and so is the record.
+- **Another board** follows the same rules. All that the app asks of one today only
+  listens, so nothing of it is here. Without a log to write to, the app would send a
+  board nothing else.
 - **No password.** The Wi-Fi password that two of the portal commands take is
   `(hidden)` here, in a capture window, and in what the app and the integration log
   and answer. It goes to the Biscuit only. Home Assistant itself, though, may keep
@@ -58,12 +61,12 @@ moment.
 | `ts` | When, in UTC |
 | `event` | What became of it, below |
 | `node` | The app's node id. Empty when the Biscuit is one that Home Assistant is connected to |
-| `device` | The Bluetooth address of the Biscuit. For a command that did not reach Home Assistant, the id that the device has there. For `board.open` and `board.send` the board's address or serial port |
-| `command` | The key in the [command catalogue](command-catalogue.md), or `capture.start`, `capture.read`, `capture.stop`, `capture.clear`, `board.open`, `board.send` |
+| `device` | The Bluetooth address of the Biscuit. For a command that did not reach Home Assistant, the id that the device has there. For another board, and for `board.open` and `board.send`, its address or serial port |
+| `command` | The key in the [command catalogue](command-catalogue.md), or `capture.start`, `capture.read`, `capture.stop`, `capture.clear`, `board.open`, `board.send`. For another board the name of what it was asked for, such as `net.port.scan` |
 | `class` | `active`, `managing`, `attack`, `passive` (a scan that captures) or `capture` |
 | `source` | Who asked, below |
 | `user` | The id that Home Assistant gives the user, or `null` |
-| `frame` | What the Biscuit was sent |
+| `frame` | What the Biscuit was sent. For another board what it was asked for, with the settings: each firmware has its own words |
 | `detail` | Why it was refused or failed, or more about a capture window |
 | `repeats` | How many like this one came before it and were not written. Only when there were any |
 

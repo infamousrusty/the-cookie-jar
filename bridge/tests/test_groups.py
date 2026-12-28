@@ -15,7 +15,7 @@ from biscuit_bridge.board_player import BoardPlayer
 from biscuit_bridge.groups import ALL_TOPICS, MAX_DEVICES, MENUS, Group, Plan, share
 from biscuit_bridge.platform.bus import EventBus
 from biscuit_bridge.platform.capabilities import CapabilityClass, capability_class
-from biscuit_bridge.platform.dispatcher import Dispatcher
+from biscuit_bridge.platform.dispatcher import AT_ONCE, Dispatcher
 from biscuit_bridge.platform.errors import CommandError
 from biscuit_bridge.platform.registry import Endpoint, Registry
 from biscuit_bridge.platform.session import Phase, Session
@@ -315,5 +315,47 @@ def test_one_that_cannot_start_says_so_at_once(tmp_path) -> None:
         assert dispatcher.sent(device_id) == 0
         with pytest.raises(ValueError):
             await player.play((), 60)
+
+    _with_board(tmp_path, "ghostesp", GhostEsp(), check)
+
+
+def test_what_is_chosen_last_is_done_also_when_it_has_to_wait(tmp_path) -> None:
+    """Somebody who changes their mind quickly: the board is spared, the last word counts."""
+    board = GhostEsp()
+
+    async def check(player, dispatcher, device_id) -> None:
+        for _ in range(AT_ONCE):
+            await player.play((GHOST[0],), 60)
+        await player.play((GHOST[1], GHOST[0]), 60)
+        assert dispatcher.sent(device_id) == AT_ONCE
+        assert player.playing and player.status().waiting == "rate_limited"
+        await _until(lambda: player.status().running)
+        assert dispatcher.sent(device_id) == AT_ONCE + 1
+        assert player.status().turn == 0  # it had to wait, and was not passed over
+        await player.play((GHOST[0],), 60)
+        await player.stop()  # before its turn came: what the board does ends as well
+        assert dispatcher.sent(device_id) == AT_ONCE + 2 and not player.playing
+
+    _with_board(tmp_path, "ghostesp", board, check)
+
+
+def test_one_that_waits_gives_way_to_somebody_else(tmp_path) -> None:
+    async def check(player, dispatcher, device_id) -> None:
+        for _ in range(AT_ONCE + 1):
+            await player.play((GHOST[0],), 60)
+        await dispatcher.stop(device_id)
+        await _until(lambda: not player.playing)
+        assert dispatcher.sent(device_id) == AT_ONCE + 1  # the stop, and nothing after it
+
+    _with_board(tmp_path, "ghostesp", GhostEsp(), check)
+
+
+def test_turns_that_come_too_fast_wait_without_leaving_one_out(tmp_path) -> None:
+    async def check(player, dispatcher, device_id) -> None:
+        await player.play((GHOST[0], GHOST[1]), 0.05)
+        await _until(lambda: player.status().waiting == "rate_limited")
+        waits_for = player.status().turn
+        await _until(lambda: player.status().running)
+        assert player.status().turn == waits_for
 
     _with_board(tmp_path, "ghostesp", GhostEsp(), check)
