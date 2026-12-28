@@ -199,12 +199,12 @@ def test_a_service_that_talks_does_not_get_far(monkeypatch):
 class Mosquitto:
     """A broker, started and stopped at will."""
 
-    def __init__(self, folder, certificate=None):
+    def __init__(self, folder, certificate=None, at="127.0.0.1"):
         if PROGRAM is None:
             # The workflow installs it, so that it is never left out there.
             assert "CI" not in os.environ, "mosquitto is missing"
             pytest.skip("needs the broker mosquitto")
-        self.port = free_port()
+        self.at, self.port = at, free_port()
         self.process = None
         self.folder = folder
         passwords = folder / "passwords"
@@ -214,7 +214,7 @@ class Mosquitto:
             capture_output=True,
         )
         lines = [
-            f"listener {self.port} 127.0.0.1",
+            f"listener {self.port} {at}",
             "allow_anonymous false",
             f"password_file {passwords}",
             "persistence false",
@@ -234,7 +234,7 @@ class Mosquitto:
             assert self.process.poll() is None, (self.folder / "broker.log").read_text()
             assert time.monotonic() < end
             try:
-                socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
+                socket.create_connection((self.at, self.port), timeout=0.2).close()
                 return
             except OSError:
                 time.sleep(0.05)
@@ -249,7 +249,7 @@ class Mosquitto:
 class Reader:
     """Somebody else at the broker."""
 
-    def __init__(self, port, trust=None):
+    def __init__(self, port, trust=None, at="localhost"):
         self.got = []
         self.client = paho.Client(paho.CallbackAPIVersion.VERSION2)
         self.client.username_pw_set(USER, PASSWORD)
@@ -257,7 +257,7 @@ class Reader:
             self.client.tls_set_context(trust)
         self.client.on_connect = lambda client, *_: client.subscribe("#", qos=1)
         self.client.on_message = lambda _, __, m: self.got.append((m.topic, m.payload, m.retain))
-        self.client.connect("localhost", port)
+        self.client.connect(at, port)
         self.client.loop_start()
 
     def all(self, topic):

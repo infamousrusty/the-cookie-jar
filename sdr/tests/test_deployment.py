@@ -3,12 +3,14 @@ files. ``test_images.py`` starts them."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 import pytest
 import yaml
 
+from cookie_jar_sdr import __version__
 from cookie_jar_sdr.hardware.rtl2832u import USB_IDS
 from cookie_jar_sdr.kinds import KINDS
 from cookie_jar_sdr.link.sockets import Service
@@ -26,6 +28,8 @@ OURS = {
     "uplink": NODE["services"]["uplink"],
     "mqtt": BROKER["services"]["mqtt"],
 }
+#: What other machines need to get in.
+HTTPS = yaml.safe_load((SDR / "compose.https.yaml").read_text(encoding="utf-8"))
 DOCKERFILE = (SDR / "docker" / "Dockerfile").read_text(encoding="utf-8")
 DOCKER_SOCKET = "docker.sock"
 
@@ -43,6 +47,17 @@ def test_every_service_has_only_what_it_needs(name):
     assert service["security_opt"] == ["no-new-privileges:true"]
     assert service["mem_limit"]
     assert service["pids_limit"]
+    # Every program is asked now and then whether it still answers.
+    assert service["environment"]["SDR_HEALTH"] == "on"
+    assert service["healthcheck"]["interval"] == "60s"
+    questions = {
+        "controller": [*("CMD", "sdrctl", "status")],
+        "web": ["CMD", "/usr/bin/caddy", "health", "http://127.0.0.1:8460/api/v1/health"],
+    }
+    alive = ["CMD", "python", "-m", "cookie_jar_sdr.alive"]
+    assert service["healthcheck"]["test"] == questions.get(name, alive)
+    assert service["restart"] == "unless-stopped"
+    assert service["environment"]["SDR_LOG_FORMAT"] == "${SDR_LOG_FORMAT:-json}"
     assert service["logging"]["options"] == {"max-size": "10m", "max-file": "3"}
     for never in ("privileged", "cap_add", "pid", "ipc", "devices", "userns_mode"):
         assert never not in service
@@ -179,6 +194,64 @@ def test_a_broker_is_reached_by_one_service_that_is_only_there_if_somebody_wants
     # Whoever says nothing gets encryption, and a password is never a setting.
     assert mqtt["environment"]["SDR_MQTT_TLS"] == "${SDR_MQTT_TLS:-on}"
     assert not [name for name in mqtt["environment"] if "PASSWORD" in name]
+
+
+def test_other_machines_get_in_with_encryption_alone():
+    assert set(HTTPS) == {"services"}
+    web, controller = HTTPS["services"].pop("web"), HTTPS["services"].pop("controller")
+    assert HTTPS["services"] == {}
+    assert set(web) == {"command", "ports", "environment", "volumes"}
+    # The port without encryption stays with this machine: this one comes besides it.
+    assert web["ports"] == ["${SDR_HTTPS_ADDRESS:-0.0.0.0}:${SDR_HTTPS_PORT:-443}:8461"]
+    # The key goes to the web server, and the controller gets what is public.
+    [files] = web["volumes"]
+    [authority] = controller["volumes"]
+    assert authority["source"] == files["source"] + "/authority"
+    for one in (files, authority):
+        assert (one["read_only"], one["bind"]) == (True, {"create_host_path": False})
+    config = (SDR / "docker" / "https.caddy").read_text(encoding="utf-8")
+    assert "protocols tls1.3" in config
+    # It would count for Home Assistant at the same machine too.
+    assert "\n\theader" not in config
+    assert re.findall(r"^https?://\S+ \{\n(?:.*\n)*?\}", config, flags=re.M)[-1].count("abort") == 1
+
+
+def test_every_image_can_be_built_here_or_fetched():
+    names = {
+        "service": "cookie-jar-sdr",
+        **{name: f"cookie-jar-sdr-{name}" for name in ("agent", "decoders", "mqtt", "web")},
+    }
+    seen = set()
+    for service in OURS.values():
+        target = service["build"]["target"]
+        seen.add(target)
+        assert service["image"] == f"${{SDR_IMAGES:-}}{names[target]}:${{SDR_VERSION:-local}}"
+        assert service["pull_policy"] == "${SDR_PULL:-build}"
+    assert seen == set(names)
+    # The release builds the same ones.
+    bake = (SDR / "docker" / "bake.hcl").read_text(encoding="utf-8")
+    assert re.findall(r"= (\[.*\]) }?$", bake, flags=re.M)[0] == json.dumps([*names])
+    action = (SDR.parent / ".github" / "actions" / "sdr-images" / "action.yml").read_text("utf-8")
+    scanned = re.findall(r"image-ref: (\S+):under-test$", action, flags=re.M)
+    assert sorted(scanned) == sorted(names.values())
+
+
+def test_every_image_says_where_its_sources_are():
+    """Whoever passes on a program under the GPL has to."""
+    assert DOCKERFILE.count("> /opt/sdr/share/sources/debian.txt") == 1
+    # And the web server, from the modules that it is made of.
+    assert DOCKERFILE.count("./shares.sh /out/usr/bin/caddy /out/opt/sdr/share") == 1
+    last = {
+        name: base
+        for base, name in re.findall(r"^FROM (\S+) AS (\S+)$", DOCKERFILE, flags=re.M)
+        if name in ("agent", "decoders", "mqtt", "service")
+    }
+    assert last == dict.fromkeys(("agent", "decoders", "mqtt", "service"), "base")
+
+
+def test_the_platform_has_the_version_of_the_repository():
+    released = json.loads((SDR.parent / ".release-please-manifest.json").read_text("utf-8"))
+    assert __version__ == released["."]
 
 
 def test_the_images_are_fixed_and_know_the_users():

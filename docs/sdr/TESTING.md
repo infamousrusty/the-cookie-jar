@@ -5,8 +5,8 @@ pip install -r requirements-dev.txt -r bridge/requirements.txt -r sdr/requiremen
 sdr/native/build.sh ~/radio-libraries
 SDR_TEST_NATIVE=~/radio-libraries pytest sdr/tests --numprocesses auto --cov=cookie_jar_sdr --cov-fail-under=95
 python scripts/export_sdr_schemas.py --check
-docker compose -f sdr/compose.yaml build
-SDR_TEST_NATIVE=~/radio-libraries SDR_TEST_IMAGES=1 pytest sdr/tests/test_images.py
+docker buildx bake --file sdr/docker/bake.hcl --load
+SDR_TEST_NATIVE=~/radio-libraries SDR_TEST_IMAGES=1 pytest sdr/tests/test_images.py sdr/tests/test_operator.py
 ```
 
 The bridge's requirements are there for one test, which compares the formats that
@@ -49,7 +49,11 @@ tests are left out, but never on GitHub.
 | Sound in the console | What a sound card gets, recorded in Chromium and compared with the tone that was sent, without a jump between two pieces, with one that is fast, slow or late, and without a crack where it begins and ends; the bar and its reasons, also when the radio or its machine is gone; what a screen reader is told and what not; that the bar covers nothing that has the focus; a refusal that comes late; volume, a browser that holds the sound back, a page without a secure connection, listening along with a scan |
 | Who may see the stream | Nobody without a sign-in, no page of another site; the end of the stream with the sign-in, the password, the account or the token; the place of a radio for administrators only; a node that sends frames of somebody else's radio |
 | The probe | A whole run on a simulated stick, and what makes it fail |
-| Containers | The files: rights, networks, devices, users, fixed versions. Started: every container healthy, an account made, a stick opened, the agent started again, new containers with the old data |
+| Containers | The files: rights, networks, devices, users, fixed versions. Started: every container healthy, an account made, a stick opened, the agent started again, new containers with the old data. The images: the lists of their sources, and that the web server is alone in its own |
+| The operator's day | All [fourteen tasks](#what-an-operator-can-do) of the specification, one after the other, in containers, over HTTPS and in Chromium: a stick, a board and a streaming board that do not exist, a scan, sound, recordings, a decoder, a broker, Prometheus. Then a backup by the command of the documents, and the same platform at another place from nothing but this backup |
+| HTTPS | `certificate.sh` with names, addresses and files of others: what it makes is checked by OpenSSL. With its key, which a test keeps, the authority still cannot sign for another name or address. Files that do not belong together, that have expired or have a password are refused, and what was there stays |
+| Publishing | The lines of the workflow that push the images and give them a name, with stand-ins for the registry: a second run, a name that is taken, an archive that was changed, a registry that does not answer. The rest of the workflow, and the signature, run on GitHub alone |
+| Whether a program answers | One that is stopped without having ended is found; the log for programs has one object in each line |
 | Bookmarks, plans and profiles | Everything that one platform gives is taken by another one and is the same there; files by hand, with a mistake in each place; two people who change one record; limits, sizes, and what needs what |
 | The band plan of the United Kingdom | Every line against Ofcom's table: its limits, its service, and whether what is called `general` is meant for everybody; the page about it against the file |
 | The console, in parts | Its files as they are, in Node: reading and writing frequencies, scales, which point is in which column, lines of the waterfall by their time and what is painted of them, frames that the platform has made, the connection when it breaks, what is reserved, renewed and changed, damaged notes in the browser |
@@ -74,6 +78,18 @@ tests are left out, but never on GitHub.
 | In the app, other machines | The gate and the uplink as programs, with a radio at the far end: joining, a yes, spectrum and sound, a machine that is shut out, the gate gone and back; serial messages of a gateway, passed on byte for byte, and refused while nothing takes them; a false certificate; strangers, too many of them, and slow ones; what the gate offers and what the controller answers it; opening and closing the port in Chromium, and a port that something else has |
 | In the app, its image | Every service with its user, its profile and its environment; what the profiles refuse; another container that joins; the backup, and that machines wait again after one is put back; a service that is killed. On GitHub without a stick |
 | Pages | The tables of chips, frame fields, operations and error codes say what the code says |
+
+### What an operator can do
+
+The specification of the platform names fourteen things, and `test_operator.py` does each of them:
+connect a NESDR SMArt v4; find and register ESP32 boards; see what each can do; open a receiver in
+a browser; watch spectrum and waterfall; tune and change settings; make bookmarks and band plans;
+run a scanner; notice activity; look at the history; run a decoder; record what may be recorded; use
+several receivers independently; and tell other systems by the interface and by MQTT.
+
+The images of a pull request are built and tested like this on x86-64 and on ARM64, and scanned
+by Trivy. A release builds them again from the released commit, with the same tests, and only
+then another job pushes exactly these.
 
 The tests of accounts and requests run the real services over real sockets. Only the
 cost of the password hash is lowered for them; one file runs with the real cost.

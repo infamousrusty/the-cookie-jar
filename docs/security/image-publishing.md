@@ -235,6 +235,30 @@ release attestation; the commands are in
 The Supervisor does not verify signatures. Verification is for the maintainer
 after each release and for anyone deciding whether to trust an image.
 
+## Images of the radio platform
+
+The [platform for radio receivers](../sdr/README.md) has five images of its own:
+`ghcr.io/infamousrusty/cookie-jar-sdr` and the same name with `-agent`, `-decoders`, `-mqtt` and
+`-web`. They are for people who run it with Docker; the app does not use them. The decision is in
+[ADR-0065](../architecture/decisions/0065-deliver-the-platform-as-signed-images-with-https-of-its-own.md),
+and how to use and verify them in
+[Run it with Docker](../sdr/DOCKER_DEPLOYMENT.md#7-images-that-are-published).
+
+| | |
+| --- | --- |
+| Switch | The repository variable `PUBLISH_SDR_IMAGES`, exactly `true`. A release does not wait for it, and does not fail without it |
+| Workflow | `.github/workflows/sdr-images.yml`, called by `release-please.yml` once the release is out |
+| Environment | `release-image` for the jobs that push, as for the app: only from `main`, without reviewers and without secrets |
+| Order | For each architecture, in a job that cannot write to the registry: build, export, all tests in containers, Trivy. Then for each image, in a job that runs nothing of the tests and has no checkout of the repository: both builds by digest, one index, its tag (written once), the signature, the check of it, GitHub's attestation |
+| Signed as | `https://github.com/infamousrusty/the-cookie-jar/.github/workflows/sdr-images.yml@refs/heads/main` |
+
+To switch it on: **Settings → Secrets and variables → Actions → Variables**, `PUBLISH_SDR_IMAGES` =
+`true`. The next release publishes them. Afterwards go through
+[After the first publish](#after-the-first-publish-ghcr) for each of the five packages. If a job
+fails, **Re-run failed jobs** goes on, for as long as the builds are kept (7 days): what is there with the same content stays, and a tag with
+other content stops it. To stop publishing, delete the variable. For everything else the table of
+[incidents](#revocation-and-incidents) holds here as well.
+
 ## Rotation
 
 | Credential | Rotation |

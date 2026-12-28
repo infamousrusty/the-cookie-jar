@@ -14,7 +14,8 @@ set -euo pipefail
 PATH=$PATH:/usr/sbin:/sbin
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-settings=$(dirname "$here")/.env
+# shellcheck source=sdr/host/settings.sh
+. "$here/settings.sh"
 rules=/etc/udev/rules.d/70-cookie-jar-sdr.rules
 module=/etc/modprobe.d/cookie-jar-sdr.conf
 group=sdr-usb
@@ -22,23 +23,6 @@ group=sdr-usb
 fail() {
   echo "install: $*" >&2
   exit 1
-}
-
-# The line with the group, and whatever else the file has. It keeps its owner.
-write_settings() { # [NUMBER]
-  local new
-  new=$(mktemp "$settings.XXXXXX")
-  if [ -e "$settings" ]; then
-    grep -v '^SDR_USB_GROUP=' "$settings" >"$new" || true
-    chown --reference="$settings" "$new"
-    chmod --reference="$settings" "$new"
-  else
-    # Nothing here is secret, and whoever runs Compose must be able to read it.
-    chown --reference="$here" "$new"
-    chmod 0644 "$new"
-  fi
-  [ $# = 0 ] || echo "SDR_USB_GROUP=$1" >>"$new"
-  if [ -s "$new" ]; then mv "$new" "$settings"; else rm -f "$new" "$settings"; fi
 }
 
 apply_rules() {
@@ -62,13 +46,13 @@ case ${1:-} in
         echo "The television driver is in use. It stays until the machine starts again."
     fi
     apply_rules
-    write_settings "$number"
+    write_setting SDR_USB_GROUP "$number"
     echo "Done. The group $group has the number $number, which is in $settings now."
     ;;
   --remove)
     rm -f "$rules" "$module"
     apply_rules
-    write_settings
+    write_setting SDR_USB_GROUP
     if getent group "$group" >/dev/null; then groupdel "$group"; fi
     echo "Removed. A stick that is plugged in keeps its rights until it is pulled out."
     ;;

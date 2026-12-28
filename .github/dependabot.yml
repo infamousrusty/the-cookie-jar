@@ -124,6 +124,21 @@ updates:
         patterns: ["*"]
     labels: ["dependencies", "python"]
 
+  # The web server in front of the SDR platform, which is built from its sources.
+  - package-ecosystem: gomod
+    directory: "/sdr/web"
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      sdr-web:
+        patterns: ["*"]
+    labels: ["dependencies"]
+
   # GitHub Actions — keep pinned SHAs current (§7.2). "/" covers
   # .github/workflows; a local composite action is only scanned when its own
   # directory is listed.
@@ -131,6 +146,7 @@ updates:
     directories:
       - "/"
       - "/.github/actions/addon-image"
+      - "/.github/actions/sdr-images"
     target-branch: dev
     schedule:
       interval: weekly

@@ -4,8 +4,8 @@
     This page describes what is being built. So far the repository holds the formats,
     accounts and rights, the drivers for sticks and ESP32 boards, the part that finds, reserves
     and opens radios, the one that works out their spectrum and their sound, a scanner,
-    decoders, recordings, and a console for all of it. It starts with Docker Compose, or inside
-    The Cookie Jar app. No real radio has been tested. The [roadmap](DEVELOPMENT_ROADMAP.md) says what is done, partly done and
+    decoders, recordings, and a console for all of it, over HTTPS for other machines. It starts
+    with Docker Compose, or inside The Cookie Jar app. No real radio has been tested. The [roadmap](DEVELOPMENT_ROADMAP.md) says what is done, partly done and
     outstanding.
 
 One web console for several radio receivers: USB sticks, ESP32 boards and
@@ -18,12 +18,13 @@ It is a set of small services of its own in `sdr/`. There are two ways to run th
   radios on [other machines](IN_THE_APP.md#3-radios-on-other-machines). It is off until you
   switch it on ([how](IN_THE_APP.md)).
 - **With Docker Compose** on a machine of its own, without Home Assistant
-  ([how](API_REFERENCE.md#11-start-it-with-docker)). The rest of this page is about that
+  ([how](DOCKER_DEPLOYMENT.md)). The rest of this page is about that
   one; the pages of the console are the same in both.
 
 | Page | What it says |
 | --- | --- |
 | [In the app](IN_THE_APP.md) | How to switch the radio on in The Cookie Jar, and what is different there |
+| [Run it with Docker](DOCKER_DEPLOYMENT.md) | Start, HTTPS, settings, backups, updates and the way back, published images |
 | [Architecture](ARCHITECTURE.md) | The processes, what each may do, and how data flows |
 | [Hardware support](HARDWARE_SUPPORT.md) | What each radio can do, and which were tested |
 | [Drivers](DRIVER_ADAPTERS.md) | How a radio is reached, and how to test yours |
@@ -38,12 +39,12 @@ It is a set of small services of its own in `sdr/`. There are two ways to run th
 
 ## The console
 
-[Start the platform](API_REFERENCE.md#11-start-it-with-docker), open
+[Start the platform](DOCKER_DEPLOYMENT.md), open
 `http://localhost:8460` on the same machine and sign in. The page loads nothing from
 anywhere else, so it works without the internet. Safari has refused to keep a sign-in on
 `http://localhost` for years ([WebKit bug 232088](https://bugs.webkit.org/show_bug.cgi?id=232088),
-corrected in 2026). If yours still does, the page says so: use another browser until HTTPS
-comes with PR12.
+corrected in 2026). If yours still does, the page says so: use another browser, or
+[HTTPS](DOCKER_DEPLOYMENT.md#2-reach-it-from-other-machines).
 
 | Page | For |
 | --- | --- |
@@ -144,7 +145,7 @@ file. It needs a notice of its own, because it keeps what people have said, and 
 where you may listen. The recording is made by the platform, so it goes on when the page is
 closed, for as long as the radio is open. When you start a scan, a tick lets it record what it
 stays with. *Recordings* plays them, and every file is deleted after seven days unless an
-administrator says something else ([more](OPERATIONS.md#1-recordings)).
+administrator says something else ([the limits](OPERATIONS.md#1-recordings)).
 
 **Decoding.** An administrator accepts the notice about decoding, and then *New decoder*
 under *Decoders* asks what to decode, with which radio and where. It works by itself from then

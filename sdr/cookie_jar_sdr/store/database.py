@@ -43,6 +43,8 @@ HISTORY: Final = "history.db"
 BACKUPS: Final = "backups"
 #: Which copy of the data the database has settled in, if somebody else makes its backups.
 SETTLED: Final = "settled"
+#: How the name of a backup begins that somebody hands in, until it is in its place.
+GIVEN: Final = "given-"
 #: Files beside a database that can hold changes of it.
 _LOGS: Final = ("-wal", "-journal")
 #: Backups made before a migration. Those made by hand are never deleted here.
@@ -238,6 +240,8 @@ class Database:
     def _migrate(self, connection: sqlite3.Connection, present: int) -> None:
         _clear(self.folder)
         _clear(self.folder / BACKUPS)
+        for path in self.folder.glob(f"{GIVEN}*.db*"):  # of a restore that was killed
+            path.unlink()
         if 0 < present < len(self._migrations):
             step = f"before-v{present + 1}"
             made = self._backup(step)

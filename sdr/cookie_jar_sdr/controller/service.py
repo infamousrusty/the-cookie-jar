@@ -31,7 +31,7 @@ from ..link.nodes import HEARTBEAT_S, KEY_HEADER, NODE_PATH, SERIAL_PATH
 from ..link.scans import SCANNER_PATH
 from ..link.ways import REFUSED_HEADER
 from ..link.wire import new_socket
-from ..runtime import Paths, in_home_assistant, until_stopped
+from ..runtime import Paths, in_home_assistant, is_on, until_stopped
 from ..store import (
     Database,
     History,
@@ -443,7 +443,7 @@ async def serve(environment: Mapping[str, str]) -> None:
         Paths.read(environment),
         Path(authority) if authority else None,
         in_house=in_home_assistant(environment),
-        with_broker=environment.get("SDR_MQTT") == "on",
+        with_broker=is_on(environment, "SDR_MQTT"),
     )
     await controller.start()
     try:

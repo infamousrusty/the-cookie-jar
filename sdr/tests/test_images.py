@@ -8,9 +8,12 @@ Needs Docker, the images (``docker compose -f sdr/compose.yaml build``) and
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
+import re
 import subprocess
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +30,8 @@ from cookie_jar_sdr.contracts import Flag
 from cookie_jar_sdr.interface.stream import RadioStatus
 from cookie_jar_sdr.kinds import KINDS
 
-COMPOSE = Path(__file__).resolve().parents[1] / "compose.yaml"
+SDR = Path(__file__).resolve().parents[1]
+TAG = os.environ.get("SDR_VERSION", "local")  # as in compose.yaml
 LIBRARY = "/opt/sdr/lib/libusb-1.0.so.0.6.0"
 
 pytestmark = pytest.mark.skipif(
@@ -38,9 +42,13 @@ pytestmark = pytest.mark.skipif(
 class Running(Platform):
     """The platform in its containers, seen from the machine that they are on."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, *overlays: str) -> None:
         self.port = free_port()
         self.address = f"http://localhost:{self.port}"
+        self.connector: aiohttp.BaseConnector | None = None
+        #: As in sdr/.env. The group is what sdr/host/install.sh would write.
+        self.settings = {"SDR_PORT": str(self.port), "SDR_USB_GROUP": str(os.getgid())}
+        self.settings["SDR_PULL"] = "never"  # the images that are tested are there
         self.sockets = Sockets(folder / "usb")
         self.in_house = False
         self._http = None
@@ -65,32 +73,36 @@ class Running(Platform):
         )
         self._command = [
             *("docker", "compose", "--project-name", f"cookie-jar-sdr-test-{self.port}"),
-            *("--file", str(COMPOSE), "--file", str(extra)),
+            *(f"--file={SDR / name}" for name in ("compose.yaml", *overlays)),
+            f"--file={extra}",
         ]
 
     async def compose(self, *arguments: str, given: str | None = None) -> str:
-        def call() -> str:
+        return (await self.pipe(*arguments, given=(given or "").encode())).decode()
+
+    async def pipe(self, *arguments: str, given: bytes = b"") -> bytes:
+        def call() -> bytes:
             done = subprocess.run(
                 [*self._command, *arguments],
-                env={
-                    **os.environ,
-                    "SDR_PORT": str(self.port),
-                    # What sdr/host/install.sh would write.
-                    "SDR_USB_GROUP": str(os.getgid()),
-                },
+                env={**os.environ, **self.settings},
                 input=given,
                 capture_output=True,
-                text=True,
-                timeout=50,
+                timeout=100,
             )
-            assert done.returncode == 0, done.stderr[-3000:]
+            assert done.returncode == 0, done.stderr[-3000:].decode()
             return done.stdout
 
         return await asyncio.to_thread(call)
 
     async def __aenter__(self) -> Running:
-        self._http = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
-        await self.up()
+        self._http = aiohttp.ClientSession(
+            connector=self.connector, cookie_jar=aiohttp.DummyCookieJar()
+        )
+        try:
+            await self.up()
+        except BaseException as failed:
+            await self.__aexit__(type(failed))
+            raise
         return self
 
     async def __aexit__(self, failed: object, *_: object) -> None:
@@ -287,7 +299,7 @@ def test_the_real_libusb_begins_without_any_rights():
     done = subprocess.run(
         [
             *("docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL"),
-            *("--security-opt", "no-new-privileges:true", "cookie-jar-sdr-agent:local"),
+            *("--security-opt", "no-new-privileges:true", f"cookie-jar-sdr-agent:{TAG}"),
             *("python", "-c", program),
         ],
         capture_output=True,
@@ -302,7 +314,7 @@ def test_the_image_for_a_broker_has_all_that_it_needs():
     done = subprocess.run(
         [
             *("docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL"),
-            *("--security-opt", "no-new-privileges:true", "cookie-jar-sdr-mqtt:local"),
+            *("--security-opt", "no-new-privileges:true", f"cookie-jar-sdr-mqtt:{TAG}"),
         ],
         capture_output=True,
         text=True,
@@ -310,3 +322,49 @@ def test_the_image_for_a_broker_has_all_that_it_needs():
     )
     assert done.returncode == 2, done.stderr
     assert done.stderr.startswith("mqtt: SDR_MQTT_HOST")
+
+
+def _files_of(image: str) -> tarfile.TarFile:
+    """What is in an image, also where nothing in it could tell."""
+    made = subprocess.run(
+        ["docker", "create", "--network", "none", f"{image}:{TAG}"],
+        capture_output=True,
+        check=True,
+        text=True,
+    ).stdout.strip()
+    try:
+        files = subprocess.run(["docker", "export", made], capture_output=True, check=True).stdout
+    finally:
+        subprocess.run(["docker", "rm", made], capture_output=True, check=True)
+    return tarfile.open(fileobj=io.BytesIO(files))
+
+
+def _text(files: tarfile.TarFile, name: str) -> str:
+    member = files.extractfile(name)
+    assert member is not None
+    return member.read().decode()
+
+
+@pytest.mark.parametrize("name", ["", "-agent", "-decoders", "-mqtt"])
+def test_an_image_says_where_the_sources_of_debian_are(name):
+    with _files_of(f"cookie-jar-sdr{name}") as files:
+        rows = _text(files, "opt/sdr/share/sources/debian.txt").splitlines()
+        assert len(rows) > 50
+        assert any("glibc" in row for row in rows)
+        if name in ("-agent", "-decoders"):
+            # What is under the GPL there goes along as it is.
+            archives = [n for n in files.getnames() if n.startswith("opt/sdr/share/sources/")]
+            assert [n for n in archives if n.endswith((".tar.gz", ".tar.xz", ".tgz"))]
+
+
+def test_the_web_server_is_alone_in_its_image():
+    with _files_of("cookie-jar-sdr-web") as files:
+        # Docker itself puts empty files there, where it mounts others.
+        programs = [m.name for m in files if m.isfile() and m.mode & 0o111 and m.size]
+        assert programs == ["usr/bin/caddy"]
+        rows = _text(files, "opt/sdr/share/sources/go.txt").splitlines()
+        assert rows[0].startswith("https://go.dev/dl/go1.")
+        assert any("/github.com/caddyserver/caddy/v2/@v/v2." in row for row in rows)
+        assert all(re.fullmatch(r"https://[!-~]+\.zip h1:[\w+/=]{44}", row) for row in rows[1:])
+        texts = {n.split("/")[4] for n in files.getnames() if n.count("/") == 5}
+        assert len(texts) == len(rows) - 1

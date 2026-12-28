@@ -10,6 +10,8 @@
  * has there, and these besides:
  *
  *   signals      lines with a frequency in hertz and a level in dBFS at 0 dB of gain
+ *   keyed        "hertz level steps/s" of one more signal, and in the line below it the
+ *                carrier step by step, 1 for on and 0 for off, again and again
  *   crystal_ppm  how far the crystal is off
  *   fault        one word, read again all the time:
  *                no_permission, television (another driver has it, and lets go),
@@ -71,6 +73,9 @@ struct libusb_device_handle {
 	int count;
 	double signal_hz[MOST_SIGNALS], signal_level[MOST_SIGNALS];
 	int signals;
+	double keyed_hz, keyed_level, keyed_rate;
+	char *steps;
+	size_t step_count;
 	int transfers;
 };
 
@@ -207,6 +212,24 @@ int libusb_get_device_descriptor(libusb_device *device, struct libusb_device_des
 	return 0;
 }
 
+/* A signal that goes on and off, if the stick has one. */
+static void keyed(libusb_device_handle *handle)
+{
+	char path[700];
+	size_t room = 0;
+	snprintf(path, sizeof path, "%s/keyed", handle->device->folder);
+	FILE *file = fopen(path, "re");
+	if (!file)
+		return;
+	double level;
+	if (fscanf(file, "%lf %lf %lf ", &handle->keyed_hz, &level, &handle->keyed_rate) == 3 &&
+	    getline(&handle->steps, &room, file) > 0) {
+		handle->keyed_level = pow(10, level / 20);
+		handle->step_count = strspn(handle->steps, "01");
+	}
+	fclose(file);
+}
+
 int libusb_open(libusb_device *device, libusb_device_handle **into)
 {
 	char path[700], line[80];
@@ -235,6 +258,7 @@ int libusb_open(libusb_device *device, libusb_device_handle **into)
 	}
 	if (signals)
 		fclose(signals);
+	keyed(handle);
 	*into = handle;
 	return 0;
 }
@@ -243,6 +267,7 @@ void libusb_close(libusb_device_handle *handle)
 {
 	close(handle->file);
 	let_go(handle->device);
+	free(handle->steps);
 	free(handle);
 }
 
@@ -449,6 +474,14 @@ static void hear(libusb_device_handle *handle, unsigned char *into, int samples)
 			double turn = fmod(away * (handle->given / handle->rate), 1) * 2 * M_PI;
 			real += handle->signal_level[k] * set->gain * cos(turn);
 			imaginary += handle->signal_level[k] * set->gain * sin(turn);
+		}
+		double step = handle->given * handle->keyed_rate / handle->rate;
+		double away = handle->keyed_hz - set->centre;
+		if (handle->step_count && fabs(away) < handle->rate / 2 &&
+		    handle->steps[(long long)step % handle->step_count] == '1') {
+			double turn = fmod(away * (handle->given / handle->rate), 1) * 2 * M_PI;
+			real += handle->keyed_level * set->gain * cos(turn);
+			imaginary += handle->keyed_level * set->gain * sin(turn);
 		}
 		into[2 * i] = number(real);
 		into[2 * i + 1] = number(imaginary);

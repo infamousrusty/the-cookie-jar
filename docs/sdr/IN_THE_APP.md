@@ -61,8 +61,9 @@ needs no open port itself.
 
     ```bash
     sudo sdr/host/install.sh
-    docker compose -f sdr/compose.node.yaml build
-    docker compose -f sdr/compose.node.yaml run --rm uplink sdrctl join
+    cd sdr && echo COMPOSE_FILE=compose.node.yaml >> .env
+    docker compose build
+    docker compose run --rm uplink sdrctl join
     ```
 
 3. It asks for a text. Make it in the app under **Radio → Hardware**, **Add a machine**.
@@ -70,7 +71,7 @@ needs no open port itself.
    Assistant. The text works once and for a quarter of an hour. It holds a secret, so do not
    send it by e-mail.
 4. In the app, the machine *asks to join*. Compare its name and press **Let it in**. Then,
-   on the other machine: `docker compose -f sdr/compose.node.yaml up --detach`.
+   on the other machine: `docker compose up --detach`.
 
 The spectra and the sound of the radio cross the network, encrypted, and its samples do
 not. If the line breaks, the machine calls again by itself.

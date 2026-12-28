@@ -66,6 +66,7 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0062 | [Hold each decoder as a program that may be taken over](0062-hold-the-decoders-as-programs-that-may-be-taken-over.md) | accepted | 2026-12-28 |
 | 0063 | [Speak to ESP32 boards by their published protocol, and to the streaming S31 through SoapySDR](0063-speak-to-esp32-boards-by-their-published-protocol.md) | accepted | 2026-12-28 |
 | 0064 | [Keep recordings as files with an end, and tell other programs only facts](0064-keep-recordings-as-files-and-tell-others-only-facts.md) | accepted | 2026-12-28 |
+| 0065 | [Deliver the platform as signed images, with HTTPS and backups that need nobody else](0065-deliver-the-platform-as-signed-images-with-https-of-its-own.md) | accepted | 2026-12-28 |
 | 0070 | [Boards say who they are, and each kind of radio has its own record](0070-boards-that-say-who-they-are-and-what-they-hear.md) | accepted | 2026-12-27 |
 | 0081 | [A separate Debian gateway for remote devices](0081-a-separate-debian-gateway-for-remote-devices.md) | accepted | 2026-12-28 |
 | 0082 | [Let the gateway decide what a serial device is sent](0082-let-the-gateway-decide-what-a-serial-device-is-sent.md) | accepted | 2026-12-28 |

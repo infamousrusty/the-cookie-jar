@@ -198,48 +198,27 @@ jobs:
           python -m cookie_jar_sdr.dsp.measure --most "${MOST}" | tee measured.txt
           { echo '```text'; cat measured.txt; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
 
-  # The images of the SDR platform, built as its Compose file builds them, then
-  # started together: every container healthy, an account made and used through
-  # the web server, and a simulated USB stick opened by the real libraries of
-  # the agent's image. Nothing is published here.
+  # The images of the SDR platform: built, started together, tested and scanned, on both
+  # kinds of machine that they are for. A release does the same before it publishes them.
   sdr-images:
-    name: SDR platform images
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: SDR platform images (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Build, test and scan
+        # The definition of the commit that is tested. See the note in home-assistant.yml.
+        uses: ./.github/actions/sdr-images # zizmor: ignore[self-repository]
         with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install tooling and runtime dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt -r sdr/requirements.txt
-
-      - name: Build
-        run: |
-          docker compose --file sdr/compose.yaml build
-          # It is only used where there is a broker, and its settings are missing here.
-          docker build --file sdr/docker/Dockerfile --target mqtt --tag cookie-jar-sdr-mqtt:local sdr
-
-      # The stand-in for libusb is compiled against its headers.
-      - name: Take the radio libraries out of the build
-        run: |
-          docker build --file sdr/docker/Dockerfile --target native --tag radio-libraries sdr
-          docker run --rm --network none radio-libraries tar --create --directory / opt/sdr |
-            tar --extract --directory "${HOME}"
-
-      - name: Start and test
-        env:
-          SDR_TEST_IMAGES: "1"
-        run: SDR_TEST_NATIVE="${HOME}/opt/sdr" pytest sdr/tests/test_images.py
+          revision: ${{ github.sha }}
 
   # Not required by the rules yet. Java and Android's SDK are the runner's.
   phone:

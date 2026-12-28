@@ -964,3 +964,22 @@ jobs:
           done
           echo "::error::The signature on ${TARGET}@${DIGEST} does not verify."
           exit 1
+
+  # ---------------------------------------------------------------------------
+  # Images of the SDR platform (sdr-images.yml, docs/sdr/DOCKER_DEPLOYMENT.md).
+  # Also only after the release is out, and only if the repository variable
+  # PUBLISH_SDR_IMAGES is exactly "true".
+  # ---------------------------------------------------------------------------
+  sdr-images:
+    name: SDR platform images
+    needs: [release, artefacts]
+    if: ${{ needs.release.outputs.release_created == 'true' && vars.PUBLISH_SDR_IMAGES == 'true' }}
+    permissions:
+      contents: read
+      packages: write         # push the images, their tags and signatures
+      id-token: write         # sign without a key
+      attestations: write     # record the build
+    uses: ./.github/workflows/sdr-images.yml # zizmor: ignore[self-repository]
+    with:
+      tag: ${{ needs.release.outputs.tag_name }}
+      revision: ${{ needs.release.outputs.sha }}

@@ -201,8 +201,12 @@ class Api:
             response.headers.setdefault(name, value)
         return response
 
+    @property
+    def _behind_web(self) -> bool:
+        return self._front_uid is not None
+
     def _address_of(self, request: web.Request) -> str:
-        return address_of(request, behind_web=self._front_uid is not None)
+        return address_of(request, behind_web=self._behind_web)
 
     async def _node(self, request: web.Request) -> web.StreamResponse:
         """The connection of a remote machine, passed on to the controller.
@@ -222,7 +226,7 @@ class Api:
         else:
             key = key_of(request)
             if key.from_cookie:
-                refuse_foreign(request)
+                refuse_foreign(request, behind_web=self._behind_web)
             headers = {ADDRESS_HEADER: self._address_of(request)}
             if key.secret is not None:
                 headers[SECRET_HEADER] = key.secret
@@ -262,7 +266,7 @@ class Api:
             # In the app of Home Assistant that has done both, and there is no key.
             key = Key(None, from_cookie=False) if self._house else key_of(request)
             if operation.writes and key.from_cookie and not operation.by_machine:
-                refuse_foreign(request)
+                refuse_foreign(request, behind_web=self._behind_web)
             call = Call(
                 operation=operation.name,
                 caller=Caller(secret=key.secret, address=self._address_of(request)),

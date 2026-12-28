@@ -1,0 +1,198 @@
+# Build the five images of the SDR platform for the architecture of this machine, prove that
+# they work together, scan them, and - only when asked - keep those same builds.
+#
+# One definition, two callers, as with the app's image (../addon-image):
+#
+#   ci.yml                 every pull request: build, test, scan. Nothing leaves the machine.
+#   sdr-images.yml         on a release: the same steps, and the tested builds are kept as an
+#                          artifact, which another job pushes, tags and signs.
+#
+# Nothing here can write to a registry, and whoever calls this must not have the right to:
+# the tests bring some hundred packages of other people along, which run here. For the same
+# reason the images are finished, exported and their digests noted down before any of these
+# is installed.
+name: SDR platform images
+description: Build, test and scan the images of the SDR platform for this machine's architecture; optionally keep the tested builds as an artifact.
+
+inputs:
+  version:
+    description: Version for the images' labels.
+    required: false
+    default: ""
+  revision:
+    description: Commit that the images are built from.
+    required: true
+  artifact:
+    description: >-
+      Name of the artifact that gets the tested builds, one OCI archive for each image, with
+      provenance and SBOM. Empty: build, test and scan only.
+    required: false
+    default: ""
+
+outputs:
+  digests:
+    description: 'A JSON object with the digest of each image in the artifact: {"agent": "sha256:..."}.'
+    value: ${{ steps.export.outputs.digests }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        driver-opts: image=docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+    - name: Build the images under test
+      shell: bash
+      env:
+        TAG: under-test
+        VERSION: ${{ inputs.version }}
+        REVISION: ${{ inputs.revision }}
+      run: docker buildx bake --file sdr/docker/bake.hcl --provenance=false --load
+
+    # The same inputs on the same BuildKit instance, so every layer comes from the cache of
+    # what will be tested; only provenance and SBOM are new. That it is so is compared.
+    #   provenance       SLSA provenance with the whole definition of the build.
+    #   sbom             an SPDX SBOM, made by the pinned scanner of BuildKit.
+    - name: Export the same images, and note their digests
+      id: export
+      if: ${{ inputs.artifact != '' }}
+      shell: bash
+      env:
+        TAG: exported
+        VERSION: ${{ inputs.version }}
+        REVISION: ${{ inputs.revision }}
+        FOLDER: ${{ runner.temp }}/sdr-images
+      run: |
+        set -euo pipefail
+        command -v skopeo > /dev/null || { sudo apt-get update && sudo apt-get install --yes --no-install-recommends skopeo; }
+        mkdir "${FOLDER}"
+        images=(service agent decoders mqtt web)
+        outputs=()
+        for image in "${images[@]}"; do outputs+=(--set "${image}.output=type=oci,dest=${FOLDER}/${image}.tar"); done
+        docker buildx bake --file sdr/docker/bake.hcl --allow "fs.write=${FOLDER}" \
+          --provenance=mode=max \
+          --sbom=generator=docker.io/docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430 \
+          "${outputs[@]}" --metadata-file "${RUNNER_TEMP}/exported.json"
+        for image in "${images[@]}"; do
+          name=cookie-jar-sdr
+          if [ "${image}" != service ]; then name="${name}-${image}"; fi
+          exported="$(skopeo inspect --config "oci-archive:${FOLDER}/${image}.tar" | jq --compact-output .rootfs.diff_ids)"
+          loaded="$(docker image inspect "${name}:under-test" | jq --compact-output '.[0].RootFS.Layers')"
+          if [ "${exported}" != "${loaded}" ]; then
+            echo "::error::${name}: the export is not the image under test."
+            exit 1
+          fi
+        done
+        digests="$(jq --compact-output 'map_values(."containerimage.digest"?) | del(.[] | nulls)' "${RUNNER_TEMP}/exported.json")"
+        jq --exit-status 'keys == ["agent", "decoders", "mqtt", "service", "web"]' <<< "${digests}"
+        echo "digests=${digests}" >> "${GITHUB_OUTPUT}"
+
+    - name: Keep the exported images
+      if: ${{ inputs.artifact != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/sdr-images/*.tar
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+
+    # The runners for ARM64 have no Chrome, so Playwright brings its Chromium there.
+    - name: Install the tests, their broker and a browser
+      id: tools
+      shell: bash
+      run: |
+        pip install -r requirements-dev.txt -r sdr/requirements.txt
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends mosquitto
+        sudo systemctl disable --now mosquitto.service
+        # The reason is in ci.yml, at the same step.
+        if [ -f /etc/apparmor.d/mosquitto ]; then
+          echo 'owner /tmp/pytest-of-*/** rwk,' | sudo tee /etc/apparmor.d/local/mosquitto >/dev/null
+          sudo apparmor_parser --replace /etc/apparmor.d/mosquitto
+        fi
+        if ! command -v google-chrome; then
+          python -m playwright install --with-deps chromium
+          browser="$(python -c 'from playwright.sync_api import sync_playwright as start
+        with start() as p: print(p.chromium.executable_path)')"
+          echo "browser=${browser}" >> "${GITHUB_OUTPUT}"
+        fi
+
+    # The stand-in for libusb is compiled against its headers.
+    - name: Take the radio libraries out of the build
+      shell: bash
+      run: |
+        docker buildx build --file sdr/docker/Dockerfile --target native --output "type=tar,dest=${RUNNER_TEMP}/native.tar" sdr
+        tar --extract --file "${RUNNER_TEMP}/native.tar" --directory "${RUNNER_TEMP}" opt/sdr
+
+    # Every container under its own limits and with its own user, the console over HTTPS in a
+    # browser, a stick and a board that do not exist, a broker, and a backup that is put
+    # back on another platform.
+    - name: Start and test them
+      shell: bash
+      env:
+        SDR_VERSION: under-test
+        SDR_TEST_IMAGES: "1"
+        SDR_BROWSER: ${{ steps.tools.outputs.browser }}
+      run: SDR_TEST_NATIVE="${RUNNER_TEMP}/opt/sdr" pytest sdr/tests/test_images.py sdr/tests/test_operator.py
+
+    - name: Trivy image scan (cookie-jar-sdr)
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        scan-type: image
+        image-ref: cookie-jar-sdr:under-test
+        scanners: vuln,secret
+        severity: HIGH,CRITICAL
+        ignore-unfixed: true
+        exit-code: "1"
+        format: table
+
+    - name: Trivy image scan (cookie-jar-sdr-agent)
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        scan-type: image
+        image-ref: cookie-jar-sdr-agent:under-test
+        scanners: vuln,secret
+        severity: HIGH,CRITICAL
+        ignore-unfixed: true
+        exit-code: "1"
+        format: table
+
+    - name: Trivy image scan (cookie-jar-sdr-decoders)
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        scan-type: image
+        image-ref: cookie-jar-sdr-decoders:under-test
+        scanners: vuln,secret
+        severity: HIGH,CRITICAL
+        ignore-unfixed: true
+        exit-code: "1"
+        format: table
+
+    - name: Trivy image scan (cookie-jar-sdr-mqtt)
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        scan-type: image
+        image-ref: cookie-jar-sdr-mqtt:under-test
+        scanners: vuln,secret
+        severity: HIGH,CRITICAL
+        ignore-unfixed: true
+        exit-code: "1"
+        format: table
+
+    - name: Trivy image scan (cookie-jar-sdr-web)
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        scan-type: image
+        image-ref: cookie-jar-sdr-web:under-test
+        scanners: vuln,secret
+        severity: HIGH,CRITICAL
+        ignore-unfixed: true
+        exit-code: "1"
+        format: table

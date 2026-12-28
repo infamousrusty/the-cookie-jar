@@ -99,10 +99,8 @@ def test_promote_mints_its_token_from_the_client_id_input():
         )
 
 
-def test_the_radio_platform_does_not_appear_in_the_apps_release_notes():
-    # The platform in sdr/ has a version of its own later. A change that touches
-    # nothing else must not raise the app's version (docs/sdr/README.md).
+def test_a_change_of_the_radio_platform_makes_a_release():
+    # It is a part of the app and has the app's version (test_version_sync.py), so a fix that
+    # touches nothing else must reach the people who have it.
     config = json.loads((REPO / "release-please-config.json").read_text(encoding="utf-8"))
-    assert config["packages"]["."]["exclude-paths"] == ["sdr", "docs/sdr"]
-    for path in config["packages"]["."]["exclude-paths"]:
-        assert (REPO / path).is_dir(), path
+    assert "exclude-paths" not in config["packages"]["."]

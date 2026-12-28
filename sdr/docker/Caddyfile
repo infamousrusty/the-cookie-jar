@@ -1,11 +1,13 @@
-# In front of the api, for this machine alone. HTTPS and other machines come with the
-# pull request that publishes the images; until then the port is open to nobody else
-# (compose.yaml).
+# In front of the api, for this machine alone. No other machine reaches this port
+# (compose.yaml). For those there is https.caddy, which takes this file with it.
 {
 	admin off
 	auto_https off
 	persist_config off
+	# Whoever calls an address says no name, and gets the one certificate that there is.
+	default_sni {$SDR_SITE:localhost}
 	servers {
+		protocols h1 h2
 		max_header_size 32KB
 		timeouts {
 			read_header 10s

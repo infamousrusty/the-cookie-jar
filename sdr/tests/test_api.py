@@ -248,7 +248,7 @@ def test_without_the_controller_every_answer_is_unavailable(tmp_path):
 
 
 def test_behind_web_only_web_is_let_in_and_its_word_on_the_address_counts(monkeypatch):
-    async def check(web_uid: int, expected: str | None) -> None:
+    async def check(web_uid: int, expected: str | None, way: str = "https") -> None:
         async with platform() as p:
             path = p.paths.api_socket
             runner = web.AppRunner(Api(p.link, p.nodes, front_uid=web_uid).app)
@@ -263,6 +263,7 @@ def test_behind_web_only_web_is_let_in_and_its_word_on_the_address_counts(monkey
                         "Origin": "https://console.example",
                         # The first is what the client claims, the last is what web saw.
                         "X-Forwarded-For": "203.0.113.9, 192.0.2.7",
+                        "X-Forwarded-Proto": way,
                     },
                 ) as got,
             ):
@@ -275,6 +276,9 @@ def test_behind_web_only_web_is_let_in_and_its_word_on_the_address_counts(monkey
 
     run(check(os.getuid(), "sign_in_failed"))
     run(check(os.getuid() + 1, "not_allowed"))
+    # A page with encryption is another site than the same name without, and the other way.
+    run(check(os.getuid(), "foreign_request", "http"))
+    run(check(os.getuid(), "foreign_request", ""))
 
 
 @pytest.mark.parametrize(

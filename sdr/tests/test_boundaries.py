@@ -45,8 +45,10 @@ MAY_IMPORT: dict[str, set[str]] = {
     "drivers": {"contracts", "hardware"},
     "agent": {"contracts", "drivers", "link", "runtime"},
     "dsp": {"contracts", "link", "runtime"},
-    "runtime": {"confine"},
+    "runtime": {"alive", "confine"},
     "confine": set(),
+    # Docker starts it every minute in every container, so it loads nothing.
+    "alive": set(),
     # The probe is a part of the agent, and is loaded only when it is asked for.
     "sdrctl": {"agent", "contracts", "interface", "link", "store", "runtime"},
 }
@@ -72,6 +74,7 @@ LIBRARIES: dict[str, set[str]] = {
     "agent": {"aiohttp", "msgspec"},
     "dsp": {"aiohttp", "msgspec", "numpy"},
     "runtime": set(),
+    "alive": set(),
     "confine": set(),
     "sdrctl": {"msgspec"},
 }

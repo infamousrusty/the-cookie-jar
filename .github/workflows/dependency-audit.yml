@@ -56,7 +56,11 @@ jobs:
       # the gate on CVEs in code that is never executed in production.
       - name: Scan shipped dependencies (blocking)
         run: |
-          osv-scanner scan source --lockfile addon/requirements.txt
+          osv-scanner scan source \
+            --lockfile addon/requirements.txt \
+            --lockfile requirements.txt:sdr/docker/agent.txt \
+            --lockfile requirements.txt:sdr/docker/service.txt \
+            --lockfile requirements.txt:sdr/docker/mqtt.txt
       - name: Scan dev/CI toolchain (advisory, non-blocking)
         continue-on-error: true
         run: |

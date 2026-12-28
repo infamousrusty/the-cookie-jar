@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import datetime as dt
+import json
 import logging
 import os
 import platform
@@ -13,6 +16,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
+from .alive import answering
 from .confine import only_sockets
 
 _LEVELS: Final = ("DEBUG", "INFO", "WARNING", "ERROR")
@@ -114,17 +118,46 @@ def machine_name() -> str:
     return f"{platform.system()} {platform.machine()}"[:80]
 
 
+def is_on(environment: Mapping[str, str], name: str) -> bool:
+    """A setting that is ``on`` or ``off``, and ``off`` if nobody says anything."""
+    value = environment.get(name, "off")
+    if value not in ("on", "off"):
+        raise ConfigError(f"{name} is not one of on, off")
+    return value == "on"
+
+
+class _AsJson(logging.Formatter):
+    """One object in each line, for a program that collects logs."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        line = {
+            "time": dt.datetime.fromtimestamp(record.created, dt.UTC).isoformat(
+                "T", "milliseconds"
+            ),
+            "level": record.levelname.lower(),
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            line["failure"] = self.formatException(record.exc_info)
+        return json.dumps(line, ensure_ascii=False)
+
+
 def configure_log(environment: Mapping[str, str]) -> None:
     """Log to the error output, where the container's log is taken from."""
     level = environment.get("SDR_LOG_LEVEL", "INFO").upper()
     if level not in _LEVELS:
         raise ConfigError(f"SDR_LOG_LEVEL is not one of {', '.join(_LEVELS)}")
-    logging.basicConfig(
-        level=level,
-        stream=sys.stderr,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        force=True,
+    form = environment.get("SDR_LOG_FORMAT", "text")
+    if form not in ("text", "json"):
+        raise ConfigError("SDR_LOG_FORMAT is not one of text, json")
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(
+        _AsJson()
+        if form == "json"
+        else logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     )
+    logging.basicConfig(level=level, handlers=[handler], force=True)
 
 
 async def until_stopped(started: Callable[[], Awaitable[None]] | None = None) -> None:
@@ -183,4 +216,5 @@ def run(
 
 
 async def _as_coroutine(service: Callable[[Mapping[str, str]], Awaitable[None]]) -> None:
-    await service(os.environ)
+    async with answering() if is_on(os.environ, "SDR_HEALTH") else contextlib.nullcontext():
+        await service(os.environ)

@@ -53,21 +53,26 @@ def node_key_of(request: web.Request) -> str:
     return token
 
 
-def refuse_foreign(request: web.Request) -> None:
+def refuse_foreign(request: web.Request, *, behind_web: bool) -> None:
     """Refuse what a page of another site makes the browser send.
 
     ``Sec-Fetch-Site`` is set by the browser and no page can change it. Where it is
-    missing, ``Origin`` must name this host. A request with neither did not come
-    from a browser that can be trusted to send them, and is refused as well: a
-    program uses a token, not a cookie.
+    missing, ``Origin`` must name this host, and the way to it: with HTTPS, a page that
+    came without encryption is another site, and anybody in between could have made it.
+    ``web`` says which way it was, and passes on nobody else's word for it. A request with
+    neither did not come from a browser that can be trusted to send them, and is refused as
+    well: a program uses a token, not a cookie.
     """
     site = request.headers.get("Sec-Fetch-Site")
     if site is not None:
         if site == "same-origin":
             return
     else:
-        origin = request.headers.get("Origin")
-        if origin and origin.lower().partition("://")[2] == request.host.lower():
+        scheme = "http"
+        if behind_web:
+            scheme = request.headers.getall("X-Forwarded-Proto", [""])[-1]
+        origin = request.headers.get("Origin", "")
+        if origin.lower() == f"{scheme}://{request.host}".lower():
             return
     raise ContractError("foreign_request")
 

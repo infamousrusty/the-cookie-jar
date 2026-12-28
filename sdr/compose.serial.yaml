@@ -1,9 +1,9 @@
 # For an ESP32 board with ESP-SDR at a serial port, besides compose.yaml or
 # compose.node.yaml:
 #
-#   docker compose -f sdr/compose.yaml -f sdr/compose.serial.yaml up --detach
+#   COMPOSE_FILE=compose.yaml:compose.serial.yaml
 #
-# and in sdr/.env the port by its name that stays, and the group that it belongs to:
+# in sdr/.env, and there as well the port, by its name that stays, and its group:
 #
 #   SDR_SERIAL_DEVICE=/dev/serial/by-id/usb-Espressif_...
 #   SDR_SERIAL_GROUP=20

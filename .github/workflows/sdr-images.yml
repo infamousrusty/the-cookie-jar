@@ -1,0 +1,244 @@
+# Publish the images of the SDR platform with a release of this repository.
+#
+# release-please.yml calls it once the release is out, and only if the repository variable
+# PUBLISH_SDR_IMAGES is "true". A failure here changes nothing about the release, and
+# "Re-run failed jobs" goes on from there.
+#
+#   build     for each architecture, on a machine of its own kind: build, test and scan, and
+#             keep what was tested as an artifact. It cannot write to the registry, because the
+#             tests run the code of many others.
+#   publish   for each image: push both builds by the digests that were noted before the tests,
+#             one name for both, a signature without a key (Sigstore), the check of it as a
+#             user would do it, and GitHub's attestation. It runs nothing of the tests, and
+#             nothing of the repository but this file.
+#
+# docs/sdr/DOCKER_DEPLOYMENT.md says how to use and to verify the images, ADR 0065 why it is
+# done like this.
+name: SDR platform images
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag of the release, such as v1.2.3.
+        required: true
+        type: string
+      revision:
+        description: The released commit.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, test & scan (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      # The same from both machines.
+      version: ${{ steps.version.outputs.version }}
+      # Each machine writes its own. What the other leaves empty does not count.
+      amd64: ${{ steps.digests.outputs.amd64 }}
+      arm64: ${{ steps.digests.outputs.arm64 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    steps:
+      - name: Checkout released commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+
+      - name: Check that the platform has the version of the release
+        id: version
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          VERSION="${TAG#v}"
+          stamped="$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' sdr/cookie_jar_sdr/__init__.py)"
+          if [ "${stamped}" != "${VERSION}" ]; then
+            echo "::error::The platform says that it is '${stamped}', and the release is '${VERSION}'."
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build, test and scan
+        id: images
+        # The definition of the released commit. See the note in release-please.yml.
+        uses: ./.github/actions/sdr-images # zizmor: ignore[self-repository]
+        with:
+          version: ${{ steps.version.outputs.version }}
+          revision: ${{ inputs.revision }}
+          artifact: sdr-images-${{ matrix.arch }}
+
+      - name: Hand the digests on
+        id: digests
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGESTS: ${{ steps.images.outputs.digests }}
+        run: echo "${ARCH}=${DIGESTS}" >> "${GITHUB_OUTPUT}"
+
+  publish:
+    name: Publish & sign (${{ matrix.image }})
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # As for the image of the app: no reviewers and no secrets, but only from main.
+    environment: release-image
+    permissions:
+      contents: read
+      packages: write         # the images, their tag and the signature
+      id-token: write         # the identity that a signature without a key is bound to
+      attestations: write     # GitHub's record of the build
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [service, agent, decoders, mqtt, web]
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      REVISION: ${{ inputs.revision }}
+      TARGET: ${{ matrix.image }}
+      OWNER: ${{ github.repository_owner }}
+      # Whoever checks a signature should accept this one alone: this workflow, on main.
+      IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/sdr-images.yml@refs/heads/main
+      ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - name: Collect the images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sdr-images-*
+          path: ${{ runner.temp }}/builds
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Written here and not as a script of the repository, because nothing from there runs with
+      # the right to write to the registry. sdr/tests/test_publishing.py runs these lines.
+      - name: Push both builds, and give them one name
+        id: index
+        env:
+          BUILDS: ${{ runner.temp }}/builds
+          AMD64: ${{ needs.build.outputs.amd64 }}
+          ARM64: ${{ needs.build.outputs.arm64 }}
+        run: |
+          set -euo pipefail
+          # Without this a failure inside $(...) is not one, as long as the last command there works.
+          shopt -s inherit_errexit
+          command -v skopeo > /dev/null || { sudo apt-get update && sudo apt-get install --yes --no-install-recommends skopeo; } >&2
+          fail() {
+            echo "::error::$*"
+            exit 1
+          }
+          [[ ${VERSION} =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || fail "Not a version: ${VERSION}"
+          name=cookie-jar-sdr
+          if [ "${TARGET}" != service ]; then name="${name}-${TARGET}"; fi
+          image="ghcr.io/${OWNER,,}/${name}"
+          tag="${image}:${VERSION}"
+
+          # Every build by its digest, with its provenance and SBOM, byte for byte. Both are
+          # looked at before the first one is pushed.
+          declare -A digests
+          digests[amd64]="$(jq --raw-output --arg target "${TARGET}" '.[$target]' <<< "${AMD64}")"
+          digests[arm64]="$(jq --raw-output --arg target "${TARGET}" '.[$target]' <<< "${ARM64}")"
+          for arch in amd64 arm64; do
+            digest="${digests[${arch}]}"
+            [[ ${digest} =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Not a digest: ${digest}"
+            is="$(skopeo inspect --raw "oci-archive:${BUILDS}/sdr-images-${arch}/${TARGET}.tar" | sha256sum)"
+            [ "sha256:${is%% *}" = "${digest}" ] || fail "The archive for ${arch} is not the image that was tested."
+          done
+          sources=()
+          for arch in amd64 arm64; do
+            source="${image}@${digests[${arch}]}"
+            skopeo copy --all --preserve-digests --retry-times 3 \
+              "oci-archive:${BUILDS}/sdr-images-${arch}/${TARGET}.tar" "docker://${source}"
+            sources+=("${source}")
+          done
+
+          inspect() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}'
+          }
+          # Every manifest that this refers to: the image, and beside it provenance and SBOM.
+          manifests() {
+            jq --raw-output '(.manifests // [{digest: .digest}])[].digest' | LC_ALL=C sort --unique
+          }
+          built="$(for source in "${sources[@]}"; do inspect "${source}" | manifests; done | LC_ALL=C sort --unique)"
+
+          # The tag is written once. If an earlier run got as far as that, it stays where it is.
+          problem="${RUNNER_TEMP}/problem"
+          if index="$(inspect "${tag}" 2> "${problem}")"; then
+            echo "::warning::${tag} is there already and stays as it is."
+          elif grep --quiet --ignore-case --extended-regexp 'not found|manifest[ _]unknown' "${problem}"; then
+            notes=(
+              "title=The Cookie Jar SDR platform"
+              "source=https://github.com/${GITHUB_REPOSITORY}"
+              "revision=${REVISION}"
+              "version=${VERSION}"
+            )
+            docker buildx imagetools create \
+              "${notes[@]/#/--annotation=index:org.opencontainers.image.}" \
+              --tag "${tag}" "${sources[@]}"
+            index="$(inspect "${tag}")"
+          else
+            cat "${problem}"
+            fail "Nobody can say whether ${tag} is there already."
+          fi
+
+          # Either way it has to consist of exactly these builds, so nobody signs anything else.
+          published="$(manifests <<< "${index}")"
+          if [ "${published}" != "${built}" ]; then
+            printf 'built here:\n%s\npublished:\n%s\n' "${built}" "${published}"
+            fail "${tag} is not what this run has built. It is not signed. If an earlier run has left it, delete that version of the package by hand and re-run the failed jobs."
+          fi
+          {
+            echo "image=${image}"
+            echo "digest=$(jq --raw-output .digest <<< "${index}")"
+          } >> "${GITHUB_OUTPUT}"
+
+      # The index names every image, SBOM and provenance statement by digest, so one signature
+      # is for all of them. Sigstore's services are now and then away for a moment.
+      - name: Sign it, and check that as a user would
+        env:
+          NAME: ${{ steps.index.outputs.image }}@${{ steps.index.outputs.digest }}
+        run: |
+          set -euo pipefail
+          again() {
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if "$@" > /dev/null; then return 0; fi
+              sleep $((2 ** attempt))
+            done
+            echo "::error::failed five times: $*"
+            return 1
+          }
+          again cosign sign --yes "${NAME}"
+          again cosign verify --certificate-identity "${IDENTITY}" \
+            --certificate-oidc-issuer "${ISSUER}" "${NAME}"
+          {
+            echo "### ${NAME%@*}:${VERSION}"
+            echo
+            echo "\`${NAME#*@}\`, from ${REVISION}, signed by ${IDENTITY}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      # Not offered to private repositories of a person.
+      - name: Attest the build (GitHub)
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.index.outputs.image }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true

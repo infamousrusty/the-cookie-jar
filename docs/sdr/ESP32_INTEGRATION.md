@@ -51,14 +51,10 @@ The chips, their ranges and their rates are in
     SDR_SERIAL_GROUP=20
     ```
 
-4. Start the platform with one more file:
-
-    ```bash
-    docker compose -f sdr/compose.yaml -f sdr/compose.serial.yaml up --detach
-    ```
-
-   For a machine that has joined a platform elsewhere it is `compose.node.yaml` and
-   `compose.serial.yaml`.
+4. Add `compose.serial.yaml` to `COMPOSE_FILE` there
+   ([how](DOCKER_DEPLOYMENT.md#1-start-it)), and run `docker compose up --detach` in `sdr/`.
+   On a machine that has joined a platform elsewhere it is
+   `COMPOSE_FILE=compose.node.yaml:compose.serial.yaml`.
 5. The board is under **Hardware**. An administrator takes it in like any other radio.
 
 The agent gets this one port and no other. Docker looks for it when the container starts. If
@@ -145,8 +141,8 @@ does not come from outside.
 ## 6. Test a board of yours
 
 ```bash
-docker compose -f sdr/compose.yaml -f sdr/compose.serial.yaml exec agent \
-  sdrctl probe --driver espsdr --keep-plugged-in
+cd sdr
+docker compose exec agent sdrctl probe --driver espsdr --keep-plugged-in
 ```
 
 It begins at 2440 MHz with 40 MS/s and bursts, or with the highest rate of a chip that has no

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import json
 import os
+import resource
 import signal
 import socket
 import subprocess
@@ -47,6 +49,16 @@ class Machine:
             input=text,
             capture_output=True,
             text=True,
+            timeout=30,
+            env=self.environment,
+            check=False,
+        )
+
+    def piped(self, *arguments: str, given: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [sys.executable, "-m", "cookie_jar_sdr.sdrctl", *arguments],
+            input=given,
+            capture_output=True,
             timeout=30,
             env=self.environment,
             check=False,
@@ -131,6 +143,21 @@ def test_from_the_first_start_to_a_restored_backup(machine):
 
     absent = machine.sdrctl("status")
     assert (absent.returncode, absent.stderr) == (1, "sdrctl: The service is not ready.\n")
+    # The pipe out of one container and into another carries the same.
+    with machine.service("controller"):
+        piped = machine.piped("backup", "-")
+        assert piped.returncode == 0, piped.stderr
+        assert piped.stdout.startswith(b"SQLite format 3\0")
+        # Nothing of it is left behind.
+        assert [*(machine.folder / "state").rglob("*.db")].count(Path(backup)) == 1
+        left = {one.name for one in (machine.folder / "state").rglob("*")}
+    broken = machine.piped("restore", "-", given=piped.stdout[:5_000])
+    assert broken.returncode == 1
+    fetched = machine.piped("restore", "-", given=piped.stdout)
+    assert fetched.returncode == 0, fetched.stderr
+    now = {one.name for one in (machine.folder / "state").rglob("*")}
+    assert not [name for name in now if name.startswith("given-")]
+    assert not [name for name in left if name.startswith("given-")]
     restored = machine.sdrctl("restore", backup)
     assert restored.returncode == 0, restored.stderr
 
@@ -144,6 +171,44 @@ def test_from_the_first_start_to_a_restored_backup(machine):
             urllib.request.urlopen(request, timeout=20)
         with refused.value as answer:
             assert answer.status == 401
+
+
+def test_what_does_not_get_there_leaves_nothing_behind(machine):
+    state = machine.folder / "state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    (state / "given-killed.db").touch()
+    with machine.service("controller"):
+        # What a restore has left that somebody killed.
+        assert not [*state.glob("given-*")]
+        ours = Path(machine.sdrctl("backup").stdout.strip())
+        both = machine.sdrctl("backup", "--keep", "1", str(machine.folder / "mine.db"))
+        assert both.returncode == 1
+        assert "without a file" in both.stderr
+        with open("/dev/full", "wb") as full:
+            command = [sys.executable, "-m", "cookie_jar_sdr.sdrctl", "backup"]
+            lost = subprocess.run(
+                [*command, "-"], stdout=full, stderr=subprocess.PIPE, env=machine.environment
+            )
+            assert lost.returncode != 0
+            there = machine.folder / "there.db"
+            small = subprocess.run(
+                [*command, str(there)],
+                stderr=subprocess.PIPE,
+                env=machine.environment,
+                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096)),
+            )
+            assert small.returncode != 0
+        assert not there.exists()
+        assert [*(state / "backups").glob("manual-*")] == [ours]
+    cut = subprocess.run(
+        [sys.executable, "-m", "cookie_jar_sdr.sdrctl", "restore", "-"],
+        input=bytes(100_000),
+        capture_output=True,
+        env=machine.environment,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096)),
+    )
+    assert cut.returncode != 0
+    assert not [*state.glob("given-*")]
 
 
 class Console:
@@ -331,6 +396,56 @@ def test_a_wrong_setting_stops_the_start_and_is_named(machine, name, settings):
     assert done.returncode == 2
     assert done.stderr.startswith(f"{name}: ")
     assert "Traceback" not in done.stderr
+
+
+def test_a_program_that_hangs_does_not_say_that_it_is_well(machine):
+    """And one that works does. The name of the socket belongs to the network of a container,
+    so there is one of them here."""
+    ask = [sys.executable, "-m", "cookie_jar_sdr.alive"]
+
+    def asked() -> int:
+        return subprocess.run(ask, env=machine.environment, timeout=20, check=False).returncode
+
+    assert asked() == 1
+    with machine.service("controller", SDR_HEALTH="on") as controller:
+        assert asked() == 0
+        controller.send_signal(signal.SIGSTOP)
+        try:
+            assert asked() == 1
+        finally:
+            controller.send_signal(signal.SIGCONT)
+        assert asked() == 0
+        controller.send_signal(signal.SIGTERM)
+        assert controller.wait(10) == 0
+    with machine.service("controller"):
+        # Nobody has asked for it.
+        assert asked() == 1
+
+
+def test_a_log_for_programs_has_one_object_in_each_line(machine):
+    code = """
+import logging, os
+from cookie_jar_sdr.runtime import configure_log
+configure_log(os.environ)
+log = logging.getLogger("radio")
+log.warning("a name with a\\nsecond line and a \\u00fc")
+try:
+    1 / 0
+except ZeroDivisionError:
+    log.exception("it failed")
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env={**machine.environment, "SDR_LOG_FORMAT": "json"},
+        check=True,
+    )
+    named, failed = map(json.loads, done.stderr.splitlines())
+    assert dt.datetime.fromisoformat(named.pop("time")).utcoffset() == dt.timedelta(0)
+    message = "a name with a\nsecond line and a \u00fc"
+    assert named == {"level": "warning", "logger": "radio", "message": message}
+    assert "ZeroDivisionError" in failed["failure"]
 
 
 def test_the_folders_without_any_setting():

@@ -1,11 +1,12 @@
-# The SDR platform on one machine with a USB radio, for this machine alone.
+# The SDR platform on one machine, for this machine alone. In the folder sdr/:
 #
-#   sudo sdr/host/install.sh                      once: the rights for the USB stick
-#   docker compose -f sdr/compose.yaml up --build
-#   docker compose -f sdr/compose.yaml exec controller sdrctl administrator NAME
+#   sudo host/install.sh                                once: the rights for the USB stick
+#   docker compose up --detach --wait
+#   docker compose exec controller sdrctl administrator NAME
 #
-# Then the console is at http://localhost:8460. HTTPS, other machines and published
-# images follow (docs/sdr/DEVELOPMENT_ROADMAP.md).
+# Then the console is at http://localhost:8460. host/certificate.sh opens it for other
+# machines, with HTTPS. docs/sdr/DOCKER_DEPLOYMENT.md has all of this and the settings for
+# sdr/.env, among them those for images that are published instead of built here.
 #
 # No service has a network except "web", and the agent for radios in the network. They
 # meet at sockets, each in a folder of its own that only the two of them can enter. The
@@ -13,7 +14,7 @@
 name: cookie-jar-sdr
 
 x-service: &service
-  image: cookie-jar-sdr:local
+  image: ${SDR_IMAGES:-}cookie-jar-sdr:${SDR_VERSION:-local}
   build:
     context: .
     dockerfile: docker/Dockerfile
@@ -21,7 +22,7 @@ x-service: &service
     # Two files that the console shares with the app.
     additional_contexts:
       app: ../bridge/biscuit_bridge/webui_app/static
-  pull_policy: build
+  pull_policy: ${SDR_PULL:-build}
   restart: unless-stopped
   read_only: true
   cap_drop: [ALL]
@@ -31,13 +32,22 @@ x-service: &service
   stop_grace_period: 15s
   environment: &environment
     SDR_LOG_LEVEL: ${SDR_LOG_LEVEL:-INFO}
+    SDR_LOG_FORMAT: ${SDR_LOG_FORMAT:-json}
+    SDR_HEALTH: "on"
+  # Whether the program still answers. "controller" and "web" have questions of their own.
+  healthcheck: &alive
+    test: [CMD, python, -m, cookie_jar_sdr.alive]
+    interval: 60s
+    timeout: 10s
+    start_period: 30s
+    start_interval: 1s
   logging:
     driver: local
     options: {max-size: 10m, max-file: "3"}
 
 x-agent: &agent
   <<: *service
-  image: cookie-jar-sdr-agent:local
+  image: ${SDR_IMAGES:-}cookie-jar-sdr-agent:${SDR_VERSION:-local}
   build:
     context: .
     dockerfile: docker/Dockerfile
@@ -50,7 +60,7 @@ x-agent: &agent
 # samples. Which of them has work is decided in the console.
 x-decoder: &decoder
   <<: *service
-  image: cookie-jar-sdr-decoders:local
+  image: ${SDR_IMAGES:-}cookie-jar-sdr-decoders:${SDR_VERSION:-local}
   build:
     context: .
     dockerfile: docker/Dockerfile
@@ -78,11 +88,8 @@ services:
       # For sdrctl, in this container only.
       - /run/sdr/local:size=1m,mode=0700,uid=7102,gid=7102
     healthcheck:
+      <<: *alive
       test: [CMD, sdrctl, status]
-      interval: 60s
-      timeout: 10s
-      start_period: 30s
-      start_interval: 1s
 
   api:
     <<: *service
@@ -198,14 +205,15 @@ services:
 
   web:
     <<: *service
-    image: cookie-jar-sdr-web:local
+    image: ${SDR_IMAGES:-}cookie-jar-sdr-web:${SDR_VERSION:-local}
     build:
       context: .
       dockerfile: docker/Dockerfile
       target: web
     user: "7100:7100"
     networks: [web]
-    # Not for other machines: passwords would cross the network without encryption.
+    # Not for other machines: passwords would cross the network without encryption. For
+    # them there is compose.https.yaml.
     ports: ["127.0.0.1:${SDR_PORT:-8460}:8460"]
     volumes:
       - run-api:/run/sdr/api
@@ -213,11 +221,8 @@ services:
       - /config:size=1m,mode=0700,uid=7100,gid=7100
       - /data:size=1m,mode=0700,uid=7100,gid=7100
     healthcheck:
-      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8460/api/v1/health"]
-      interval: 60s
-      timeout: 10s
-      start_period: 30s
-      start_interval: 1s
+      <<: *alive
+      test: [CMD, /usr/bin/caddy, health, "http://127.0.0.1:8460/api/v1/health"]
 
 networks:
   web:

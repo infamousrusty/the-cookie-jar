@@ -5,17 +5,20 @@
 # The console shares two files with the app. They come from its folder, which is a second
 # build context, named "app" (compose.yaml).
 #
-# Four images come out of it. "agent" has the radio libraries and nothing else that
+# Five images come out of it. "agent" has the radio libraries and nothing else that
 # the others need. "service" runs the controller, the api, the signal processing and, on a
 # machine that has joined a platform elsewhere, the way to it (compose.node.yaml).
 # "decoders" has the programs that decode, and nothing that could reach a radio or the
-# database. "web" is the web server in front. Every service has a user of its own, whose number
-# is in cookie_jar_sdr/link/sockets.py: the kernel tells a service by it who calls.
+# database. "mqtt" tells a broker what the platform hears. "web" is the web server in
+# front. Every service has a user of its own, whose number is in
+# cookie_jar_sdr/link/sockets.py: the kernel tells a service by it who calls.
 #
 # The base images are fixed by digest, the Python packages by the hashes in the .txt
 # files (scripts/lock_sdr.sh), and what is in C by commit (native/sources.txt and
 # native/decoders.txt).
-# Nothing is installed from a distribution, so a rebuild is the same build.
+# Nothing is installed from a distribution, so a rebuild is the same build. The web server
+# is built from its Go modules, which web/go.sum fixes: a fault in one of them, or in Go, is
+# closed here and does not wait for somebody else's image.
 
 FROM python:3.13.18-trixie@sha256:c755b9da2bbf247d2ee0b9ea65436657f28b6e16fe086a8f5a3db99eea1d46de AS native
 COPY docker/build.txt /src/
@@ -56,6 +59,13 @@ RUN python -m pip uninstall --yes --quiet --root-user-action=ignore pip \
   && rm -rf /usr/local/lib/python3.13/ensurepip
 COPY cookie_jar_sdr/ /opt/sdr/app/cookie_jar_sdr/
 COPY docker/sdrctl /usr/local/bin/sdrctl
+# The exact sources of what the base image has from Debian, for whoever wants them
+# (ADR 0065). Debian keeps every version at snapshot.debian.org.
+RUN mkdir -p /opt/sdr/share/sources \
+  && dpkg-query --show --showformat \
+    'https://snapshot.debian.org/package/${source:Package}/${source:Version}/\n' \
+    > /opt/sdr/share/sources/debian.txt \
+  && sort -u -o /opt/sdr/share/sources/debian.txt /opt/sdr/share/sources/debian.txt
 ENV PYTHONPATH=/opt/sdr/app:/opt/sdr/packages \
     PYTHONSAFEPATH=1 \
     PYTHONUNBUFFERED=1
@@ -111,12 +121,23 @@ LABEL org.opencontainers.image.title="The Cookie Jar SDR platform, services" \
 USER 7102:7102
 CMD ["python", "-m", "cookie_jar_sdr.controller"]
 
-FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS web
-# The program may listen on ports below 1024, by a right of the file. Nobody gives a
-# container this right here, and then the kernel would not start it at all.
-RUN setcap -r /usr/bin/caddy
-COPY docker/Caddyfile /etc/caddy/Caddyfile
+# The web server in front, from its sources: the Go modules are fixed by the hashes in
+# go.sum. Each licence asks that its text goes with the program.
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS caddy
+WORKDIR /src
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+COPY web/go.mod web/go.sum ./
+RUN go mod download && go mod verify
+COPY web/main.go web/shares.sh ./
+RUN go build -trimpath -ldflags "-s -w -buildid=" -o /out/usr/bin/caddy . \
+  && ./shares.sh /out/usr/bin/caddy /out/opt/sdr/share
+
+# Nothing is in here but that one program: no shell, no library, no other command.
+FROM scratch AS web
+COPY --from=caddy /out/ /
+COPY docker/Caddyfile docker/https.caddy /etc/caddy/
 LABEL org.opencontainers.image.source="https://github.com/infamousrusty/the-cookie-jar" \
       org.opencontainers.image.title="The Cookie Jar SDR platform, web" \
       org.opencontainers.image.licenses="Apache-2.0"
 USER 7100:7100
+CMD ["/usr/bin/caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

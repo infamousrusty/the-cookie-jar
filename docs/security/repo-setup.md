@@ -331,6 +331,11 @@ importable JSON above; add them in the UI. When you add them to the `v*`
 ruleset, add the same two names to the fallback list in
 `.github/workflows/release-please.yml` ("Wait for the required checks").
 
+**Images of the radio platform — add to `dev`, `staging` and `main`:**
+
+- `SDR platform images (ubuntu-24.04)`
+- `SDR platform images (ubuntu-24.04-arm)`
+
 **Add these once the repo is public / GHAS is on** (they report `skipped` while
 private, so adding them early is harmless but gives false assurance — add them
 when they actually run):

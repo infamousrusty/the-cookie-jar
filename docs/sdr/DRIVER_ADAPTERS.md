@@ -120,7 +120,8 @@ A radio counts as supported when somebody has run this with it. Stop using the r
 first; the probe opens it itself.
 
 ```bash
-docker compose -f sdr/compose.yaml exec agent sdrctl probe
+cd sdr
+docker compose exec agent sdrctl probe
 ```
 
 It takes a little more than ten minutes. It asks you to pull the radio out and to put it

@@ -85,6 +85,7 @@ nav:
   - Software radio platform:
       - Overview: sdr/README.md
       - In the app: sdr/IN_THE_APP.md
+      - Run it with Docker: sdr/DOCKER_DEPLOYMENT.md
       - Architecture: sdr/ARCHITECTURE.md
       - Hardware support: sdr/HARDWARE_SUPPORT.md
       - Drivers: sdr/DRIVER_ADAPTERS.md

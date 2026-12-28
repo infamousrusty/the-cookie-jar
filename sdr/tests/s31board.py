@@ -22,9 +22,13 @@ _AT_ONCE = 60
 
 
 class S31:
-    """The board. ``loses`` leaves out so many packets once the count of them is reached."""
+    """The board. ``loses`` leaves out so many packets once the count of them is reached,
+    and ``at`` is the address that it has. One that this machine only gets later is found
+    by listening at all of them."""
 
-    def __init__(self, *, gain_max=69, loses=None, damages=False, other_protocol=False) -> None:
+    def __init__(
+        self, *, gain_max=69, loses=None, damages=False, other_protocol=False, at="127.0.0.1"
+    ) -> None:
         self.state = {
             **{"product": "ESP-SDR RX", "protocol": 1 if other_protocol else 2},
             **{"transport": "idle", "epoch": 0, "frequency": 2_412_000_000, "rate": 4_000_000},
@@ -50,8 +54,11 @@ class S31:
                 self.end_headers()
                 self.wfile.write(said)
 
-        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = http.server.ThreadingHTTPServer(
+            (at if at.startswith("127.") else "", 0), Handler
+        )
         self._server.daemon_threads = True
+        self.at = at
         self.port = self._server.server_address[1]
         self._threads = [
             threading.Thread(target=self._server.serve_forever, args=(0.05,), daemon=True),
@@ -72,7 +79,7 @@ class S31:
 
     @property
     def entry(self) -> str:
-        return f"driver=espsdr,host=127.0.0.1,http_port={self.port}"
+        return f"driver=espsdr,host={self.at},http_port={self.port}"
 
     def ask(self, wanted: dict[str, object], who: str) -> tuple[bytes, int]:
         with self._lock:

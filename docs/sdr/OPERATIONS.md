@@ -1,9 +1,9 @@
 # Operations
 
-!!! info "Status: recordings, numbers and MQTT"
-    Published images, HTTPS and the way from one version to the next are added by PR12 of the
-    [roadmap](DEVELOPMENT_ROADMAP.md). How to start the platform is in the
-    [API reference](API_REFERENCE.md#11-start-it-with-docker).
+This page is about what the platform keeps and what it tells other programs. Starting it, HTTPS,
+backups, updates and what to do when something is broken are in
+[Run it with Docker](DOCKER_DEPLOYMENT.md), and for the app in
+[In the app](IN_THE_APP.md#6-settings-backups-and-faults).
 
 ## 1. Recordings
 
@@ -133,8 +133,10 @@ for programs of yours. It is not there unless you add `sdr/compose.mqtt.yaml`:
 ```bash
 sudo install -d -o 7116 -g 7116 -m 0500 /etc/cookie-jar-sdr/mqtt
 sudo install -o 7116 -g 7116 -m 0400 password ca.pem /etc/cookie-jar-sdr/mqtt/
-docker compose -f sdr/compose.yaml -f sdr/compose.mqtt.yaml up --build --detach
 ```
+
+Then add `compose.mqtt.yaml` to `COMPOSE_FILE` in `sdr/.env`
+([how](DOCKER_DEPLOYMENT.md#1-start-it)) and run `docker compose up --build --detach` in `sdr/`.
 
 | In `sdr/.env` | Meaning | Without it |
 | --- | --- | --- |

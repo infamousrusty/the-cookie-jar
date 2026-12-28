@@ -90,7 +90,7 @@ killed after two seconds.
 
 `sdr/compose.yaml` starts the processes on one machine. Four images are enough: one
 with the radio libraries, one with the programs of the decoders, one for the other services,
-one for `web`. Every container has
+and one with the web server, which has nothing else in it. Every container has
 a user of its own, a file system that cannot be written, no right of the kernel beyond
 that of an ordinary user, and a limit on memory and processes.
 
@@ -108,7 +108,10 @@ at the controller. Without this file neither is there.
 decoders and `uplink`, with the same limits, and opens no port.
 
 `web` answers to `localhost`, `127.0.0.1` and `[::1]` only. A page that points a name of
-its own to this machine gets nothing.
+its own to this machine gets nothing. With `sdr/compose.https.yaml` it has a second port, with
+encryption, for other machines, and answers there to the one name of its certificate
+([ADR-0065](../architecture/decisions/0065-deliver-the-platform-as-signed-images-with-https-of-its-own.md)).
+[Run it with Docker](DOCKER_DEPLOYMENT.md) says how all of this is started and looked after.
 
 ## 4. What a part may know
 

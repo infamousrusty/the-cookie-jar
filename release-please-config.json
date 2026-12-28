@@ -4,7 +4,6 @@
     ".": {
       "release-type": "simple",
       "changelog-path": "CHANGELOG.md",
-      "exclude-paths": ["sdr", "docs/sdr"],
       "include-component-in-tag": false,
       "bump-minor-pre-major": true,
       "bump-patch-for-minor-pre-major": true,

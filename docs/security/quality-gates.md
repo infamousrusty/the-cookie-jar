@@ -20,6 +20,7 @@ standard). These are the policy; the CI workflows are the enforcement.
 | Workflow `run:` block that does not parse (`bash -n`), or shellcheck missing for actionlint | **Block** |
 | Distribution-validation failure (hassfest/HACS/add-on) | **Block** |
 | Add-on image does not build, fails its in-image tests or its start against a broker, or carries a fixable HIGH/CRITICAL vulnerability (either architecture) | **Block** (takes effect once the two `Add-on image` jobs are in the required checks; see [repo setup §3c](repo-setup.md)) |
+| An image of the radio platform does not build, fails its tests in containers, or carries a fixable HIGH/CRITICAL vulnerability (either architecture) | **Block** (takes effect once the two `SDR platform images` jobs are in the required checks; a release never pushes one that fails) |
 | Unapproved licence (dependency) | **Block** release |
 | Missing required provenance | **Block** release (once release automation lands) |
 

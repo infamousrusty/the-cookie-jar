@@ -4,11 +4,14 @@
 
     sdrctl status                    whether the controller answers
     sdrctl administrator NAME        add an administrator, or set a new password
-    sdrctl backup [--keep N]         write a backup now
+    sdrctl backup [--keep N | FILE]  write a backup now
     sdrctl restore FILE              put a backup in place; stop the controller first
     sdrctl join                      on another machine: join a platform
     sdrctl invitation                on another machine: which server that would be
     sdrctl probe                     beside the agent: try out a radio, step by step
+
+A "-" in the place of FILE is the standard output of "backup" and the standard input of
+"restore". So a backup goes from a container to wherever it shall lie, and back.
 
 The password and the text to join are asked for. From a program, give them on
 standard input.
@@ -25,7 +28,9 @@ import asyncio
 import getpass
 import os
 import re
+import shutil
 import sys
+import tempfile
 import termios
 from collections.abc import Mapping
 from pathlib import Path
@@ -43,10 +48,12 @@ from .link.joining import NodeKey, from_text
 from .link.ways import Remote, Unreachable, WrongServer
 from .runtime import ConfigError, Paths, machine_name
 from .store import StoreError
-from .store.database import restore, settle
+from .store.database import GIVEN, restore, settle
 
 #: Refusals that end by themselves.
 _LATER: Final = frozenset({"unavailable", "too_many_requests"})
+#: In the place of a file: standard input or output.
+_STREAM: Final = Path("-")
 
 
 def _password() -> str:
@@ -104,12 +111,64 @@ def _administrator(paths: Paths, arguments: argparse.Namespace) -> None:
 
 def _backup(paths: Paths, arguments: argparse.Namespace) -> None:
     wish = BackupWish(keep=arguments.keep)
+    if arguments.file is not None and arguments.keep:
+        raise ConfigError("--keep is for the backups in the platform's own folder, without a file")
+    if arguments.file == _STREAM and sys.stdout.isatty():
+        raise ConfigError("a backup is no text for a screen; send it to a file")
     made: BackupFile = asyncio.run(_ask(paths, "local.backup", BackupFile, wish))
-    print(made.path)
+    if arguments.file is None:
+        print(made.path)
+        return
+    # The copy lies elsewhere afterwards, or nowhere. If ours stayed when it does not get
+    # there, a place that is full would fill up our disk as well, one backup every night.
+    try:
+        if arguments.file == _STREAM:
+            with open(made.path, "rb") as backup:
+                shutil.copyfileobj(backup, sys.stdout.buffer)
+            sys.stdout.buffer.flush()
+        else:
+            _copy(Path(made.path), arguments.file)
+    finally:
+        Path(made.path).unlink()
+
+
+def _copy(ours: Path, there: Path) -> None:
+    number = os.open(there, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o600)
+    try:
+        with open(ours, "rb") as backup, open(number, "wb") as target:
+            shutil.copyfileobj(backup, target)
+            target.flush()
+            os.fsync(target.fileno())
+    except BaseException:
+        there.unlink()
+        raise
+
+
+def _given(paths: Paths, file: Path) -> Path | None:
+    """What came at the standard input, in a file that SQLite can open."""
+    if file != _STREAM:
+        return None
+    if sys.stdin.isatty():
+        raise ConfigError("send a backup to the standard input")
+    # Not in /tmp, which is small in a container.
+    number, name = tempfile.mkstemp(prefix=GIVEN, suffix=".db", dir=paths.state)
+    given = Path(name)
+    try:
+        with open(number, "wb") as target:
+            shutil.copyfileobj(sys.stdin.buffer, target)
+    except BaseException:
+        given.unlink()
+        raise
+    return given
 
 
 def _restore(paths: Paths, arguments: argparse.Namespace) -> None:
-    replaced = restore(paths.state, arguments.file)
+    given = _given(paths, arguments.file)
+    try:
+        replaced = restore(paths.state, given or arguments.file)
+    finally:
+        if given is not None:
+            given.unlink(missing_ok=True)
     print("restored; everybody has to sign in again, and programs need new tokens")
     print("other machines wait until an administrator lets them in again")
     print("accounts, passwords and roles are as they were when the backup was made")
@@ -195,11 +254,14 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         metavar="N",
-        help="delete the backups that were written like this but the newest N (all stay)",
+        help="without FILE: delete the backups that were written like this but the newest N",
+    )
+    backup.add_argument(
+        "file", type=Path, nargs="?", help="where it shall lie, or - for the standard output"
     )
     backup.set_defaults(do=_backup)
     back = commands.add_parser("restore", help="put a backup in place; stop the controller first")
-    back.add_argument("file", type=Path)
+    back.add_argument("file", type=Path, help="the backup, or - for the standard input")
     back.set_defaults(do=_restore)
     calm = commands.add_parser(
         "settle",

@@ -4,4 +4,5 @@
 !console
 !native
 !docker
+!web
 **/__pycache__

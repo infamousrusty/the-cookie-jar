@@ -1,8 +1,8 @@
 # To tell a broker for MQTT what the platform hears, besides compose.yaml:
 #
-#   docker compose -f sdr/compose.yaml -f sdr/compose.mqtt.yaml up --detach
+#   COMPOSE_FILE=compose.yaml:compose.mqtt.yaml
 #
-# and in sdr/.env:
+# in sdr/.env, and there as well:
 #
 #   SDR_MQTT_HOST=broker.example      the broker, by the name that is in its certificate
 #   SDR_MQTT_USER=sdr
@@ -14,7 +14,7 @@
 #   sudo install -d -o 7116 -g 7116 -m 0500 /etc/cookie-jar-sdr/mqtt
 #   sudo install -o 7116 -g 7116 -m 0400 password /etc/cookie-jar-sdr/mqtt/
 #
-# What is told, and what never is, is in docs/sdr/API_REFERENCE.md. Nothing comes back from
+# What is told, and what never is, is in docs/sdr/OPERATIONS.md. Nothing comes back from
 # the broker: this service subscribes to nothing.
 services:
   controller:
@@ -24,12 +24,12 @@ services:
       - run-mqtt:/run/sdr/mqtt
 
   mqtt:
-    image: cookie-jar-sdr-mqtt:local
+    image: ${SDR_IMAGES:-}cookie-jar-sdr-mqtt:${SDR_VERSION:-local}
     build:
       context: .
       dockerfile: docker/Dockerfile
       target: mqtt
-    pull_policy: build
+    pull_policy: ${SDR_PULL:-build}
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -41,6 +41,8 @@ services:
     networks: [broker]
     environment:
       SDR_LOG_LEVEL: ${SDR_LOG_LEVEL:-INFO}
+      SDR_LOG_FORMAT: ${SDR_LOG_FORMAT:-json}
+      SDR_HEALTH: "on"
       SDR_MQTT_HOST: ${SDR_MQTT_HOST:?the name of the broker}
       SDR_MQTT_PORT: ${SDR_MQTT_PORT:-}
       # "off" only where nobody else can listen: the password crosses the network then.
@@ -54,6 +56,12 @@ services:
         target: /etc/sdr-mqtt
         read_only: true
         bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, python, -m, cookie_jar_sdr.alive]
+      interval: 60s
+      timeout: 10s
+      start_period: 30s
+      start_interval: 1s
     logging:
       driver: local
       options: {max-size: 10m, max-file: "3"}

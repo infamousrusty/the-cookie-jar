@@ -465,8 +465,8 @@ start.
 | --- | --- |
 | `sdrctl status` | Says whether the controller answers |
 | `sdrctl administrator NAME` | Adds an administrator, or lets one in again with a new password |
-| `sdrctl backup` | Writes a backup now, without sign-ins, and says where. With `--keep N`, for something that asks again and again, only the newest N of these backups stay |
-| `sdrctl restore FILE` | Puts a backup in place. Stop the controller first. What was there is kept beside it as `replaced-….db`. |
+| `sdrctl backup [FILE]` | Writes a backup now, without sign-ins, and says where. With a file it lies there and nowhere else, and with `-` it goes to the standard output; if it does not get there, nothing of it is left. Without a file and with `--keep N`, for something that asks again and again, only the newest N of these backups stay |
+| `sdrctl restore FILE` | Puts a backup in place, with `-` from the standard input. Stop the controller first. What was there is kept beside it as `replaced-….db`. |
 | `sdrctl settle --mark MARK` | Before each start where something else makes the backups, as Home Assistant does. `MARK` is 32 digits from 0 to 9 and a to f, and another one in each copy of the data. If it is new, the database is treated as after `restore`. With `--copy FILE`, that backup takes the place of a missing or damaged database. If this fails, do not start the controller |
 | `sdrctl join` | On another machine: joins a platform with the text from there. `--file` says where the key is kept. It ends with 0 if the machine has joined, with 75 if the platform is not reachable or too busy and it is worth another try with the same text, and with anything else if it is not |
 | `sdrctl invitation` | Prints the host and the port that such a text is for, and asks nobody |
@@ -481,51 +481,11 @@ band plan in use are those of the day of the backup: **shut out again whoever wa
 since.** As root, the restored files are given to the owner of
 the folder, so make the folder for the user of the controller first.
 
-In containers it is `docker compose -f sdr/compose.yaml exec controller sdrctl …`, and
-`exec agent` for the probe.
+In containers it is `docker compose exec controller sdrctl …` in the folder `sdr/`, and
+`exec agent` for the probe. How to start them, and how to make a backup there and put it back, is in
+[Run it with Docker](DOCKER_DEPLOYMENT.md).
 
-## 11. Start it with Docker
-
-For a machine with a stick, with Docker Engine 25 or newer and its Compose plugin. The
-images are built from the checkout; none is published yet.
-
-```bash
-sudo sdr/host/install.sh
-docker compose -f sdr/compose.yaml up --build --detach --wait
-docker compose -f sdr/compose.yaml exec controller sdrctl administrator alex
-```
-
-Then the [console](README.md#the-console) is at `http://localhost:8460`, and
-`curl http://localhost:8460/api/v1/health` says whether the platform is ready.
-
-`install.sh` makes a group `sdr-usb`, gives RTL-SDR sticks to it, keeps the television
-driver of Linux away from them, and writes the number of the group to `sdr/.env`. If
-another program on the machine uses such a stick by way of the group `plugdev`, its user
-has to join `sdr-usb`. `install.sh --remove` takes everything back. A stick that is
-plugged in then keeps its rights until it is pulled out. A machine without USB needs none
-of this: the platform starts there as well, for radios in the network.
-
-The port is open to the machine itself only, because passwords would cross a network
-without encryption. From another computer, use a tunnel:
-`ssh -L 8460:localhost:8460 NAME@MACHINE`. HTTPS comes with PR12.
-
-| In `sdr/.env` | Meaning | Without it |
-| --- | --- | --- |
-| `SDR_USB_GROUP` | Number of the group that owns the sticks. Written by `install.sh` | no stick can be opened |
-| `SDR_PORT` | Port on this machine | 8460 |
-| `SDR_DRIVERS` | Drivers for sticks and boards, the first choice first | `rtlsdr,soapy`, and `espsdr` with `compose.serial.yaml` |
-| `SDR_USB_SOAPY` | What `soapy` looks for besides sticks at this machine, such as `driver=espsdr,usb=1` | sticks only |
-| `SDR_SERIAL_DEVICE` | With `compose.serial.yaml`: the port of an [ESP32 board](ESP32_INTEGRATION.md), such as `/dev/serial/by-id/…` | Compose says that it is missing |
-| `SDR_SERIAL_GROUP` | Number of the group that this port belongs to | 20, which is `dialout` in Debian |
-| `COMPOSE_PROFILES` | `network` starts `agent-net`, for radios in the network | it does not start |
-| `SDR_AGENTS` | `agent,agent-net` if both run | `agent` |
-| `SDR_NET_DRIVERS` | Drivers for radios in the network | `rtltcp,soapy` |
-| `SDR_RTLTCP`, `SDR_SOAPY` | Their addresses, as in the table below | none |
-
-Accounts and settings are in the volume `state`, and new containers keep them.
-`docker compose down --volumes` deletes them.
-
-## 12. Try it without Docker and without a radio
+## 11. Try it without Docker and without a radio
 
 ```bash
 pip install -r sdr/requirements.txt
@@ -555,6 +515,8 @@ service `web` stands in front.
 | `SDR_STATE_DIR` | Folder of the database and its backups, on a local disk | `/var/lib/sdr` |
 | `SDR_RUN_DIR` | Folder of the sockets | `/run/sdr` |
 | `SDR_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING` or `ERROR` | `INFO` |
+| `SDR_LOG_FORMAT` | `text`, or `json` for one object in each line with `time`, `level`, `logger`, `message` and, if there is one, `failure` | `text` |
+| `SDR_HEALTH` | `on` for a socket at which `python -m cookie_jar_sdr.alive` asks whether the program still answers. Only for one service in one container, because the name of the socket is the same for all | no such socket |
 | `SDR_API_LISTEN` | Address and port of `api`, without `web` | the socket for `web` |
 | `SDR_CONSOLE` | For `api`: the folders with the files of the console, with colons between them. It shares two files with the app | no console, only the interface |
 | `SDR_CA_FILE` | For `controller`: the certificate of your own authority, if `web` has one from it. New machines get it with the text and then trust no other. In the app: the certificate of `gate` itself | public authorities count. In the app no machine can join |

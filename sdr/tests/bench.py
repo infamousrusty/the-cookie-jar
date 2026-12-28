@@ -71,9 +71,9 @@ def full_disk() -> Iterator[None]:
         resource.setrlimit(resource.RLIMIT_FSIZE, limit)
 
 
-def run(work: Coroutine[Any, Any, None]) -> None:
+def run(work: Coroutine[Any, Any, None], patience_s: float = 60) -> None:
     async def limited() -> None:
-        await asyncio.wait_for(work, 60)
+        await asyncio.wait_for(work, patience_s)
 
     asyncio.run(limited())
 
