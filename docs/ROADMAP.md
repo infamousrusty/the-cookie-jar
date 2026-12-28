@@ -119,7 +119,7 @@ pull request changes these before then.
 | Item | Trigger | Status |
 | --- | --- | --- |
 | Review the `staging`, `main` and `v*` rulesets: bypass actors, required checks, the `required_deployments` rule ([governance §2](security/governance.md)). The Admin bypass stays on `dev` by owner decision | Before launch | *deferred* (owner) |
-| Legal review with the owner's legal representation: DPIA, privacy notice, and notification to the device vendor about the firmware analysis this repository publishes | Before the first beta. The repository has been public since 14 December 2026 without it, a recorded risk ([governance §1c](security/governance.md)) | *deferred* (owner) |
+| Legal review with the owner's legal representation: DPIA and privacy notice. The notice to the device vendor about the firmware analysis this repository publishes was sent on 28 December 2026; no response yet | Before the first beta. The repository has been public since 14 December 2026 without it, a recorded risk ([governance §1c](security/governance.md)) | *deferred* (owner) |
 
 ## Later — deferred behind a trigger
 
