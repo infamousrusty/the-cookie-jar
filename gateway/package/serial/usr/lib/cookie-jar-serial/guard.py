@@ -370,16 +370,18 @@ class Guard:
         """Over a new connection: whatever still waits in the old one is then gone."""
         self._busy.add(board.id)
         stream = Stream(0, board, Mode.FULL)
+        told = False
         try:
             await stream.open()
-            if await stream.last_words(ENDINGS):
-                self._owed.remove(board.id)
-                log.info("board %s: told to stop what was unlocked", board.id)
+            told = await stream.last_words(ENDINGS)
         except Refusal:
             pass  # the watch tries again
         finally:
             await stream.close()
             self._busy.discard(board.id)
+        if told:
+            self._owed.remove(board.id)
+            log.info("board %s: told to stop what was unlocked", board.id)
 
     def _endings(self) -> list[Coroutine[Any, Any, None]]:
         return [
