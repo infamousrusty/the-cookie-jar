@@ -43,6 +43,7 @@ const LOCAL_PROBLEMS = {
   connect_timeout: "The Biscuit did not answer in time. It may be out of range, or connected to something else: it accepts one connection at a time.",
   link_lost: "The connection to the Biscuit was lost. It may be switched off or out of range. Connect to it again under Devices.",
   bluetooth_failed: "The Bluetooth adapter refused. Try again, and check the app log if it keeps happening.",
+  other_biscuit: ERRORS.other_biscuit,
   audit_unavailable: "The attack was not sent: the audit log could not be written. The disk may be full.",
   internal_error: "The app hit an error. The app log has the details.",
 };

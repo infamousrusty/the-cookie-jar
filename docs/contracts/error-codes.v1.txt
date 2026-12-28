@@ -30,6 +30,7 @@ not_offered
 ok
 rate_limited
 receiver_unavailable
+role_unknown
 terms_not_accepted
 unknown_capability
 unknown_command

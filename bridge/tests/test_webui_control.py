@@ -22,7 +22,7 @@ from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 from hearing import hear  # noqa: E402
 
-from biscuit_bridge import __version__  # noqa: E402
+from biscuit_bridge import __version__, access  # noqa: E402
 from biscuit_bridge.access import (  # noqa: E402
     REMOTE_USER_GROUPS_HEADER,
     REMOTE_USER_ID_HEADER,
@@ -47,6 +47,7 @@ class StubRunner:
 
     def __init__(self) -> None:
         self.submitted: list[dict] = []
+        self.objections: list = []  # what each of these is asked when its turn comes
         self.carried_out: list[dict] = []
         self.refusal = ""  # the error code the next scans get
         self.devices: list = []
@@ -85,8 +86,9 @@ class StubRunner:
             self.audited.append((event, key, code, about.get("device", LOCAL)))
             self.callers.append(caller)
 
-    async def submit_command(self, payload: dict, caller=None) -> None:
+    async def submit_command(self, payload: dict, caller=None, *, objection=None) -> None:
         self.submitted.append(payload)
+        self.objections.append(objection)
         self.callers.append(caller)
 
     async def carry_out(self, payload: dict, caller, *, objection) -> str:
@@ -167,8 +169,8 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-async def _serve(runner, ha, coro_fn):
-    server = TestServer(build_app(runner, (), None, ha))
+async def _serve(runner, ha, coro_fn, **more):
+    server = TestServer(build_app(runner, (), None, ha, **more))
     client = TestClient(server)
     await client.start_server()
     try:
@@ -205,24 +207,51 @@ def test_every_control_route_is_in_the_list_above():
     assert served == {(method, path) for method, path, _ in _CONTROL_ROUTES}
 
 
-def test_every_control_route_refuses_a_non_administrator():
+@pytest.fixture
+def ingress(monkeypatch):
+    """This machine's address stands for the ingress gateway's.
+
+    What counts is the address of the connection itself.
+    """
+    monkeypatch.setattr(access, "_GATEWAY", access.parse_peers(["127.0.0.1"]))
+
+
+def supervisor(names_groups):
+    """What the app has heard about the Supervisor: whether it names the user's groups."""
+
+    async def ask():
+        return names_groups
+
+    return ask
+
+
+ADMIN = {REMOTE_USER_GROUPS_HEADER: "system-admin"}
+
+
+@pytest.mark.parametrize(
+    ("who", "names_groups", "code"),
+    [
+        ({REMOTE_USER_GROUPS_HEADER: "system-users"}, True, "admin_required"),
+        # Ingress names the user, and not what they may do.
+        ({REMOTE_USER_ID_HEADER: "0123456789abcdef" * 2}, True, "role_unknown"),
+        # Groups that the Supervisor does not vouch for.
+        (ADMIN, False, "role_unknown"),
+    ],
+)
+def test_every_control_route_refuses_a_non_administrator(ingress, who, names_groups, code):
     runner, ha = StubRunner(), FakeHa()
     hear(runner.heard, BTObservation("02:00:00:00:00:01", -50, "BLE", "Phone"), "x")
 
     async def body(client):
         answers = []
         for method, path, needs_write in _CONTROL_ROUTES:
-            headers = {REMOTE_USER_GROUPS_HEADER: "system-users"}
-            if needs_write:
-                headers |= WRITE
+            headers = {**who, **(WRITE if needs_write else {})}
             async with client.request(method, path, json={}, headers=headers) as resp:
                 answers.append((path, resp.status, await resp.json()))
         return answers
 
-    answers = _run(_serve(runner, ha, body))
-    assert all(
-        status == 403 and data == {"error": "admin_required"} for _p, status, data in answers
-    ), answers
+    answers = _run(_serve(runner, ha, body, names_groups=supervisor(names_groups)))
+    assert all(status == 403 and data == {"error": code} for _p, status, data in answers), answers
     # Refused before the handler touched Home Assistant or the runner.
     assert ha.devices_calls == 0
     assert ha.commands == []
@@ -279,10 +308,9 @@ def test_an_administrator_reaches_the_devices_view():
     assert data["local"]["topics"] == sorted(TOPIC_IDS)
 
 
-def test_a_header_free_deployment_is_let_through():
-    # No groups header (an older Supervisor, or outside Home Assistant): the
-    # panel restriction and the peer allow-list stand alone, so the server-side
-    # admin check does not refuse. Mirrors access.admin_refusal(None) is None.
+def test_a_bridge_that_runs_by_itself_has_no_users_to_tell_apart():
+    # Neither header, and not from ingress's address: whoever may connect
+    # (the listener's address, its peer allow-list) is let through.
     runner, ha = StubRunner(), FakeHa()
 
     async def body(client):
@@ -290,6 +318,55 @@ def test_a_header_free_deployment_is_let_through():
             return resp.status
 
     assert _run(_serve(runner, ha, body)) == 200
+
+
+def test_ingress_lets_an_administrator_through_whom_the_supervisor_names(ingress):
+    ha = FakeHa()
+
+    async def body(client):
+        answers = []
+        for headers in ({}, ADMIN):
+            async with client.get("/app/api/control/devices", headers=headers) as resp:
+                answers.append((resp.status, (await resp.json()).get("error")))
+        return answers
+
+    answers = _run(_serve(StubRunner(), ha, body, names_groups=supervisor(True)))
+    assert answers == [(403, "role_unknown"), (200, None)]
+    assert ha.devices_calls == 1
+
+
+def test_ingress_has_no_administrators_where_nobody_can_be_asked(ingress):
+    async def body(client):
+        async with client.get("/app/api/control/devices", headers=ADMIN) as resp:
+            return resp.status, await resp.json()
+
+    assert _run(_serve(StubRunner(), FakeHa(), body)) == (403, {"error": "role_unknown"})
+
+
+def test_a_sign_in_page_of_ones_own_is_not_taken_for_ingress():
+    """A bridge behind it is let through as before: its users have no groups to name."""
+
+    async def body(client):
+        headers = {REMOTE_USER_ID_HEADER: "somebody@example.org"}
+        async with client.get("/app/api/control/devices", headers=headers) as resp:
+            return resp.status
+
+    assert _run(_serve(StubRunner(), FakeHa(), body)) == 200
+
+
+def test_the_overview_says_why_the_other_views_are_closed(ingress):
+    async def body(client):
+        found = []
+        for groups in ({}, {REMOTE_USER_GROUPS_HEADER: "system-users"}, ADMIN):
+            async with client.get("/app/api/overview", headers=groups) as resp:
+                found.append([(each["code"], each["fix"]) for each in (await resp.json())["setup"]])
+        return found
+
+    unknown, *known = _run(_serve(StubRunner(), FakeHa(), body, names_groups=supervisor(True)))
+    assert known == [[], []]  # whose role is known, administrator or not
+    [(code, fix)] = unknown
+    assert code == "HOST-02"
+    assert access.SUPERVISOR_WITH_GROUPS in fix
 
 
 def test_the_devices_view_without_home_assistant_says_so():
@@ -519,6 +596,81 @@ def _listen(body, *, runner=None, ha=None):
     runner.connected = ADDRESS
     runner.devices = [SimpleNamespace(address=ADDRESS)]
     return _run(_serve(runner, ha or FakeHa(), body))
+
+
+PERMANENT = sorted(key for key, spec in INDEX.items() if spec.permanent)
+
+
+@pytest.mark.parametrize("path", [LOCAL + "/command", THROUGH_HA + "/command"])
+@pytest.mark.parametrize("key", PERMANENT)
+def test_what_changes_a_biscuit_for_good_is_not_sent_without_its_confirmation(key, path):
+    ha, runner = FakeHa(), StubRunner()
+    args = "file=page.html" if INDEX[key].requires_args else ""
+    own = {"command": "run", "address": ADDRESS} if path.startswith(LOCAL) else {}
+    run = {"key": key, "args": args, **own}
+
+    async def body(client):
+        answers = []
+        for confirm in ({}, {"confirm": ""}, {"confirm": "yes"}, {"confirm": key}):
+            async with client.post(path, json={**run, **confirm}, headers=WRITE) as resp:
+                answers.append((resp.status, (await resp.json()).get("error")))
+        return answers
+
+    answers = _listen(body, ha=ha, runner=runner)
+    assert answers[:3] == [(400, "confirmation_required")] * 3
+    assert answers[3][0] in (200, 202)
+    assert len(ha.commands) + len(runner.submitted) == 1
+    assert [(event, code) for event, _, code, _ in runner.audited] == [
+        ("refused", "confirmation_required")
+    ] * 3
+
+
+OTHER = "02:00:00:00:00:77"
+
+
+@pytest.mark.parametrize("key", ["fw_updateall", "atk_rickroll"])
+def test_a_confirmation_that_does_not_say_for_which_biscuit_is_none(key, monkeypatch):
+    runner = StubRunner()
+    state = runner.state_snapshot()
+    monkeypatch.setattr(
+        runner, "state_snapshot", lambda: {**state, "attacks_enabled": True, "terms_accepted": True}
+    )
+
+    async def body(client):
+        return await _post(
+            client, LOCAL + "/command", {"command": "run", "key": key, "confirm": key}
+        )
+
+    assert _listen(body, runner=runner) == (400, {"error": "confirmation_required"})
+    assert runner.submitted == []
+    assert runner.audited == [("refused", key, "confirmation_required", LOCAL)]
+
+
+@pytest.mark.parametrize("key", ["scan_ap", "fw_updateall"])
+def test_a_command_is_for_the_biscuit_it_names(key):
+    """Its page can be older than the connection: another tab, or MQTT, has changed it."""
+    runner = StubRunner()
+
+    async def body(client):
+        run = {"command": "run", "key": key, "confirm": key}
+        answers = []
+        for address in (OTHER, ["x"], ADDRESS):
+            answers.append(await _post(client, LOCAL + "/command", {**run, "address": address}))
+        return answers
+
+    assert _listen(body, runner=runner) == [
+        (409, {"error": "other_biscuit"}),
+        (400, {"error": "bad_request"}),
+        (202, {"queued": key}),
+    ]
+    assert len(runner.submitted) == 1
+    # And asked again when its turn comes.
+    [objection] = runner.objections
+    assert objection() == ""
+    runner.connected = OTHER
+    assert objection() == "other_biscuit"
+    runner.connected = ""  # that has an answer of its own: not_connected
+    assert objection() == ""
 
 
 def _started(biscuit, runner, ha):

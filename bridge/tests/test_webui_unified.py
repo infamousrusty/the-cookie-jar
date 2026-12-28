@@ -361,4 +361,6 @@ def test_the_setup_card_names_what_each_kind_of_finding_stops():
     # Biscuit reached through Home Assistant is none the worse for it.
     assert not any(UNCONFINED.startswith(prefix) for prefix in prefixes)
     assert '["HOST-", "Stops nothing, ' in source
+    # HOST-02 does, so its row stands before the one for the rest.
+    assert 0 < source.index('["HOST-02", "Closes: ') < source.index('["HOST-", "Stops nothing, ')
     assert "note.hidden = aboutHost || !viaHomeAssistant" in source

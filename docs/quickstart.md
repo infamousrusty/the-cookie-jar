@@ -2,7 +2,9 @@
 
 From nothing to a Biscuit that scans from Home Assistant. There is one thing to
 install, the app. It brings the integration that Home Assistant needs, and says
-on its own pages what to do next. It needs Home Assistant 2026.3 or later.
+on its own pages what to do next. It needs Home Assistant 2026.3 or later,
+and its Supervisor 2026.10.4 or later, which updates itself unless you switched
+that off.
 
 > Scope and lawful use: scanning/observation is the default. Offensive
 > countermeasures are gated by three interlocks (see

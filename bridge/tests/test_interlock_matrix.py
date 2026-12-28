@@ -2,13 +2,15 @@
 
 A command reaches a Biscuit of the bridge through the app's interface or over
 MQTT. Three interlocks stand before an attack: the terms are accepted, the master
-switch is on, and the command names itself in ``confirm``. The tests here run all
+switch is on, and the command names itself in ``confirm``. The app's page asks the
+last of them also of the commands that change a Biscuit for good. The tests run all
 commands of the catalogue through the real doors (the interface's route, a
 message on the command topic) and compare what is answered, what the Biscuit is
 sent and what the audit log says with two tables that were written by hand:
 
-* ``fixtures/interlock_matrix.v1.json``: which commands are for everyone, and
-  what becomes of the others in each state and through each door;
+* ``fixtures/interlock_matrix.v1.json``: which commands are for everyone, which
+  change a Biscuit for good, and what becomes of the others in each state and
+  through each door;
 * ``fixtures/biscuit_frames.v1.json``: whether a command is an attack, whether it
   is audited, and the frame it makes.
 
@@ -36,6 +38,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from biscuit_bridge import legal
 from biscuit_bridge.acceptance import AcceptanceLedger
 from biscuit_bridge.access import WRITE_HEADER
+from biscuit_bridge.catalogue import CATALOGUE
 from biscuit_bridge.commands import CONN_COMMANDS, DEVICE_COMMANDS, LOCAL_COMMANDS
 from biscuit_bridge.config import BridgeConfig
 from biscuit_bridge.ha_devices import HaDevicesError
@@ -52,11 +55,16 @@ BY_STATE = {
 }
 FOR_EVERYONE = MATRIX["other_commands"]["for_everyone"]
 OF_THE_REST = MATRIX["other_commands"]["the_rest"]
+PERMANENT = MATRIX["other_commands"]["permanent"]["commands"]
+ON_THE_PAGE = MATRIX["other_commands"]["permanent"]["on the app's page"]
 CONFIRMATIONS = ("none", "another's", "its own")
 SENT = "sent"
+ADDRESS = "02:00:00:00:00:02"
 
 
 def _expected(door: str, key: str, state: tuple[bool, bool, str]) -> str:
+    if key in PERMANENT and door == "interface":
+        return ON_THE_PAGE[state[2]]
     if ENTRIES[key]["class"] != "attack":
         return SENT if key in FOR_EVERYONE else OF_THE_REST.get(door, SENT)
     return MATRIX["attacks"]["never"].get(door) or BY_STATE[state]
@@ -186,11 +194,14 @@ class Bench:
         self.pub.results.clear()
         if door == "interface":
             reply = await self._client.post(
-                "/app/api/control/devices/local/command", json=command, headers={WRITE_HEADER: "1"}
+                "/app/api/control/devices/local/command",
+                json={**command, "address": self.runner.connected or ADDRESS},
+                headers={WRITE_HEADER: "1"},
             )
             if reply.status != 202:
-                assert reply.status == 422 and not self.pub.results
-                answer = (await reply.json())["reason"]
+                said = await reply.json()
+                assert reply.status == (422 if "reason" in said else 400) and not self.pub.results
+                answer = said.get("reason") or said["error"]
             else:
                 answer = await self._answer()
         elif door == "mqtt":
@@ -217,6 +228,13 @@ def _run_command(key: str, confirm: str) -> dict:
 def test_the_table_has_a_row_for_every_state():
     states = list(itertools.product((False, True), (False, True), CONFIRMATIONS))
     assert list(BY_STATE) == states
+    assert tuple(ON_THE_PAGE) == CONFIRMATIONS
+
+
+def test_the_catalogue_marks_what_changes_a_biscuit_for_good():
+    """No attack is among them: those ask for the same, and for more."""
+    assert sorted(s.key for s in CATALOGUE if s.permanent) == PERMANENT
+    assert {ENTRIES[key]["class"] for key in PERMANENT} == {"managing"}
 
 
 @pytest.mark.parametrize("switch", [False, True], ids=["switch off", "switch on"])
@@ -282,6 +300,30 @@ def test_a_command_is_on_record_before_it_is_sent(tmp_path):
     assert asyncio.run(go()).on_record == list(range(1, 2 * len(audited), 2))
 
 
+def test_a_command_that_waited_is_not_sent_to_another_biscuit(tmp_path):
+    """Between the request and its turn, a connect that came before it is carried out."""
+    asked = _run_command("fw_updateall", "fw_updateall")
+
+    async def go() -> tuple[Outcome, str, Outcome]:
+        async with Bench(tmp_path, terms=True, switch=True) as bench:
+            bench.runner.connected = ADDRESS
+            queue_one = bench.runner.submit_command
+
+            async def and_then_another(*args, **more) -> None:
+                bench.runner.connected = "02:00:00:00:00:77"
+                await queue_one(*args, **more)
+
+            bench.runner.submit_command = and_then_another
+            refused, told = await bench.through("interface", asked), bench.runner.problem
+            bench.runner.submit_command = queue_one
+            return refused, told, await bench.through("interface", asked)
+
+    refused, told, sent = asyncio.run(go())
+    assert refused == _outcome("interface", "fw_updateall", "other_biscuit")
+    assert told == "other_biscuit"
+    assert sent == _outcome("interface", "fw_updateall", SENT)
+
+
 def test_without_a_biscuit_nothing_is_sent_and_the_attempt_is_on_record(tmp_path):
     async def go() -> dict:
         async with Bench(tmp_path, terms=True, switch=True) as bench:
@@ -321,7 +363,8 @@ def test_how_a_command_is_written_makes_no_difference(tmp_path, door, state, wor
 # -- a Biscuit that Home Assistant reaches -------------------------------------
 #
 # There the integration decides. The app's part is to hand on what was asked, no
-# more and no less, and to say what the answer was.
+# more and no less, and to say what the answer was. What changes a Biscuit for good
+# is not handed on before it is confirmed.
 
 
 class HomeAssistant:
@@ -371,15 +414,23 @@ def test_the_app_hands_on_what_was_asked_and_what_was_answered(tmp_path, reason)
                 answers.append((reply.status, await reply.json()))
         finally:
             await client.close()
-        assert bench.biscuit.sent == [] and bench.records() == []
+        assert bench.biscuit.sent == []
+        records.extend(tuple(r[n] for n in ("event", "command", "detail")) for r in bench.records())
         return answers
 
+    records: list[tuple[str, ...]] = []
     answers = asyncio.run(go())
+    kept = [c["key"] in PERMANENT and not c["confirm"] for c in asked]
     assert home_assistant.asked == [
-        {"device": DEVICE, **{name: c[name] for name in ("key", "args", "confirm")}} for c in asked
+        {"device": DEVICE, **{name: c[name] for name in ("key", "args", "confirm")}}
+        for c, not_handed_on in zip(asked, kept, strict=True)
+        if not not_handed_on
     ]
-    for command, (status, answer) in zip(asked, answers, strict=True):
-        if reason:
+    assert sorted(records) == [("refused", key, "confirmation_required") for key in PERMANENT]
+    for command, not_handed_on, (status, answer) in zip(asked, kept, answers, strict=True):
+        if not_handed_on:
+            assert (status, answer["error"]) == (400, "confirmation_required")
+        elif reason:
             assert (status, answer["error"], answer["reason"]) == (422, "command_refused", reason)
         else:
             assert (status, answer) == (200, {"sent": command["key"]})

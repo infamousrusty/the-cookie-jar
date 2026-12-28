@@ -30,6 +30,14 @@
     "the_rest": {
       "mqtt": "not_accepted_over_mqtt",
       "action, not an administrator": "admin_required"
+    },
+    "permanent": {
+      "commands": ["bond_clearall", "fw_updateall", "portal_clearcreds", "portal_delete"],
+      "on the app's page": {
+        "none": "confirmation_required",
+        "another's": "confirmation_required",
+        "its own": "sent"
+      }
     }
   },
   "outside_the_catalogue": {

@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 from . import webui_app
-from .access import IpNetwork, check_listener, peer_allowed
+from .access import IpNetwork, check_listener, peer_address, peer_allowed
 from .stream import MinInterval
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -64,12 +64,7 @@ _Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 
 def _peer(request: web.Request) -> str | None:
-    """The address of the TCP connection. Never taken from request headers."""
-    transport = request.transport
-    peername = transport.get_extra_info("peername") if transport is not None else None
-    if isinstance(peername, tuple | list) and peername and isinstance(peername[0], str):
-        return peername[0]
-    return None
+    return peer_address(request.transport)
 
 
 def _peer_guard(allowed: tuple[IpNetwork, ...]) -> Middleware:
@@ -109,6 +104,7 @@ def build_app(
     map_settings: MapSettings | None = None,
     capture: CaptureService | None = None,
     ha_setup: HaSetup | None = None,
+    names_groups: Callable[[], Awaitable[bool]] | None = None,
 ) -> web.Application:
     # Order matters: a peer that may not use the interface learns nothing from
     # it, not even its response headers. Everyone else gets the interface's
@@ -138,6 +134,7 @@ def build_app(
             map_settings=map_settings,
             capture=capture,
             ha_setup=ha_setup,
+            names_groups=names_groups,
         ),
     )
     return app
@@ -154,6 +151,7 @@ async def start(
     map_settings: MapSettings | None = None,
     capture: CaptureService | None = None,
     ha_setup: HaSetup | None = None,
+    names_groups: Callable[[], Awaitable[bool]] | None = None,
 ) -> web.AppRunner:
     # The configuration loader has checked this already; a listener is too
     # easy to start from other code to rely on that alone.
@@ -166,6 +164,7 @@ async def start(
         map_settings=map_settings,
         capture=capture,
         ha_setup=ha_setup,
+        names_groups=names_groups,
     )
     # No per-request access log. Every legitimate request comes from the one
     # gateway address, so the log would identify nobody, and it would let a

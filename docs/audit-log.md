@@ -91,6 +91,8 @@ Most of what stands in `detail` is the error that the command was answered with
 | `not_loaded` | It was not loaded there |
 | `cancelled` | The action was called off, by an automation that was started again for one. Whether the command arrived is not known |
 | `withdrawn` | The app's page had stopped waiting for its turn |
+| `confirmation_required` | The app's page asked for a command that changes the Biscuit for good, without its confirmation, or a confirmed one without the Biscuit it was for |
+| `other_biscuit` | It was meant for a Biscuit that the app's own Bluetooth was no longer connected to |
 | `admin_required` | The action was called by somebody who is not an administrator |
 | `send_failed` | The Biscuit could not be reached, or the link failed |
 

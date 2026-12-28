@@ -118,6 +118,7 @@ const NO_BISCUIT = "Home Assistant has no Biscuit set up. Add one there under Se
 
 // What a set-up finding means for the app, by the start of its code.
 const FINDING_STOPS = [
+  ["HOST-02", "Closes: every page that only administrators may use"],
   ["HOST-", "Stops nothing, and leaves the app less protected"],
   ["MQTT-", "Stops: publishing to an MQTT broker"],
   ["BLE-", "Stops: this app's own Bluetooth"],
@@ -602,7 +603,8 @@ function paramHint(params) {
 
 /** What a command does beyond listening, in a sentence each; "" when it only listens. */
 function commandEffects(c) {
-  return (c.active ? " It transmits." : "")
+  return (c.permanent ? " " + c.permanent + ". This cannot be undone, so it is asked first." : "")
+    + (c.active ? " It transmits." : "")
     + (c.capture ? " It can capture credential material, such as handshakes or passwords." : "");
 }
 
@@ -659,7 +661,7 @@ function commandForm(catalogue, attack, kept, id, trigger, onChange) {
   return {
     row: h("div", { class: "actions" }, [select, args, trigger]),
     about,
-    value: () => ({ key: select.value, args: args.value.trim(), summary: (offered.get(select.value) || {}).summary || "" }),
+    value: () => ({ key: select.value, args: args.value.trim(), summary: "", permanent: "", ...offered.get(select.value) }),
     clearArgs() {
       args.value = "";
       keep();
@@ -700,13 +702,15 @@ function redrawKeepingFocus(slot, content) {
 }
 
 /**
- * Controls for one Biscuit. `run(key, args, confirm)` returns the api()
+ * Controls for one Biscuit, which `dev.name` names in every question.
+ * `run(key, args, confirm)` returns the api()
  * result, and `why` puts a refusal into words; `id` names the Biscuit in focus
  * keys and in `kept`, which holds what was chosen and typed across a rebuild.
  */
 function deviceControls(dev, catalogue, run, say, id, kept, why = refusalText) {
   const children = [];
   const offered = new Set(catalogue.map((c) => c.key));
+  const asked = (what) => "Confirm for " + dev.name + ": " + what;
 
   // One-tap everyday scans and a stop.
   const act = (key) => (event) => once(event.currentTarget, async () => {
@@ -720,20 +724,29 @@ function deviceControls(dev, catalogue, run, say, id, kept, why = refusalText) {
   if (quickRow.length) children.push(h("div", { class: "actions" }, quickRow));
 
   // The full catalogue of benign commands: pick, give arguments if needed, run.
-  const runBenign = keyed(button("Run", (event) => once(event.currentTarget, async () => {
-    const { key, args } = benign.value();
+  // One that changes the Biscuit for good asks first, like an attack.
+  const runBenign = keyed(confirmButton("Run", () => {
+    const { summary, args, permanent } = benign.value();
+    return permanent ? asked(summary + (args ? " (" + args + ")" : "")) : "";
+  }, async () => {
+    const { key, args, summary, permanent } = benign.value();
     say("");
-    const r = await run(key, args, "");
-    if (!r.ok) say(why(r)); else benign.clearArgs();
-  }), "secondary"), id + ":run");
-  const benign = commandForm(catalogue, false, kept, id + ":run", runBenign);
+    const r = await run(key, args, permanent ? key : "");
+    if (!r.ok) {
+      say(why(r));
+      return;
+    }
+    benign.clearArgs();
+    if (permanent) say("Sent to " + dev.name + ": " + summary + ".");
+  }, "secondary"), id + ":run");
+  const benign = commandForm(catalogue, false, kept, id + ":run", runBenign, runBenign.disarm);
   children.push(benign.row, benign.about);
 
   // Attacks: only when this Biscuit's master switch is on. Two-step confirm,
   // named after the chosen attack and taken back when the choice changes, and
   // the confirm echoes the key, which is what the gated path requires.
   if (dev.attacks_enabled) {
-    const fire = keyed(confirmButton("Run attack", () => "Confirm: " + attack.value().summary, async () => {
+    const fire = keyed(confirmButton("Run attack", () => asked(attack.value().summary), async () => {
       const { key, args } = attack.value();
       say("");
       const r = await run(key, args, key);
@@ -841,7 +854,7 @@ function remoteCard(remote, { catalogue = [], topics = [], version }, refresh, n
     const problem = h("p", { class: "notice", attrs: { role: "status" } });
     showProblem(problem, d);
     figures.set(d.device_id, { live, problem });
-    return h("div", { class: "subcard" }, [live, liveLink(id), note.el, problem, ...deviceControls(d, catalogue, run, note.say, id, kept, why)]);
+    return h("section", { class: "subcard", attrs: { "aria-label": d.name } }, [live, liveLink(id), note.el, problem, ...deviceControls(d, catalogue, run, note.say, id, kept, why)]);
   });
   return {
     el: h("div", { class: "card" }, [title, lead, step, h("div", { class: "subcards" }, cards)]),
@@ -924,7 +937,8 @@ function localCard(local, catalogue, refresh, notes, kept) {
     setTimeout(refresh, 800);
     return r;
   };
-  const run = (key, args, confirm) => post({ command: "run", key, args, confirm });
+  // For this Biscuit only: by the time it is sent the app may hold another.
+  const run = (key, args, confirm) => post({ command: "run", key, args, confirm, address: local.connected });
   const children = [
     cardTitle("This app's Bluetooth"),
     h("p", { class: "muted", text: "Biscuits in range of the Bluetooth adapter of the machine this app runs on. The figures count the access points, Bluetooth devices and Wi-Fi clients that a scan reports, and those reports go to your MQTT broker. Live results lists the devices themselves, and whatever else a scan finds." }),
@@ -972,7 +986,9 @@ function localCard(local, catalogue, refresh, notes, kept) {
       }), "secondary"), id + ":disconnect"),
       search,
     ]));
-    children.push(...deviceControls(local, catalogue, run, say, id + ":" + local.connected, kept));
+    const own = local.devices.find((d) => d.address === local.connected);
+    const name = (own && own.name) || local.connected;
+    children.push(...deviceControls({ ...local, name }, catalogue, run, say, id + ":" + local.connected, kept));
   }
   const found = foundTable(id, async (address) => {
     say("");
@@ -983,8 +999,12 @@ function localCard(local, catalogue, refresh, notes, kept) {
   children.push(found.el, none);
   if (!local.connected) children.push(h("div", { class: "row" }, [search]));
 
+  const el = h("div", { class: "card" }, children);
+
   function update(next) {
     if (local.connected) {
+      // A question about a Biscuit that has gone is not one any more.
+      if (next.connected !== local.connected) for (const each of el.querySelectorAll(".armed")) each.disarm();
       render(live, next.connected === local.connected
         ? h("div", { class: "stat-grid" }, [
           stat("Connected to", next.connected, "ok"),
@@ -1006,7 +1026,7 @@ function localCard(local, catalogue, refresh, notes, kept) {
       : "None found yet. The app keeps searching by itself; Search now looks straight away.";
   }
   update(local);
-  return { el: h("div", { class: "card" }, children), update };
+  return { el, update };
 }
 
 async function devicesView(main) {

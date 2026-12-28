@@ -21,6 +21,10 @@ made the user's browser send.
 from __future__ import annotations
 
 import ipaddress
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from asyncio import BaseTransport
 
 IpNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -83,6 +87,14 @@ def check_listener(host: str, allowed: tuple[IpNetwork, ...]) -> None:
         )
 
 
+def peer_address(transport: BaseTransport | None) -> str | None:
+    """The address of the TCP connection. Never taken from request headers."""
+    peername = transport.get_extra_info("peername") if transport is not None else None
+    if isinstance(peername, tuple | list) and peername and isinstance(peername[0], str):
+        return peername[0]
+    return None
+
+
 def peer_allowed(peer: str | None, allowed: tuple[IpNetwork, ...]) -> bool:
     """Whether the connection's peer address is on the allow-list.
 
@@ -133,28 +145,39 @@ def write_refusal(method: str, marker: str | None, fetch_site: str | None) -> st
     return None
 
 
-# Set by the Supervisor on every ingress request, after it has discarded any
-# copy the browser sent (supervisor/api/ingress.py, ``_init_header``). Behind
-# ingress, then, they name the Home Assistant user who is signed in.
+# Set by the Supervisor on every ingress request (supervisor/api/ingress.py,
+# ``_init_header``): the Home Assistant user who is signed in, and that user's
+# groups from ``SUPERVISOR_WITH_GROUPS`` on. Only from then on does the second
+# one come from the Supervisor, so its version is asked for (``supervisor.py``).
 REMOTE_USER_ID_HEADER = "X-Remote-User-Id"
 REMOTE_USER_GROUPS_HEADER = "X-Remote-User-Groups"
 # Home Assistant's administrators group (homeassistant.auth.const.GROUP_ID_ADMIN).
 ADMIN_GROUP = "system-admin"
+SUPERVISOR_WITH_GROUPS = "2026.10.4"
+ADMIN_REQUIRED = "admin_required"
+ROLE_UNKNOWN = "role_unknown"
+
+_GATEWAY: tuple[IpNetwork, ...] = (ipaddress.ip_network(INGRESS_GATEWAY),)
 
 
-def admin_refusal(groups: str | None) -> str | None:
+def through_ingress(peer: str | None) -> bool:
+    """Whether a connection from this address is Home Assistant's ingress."""
+    return peer_allowed(peer or "", _GATEWAY)
+
+
+def admin_refusal(groups: str | None, *, ingress: bool) -> str | None:
     """Why a request must not reach administrator-only routes, or ``None``.
 
-    ``groups`` is the value of ``REMOTE_USER_GROUPS_HEADER``. The app's ingress
-    panel is administrator-only already (``panel_admin`` defaults to true);
-    this is the server-side second check. Where the header says who the user
-    is and they are not an administrator, the request is refused. Where it is
-    absent (an older Supervisor, a deployment outside Home Assistant) the
-    panel restriction and the listener's peer allow-list stand alone: a client
-    that could forge the header could only use it to refuse itself.
+    ``groups`` is the value of ``REMOTE_USER_GROUPS_HEADER``, ``None`` where it
+    is missing or not the Supervisor's own, and ``ingress`` the answer of
+    ``through_ingress``. Behind ingress the user has to be named as an
+    administrator: without groups the role is not known, and that is a
+    refusal of its own, because the way out of it is another. A bridge that
+    runs by itself has no users: there the listener's address and its peer
+    allow-list decide who may connect, and whoever may is let through.
     """
     if groups is None:
-        return None
+        return ROLE_UNKNOWN if ingress else None
     if ADMIN_GROUP in {group.strip() for group in groups.split(",")}:
         return None
-    return "admin_required"
+    return ADMIN_REQUIRED

@@ -27,7 +27,7 @@ aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
-from biscuit_bridge import receiver_admin, receiver_data  # noqa: E402
+from biscuit_bridge import access, receiver_admin, receiver_data  # noqa: E402
 from biscuit_bridge.access import (  # noqa: E402
     REMOTE_USER_GROUPS_HEADER,
     REMOTE_USER_ID_HEADER,
@@ -423,7 +423,11 @@ RECEIVER_ROUTES = [
 ]
 
 
-def test_every_data_and_node_route_is_for_administrators_only():
+@pytest.mark.parametrize(("ingress", "code"), [(False, "admin_required"), (True, "role_unknown")])
+def test_every_data_and_node_route_is_for_administrators_only(monkeypatch, ingress, code):
+    if ingress:  # from its address, and nobody who vouches for the role
+        monkeypatch.setattr(access, "_GATEWAY", access.parse_peers(["127.0.0.1"]))
+
     async def body(client, fake):
         answers = []
         for method, path in DATA_ROUTES + BRIDGE_DATA_ROUTES + RECEIVER_ROUTES:
@@ -437,9 +441,7 @@ def test_every_data_and_node_route_is_for_administrators_only():
         return answers, fake.calls
 
     answers, calls = _serve(body)
-    assert all(
-        status == 403 and data == {"error": "admin_required"} for _p, status, data in answers
-    )
+    assert all(status == 403 and data == {"error": code} for _p, status, data in answers)
     assert calls == []
 
 
@@ -470,10 +472,12 @@ def test_every_data_route_is_on_the_admin_check_list():
 
 
 def test_an_administrator_and_a_header_free_deployment_are_both_let_through():
-    assert admin_refusal(None) is None
-    assert admin_refusal("system-users, system-admin") is None
-    assert admin_refusal("system-users") == "admin_required"
-    assert admin_refusal("") == "admin_required"
+    assert admin_refusal(None, ingress=False) is None
+    assert admin_refusal(None, ingress=True) == "role_unknown"
+    for ingress in (False, True):
+        assert admin_refusal("system-users, system-admin", ingress=ingress) is None
+        assert admin_refusal("system-users", ingress=ingress) == "admin_required"
+        assert admin_refusal("", ingress=ingress) == "admin_required"
 
     async def body(client, fake):
         async with client.get(

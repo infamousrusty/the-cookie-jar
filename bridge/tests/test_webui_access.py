@@ -74,7 +74,7 @@ class StubRunner:
             "counts": {"bt": 0, "ap": 0, "sta": 0},
         }
 
-    async def submit_command(self, payload: dict, _caller=None) -> None:
+    async def submit_command(self, payload: dict, _caller=None, **_more) -> None:
         self.submitted.append(payload)
 
 

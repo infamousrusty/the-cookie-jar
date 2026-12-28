@@ -1502,6 +1502,8 @@ class StubRunner:
     def note_from_interface(self, _event, key: str, _caller, code: str, **_: str) -> None:
         self.audited.append((key, code))
 
+    connected = ""
+
     def state_snapshot(self) -> dict[str, Any]:
         return {
             "transport": "ble",
@@ -1513,7 +1515,9 @@ class StubRunner:
             "terms_accepted": self._terms_accepted,
         }
 
-    async def submit_command(self, payload: dict[str, Any], _caller: object = None) -> None:
+    async def submit_command(
+        self, payload: dict[str, Any], _caller: object = None, **_more: object
+    ) -> None:
         self.submitted.append(payload)
 
 
@@ -1676,7 +1680,8 @@ def test_a_remote_command_without_the_write_header_is_refused():
             {"command": "run", "key": "stopscan", "args": "", "confirm": ""},
         ),
         (
-            {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll"},
+            # The connection has gone since: that is for the bridge to say.
+            {"command": "run", "key": "atk_rickroll", "confirm": "atk_rickroll", "address": "x"},
             {"command": "run", "key": "atk_rickroll", "args": "", "confirm": "atk_rickroll"},
         ),
         (
@@ -1755,7 +1760,7 @@ def test_a_local_attack_is_refused_when_the_master_switch_is_off():
     [
         ({"command": "run"}, 400),  # no key
         ({"command": "run", "key": "bad key!"}, 400),
-        ({"command": "run", "key": "stopscan", "address": "x"}, 400),  # stray field
+        ({"command": "run", "key": "stopscan", "device": "x"}, 400),  # stray field
         ({"command": "set_min_rssi"}, 400),  # not a run/conn command
         ({"command": "connect", "address": "AA:AA:AA:AA:AA:AA"}, 404),  # not discovered
         ({"command": "connect"}, 400),  # no address
