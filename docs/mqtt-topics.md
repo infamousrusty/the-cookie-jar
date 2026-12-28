@@ -295,7 +295,9 @@ return `{"ok":false,"error":"not_connected"}`.
 `release` lets go of the connected Biscuit, which takes one connection at a time,
 and connects to it again after 10 minutes. It is answered `reconnect_is_off` when
 the bridge does not restore links (`ble_auto_reconnect`). A `disconnect` lets go
-of it for good, and ends the attempts to restore a link that was lost.
+of it for good, and ends the attempts to restore a link that was lost. Before that, and
+before every `connect`, the bridge stops what it had started on the Biscuit it lets go of.
+A `release` leaves it running.
 
 A `discover` or `connect` that Bluetooth cannot carry out returns a short
 code, never the library's message (which can hold a device address):

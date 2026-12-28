@@ -69,6 +69,11 @@ RUN chmod +x /run.sh /receiver.sh /usr/local/bin/install-integration \
     /usr/local/bin/wardrive-receiver \
     /etc/s6-overlay/s6-rc.d/receiver/run /etc/s6-overlay/s6-rc.d/receiver/finish
 
+# How long, in milliseconds, the init leaves the app to end once it was told to. In that
+# time the app stops what it started on a connected Biscuit and lets go of it
+# (biscuit_bridge/runner.py); the default of 3000 would cut that short.
+ENV S6_KILL_GRACETIME=5000
+
 # Labels the Supervisor reads when an image is not produced by the Home
 # Assistant builder actions, plus the standard OCI annotations. The source
 # label is what links a published image to this repository in the GitHub

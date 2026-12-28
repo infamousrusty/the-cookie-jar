@@ -46,3 +46,4 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0036 | [Decide by class who may use a command](0036-decide-by-class-who-may-use-a-command.md) | accepted | 2026-12-26 |
 | 0037 | [Restore the link the operator wanted, and nothing else](0037-restore-the-link-the-operator-wanted-and-nothing-else.md) | accepted | 2026-12-26 |
 | 0038 | [The integration keeps the link to a Biscuit](0038-the-integration-keeps-the-link.md) | accepted | 2026-12-26 |
+| 0047 | [Stop what was started before letting go of a Biscuit](0047-stop-what-was-started-before-letting-go.md) | accepted | 2026-12-28 |

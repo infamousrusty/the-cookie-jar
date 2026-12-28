@@ -73,6 +73,7 @@ from .core.sighting import (
     Policy,
     sighting,
 )
+from .core.stops import MAY_STILL_RUN, STOP_NOT_CONFIRMED, OwedStops
 from .core.stream import TIME_SYNC_MIN_INTERVAL, LineAssembler, MinInterval
 from .link import LinkKeeper, StartTask, Unreachable
 
@@ -248,6 +249,7 @@ class BiscuitConnection:
         # connecting, or an unload during a connect, must not leave a second
         # client holding the Biscuit's single central slot.
         self._connect_lock = asyncio.Lock()
+        self._write_lock = asyncio.Lock()  # taken after the other one, never before it
         self._closed = False
         self._keeper = LinkKeeper(
             hass, address, self.async_connect, self._why_unreachable, self._notify_listeners
@@ -273,6 +275,10 @@ class BiscuitConnection:
         # live state surfaced to entities
         self.connected = False
         self.scan = ScanState()
+        # What it still has to be told to stop, before the link is let go (ADR-0047).
+        self.stops = OwedStops()
+        self._stop_first = False  # as soon as there is a link
+        self._letting_go = False
         self.counts: Counter = Counter()
         # What it has heard lately, for the app's live list (ADR-0028). Memory
         # only, gone with this connection when the entry is unloaded.
@@ -342,7 +348,7 @@ class BiscuitConnection:
         """
         self._keeper.hold_off(RELEASE_SECONDS)
         self.scan.asked(by_app=False)
-        await self.async_disconnect()
+        await self.async_disconnect(leave_running=True)
         # A command that was connecting all the while has taken it back since. It was
         # asked for before the release.
         self._keeper.hold_off(RELEASE_SECONDS)
@@ -417,6 +423,12 @@ class BiscuitConnection:
             self.address,
             self.connection_source or self.connection_path,
         )
+        if self._stop_first:
+            self._stop_first = not await self._async_stop(client)
+            if self._stop_first:
+                _LOGGER.warning("%s: %s", self.address, MAY_STILL_RUN)
+                self.last_error = STOP_NOT_CONFIRMED
+                self._notify_listeners()
 
     @callback
     def _update_connection_path(self) -> None:
@@ -465,6 +477,7 @@ class BiscuitConnection:
                 self.hass, AVAILABLE_AFTER_LOSS_SECONDS, self._lost_for_good
             )
         self.connected = False
+        self.stops.link_ended()
         self._keeper.ended(asked=asked)
         self.scan.lost()
         # A partial line from this link must not be joined to the next one.
@@ -514,12 +527,42 @@ class BiscuitConnection:
         await self._keeper.stop()
         await self.async_disconnect()
 
-    async def async_disconnect(self) -> None:
+    async def async_disconnect(self, *, leave_running: bool = False) -> None:
+        """Let go of the Biscuit, after stopping what was started on it (ADR-0047).
+
+        Unless that is to go on, for whoever takes the Biscuit over.
+        """
         async with self._connect_lock:
             client, self._client = self._client, None
+            if leave_running:
+                self.stops.forget()
             if client is not None:
-                await self._async_close(client)
+                self._letting_go = True  # nobody else writes to it; its answers still count
+                try:
+                    await self._async_stop(client)
+                finally:
+                    self._letting_go = False
+                    # Also when this is cancelled: the Biscuit accepts one central.
+                    await self._async_close(client)
+            if self.stops:
+                _LOGGER.warning("%s: %s", self.address, MAY_STILL_RUN)
             self._mark_disconnected(asked=True)
+
+    async def _async_stop(self, client) -> bool:
+        """Stop what was started on it; whether it has confirmed that."""
+
+        async def send(cmd: str) -> None:
+            async with self._write_lock:
+                await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
+
+        return await self.stops.deliver(send)
+
+    @callback
+    def take_over(self, owed: OwedStops) -> None:
+        """The connection before this one could not deliver these: they go out first."""
+        self.stops, self._stop_first = owed, bool(owed)
+        if owed:
+            self.last_error = STOP_NOT_CONFIRMED
 
     async def async_send(
         self,
@@ -536,22 +579,29 @@ class BiscuitConnection:
         # Also when there is a link: it can have come up a moment ago, and what waited
         # for it goes first. They are written in the order in which they came.
         await self.async_connect(wanted)
-        if not wanted():
-            raise CalledOffError(f"{self.address}: the command is no longer wanted")
-        client = self._client
-        if client is None:
-            raise RuntimeError(f"{self.address} is not connected")
-        # Recorded before the write: the Biscuit's answer can arrive while the
-        # write is still being awaited, and a capture must show it after its
-        # cause. The automatic time-sync reply does not come this way.
-        self.capture.record(TX, cmd if shown is None else shown)
-        self.last_error = ""  # it was about an earlier command
-        self.scan.writing(cmd)
-        try:
-            await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
-        except Exception:
+        failed = None
+        # One after the other, so that a stop cannot be overtaken by what it is to stop.
+        async with self._write_lock:
+            if not wanted():
+                raise CalledOffError(f"{self.address}: the command is no longer wanted")
+            client = self._client
+            if client is None:
+                raise RuntimeError(f"{self.address} is not connected")
+            # Recorded before the write: the Biscuit's answer can arrive while the
+            # write is still being awaited, and a capture must show it after its
+            # cause. The automatic time-sync reply does not come this way.
+            self.capture.record(TX, cmd if shown is None else shown)
+            self.last_error = ""  # it was about an earlier command
+            self.scan.writing(cmd)
+            self._stop_first = False  # from here on it would stop this as well
+            self.stops.writing(cmd)
+            try:
+                await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
+            except Exception as exc:
+                failed = exc
+        if failed is not None:
             await self._async_give_up(client)
-            raise
+            raise failed
 
     # -- notify handling -------------------------------------------------
 
@@ -561,7 +611,7 @@ class BiscuitConnection:
 
     def _on_notify(self, _char, data: bytearray) -> None:
         """One BLE notification. Runs on the event loop: keep the work bounded."""
-        if self._client is None:
+        if self._client is None and not self._letting_go:
             return  # a late notification from a client already torn down
         self._mark_seen()
         for line in self._lines.feed(data):
@@ -596,6 +646,7 @@ class BiscuitConnection:
         elif isinstance(result, FrameCounts):
             self.heard.count_frames(result)
         elif isinstance(result, RspFrame):
+            self.stops.answered(result)
             if result.refusal is not None:
                 self._biscuit_says(BISCUIT_REFUSED, result.refusal)
                 self.scan.rejected(result)

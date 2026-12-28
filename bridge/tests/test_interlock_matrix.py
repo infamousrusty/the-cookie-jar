@@ -121,6 +121,7 @@ class Biscuit:
     """Stands in for the Bluetooth link; notes what the audit log held at each frame."""
 
     is_connected = True
+    runner: Runner | None = None  # once set, the Biscuit confirms its stops to it
 
     def __init__(self, records) -> None:
         self.sent: list[str] = []
@@ -130,6 +131,8 @@ class Biscuit:
     async def send(self, frame: str) -> None:
         self.on_record.append(len(self._records()))
         self.sent.append(frame)
+        if self.runner is not None and "stop" in frame:
+            self.runner._on_line(f"RSP:{frame.split(':')[1]}:OK")
 
     async def disconnect(self) -> None:
         self.is_connected = False
@@ -297,12 +300,15 @@ def test_a_command_is_on_record_before_it_is_sent(tmp_path):
 
     async def go() -> Biscuit:
         async with Bench(tmp_path, terms=True, switch=True) as bench:
+            bench.biscuit.runner = bench.runner
             for key in audited:
                 await bench.through("interface", _run_command(key, key))
             return bench.biscuit
 
-    # The attempts so far, what came of those before, and this one.
-    assert asyncio.run(go()).on_record == list(range(1, 2 * len(audited), 2))
+    # The attempts so far, what came of those before, and this one. The last is the stop
+    # that the end of the bridge sends by itself (ADR-0047).
+    *commands, _stop = asyncio.run(go()).on_record
+    assert commands == list(range(1, 2 * len(audited), 2))
 
 
 def test_a_command_that_waited_is_not_sent_to_another_biscuit(tmp_path):

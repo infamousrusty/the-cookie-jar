@@ -977,11 +977,14 @@ class Link:
 
     is_connected = True
 
-    def __init__(self) -> None:
+    def __init__(self, runner: Runner | None = None) -> None:
         self.sent: list[str] = []
+        self._runner = runner
 
     async def send(self, frame: str) -> None:
         self.sent.append(frame)
+        if self._runner is not None and "stop" in frame:  # it confirms its stops
+            self._runner._on_line(f"RSP:{frame.split(':')[1]}:OK")
 
     async def disconnect(self) -> None:
         self.is_connected = False
@@ -1096,7 +1099,7 @@ def test_the_command_topic_takes_what_is_for_everyone_and_nothing_else(broker, t
     cfg.legal.require_acceptance = False
     publisher = MqttPublisher(cfg)
     runner = Runner(cfg, publisher)
-    link = Link()
+    link = Link(runner)
     answers = f"{publisher.cmd_topic}/result"
     refused = {
         "sniff_pmkid": "not_accepted_over_mqtt",
@@ -1124,7 +1127,8 @@ def test_the_command_topic_takes_what_is_for_everyone_and_nothing_else(broker, t
     first, *between, last = asyncio.run(scenario())
     assert first["ok"] is True and last["ok"] is True
     assert [answer["error"] for answer in between] == list(refused.values())
-    assert link.sent == ["CMD:scanall:", "CMD:portalstop:"]
+    # The last one is the bridge's own, before it lets go (ADR-0047).
+    assert link.sent == ["CMD:scanall:", "CMD:portalstop:", "CMD:stopscan:"]
 
 
 def test_a_command_of_the_longest_kind_is_taken(broker, tmp_path):

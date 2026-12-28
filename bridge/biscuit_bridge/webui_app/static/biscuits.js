@@ -35,6 +35,9 @@ const REFUSALS = {
   refused: "The command was refused.",
 };
 
+// Said by both halves when a link was closed on purpose (stops.py).
+const STOP_NOT_CONFIRMED = "The Biscuit did not confirm the stop before the last disconnect. A scan or an attack that was started on it may still be running. Connect to it: press Stop for a scan, and stop a portal or Karma with its own command. Or switch it off.";
+
 // What the bridge's own Bluetooth reports, as short codes (ble_transport.py).
 const LOCAL_PROBLEMS = {
   no_bluetooth_adapter: "This machine has no Bluetooth adapter the app can use.",
@@ -45,6 +48,7 @@ const LOCAL_PROBLEMS = {
   command_not_sent: "The Biscuit is connected, but the command could not be sent to it. Try again.",
   bluetooth_failed: "The Bluetooth adapter refused. Try again, and check the app log if it keeps happening.",
   other_biscuit: ERRORS.other_biscuit,
+  stop_not_confirmed: STOP_NOT_CONFIRMED,
   audit_unavailable: "The attack was not sent: the audit log could not be written. The disk may be full.",
   internal_error: "The app hit an error. The app log has the details.",
 };
@@ -52,6 +56,7 @@ const LOCAL_PROBLEMS = {
 /** What a Biscuit reported, in its own words; the codes are for when it gave none (parser.py). */
 function reported(problem) {
   if (problem === "biscuit_refused") return "The Biscuit refused the last command and did not say why.";
+  if (problem === "stop_not_confirmed") return STOP_NOT_CONFIRMED;
   if (problem === "biscuit_error") return "The Biscuit reported an error and did not say which.";
   return "The Biscuit reported an error: " + problem;
 }

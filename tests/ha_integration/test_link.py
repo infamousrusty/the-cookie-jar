@@ -674,3 +674,148 @@ async def test_stopping_home_assistant_lets_go_of_the_biscuit(hass, link):
     with contextlib.suppress(Exception):
         await hass.config_entries.async_unload(entry.entry_id)
     assert len(link.clients) == 1
+
+
+# -- what runs is stopped before the link is closed (ADR-0047) ---------------------------
+
+
+async def _options(hass, entry) -> None:
+    hass.config_entries.async_update_entry(entry, options={OPT_MIN_RSSI: -80})
+    await hass.async_block_till_done()
+
+
+async def _rename(hass, entry) -> None:
+    hass.config_entries.async_update_entry(entry, title="Another name")
+    await hass.async_block_till_done()
+
+
+async def _remove(hass, entry) -> None:
+    await hass.config_entries.async_remove(entry.entry_id)
+
+
+async def _stop_home_assistant(hass, _entry) -> None:
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("close", [_options, _rename, _remove, _stop_home_assistant])
+async def test_the_last_thing_a_biscuit_hears_is_the_stop(hass, link, caplog, close):
+    entry = await set_up(hass)
+    await act(hass, entry, "run_command", key="sniff_probe")
+    client = link.client
+    await close(hass, entry)
+    assert client.writes == [b"CMD:sniffprobe:", b"CMD:stopscan:"]
+    assert client.closed is True
+    assert "may still be running" not in caplog.text
+
+
+async def test_nothing_is_sent_to_one_that_was_told_nothing(hass, link):
+    entry = await set_up(hass)
+    await act(hass, entry, "run_command", key="sniff_probe")
+    await act(hass, entry, "stop_scan")
+    client = link.client
+    await _remove(hass, entry)
+    assert client.writes == [b"CMD:sniffprobe:", b"CMD:stopscan:"]
+
+
+async def test_a_released_biscuit_goes_on_with_what_it_does(hass, link):
+    entry = await set_up(hass)
+    await act(hass, entry, "run_command", key="sniff_probe")
+    client = link.client
+    await integration.async_release(hass, entry)
+    await _remove(hass, entry)
+    assert client.writes == [b"CMD:sniffprobe:"]
+
+
+@pytest.mark.usefixtures("looks_all_the_time")
+async def test_a_stop_that_could_not_be_delivered_goes_out_first(hass, link, clock, caplog):
+    """The options are saved while the Biscuit is out of range, to switch attacks off for one."""
+    entry = await set_up(hass)
+    await act(hass, entry, "run_command", key="sniff_probe")
+    link.reachable = False
+    link.drop()
+    await hass.async_block_till_done()
+    await _options(hass, entry)
+    assert "may still be running" in caplog.text
+    conn = entry.runtime_data
+    assert conn.last_error == "stop_not_confirmed"
+    link.reachable = True
+    scan = hass.async_create_task(act(hass, entry, "start_bt_scan"))
+    await pass_time(hass, clock, 10)
+    await scan
+    assert link.client.writes == [b"CMD:stopscan:", b"CMD:sniffbt:type=all"]
+    assert conn.last_error == ""
+    # Once is enough.
+    link.drop()
+    await pass_time(hass, clock, 10)
+    assert link.client.writes == []
+
+
+async def test_a_biscuit_that_does_not_confirm_the_stop_is_said_to_go_on(hass, link, caplog):
+    link.answers = None
+    entry = await set_up(hass)
+    await act(hass, entry, "run_command", key="sniff_probe")
+    with patch("custom_components.the_cookie_jar.core.stops.STOP_LIMIT", 0.05):
+        await _options(hass, entry)
+        assert link.clients[0].writes == [b"CMD:sniffprobe:", b"CMD:stopscan:"]
+        assert "may still be running" in caplog.text
+        # The next link tries again, and says so when that is not confirmed either.
+        async with asyncio.timeout(5):
+            while len(link.clients) == 1 or not entry.runtime_data.last_error:
+                await asyncio.sleep(0.01)
+        assert link.client.writes == [b"CMD:stopscan:"]
+        assert entry.runtime_data.last_error == "stop_not_confirmed"
+        await _remove(hass, entry)
+
+
+@pytest.mark.usefixtures("looks_all_the_time")
+async def test_a_stop_from_before_does_not_end_a_scan_started_since(hass, link, clock):
+    """The first link did not confirm it, and by then somebody has stopped it themselves."""
+    entry = await set_up(hass)
+    await act(hass, entry, "run_command", key="sniff_probe")
+    link.answers, answers = None, link.answers
+    with patch("custom_components.the_cookie_jar.core.stops.STOP_LIMIT", 0.05):
+        await _options(hass, entry)
+        conn = entry.runtime_data
+        async with asyncio.timeout(5):
+            while len(link.clients) == 1 or not conn.last_error:
+                await asyncio.sleep(0.01)
+    assert link.client.writes == [b"CMD:stopscan:"]
+    link.answers = answers
+    await act(hass, entry, "stop_scan")
+    await act(hass, entry, "start_bt_scan")
+    link.drop()
+    await pass_time(hass, clock, 10)
+    assert len(link.clients) == 3
+    assert link.client.writes == []
+
+
+async def test_the_biscuit_is_let_go_of_when_the_wait_is_called_off(hass, link):
+    entry = await set_up(hass)
+    await act(hass, entry, "run_command", key="sniff_probe")
+    link.answers = None
+    letting_go = hass.async_create_task(entry.runtime_data.async_disconnect())
+    async with asyncio.timeout(5):
+        while b"CMD:stopscan:" not in link.client.writes:
+            await asyncio.sleep(0)
+    letting_go.cancel()
+    await asyncio.wait({letting_go})
+    assert link.client.closed is True
+
+
+async def test_a_stop_is_not_overtaken_by_what_it_is_to_stop(hass, link):
+    entry = await set_up(hass)
+    client = link.client
+    link.hold_writing = asyncio.Event()
+    conn = entry.runtime_data
+    scan = hass.async_create_task(conn.async_send("CMD:sniffprobe:"))
+    late = hass.async_create_task(conn.async_send("CMD:scanap:"))
+    await asyncio.sleep(0)
+    letting_go = hass.async_create_task(conn.async_disconnect())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    link.hold_writing.set()
+    await asyncio.wait({scan, late, letting_go})
+    assert client.writes == [b"CMD:sniffprobe:", b"CMD:stopscan:"]
+    assert client.closed is True and not conn.stops
+    assert isinstance(late.exception(), RuntimeError)

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import subprocess
 import sys
 import time
@@ -19,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -348,11 +350,21 @@ def test_a_biscuit_that_cannot_be_released_does_not_hold_up_the_end(
 
 
 def test_the_time_for_the_release_fits_the_container():
-    """Longer than an ordinary release, shorter than what the image's init allows."""
-    dockerfile = Path(__file__).parents[2] / "addon" / "Dockerfile"
-    # Not set, so s6-overlay's default: 3000 ms from the stop to the kill.
-    assert "S6_KILL_GRACETIME" not in dockerfile.read_text(encoding="utf-8")
-    assert 2.0 < runner_module.RELEASE_TIMEOUT < 3.0
+    """Each limit is within the next: the app's, the image's init's, the Supervisor's."""
+    addon = Path(__file__).parents[2] / "addon"
+    set_there = re.search(
+        r"^ENV S6_KILL_GRACETIME=(\d+)$", (addon / "Dockerfile").read_text(encoding="utf-8"), re.M
+    )
+    assert set_there is not None
+    init = int(set_there[1]) / 1000
+    assert runner_module.RELEASE_TIMEOUT > 2.0  # BlueZ's ordinary release
+    assert init >= runner_module.STOP_LIMIT + runner_module.RELEASE_TIMEOUT + 1.0
+    # The init may wait for the upload receiver first, which finishes its uploads.
+    receiver = Path(__file__).parents[2] / "receiver/wardrive_receiver/service/server.py"
+    uploads = re.search(r"^SHUTDOWN_GRACE = ([\d.]+)$", receiver.read_text(encoding="utf-8"), re.M)
+    assert uploads is not None
+    manifest = yaml.safe_load((addon / "config.yaml").read_text(encoding="utf-8"))
+    assert float(uploads[1]) + init + 10 <= manifest["timeout"] <= 120
 
 
 def test_the_process_exits_with_the_code_that_says_so(tmp_path, quick, monkeypatch):

@@ -51,6 +51,7 @@ from .core.commands import CommandError, catalogue_entry, plan
 from .core.heard import EXPIRE_EVERY_SECONDS
 from .core.identity import MacMode, generate_key_hex, key_from_hex
 from .core.scan_state import ScanState
+from .core.stops import OwedStops
 from .entity import entry_for_device
 from .legacy import async_adopt, async_close_old_discoveries
 from .legal_store import AcceptanceLedger
@@ -63,6 +64,8 @@ PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
 # ``ScanState.told`` by entry id, for while an entry is loaded anew, which saving
 # its options does: a Stop from just before that must not be forgotten.
 _TOLD: HassKey[dict[str, ScanState]] = HassKey(f"{DOMAIN}_told")
+# The same for a stop that could not be delivered then.
+_OWED: HassKey[dict[str, OwedStops]] = HassKey(f"{DOMAIN}_owed")
 _AUDIT: HassKey[AuditLog] = HassKey(f"{DOMAIN}_audit")
 # How often each entry's Biscuit was asked to stop. An attack that was still waiting
 # then is no longer wanted.
@@ -152,6 +155,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     before = hass.data.setdefault(_TOLD, {}).pop(entry.entry_id, None)
     if before is not None:
         conn.scan.told = before.told
+    if owed := hass.data.setdefault(_OWED, {}).pop(entry.entry_id, None):
+        conn.take_over(owed)
     entry.runtime_data = conn
     async_adopt(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -198,6 +203,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     conn.capture.shutdown()
     await conn.async_close()
     hass.data[_TOLD][entry.entry_id] = conn.scan
+    hass.data[_OWED][entry.entry_id] = conn.stops
     return True
 
 

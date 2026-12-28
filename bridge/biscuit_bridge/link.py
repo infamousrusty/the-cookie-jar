@@ -135,7 +135,7 @@ class LinkKeeper:
         """The link has ended, and nobody here ended it."""
         if self._clock() - self._connected_at >= SOUND_AFTER:
             self._attempts = 0
-        if not self._restore:
+        if not self._restore or not self.address:  # or it was being given up
             log.warning("the link to the Biscuit was lost")
             self.address = ""
             self._enter(LinkState.DISCONNECTED)

@@ -357,6 +357,7 @@ async def capture_cmd(client, hass, entry, verb, **extra):
 
 
 async def test_capture_records_rx_lines_and_tx_commands(hass, hass_ws_client, link, entry):
+    link.answers = None  # only the lines sent below
     client = await hass_ws_client(hass)
     started = await start_capture(client, hass, entry)
     assert started["success"], started

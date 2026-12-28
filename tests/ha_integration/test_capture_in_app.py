@@ -33,6 +33,7 @@ async def until(condition) -> None:
 
 
 async def test_what_a_biscuit_sends_reaches_the_operator_redacted(hass, link, app_client):
+    link.answers = None  # only the lines sent below
     entry = await add_entry(hass)
     device = device_id(hass, entry)
     capture = CaptureService()
@@ -74,6 +75,7 @@ def test_the_integration_gives_what_the_app_may_ask_for():
 
 
 async def test_a_scan_ends_with_the_capture_that_started_it(hass, link, app_client, monkeypatch):
+    link.answers = None  # only the lines sent below
     monkeypatch.setattr(app_source, "TAIL_SECONDS", 0.5)
     entry = await add_entry(hass)
     capture = CaptureService()
