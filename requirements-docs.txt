@@ -3,4 +3,4 @@
 # Build:    mkdocs build --strict
 
 mkdocs==1.6.1
-mkdocs-material==9.8.2
+mkdocs-material==9.8.3
