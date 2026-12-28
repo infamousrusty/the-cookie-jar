@@ -3,7 +3,7 @@
 # Installed from the app store (add this repository) or built from the release
 # bundle; see README.md in this directory.
 name: The Cookie Jar
-version: "1.0.0-alpha.9" # x-release-please-version
+version: "1.0.0-alpha.10" # x-release-please-version
 slug: the_cookie_jar
 # Shown as a badge in the app store. Home Assistant 2026.3 lists an app that is
 # not stable only for a user who has Advanced mode on; the install steps say so.

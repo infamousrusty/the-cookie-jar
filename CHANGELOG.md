@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.0.0-alpha.10](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.9...v1.0.0-alpha.10) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* "Last BT observation" and "Last Wi-Fi AP" show when something was last heard, not what. Over MQTT they are new entities, and are off until you switch them on.
+* The weakest signal that counts (`min_rssi`) holds for Wi-Fi networks too, and `biscuit/<node_id>/telemetry` has its documented fields only.
+* Over MQTT only commands that listen, and stops, are taken; use the action `the_cookie_jar.run_command` for the others. That action needs an administrator for everything but scans that only listen and stops, and for the captures `sniff_pmkid`, `sniff_pmkid_channels` and `packetmonitor` too. The audit log has a new format.
+* Before you update, switch off Auto update on the app's page and make a backup with Home Assistant's settings and this app in it: it is the only way back. The integration Biscuit Recon is now The Cookie Jar, and the app installs it. For that the app has write access to Home Assistant's configuration folder from this release on. The Supervisor gives an app the whole folder or none of it, so the app's AppArmor profile closes it to everything but the app's installer, which reaches the integration's own folder, `.the_cookie_jar` and `custom_components` and cannot read `secrets.yaml`. Home Assistant OS enforces the profile; on a system that does not, the app says so (`HOST-01`). After the update, restart Home Assistant and take your Biscuits over under Devices. Change your automations: actions are called `the_cookie_jar.*` instead of `biscuit_recon.*`, and a Biscuit's device is a new one. The quick start, under Coming from Biscuit Recon, has every step.
+* **app:** `sniff_pmkid_d` and `sniff_pmkid_dl` send deauthentication frames and are attacks now. An automation that uses one needs attacks enabled, the terms accepted and `confirm` with the command's key; over MQTT they are refused. The integration's `last_error` attribute and the bridge's state over MQTT carry a fixed code instead of the Biscuit's own words.
+
+### Features
+
+* **app:** choose what a Biscuit listens for, one scan or several in turns ([#121](https://github.com/infamousrusty/the-cookie-jar/issues/121)) ([e103445](https://github.com/infamousrusty/the-cookie-jar/commit/e10344544815957d12369665a3da7463e189369e))
+* **app:** record how a Biscuit stops at the end of a capture ([#127](https://github.com/infamousrusty/the-cookie-jar/issues/127)) ([bfc7a2c](https://github.com/infamousrusty/the-cookie-jar/commit/bfc7a2c2945cbb45549d098578ee35f45a3f4dcc))
+* decide by class who may use a command, and log who asked ([a7cc52a](https://github.com/infamousrusty/the-cookie-jar/commit/a7cc52aa0be8be996d9ccee514404cf3b1ec5836))
+* decide in one place what may leave of what a scan hears ([4ce3a1d](https://github.com/infamousrusty/the-cookie-jar/commit/4ce3a1db8cf90798795e976ca4000dbbb9d2cc62))
+* keep what a scan heard out of Home Assistant's history ([92fcba0](https://github.com/infamousrusty/the-cookie-jar/commit/92fcba0937643a6816b657e1eb0c917c4965188d))
+* One product: the app installs The Cookie Jar's integration ([#119](https://github.com/infamousrusty/the-cookie-jar/issues/119)) ([f700249](https://github.com/infamousrusty/the-cookie-jar/commit/f7002495a2f8a5fca55d1dbdfa12d8f6a8d15762))
+* **receiver:** open sockets to the network only, once the receiver has started ([#132](https://github.com/infamousrusty/the-cookie-jar/issues/132)) ([7526b0e](https://github.com/infamousrusty/the-cookie-jar/commit/7526b0e7f18242e3b9b36f80af93d50c270a5675))
+
+
+### Bug Fixes
+
+* record a whole Bluetooth capture, and read names with commas ([#124](https://github.com/infamousrusty/the-cookie-jar/issues/124)) ([de39091](https://github.com/infamousrusty/the-cookie-jar/commit/de390918c4d6baa823190d3c0b36ce879f6fdbbf))
+
 ## [1.0.0-alpha.9](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.8...v1.0.0-alpha.9) (2026-12-26)
 
 
