@@ -6,12 +6,10 @@ one framed command line at a time, yields received lines as an async iterator
 for serial), and reports its link health. It performs no decoding and keeps no
 device state beyond the link itself.
 
-The protocol is implemented by :class:`~biscuit_bridge.transports.serial.SerialTransport`
-(workplan PR-05); methods are additive with defaults from here on. It
-intentionally mirrors the shape of the existing BLE path so the Biscuit path
-can later become a ``ble`` transport of the same shape with identical
-behaviour (that migration of ``runner.py`` is a later slice; the shipped BLE
-path is untouched for now).
+The protocol is implemented by :class:`~biscuit_bridge.transports.lines.LineTransport`,
+over every kind of link; methods are additive with defaults from here on. The Biscuit's
+own Bluetooth path has the same shape, so that it can become such a transport later
+without a change in behaviour; until then it is ``ble_transport.py``.
 """
 
 from __future__ import annotations

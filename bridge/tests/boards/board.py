@@ -60,6 +60,11 @@ class Board:
             raise OSError("no such device")
         return self
 
+    @property
+    def in_waiting(self) -> int:
+        with self._some:
+            return min(len(self._printed), 47)
+
     def read(self, size: int) -> bytes:
         with self._some:
             self._some.wait_for(lambda: self._printed or not self.present, timeout=0.02)
