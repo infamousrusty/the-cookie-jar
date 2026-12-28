@@ -143,7 +143,9 @@ class LinkKeeper:
         self._since, self._again, self._listed = time.monotonic(), None, None
 
     def _pause(self) -> None:
-        self._not_before = time.monotonic() + pause_before(self._attempts, random.random())
+        # Spreads the attempts of several Biscuits; nothing secret comes from it.
+        chance = random.random()  # nosec B311
+        self._not_before = time.monotonic() + pause_before(self._attempts, chance)
         self._attempts += 1
 
     # -- restoring it --------------------------------------------------------------
