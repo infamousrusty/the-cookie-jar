@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.0.0-alpha.11](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.10...v1.0.0-alpha.11) (2026-12-28)
+
+
+### Features
+
+* **app:** ask before a command changes a Biscuit for good, and need a named role behind ingress ([#143](https://github.com/infamousrusty/the-cookie-jar/issues/143)) ([4fd155c](https://github.com/infamousrusty/the-cookie-jar/commit/4fd155c514baa83cd7d5e99ea633cf33ccb06465))
+* **bridge:** notice a lost Bluetooth link and restore it ([f88a08e](https://github.com/infamousrusty/the-cookie-jar/commit/f88a08e9e7c060c5a9274e2afddd99055af46ab0))
+* stop what was started before letting go of a Biscuit ([#148](https://github.com/infamousrusty/the-cookie-jar/issues/148)) ([bfd1629](https://github.com/infamousrusty/the-cookie-jar/commit/bfd162911010eca1bbe105e9bb39fd496aa0120f))
+* **the_cookie_jar:** connect to a Biscuit by itself, and again when the link is lost ([#147](https://github.com/infamousrusty/the-cookie-jar/issues/147)) ([ab29dd0](https://github.com/infamousrusty/the-cookie-jar/commit/ab29dd05205a3b0371e3a3503c38ab87cf6a8a2d))
+
+
+### Bug Fixes
+
+* **ha:** call this host's own Bluetooth adapter "local", not a proxy ([f88a08e](https://github.com/infamousrusty/the-cookie-jar/commit/f88a08e9e7c060c5a9274e2afddd99055af46ab0))
+
 ## [1.0.0-alpha.10](https://github.com/infamousrusty/the-cookie-jar/compare/v1.0.0-alpha.9...v1.0.0-alpha.10) (2026-12-28)
 
 
