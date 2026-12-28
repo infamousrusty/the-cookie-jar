@@ -5,6 +5,7 @@ Supported input families:
 * Biscuit ``biscuit-observations`` JSON export v1
 * Generic JSON arrays/envelopes used by earlier integration versions
 * What this project exports itself, as CSV and as JSON (``exchange.py``)
+* What the phone app sends of another detector's findings, as JSON (``phone.py``)
 * A recording of the lines that a Biscuit prints (``device_lines.py``)
 """
 
@@ -21,7 +22,7 @@ from itertools import chain, repeat
 from math import isfinite
 from typing import Any
 
-from . import exchange
+from . import exchange, phone
 from .device_lines import ABOUT_ITSELF, TELEMETRY, NoObservation, read_line
 from .fields import NAME, TIME, fold, fold_any, names_who_or_where, says_who_or_where
 
@@ -319,7 +320,7 @@ def parse_upload(
         value = _load_json(payload, limits)
         records = _json_records(value, limits)
         metadata = _source_metadata_from_json(value)
-        is_own = metadata.get("source_format") == exchange.FORMAT
+        is_own = metadata.get("source_format") in (exchange.FORMAT, phone.FORMAT)
         if records and not is_own and not any(map(says_who_or_where, records)):
             raise PayloadError("no_supported_records")
         return ParsedUpload(fmt, len(records), records, metadata)
@@ -441,6 +442,8 @@ def _json_records(value: Any, limits: ParserLimits) -> list[dict[str, Any]]:
             return _extract_biscuit_observations_v1(value, limits)
         if value.get("format") == exchange.FORMAT:
             return _own_records(value, limits)
+        if value.get("format") == phone.FORMAT:
+            return _phone_records(value, limits)
 
         rows = _find_record_list(value)
         if rows is not None:
@@ -465,6 +468,16 @@ def _own_records(value: dict[str, Any], limits: ParserLimits) -> list[dict[str, 
     if not all(map(exchange.is_as_written, records)):
         raise PayloadError("export_was_changed")
     return records
+
+
+def _phone_records(value: dict[str, Any], limits: ParserLimits) -> list[dict[str, Any]]:
+    findings = value.get("findings")
+    if isinstance(findings, list):
+        _enforce_record_cap(len(findings), limits)
+    try:
+        return phone.read(value)
+    except phone.PhoneFileError as err:
+        raise PayloadError(str(err)) from err
 
 
 def _check_own_version(version: Any, profile: Any) -> None:
@@ -547,6 +560,8 @@ def _source_metadata_from_json(value: Any) -> dict[str, Any]:
         return {}
     if value.get("format") == exchange.FORMAT:
         return _about_own_file(value.get("profile"))
+    if value.get("format") == phone.FORMAT:
+        return phone.about(value)
     if value.get("format") != "biscuit-observations":
         return {}
     metadata: dict[str, Any] = {

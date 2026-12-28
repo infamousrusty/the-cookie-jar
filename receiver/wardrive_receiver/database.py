@@ -28,7 +28,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
-from . import exchange, json_text, notes
+from . import exchange, json_text, notes, phone
 from .cells import TECHNOLOGIES, read_cell
 from .classification import (
     SHIPPED_RULES,
@@ -842,9 +842,13 @@ def normalise_record(
     mac = fields.pick(*ADDRESS)
     ssid = fields.pick(*NAME)
     radio_text = _radio_type(fields)
-    base_category = _detection_category(fields)
     registry = registry or get_default_registry()
-    classification = classify(row, radio_text, base_category, rules)
+    # What a detector on a phone says is a claim. No name in it makes more of it than that.
+    classification = (
+        phone.classify(row, radio_text)
+        if row.get("_source_format") == phone.FORMAT
+        else classify(row, radio_text, _detection_category(fields), rules)
+    )
     category = classification.category
     # The key of a mobile network's cell stands where an address does, and is not one.
     is_cell = radio_text == "CELLULAR"

@@ -30,6 +30,7 @@ from typing import Any
 
 from aiohttp import web
 
+from .. import phone
 from .errors import NEWER_DATA, NOT_ENOUGH_DISK_SPACE, Refusal, Unavailable
 from .limits import FailureThrottle, WindowLimiter, peer_key
 from .receiver import IngestRejected, Receiver, Source
@@ -304,6 +305,9 @@ async def handle_check(request: web.Request) -> web.Response:
         "status": "ok",
         "max_payload_bytes": gate.config.max_payload_bytes,
         "quota_per_hour": source.quota_per_hour,
+        # A receiver without this takes a phone's file for one record that says nothing. So the
+        # app sends only to one that names the version.
+        "phone_versions": [phone.VERSION],
     }
     return web.json_response(body)
 

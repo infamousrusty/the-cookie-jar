@@ -38,6 +38,8 @@ class _Disk:
     def __init__(self) -> None:
         self.calls = 0
         self.fails: range = range(0)
+        self.to_the_disk: list[tuple[str, str]] = []  # each fsync and rename that worked
+        self.written: dict[str, bytes] = {}  # what was in a file when it went to the disk
 
     def _count(self, name: str) -> None:
         self.calls += 1
@@ -57,6 +59,11 @@ class _Disk:
                 if ignores:
                     return None
                 raise
+            if name in ("fsync", "rename"):
+                path = os.readlink(f"/proc/self/fd/{args[0]}") if name == "fsync" else args[0]
+                self.to_the_disk.append((name, Path(path).name))
+                if name == "fsync" and Path(path).is_file():
+                    self.written[Path(path).name] = Path(path).read_bytes()
             return real(*args, **kwargs)
 
         return call
@@ -137,6 +144,33 @@ def _each_step(disk, attempt, *, for_good):
             assert step > 3, "nothing has failed"
             return
     raise AssertionError("there is no end to it")
+
+
+def test_an_upload_is_on_the_disk_before_anybody_hears_that_it_is_stored(tmp_path, disk):
+    """Its files, the folder with their names, and only then the place where it belongs."""
+
+    async def body(receiver):
+        token = await _node(receiver)
+        disk.to_the_disk.clear()
+        await _send(receiver, token)
+        [upload] = _entries(receiver)
+        [day] = (receiver._archive.root / "incoming").iterdir()
+        assert disk.to_the_disk == [
+            ("fsync", "payload.csv"),
+            ("fsync", "metadata.json"),
+            ("fsync", upload),
+            ("rename", upload),
+            ("fsync", day.name),
+            ("fsync", "incoming"),
+        ]
+        # With all that belongs in them, also in what Python would still have held back.
+        assert disk.written["payload.csv"] == CSV_UPLOAD
+        assert disk.written["metadata.json"] == (day / upload / "metadata.json").read_bytes()
+        # And so is what the index says: SQLite waits for the disk with every change.
+        with receiver.database._connect() as db:
+            assert db.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL
+
+    run(_with(tmp_path, body))
 
 
 @pytest.mark.parametrize("for_good", [False, True], ids=["once", "from then on"])

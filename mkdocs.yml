@@ -48,6 +48,7 @@ nav:
   - Command catalogue: command-catalogue.md
   - MQTT topics: mqtt-topics.md
   - Provisioning & OTA: provisioning-ota.md
+  - Uploading to the receiver: receiver-upload.md
   - Security:
       - Threat model: security.md
       - Quality gates: security/quality-gates.md

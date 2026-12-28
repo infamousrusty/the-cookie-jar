@@ -171,7 +171,7 @@ Properties worth knowing:
 | --- | --- |
 | `csv` | A first line that names a column known here, such as `MAC`, `SSID` or `CurrentLatitude`, or WiGLE's own line before it (`WigleWifi-…`). Also [an export of this receiver](#a-file-that-is-uploaded-again) |
 | `biscuit_stream` | A record, `DATA:…`, at the start of a line, with at most 100 lines before it that a Biscuit does not say of itself |
-| `json` | `{` or `[` at the start: a `biscuit-observations` file, a list of records, an object with such a list, or one record; or an export of this receiver |
+| `json` | `{` or `[` at the start: a `biscuit-observations` file, a list of records, an object with such a list, or one record; an export of this receiver; or [findings of the phone app](#findings-of-the-phone-app) |
 
 A file sent as `application/json` is read as JSON and as nothing else. With any other
 `Content-Type`, or none, the file says which it is, so a recording or a JSON document that
@@ -225,6 +225,27 @@ What a value is read as:
   kept.
 
 The original record is kept with each observation, so that what was not read is there.
+
+### Findings of the phone app
+
+[The phone app](../phone/README.md) sends what another detector on the phone, Flock You, says it
+found. Each finding is one observation:
+
+```json
+{"format": "cookie-jar-phone", "version": 1, "detector": "com.flockyou", "findings": [
+  {"event": "device", "time": 1798480000123, "radio": "BLUETOOTH_LE", "level": "MEDIUM",
+   "kind": "AIRTAG", "address": "02:00:5E:00:53:01", "rssi": -61}
+]}
+```
+
+`event`, `time` (milliseconds since 1970), `radio`, `level` and `kind` are needed. `method`, `id`,
+`score`, `address`, `name`, `network`, `maker`, `rssi`, and `latitude` with `longitude` may be
+there. A file with any other field, or with something else in one of these, is refused as a whole:
+`invalid_phone_finding`, `invalid_phone_file`, `unknown_detector` or `unsupported_phone_version`.
+
+A finding is a claim and not an observation of ours. Its rule is `builtin.another-detector`, its
+confidence is 0.3, and the level that the detector gave it stands in the evidence. A kind that the
+receiver does not know has the category `OTHER`, and its name is in the original record.
 
 ### Limits on a file
 

@@ -1635,7 +1635,7 @@ class Receiver:
         # The archive is not measured while a file in it is written and not yet counted.
         with self._bytes_lock:
             try:
-                grown = self._index.update_observation_sync(observation_id, **what)
+                grown: int | None = self._index.update_observation_sync(observation_id, **what)
             except ObservationChanged:
                 raise AdminError(409, "observation_changed") from None
             except (OSError, sqlite3.Error) as err:
