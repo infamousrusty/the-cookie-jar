@@ -67,13 +67,10 @@ host_dbus: true
 # (ADR-0034). This does not change the app's security rating.
 homeassistant_api: true
 
-# The two ways above are being replaced by sockets, and these keep the ways there are
-# until the app no longer needs them: the Supervisor over the network with a token
-# (it takes its socket where there is one), and Home Assistant through the Supervisor.
-# Both are on by default for now. That default will change for installed apps as well,
-# so it is said here. An older Supervisor does not know the two and ignores them.
-supervisor_api_tcp: true
-homeassistant_api_proxy: true
+# The two ways above are being replaced by sockets. `supervisor_api_tcp` and
+# `homeassistant_api_proxy` keep the ways there are, and are on by default for now,
+# which is what the app needs. They are not set here: the linter for app manifests
+# refuses a default that is repeated, and does not know the second one yet.
 
 # The optional UART passive-tap transport needs a serial device; uncomment to
 # use transport=uart instead of BLE.

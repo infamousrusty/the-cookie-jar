@@ -144,7 +144,7 @@ class Access:
             log.info("reaching the Supervisor over the socket it gave this app")
         else:
             log.info(
-                "reaching the Supervisor over the host's internal network, with this app's token%s",
+                "reaching the Supervisor over the host's internal network, as before%s",
                 f" (its socket could not be opened: {failed})" if failed else "",
             )
 

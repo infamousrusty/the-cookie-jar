@@ -181,9 +181,9 @@ with its own risks in section 4.
   over; the upload receiver is given no token and can open no such socket (above).
   The Supervisor still puts the token into the container. Home Assistant is going to
   withdraw it, and has named no date for apps (looked up on 26 December 2026). Until the
-  app has worked over the socket on real installations, its manifest asks to keep the
-  network way (`supervisor_api_tcp`, `homeassistant_api_proxy`), so that a changed default
-  takes nothing away. An app that is given no way at all says so (`HOST-03`). The log
+  app has worked over the socket on real installations, its manifest leaves the settings
+  that keep the network way (`supervisor_api_tcp`, `homeassistant_api_proxy`) at their
+  default, which is on. An app that is given no way at all says so (`HOST-03`). The log
   and the support diagnostics say which way was used
   (`bridge/biscuit_bridge/supervisor.py`).
 - **The integration is installed whole or not at all** — compared by SHA-256,
