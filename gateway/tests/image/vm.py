@@ -186,10 +186,11 @@ class Machine:
     def _help_the_firmware(self, process: subprocess.Popen[bytes], patience: float) -> None:
         """Press reset when the firmware of the virtual machine does not get to the disk.
 
-        On GitHub's machines, which are virtual themselves, about one cold start in fifteen
-        ends in "No bootable option" or in nothing at all, with an NVMe and with a SATA disk.
-        The same disk starts after a reset. This is before the first byte of the image runs,
-        and an image that has no start program still fails, because this gives up.
+        On GitHub's machines, which are virtual themselves, 13 of 144 cold starts did not get
+        there. Four ended in "No bootable option", with an NVMe disk, and the same disk
+        started after a reset each time. Nine ended in nothing at all, eight of them with a
+        SATA disk. This is before the first byte of the image runs, and an image that has no
+        start program still fails, because this gives up.
         """
         log, seen, presses = self.folder / "serial.log", 0, 0
         deadline: float | None = time.monotonic() + patience
