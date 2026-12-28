@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import sys
@@ -42,10 +43,15 @@ def keep(machine: vm.Machine, target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
     for name in ("serial.log", "qemu.log"):
         shutil.copy(machine.folder / name, target)
+    screen = b""
     if machine.process and machine.process.poll() is None:
-        shutil.copy(machine.screen("last"), target)
+        screen = machine.screen("last").read_bytes()
+        (target / "last.png").write_bytes(screen)
     journal = machine.journal()
     (target / "journal.txt").write_text(journal)
     if machine.process is None:
-        # Nobody got in. Then the reason stands at the end, and is wanted in the log as well.
+        # Nobody got in. Then the reason stands at the end, and is wanted in the log as well,
+        # which everybody can read who can see the run.
+        print((machine.folder / "serial.log").read_text(errors="replace")[-3000:], file=sys.stderr)
+        print(f"the last screen, a PNG: {base64.b64encode(screen).decode()}", file=sys.stderr)
         print("\n".join(journal.splitlines()[-150:]), file=sys.stderr)
