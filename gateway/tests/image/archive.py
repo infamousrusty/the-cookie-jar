@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import time
 from email.utils import formatdate
 from pathlib import Path
 from typing import Final
@@ -12,6 +13,7 @@ from typing import Final
 from vm import run
 
 NAME: Final = "cookie-jar-update-test"
+BEHIND: Final = 60  # seconds
 
 
 class Archive:
@@ -36,7 +38,10 @@ class Archive:
 
     @staticmethod
     def _gpg(home: Path, *arguments: str | Path) -> str:
-        return run("gpg", "--homedir", home, "--batch", "--yes", *arguments)
+        """All in the past: the machine's clock may be a little behind the one here."""
+        now = time.strftime("%Y%m%dT%H%M%S", time.gmtime(time.time() - BEHIND))
+        early = ("--faked-system-time", now)
+        return run("gpg", "--homedir", home, "--batch", "--yes", *early, *arguments)
 
     def publish(self, version: str, *, other_key: bool = False) -> None:
         """Replace the archive's only package and sign the lists again."""
@@ -66,7 +71,7 @@ class Archive:
         release.write_text(
             "Origin: Debian\nLabel: Debian-Security\nSuite: stable-security\n"
             "Codename: trixie-security\nArchitectures: all amd64\nComponents: main\n"
-            f"Date: {formatdate(usegmt=True)}\nSHA256:\n"
+            f"Date: {formatdate(time.time() - BEHIND, usegmt=True)}\nSHA256:\n"
             f" {hashlib.sha256(listed).hexdigest()} {len(listed)} main/binary-amd64/Packages\n"
         )
         target = self.folder / "dists/trixie-security/InRelease"

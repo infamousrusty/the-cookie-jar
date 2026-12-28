@@ -274,6 +274,10 @@ def test_some_things_are_never_admitted(machine: Machine, usb: Path, kind: str) 
         machine.root(f"rm {rule}; systemctl restart usbguard")
 
 
+def test_many_changes_in_a_row_do_not_stop_the_guard(machine: Machine) -> None:
+    machine.root("for _ in {1..12}; do systemctl restart usbguard; done; cookie-jar-usb list")
+
+
 def test_a_serial_adapter_is_admitted_and_forgotten(machine: Machine, usb: Path) -> None:
     first, second = numbers(machine, "0403:6001")
     machine.root(f"cookie-jar-usb admit {first}")
@@ -333,6 +337,7 @@ def archive(machine: Machine, tmp_path_factory: pytest.TempPathFactory) -> Itera
 
     server = Server((HOST, 443), Quiet)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(archive.certificate, archive.certificate_key)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
