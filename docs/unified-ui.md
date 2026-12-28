@@ -90,12 +90,17 @@ principles. The controls below are enforced in code, not left to convention.
 - **Output encoding and URL schemes.** Text is set as text, never parsed as
   markup. Link and resource URLs are scheme-checked (`http(s)` / `mailto` only).
 - **Admin-only, server-side.** Authorisation is enforced on the server behind
-  ingress, not by hiding controls in the client. The Supervisor removes any
-  `X-Remote-User-*` header a browser sent and sets its own; when it names the
-  user's groups, every data route, every receiver route and every write
-  refuses a user outside `system-admin` with 403 `admin_required` (a test
-  walks the router so a new route cannot miss the check). The app's panel is
-  admin-only by default (`panel_admin`), so this is the second layer.
+  ingress, not by hiding controls in the client. Every route but the
+  Overview's and the release notes needs `system-admin` among the user's groups
+  and answers 403 `admin_required` without it, and 403 `role_unknown` when a
+  request came through ingress and the Supervisor does not name the groups (tests
+  walk the router, so a new route cannot miss the check). The Supervisor names
+  them, in `X-Remote-User-Groups`, from version 2026.10.4 on. The app asks it for
+  its version (`GET /info`) and takes nobody's groups before; until then the
+  Overview shows `HOST-02`, which says so. A bridge that runs
+  by itself has no users: whoever its peer allow-list lets connect may use it.
+  The app's panel is admin-only by default (`panel_admin`), so this is the second
+  layer.
 - **Ingress gateway only.** The listener refuses every peer that is not on its
   allow-list before any route runs (`bridge/biscuit_bridge/access.py`).
 - **No cross-site writes.** Every request that changes state must carry the header
@@ -215,7 +220,8 @@ Home Assistant can reach a Biscuit, the card says what (see
   nothing is wrong, of `{"code", "problem", "fix", "rechecked"}` for each
   broker setting the bridge cannot use (`preflight.py`), for Bluetooth the host
   cannot offer (`BLE-01`), for a host that does not enforce the app's AppArmor
-  profile (`HOST-01`, `ha_setup.py`), and for a part of the app that ended and
+  profile (`HOST-01`, `ha_setup.py`), for a request whose user's role is not known
+  (`HOST-02`; it is about that request, so only its sender sees it), and for a part of the app that ended and
   was started again (`APP-01`, `loops.py`; it clears by itself 15 minutes after
   the last time). The Overview page
   shows them in a "Set-up needed" card between the Biscuits and the status
@@ -457,7 +463,7 @@ the receiver's command line.
   until the operator dismisses it, is never written to the log, and cannot be
   read back: a lost token is replaced by rotating it.
 - **Destructive actions ask twice.** Rotating (the old token stops working at
-  once) and revoking need a second click within five seconds.
+  once) and revoking need a second press.
 - **Support diagnostics.** A button downloads the receiver's support
   diagnostics (`receiver/README.md`) as `cookie-jar-receiver-diagnostics.json`:
   settings, versions, counts and sizes, with the app's version and its broker
@@ -578,13 +584,27 @@ takes.
   or, when it does not get that far, by the app
   ([ADR-0005](architecture/decisions/0005-attack-command-gating.md),
   [ADR-0015](architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md)).
-  The app is a second **admin** surface, not a weaker path: it adds no gate of
-  its own and removes none. The view mirrors the gate — it shows the offensive
+  The app is a second **admin** surface, not a weaker path: it removes no gate.
+  The view mirrors the gate — it shows the offensive
   controls only for a Biscuit whose switch is on, and asks for a two-step
-  confirmation that names the attack, sends the echo, serves one run and is
-  taken back when another attack is chosen — but the authority is the gated path,
-  which checks all three interlocks again. Attacks are still refused over MQTT
+  confirmation that names the attack and the Biscuit, sends the echo, serves one
+  run and is taken back when another attack is chosen — but the authority is the
+  gated path, which checks all three interlocks again. Attacks are still refused over MQTT
   (owner decision 3); this is the WebSocket interface, not MQTT.
+- **What cannot be undone asks first.** Four commands change a Biscuit for good:
+  `fw_updateall`, `bond_clearall`, `portal_clearcreds` and `portal_delete` (the
+  field `permanent` in the catalogue says in words what each one does). They take
+  the same two presses, and both routes refuse one without a `confirm` that
+  echoes its key, with 400 `confirmation_required`.
+  A command for this app's own Bluetooth also carries the `address` of the
+  Biscuit it is meant for, and is refused with `other_biscuit` when another one
+  is connected by the time it would be sent. This is the app's own rule:
+  the action `the_cookie_jar.run_command` does not ask, because what an
+  automation sends was written down beforehand.
+- **A question has no time limit.** It stays until it is answered with a second
+  press, or taken back: by Escape, by moving the focus away, by leaving the page,
+  or by another choice. It is also said in a live region for a screen reader. The
+  second half of a double click is no answer.
 - **What this view gets.** Each Biscuit's device id, name, address, firmware,
   link health, proxy name (without its hardware address), scan state, counts
   and whether its attack master switch is on. Nothing it observed is sent, but

@@ -36,7 +36,7 @@ from .ble_transport import (
     discover,
 )
 from .catalogue import INDEX, STOP_COMMANDS
-from .commands import CommandError, catalogue_entry, normalised, plan
+from .commands import OTHER_BISCUIT, CommandError, catalogue_entry, normalised, plan
 from .config import BridgeConfig
 from .heard import EXPIRE_EVERY_SECONDS, HeardTable
 from .identity import device_words
@@ -200,9 +200,18 @@ class Runner:
                 self._queue.put_nowait, (payload, OVER_MQTT, None, None)
             )
 
-    async def submit_command(self, payload: dict, caller: Caller = FROM_INTERFACE) -> None:
-        """Called from the web UI (same loop)."""
-        await self._queue.put((payload, caller, None, None))
+    async def submit_command(
+        self,
+        payload: dict,
+        caller: Caller = FROM_INTERFACE,
+        *,
+        objection: Callable[[], str] | None = None,
+    ) -> None:
+        """Called from the web UI (same loop). ``objection`` as for ``carry_out``.
+
+        Nobody waits for the outcome, so an objection becomes ``last_error``.
+        """
+        await self._queue.put((payload, caller, objection, None))
 
     async def carry_out(
         self,
@@ -561,6 +570,8 @@ class Runner:
             raise CommandError(NOT_AN_OBJECT)
         payload = normalised(payload)
         if objection is not None and (code := objection()):
+            if code == OTHER_BISCUIT:
+                self.last_error = code
             self._note_refused(payload, caller, code)
             raise CommandError(code)
         if code := self._refusal_over_mqtt(payload, caller):

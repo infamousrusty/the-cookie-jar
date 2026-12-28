@@ -27,7 +27,7 @@ class FakeElement extends Node {
     super();
     this.tag = tag;
     this.attributes = new Map();
-    this.listeners = [];
+    this.listeners = new Map();
     this.textContent = "";
     this.className = "";
     this.children = [];
@@ -41,11 +41,25 @@ class FakeElement extends Node {
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
   removeAttribute(name) { this.attributes.delete(name); }
-  addEventListener(_type, listener) { this.listeners.push(listener); }
+  heard(type) { return this.listeners.get(type) || []; }
+  addEventListener(type, listener) { this.listeners.set(type, [...this.heard(type), listener]); }
+  fire(type, event = {}) {
+    for (const listener of this.heard(type)) listener({ currentTarget: this, ...event });
+  }
+  focus() {
+    const before = document.activeElement;
+    document.activeElement = this;
+    if (before && before !== this) before.fire("blur");
+  }
   append(...nodes) { this.children.push(...nodes); }
-  click() { for (const listener of this.listeners) listener({ currentTarget: this }); }
+  click() { this.fire("click"); }
 }
-globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+const question = new FakeElement("p");
+globalThis.document = {
+  activeElement: null,
+  createElement: (tag) => new FakeElement(tag),
+  getElementById: (id) => (id === "question" ? question : null),
+};
 """
 
 
@@ -141,7 +155,60 @@ def test_it_ignores_clicks_while_its_action_is_running(tmp_path):
     )
 
 
-def test_it_disarms_by_itself_and_when_told_to(tmp_path):
+def test_a_question_waits_until_it_is_answered_or_left(tmp_path):
+    """No time limit: reading a question takes some people longer (WCAG 2.2.1)."""
+    run_js(
+        tmp_path,
+        """
+        let runs = 0;
+        const el = confirmButton("Delete", "Confirm delete", async () => { runs += 1; });
+        const elsewhere = document.createElement("button");
+        // A browser may give a button that is clicked no focus: it takes it.
+        el.click();
+        assert.equal(document.activeElement, el);
+        mock.timers.tick(10 * 60 * 1000);
+        assert.equal(el.textContent, "Confirm delete");
+        // A screen reader hears the question, and the ways to answer it.
+        assert.match(question.textContent, /^Confirm delete\\. Press again .* Escape/);
+        elsewhere.focus();
+        assert.equal(el.textContent, "Delete", "left, and still armed");
+        assert.equal(question.textContent, "");
+        el.click();
+        el.fire("keydown", { key: "Tab" });
+        assert.ok(el.classList.contains("armed"));
+        el.fire("keydown", { key: "Escape" });
+        assert.equal(el.textContent, "Delete");
+        el.click();
+        assert.equal(runs, 0);
+        el.click();
+        assert.equal(runs, 1);
+        assert.equal(question.textContent, "");
+        """,
+    )
+
+
+def test_a_choice_that_needs_no_question_acts_at_once(tmp_path):
+    run_js(
+        tmp_path,
+        """
+        let runs = 0;
+        let ask = "";
+        const el = confirmButton("Run", () => ask, async () => { runs += 1; });
+        el.click();
+        assert.equal(runs, 1);
+        await settle();
+        ask = "Confirm: update";
+        el.click();
+        assert.equal(runs, 1);
+        assert.equal(el.textContent, "Confirm: update");
+        // Whatever became of the choice since: the second press answers the question.
+        el.click();
+        assert.equal(runs, 2);
+        """,
+    )
+
+
+def test_it_disarms_when_told_to(tmp_path):
     run_js(
         tmp_path,
         """
@@ -150,20 +217,11 @@ def test_it_disarms_by_itself_and_when_told_to(tmp_path):
         const el = confirmButton("Run", () => "Confirm: " + choice, async () => { runs += 1; });
         el.click();
         assert.equal(el.textContent, "Confirm: one");
-        mock.timers.tick(5000);
-        assert.equal(el.textContent, "Run");
         // The choice it was confirmed for has changed.
-        el.click();
         choice = "two";
         el.disarm();
         el.click();
         assert.equal(runs, 0, "a confirmation was spent on another choice");
         assert.equal(el.textContent, "Confirm: two");
-        // Disarmed and armed again: the first timer must not end the second.
-        mock.timers.tick(4000);
-        el.disarm();
-        el.click();
-        mock.timers.tick(4000);
-        assert.ok(el.classList.contains("armed"));
         """,
     )

@@ -61,6 +61,9 @@ _PARAM_DELIMS = set(",;=")
 # the blanket cap here is the frame ceiling and the real bound is per kind.
 _MAX_VALUE_LEN = MAX_COMMAND_LEN
 _MAX_CREDENTIAL_LEN = 64  # WPA passphrase 8-63, or 64 hex PSK
+# Why a command from the app's page is not sent: it was meant for a Biscuit that is
+# not the connected one any more.
+OTHER_BISCUIT = "other_biscuit"
 # What stands in ``CommandPlan.shown`` where the frame has a password.
 HIDDEN = "(hidden)"
 

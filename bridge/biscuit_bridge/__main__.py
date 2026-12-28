@@ -16,6 +16,7 @@ import os
 import signal
 import sys
 import threading
+from functools import partial
 from pathlib import Path
 
 from . import __version__
@@ -23,7 +24,7 @@ from .config import load
 from .mqtt_publisher import MqttPublisher
 from .preflight import Finding
 from .runner import Runner
-from .supervisor import offer_sidebar_entry
+from .supervisor import GroupsFromSupervisor, installed_version, offer_sidebar_entry
 
 log = logging.getLogger("biscuit_bridge")
 
@@ -105,6 +106,9 @@ async def _amain(cfg) -> int:
                 map_settings=cfg.webui.map,
                 capture=capture,
                 ha_setup=ha_setup,
+                names_groups=GroupsFromSupervisor(
+                    partial(installed_version, os.environ.get("SUPERVISOR_TOKEN"))
+                ),
             )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)

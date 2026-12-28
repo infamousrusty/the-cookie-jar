@@ -38,7 +38,10 @@ with access asks for them:
 - **7 manage the Biscuit** or end an attack (class *managing*):
   `fw_updateall`, `bond_clearall`, `portal_list`, `portal_stop`,
   `portal_clearcreds`, `portal_delete` and `karma_stop`. With `fw_updateall` the
-  Biscuit sends firmware to its nodes, so that one transmits too.
+  Biscuit sends firmware to its nodes, so that one transmits too. Four of the
+  seven change the Biscuit for good (`fw_updateall`, `bond_clearall`,
+  `portal_clearcreds`, `portal_delete`): the app's page asks before it sends one.
+  The integration's action does not.
 - The other 20 listen, or stop a scan (class *passive*). The Bluetooth scans among
   them also send the ordinary request for more details to the devices they hear, as
   a phone does (read from the firmware). Three capture handshakes or packets:

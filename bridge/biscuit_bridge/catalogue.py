@@ -120,6 +120,9 @@ class CommandSpec:
     one_of: tuple[str, ...] = ()  # at least one of these params must be supplied
     active: bool = False  # transmits/probes (not passive)
     capture: bool = False  # captures credential/handshake material
+    # What it changes on the Biscuit for good, in words. The interface asks before it
+    # sends one of these, as it does before an attack.
+    permanent: str = ""
 
     @property
     def requires_args(self) -> bool:
@@ -169,6 +172,7 @@ CATALOGUE: list[CommandSpec] = [
         "Bulk Firmware",
         "Update firmware on all nodes",
         MANAGING,
+        permanent="Every node of this Biscuit installs other firmware",
         active=True,
     ),
     # -- Device management ------------------------------------------------
@@ -179,6 +183,7 @@ CATALOGUE: list[CommandSpec] = [
         "Device management",
         "Reset saved phone bonds",
         MANAGING,
+        permanent="Every phone paired with this Biscuit has to be paired again",
     ),
     # -- Wi-Fi Scanning (default surface) --------------------------------
     _c("scan_ap", "scanap", "Wi-Fi Scanning", "Wi-Fi AP scan (2.4/5 GHz)", PASSIVE),
@@ -524,6 +529,7 @@ CATALOGUE: list[CommandSpec] = [
         "Evil Portal",
         "Clear credentials",
         MANAGING,
+        permanent="What the portal has collected is deleted from this Biscuit",
     ),
     _c(
         "portal_remote",
@@ -556,6 +562,7 @@ CATALOGUE: list[CommandSpec] = [
         "Evil Portal",
         "Delete portal from device",
         MANAGING,
+        permanent="The page is deleted from this Biscuit",
         params=(_p("file", ParamKind.FILE, required=True),),
     ),
     _c(

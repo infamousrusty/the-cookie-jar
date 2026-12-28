@@ -60,6 +60,7 @@ ERROR_CODES: frozenset[str] = frozenset(
         "bad_value",
         # Access control — spellings preserved from access.py
         "admin_required",
+        "role_unknown",
         "missing_request_header",
         "cross_site_request",
         "receiver_unavailable",

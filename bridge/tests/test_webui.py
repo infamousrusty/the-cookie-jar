@@ -45,7 +45,7 @@ class StubRunner:
             "last_error": "",
         }
 
-    async def submit_command(self, payload, _caller=None):
+    async def submit_command(self, payload, _caller=None, **_more):
         self.submitted.append(payload)
 
 

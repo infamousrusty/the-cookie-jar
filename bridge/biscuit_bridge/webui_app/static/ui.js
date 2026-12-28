@@ -90,10 +90,13 @@ export const ERRORS = {
   receiver_bad_response: "The receiver gave an answer this page does not understand.",
   receiver_error: "The receiver reported an error. Check the app log.",
   admin_required: "Only Home Assistant administrators can use this.",
+  role_unknown: "This is for administrators, and Home Assistant's Supervisor does not say whether you are one. Update it to version 2026.10.4 or later, then load this page again.",
   missing_request_header: "The request was refused by the app's cross-site guard.",
   cross_site_request: "The request was refused by the app's cross-site guard.",
   // Devices (control/devices): this app's Bluetooth and Home Assistant's proxies.
   bad_request: "That command is not offered here.",
+  confirmation_required: "That command changes the Biscuit for good, and has to be confirmed first. Load this page again if it did not ask.",
+  other_biscuit: "Nothing was sent: this app's Bluetooth is connected to another Biscuit now.",
   args_too_long: "The arguments are too long for one Bluetooth command (480 characters at most). Name fewer targets at a time.",
   internal_error: "The app hit an error. The app log has the details.",
   unknown_device: "That Biscuit is no longer in range.",
@@ -304,42 +307,63 @@ export function release(el) {
   el.removeAttribute("aria-disabled");
 }
 
-// How long a confirm button stays armed.
-const ARMED_MS = 5000;
+/** Say a question to whoever does not see the button change. "" takes it back. */
+function askAloud(text) {
+  const el = document.getElementById("question");
+  if (el) el.textContent = text;
+}
 
 /**
  * A button that asks once more before it acts: the first click arms it, the
  * second runs `onConfirm`. Every run takes its own two clicks: the button is
  * back to its first state before `onConfirm` starts, whatever comes of it.
  *
+ * The question has no time limit, because reading it takes some people longer
+ * than others. It is taken back by Escape, and when the button loses keyboard
+ * focus: by a press elsewhere, or by leaving the page or its tab.
+ *
  * `confirmLabel` is the text while armed, or a function that gives it at the
- * moment of arming, for a button whose action depends on a choice. Whoever
+ * moment of arming, for a button whose action depends on a choice. Where it
+ * gives "", that choice needs no question and one click acts. Whoever
  * owns that choice calls `el.disarm()` when it changes, so that a
  * confirmation is never spent on something else than it was given for.
  */
 export function confirmButton(label, confirmLabel, onConfirm, cls) {
   let armed = false;
-  let timer = null;
   const el = button(label, (event) => {
     if (el.getAttribute("aria-disabled") === "true") return;
     // The second half of a double click is not an answer to the question.
     if (armed && event.detail > 1) return;
-    if (!armed) {
+    const question = armed ? "" : typeof confirmLabel === "function" ? confirmLabel() : confirmLabel;
+    if (question) {
       armed = true;
-      el.textContent = typeof confirmLabel === "function" ? confirmLabel() : confirmLabel;
+      el.textContent = question;
       el.classList.add("armed");
-      timer = setTimeout(el.disarm, ARMED_MS);
+      // Safari gives a button no focus when it is clicked, and the loss of it ends the question.
+      el.focus({ preventScroll: true });
+      askAloud(question + ". Press again to confirm, or Escape to cancel.");
       return;
     }
     el.disarm();
     once(el, onConfirm);
   }, cls);
   el.disarm = () => {
-    clearTimeout(timer);
+    if (!armed) return;
     armed = false;
     el.textContent = label;
     el.classList.remove("armed");
+    askAloud("");
   };
+  el.addEventListener("blur", () => el.disarm());
+  // Safari takes the focus from a button that is pressed, and gives it to what
+  // is around it. That is no leaving: it would end the question that is being
+  // answered, before the click arrives.
+  el.addEventListener("mousedown", (event) => {
+    if (armed) event.preventDefault();
+  });
+  el.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") el.disarm();
+  });
   return el;
 }
 

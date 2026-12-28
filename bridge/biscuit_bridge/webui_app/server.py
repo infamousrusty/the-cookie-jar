@@ -52,16 +52,20 @@ from .. import __version__, audit
 from ..access import (
     REMOTE_USER_GROUPS_HEADER,
     REMOTE_USER_ID_HEADER,
+    ROLE_UNKNOWN,
+    SUPERVISOR_WITH_GROUPS,
     WRITE_HEADER,
     admin_refusal,
+    peer_address,
+    through_ingress,
     write_refusal,
 )
 from ..audit import Caller
 from ..capture import CaptureError, CaptureService
 from ..capture.biscuit import SCANS, BiscuitCapture
 from ..capture.service import MAX_LINES, MAX_SECONDS
-from ..catalogue import CATALOGUE
-from ..commands import CONN_COMMANDS, CommandError, plan
+from ..catalogue import CATALOGUE, INDEX
+from ..commands import CONN_COMMANDS, OTHER_BISCUIT, CommandError, plan
 from ..ha_devices import (
     APP_OUTDATED,
     HEARD_LIMIT,
@@ -214,6 +218,10 @@ _MAX_NOTE_BODY_BYTES = 16 * 1024
 _MAX_SELECTION_BODY_BYTES = 32 * 1024
 
 
+# Why this request must not reach what is for administrators, or None.
+_ROLE_REFUSAL = "cookie_jar_role_refusal"
+
+
 def _api_error(status: int, code: str) -> web.Response:
     return web.json_response({"error": code}, status=status)
 
@@ -237,13 +245,36 @@ async def same_origin_writes(
     return await handler(request)
 
 
+def _tell_the_role(names_groups: Callable[[], Awaitable[bool]] | None) -> Any:
+    """Decide for every request why it must not reach what is for administrators.
+
+    ``names_groups`` says whether the Supervisor names the user's groups itself.
+    Until it does, or without anybody to ask, a request through ingress has no
+    known role, whatever its headers say.
+    """
+
+    @web.middleware
+    async def middleware(
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> web.StreamResponse:
+        groups = request.headers.get(REMOTE_USER_GROUPS_HEADER)
+        ingress = through_ingress(peer_address(request.transport))
+        if ingress and groups is not None and (names_groups is None or not await names_groups()):
+            groups = None
+        request[_ROLE_REFUSAL] = admin_refusal(groups, ingress=ingress)
+        return await handler(request)
+
+    return middleware
+
+
 def _not_admin(request: web.Request) -> web.Response | None:
-    """A 403 for a signed-in user who is not an administrator, else ``None``.
+    """A 403 unless the signed-in user is an administrator, else ``None``.
 
     Called first by every route that reaches node credentials or captured data
     (``api/receiver``, ``api/data``); a test walks the routes to hold that.
     """
-    refusal = admin_refusal(request.headers.get(REMOTE_USER_GROUPS_HEADER))
+    refusal = request[_ROLE_REFUSAL]
     return None if refusal is None else _api_error(403, refusal)
 
 
@@ -411,11 +442,17 @@ def _catalogue() -> list[dict[str, Any]]:
                 }
                 for p in s.params
             ],
+            "permanent": s.permanent,
             "active": bool(s.active),
             "capture": bool(s.capture),
         }
         for s in CATALOGUE
     ]
+
+
+def _needs_confirmation(key: str) -> bool:
+    spec = INDEX.get(key)
+    return spec is not None and (spec.attack or bool(spec.permanent))
 
 
 def _run_fields(
@@ -438,6 +475,8 @@ def _run_fields(
         wrong = "args_too_long"
     elif not isinstance(confirm, str) or len(confirm) > _MAX_CONFIRM:
         wrong = "bad_request"
+    elif (spec := INDEX.get(key)) is not None and spec.permanent and confirm != key:
+        wrong = "confirmation_required"
     if wrong:
         runner.note_from_interface(audit.REFUSED, key, caller, wrong, **about)
         raise ReceiverError(400, wrong)
@@ -848,12 +887,21 @@ async def _local_run(
     answer: Callable[..., web.Response],
 ) -> web.Response:
     """Run a catalogue command on this app's own Biscuit, through the planner."""
-    if set(body) - {"command", "key", "args", "confirm"}:
+    if set(body) - {"command", "key", "args", "confirm", "address"}:
+        return answer({"error": "bad_request"}, 400)
+    # Which Biscuit it is meant for: another one can be connected by now.
+    address = body.get("address")
+    if address is not None and not isinstance(address, str):
         return answer({"error": "bad_request"}, 400)
     try:
         key, args, confirm = _run_fields(runner, body, caller)
     except ReceiverError as err:
         return answer({"error": err.code}, err.status)
+
+    def another() -> str:
+        meant = address is None or not runner.connected or runner.connected == address
+        return "" if meant else OTHER_BISCUIT
+
     payload = {"command": "run", "key": key, "args": args, "confirm": confirm}
     # Pre-check with the runner's own gating state, so a refusal (an unknown
     # key, or an attack without the interlocks) is reported at once instead of
@@ -870,8 +918,14 @@ async def _local_run(
         reason = token if _SAFE_REASON.fullmatch(token) else "refused"
         runner.note_from_interface(audit.REFUSED, key, caller, reason)
         return answer({"error": "command_refused", "reason": reason}, 422)
+    # A confirmation is for one Biscuit, so it has to say for which.
+    wrong = "confirmation_required" if address is None and _needs_confirmation(key) else another()
+    if wrong:
+        runner.note_from_interface(audit.REFUSED, key, caller, wrong)
+        return answer({"error": wrong}, 409 if wrong == OTHER_BISCUIT else 400)
     async with rota.handover(_LOCAL):
-        await runner.submit_command(payload, caller)
+        # Asked again when its turn comes: a connect may be waiting before it.
+        await runner.submit_command(payload, caller, objection=another)
     return answer({"queued": key}, 202)
 
 
@@ -1283,7 +1337,17 @@ def _map_config(settings: MapSettings) -> dict[str, Any]:
     }
 
 
-def _overview_snapshot(runner: Runner) -> dict[str, object]:
+# Not one of the runner's: it is about a request, and shown to whoever made it.
+_ROLE_UNKNOWN_FINDING: dict[str, object] = {
+    "code": "HOST-02",
+    "problem": "Home Assistant's Supervisor does not say whether you are an administrator, "
+    "and the pages with data and controls are for administrators",
+    "fix": f"Update the Supervisor to {SUPERVISOR_WITH_GROUPS} or later, then load this page again",
+    "rechecked": True,
+}
+
+
+def _overview_snapshot(runner: Runner) -> dict[str, Any]:
     """Read-only, presentation-shaped projection of the runner state.
 
     Deliberately a narrow allow-list of fields rather than the full snapshot, so
@@ -1344,6 +1408,7 @@ def build_shell_app(
     changelog: Changelog | None = None,
     capture: CaptureService | None = None,
     ha_setup: HaSetup | None = None,
+    names_groups: Callable[[], Awaitable[bool]] | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -1360,13 +1425,21 @@ def build_shell_app(
     default the copy staged into the image (ADR-0017). ``capture`` records a
     Biscuit's lines, or is ``None`` where the operator has not turned that on.
     ``ha_setup`` knows what is left to do in Home Assistant (ADR-0034).
+    ``names_groups`` says whether the Supervisor names a user's groups
+    (``supervisor.GroupsFromSupervisor``); without it nobody who comes through
+    ingress is an administrator.
     """
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
     rota = ScanRota()
     tile_origin = settings.tiles.origin if settings.tiles is not None else None
     app = web.Application(
-        middlewares=[security_middleware(tile_origin), same_origin_writes, _revalidate_assets]
+        middlewares=[
+            security_middleware(tile_origin),
+            same_origin_writes,
+            _tell_the_role(names_groups),
+            _revalidate_assets,
+        ]
     )
 
     async def index(_req: web.Request) -> web.StreamResponse:
@@ -1375,8 +1448,12 @@ def build_shell_app(
             headers={"Cache-Control": "no-cache"},
         )
 
-    async def overview(_req: web.Request) -> web.StreamResponse:
-        return web.json_response(_overview_snapshot(runner))
+    async def overview(request: web.Request) -> web.StreamResponse:
+        shown = _overview_snapshot(runner)
+        if request[_ROLE_REFUSAL] == ROLE_UNKNOWN:
+            # Every other view is closed to this person, so the reason stands here.
+            shown["setup"] = [_ROLE_UNKNOWN_FINDING, *shown["setup"]]
+        return web.json_response(shown)
 
     async def changes(_req: web.Request) -> web.StreamResponse:
         return web.json_response(_changes_document(notes), headers={"Cache-Control": "no-cache"})

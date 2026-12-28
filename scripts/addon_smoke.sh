@@ -84,6 +84,7 @@ stock="${id}-stock"
 registry="${id}-supervisor"
 mosq="${id}-mosquitto"
 appsup="${id}-appsupervisor"
+info="${id}-info"
 # The Supervisor's internal network: ingress requests always come from its
 # gateway address, and apps get theirs from the upper half of the subnet.
 hassio_subnet="172.30.32.0/23"
@@ -124,7 +125,7 @@ cleanup() {
     echo "---- stand-in Supervisor (Mosquitto app) log ----" >&2
     docker logs "${appsup}" >&2 2>&1 || true
   fi
-  docker rm -f "${app}" "${broker}" "${ingress}" "${stock}" "${registry}" "${mosq}" "${appsup}" >/dev/null 2>&1 || true
+  docker rm -f "${app}" "${broker}" "${ingress}" "${stock}" "${registry}" "${mosq}" "${appsup}" "${info}" >/dev/null 2>&1 || true
   docker network rm "${net}" >/dev/null 2>&1 || true
   if [ "${#confined[@]}" -gt 0 ]; then
     if [ "${status}" -ne 0 ]; then
@@ -435,10 +436,42 @@ cp "${certs}/receiver.crt" "${certs}/receiver.key" "${work}/ssl/"
 chmod -R a+rX "${work}/ssl"
 
 # No --init: the manifest sets `init: false`, so the image's own s6 is PID 1.
-start_app() { # [docker run arguments]
+start_app() {
   docker run -d --name "${app}" --platform "${platform}" --network "${net}" \
-    "${fewer[@]}" "${confined[@]}" "$@" -v "${work}/data:/data" -v "${work}/ssl:/ssl:ro" "${image}" >/dev/null
+    -e "SUPERVISOR_TOKEN=${not_for_the_receiver}" "${fewer[@]}" "${confined[@]}" \
+    -v "${work}/data:/data" -v "${work}/ssl:/ssl:ro" "${image}" >/dev/null
 }
+# The Supervisor gives every app a token. The receiver must not have it (section 4).
+not_for_the_receiver="$(openssl rand -hex 32)"
+# With it the app asks for the Supervisor's version, the one thing that this
+# stand-in answers: only from 2026.10.4 on is what a request says of its user's
+# groups the Supervisor's own word.
+mkdir -p "${work}/info"
+cat >"${work}/info/supervisor.py" <<'PY'
+import http.server
+import json
+import os
+
+TOKEN = os.environ["SUPERVISOR_TOKEN"]
+
+
+class Info(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        known = self.path == "/info" and self.headers.get("Authorization") == f"Bearer {TOKEN}"
+        payload = json.dumps({"result": "ok", "data": {"supervisor": "2026.10.4"}}).encode()
+        self.send_response(200 if known else 404)
+        self.send_header("Content-Length", str(len(payload) if known else 0))
+        self.end_headers()
+        if known:
+            self.wfile.write(payload)
+
+
+http.server.ThreadingHTTPServer(("0.0.0.0", 80), Info).serve_forever()
+PY
+chmod -R a+rX "${work}/info"
+docker run -d --name "${info}" --platform "${platform}" --network "${net}" \
+  --network-alias supervisor -e "SUPERVISOR_TOKEN=${not_for_the_receiver}" \
+  -v "${work}/info:/info:ro" --entrypoint python3 "${image}" /info/supervisor.py >/dev/null
 start_app
 
 wait_for "the node to report online" status_is online
@@ -462,6 +495,8 @@ pass "MQTT discovery published ($(wc -l <<<"${discovery}") entities, none for th
 docker run -d --name "${ingress}" --platform "${platform}" --network "${net}" \
   --ip "${ingress_ip}" --network-alias "${lists_host}" --entrypoint sleep "${image}" 3600 >/dev/null
 as_ingress() { docker exec -i "${ingress}" "$@"; }
+# What the Supervisor adds when the signed-in user is an administrator.
+as_admin() { as_ingress curl -H 'X-Remote-User-Groups: system-users,system-admin' "$@"; }
 ui_ok() { docker exec "${ingress}" curl -fsS -D /tmp/ui.headers -o /tmp/ui.json "http://${app}:8099/app/api/overview" 2>/dev/null; }
 wait_for "the web UI" ui_ok
 # The overview is an allow-listed projection: it carries the node's display
@@ -511,10 +546,10 @@ pass "an install with its CA certificate in place keeps verified TLS while mqtt_
 # The command is the Devices view's "disconnect" for this app's own Biscuit:
 # accepted, it is queued and answered 202.
 command_path="app/api/control/devices/local/command"
-command_as() { # CONTAINER-OR-EMPTY URL [WRITE-HEADER-VALUE] -> HTTP status of an unauthenticated command
+command_as() { # CONTAINER-OR-EMPTY URL [WRITE-HEADER-VALUE] [GROUPS] -> HTTP status of a command
   local curl_args=(-s -o /dev/null -w '%{http_code}' -X POST
     -H 'Content-Type: application/json' -H "X-Forwarded-For: ${ingress_ip}"
-    -H "X-Cookie-Jar-Request: ${3-1}"
+    -H "X-Cookie-Jar-Request: ${3-1}" -H "X-Remote-User-Groups: ${4-system-admin}"
     -d '{"command":"disconnect"}' "$2")
   if [ -n "$1" ]; then
     docker exec "$1" curl "${curl_args[@]}"
@@ -524,7 +559,11 @@ command_as() { # CONTAINER-OR-EMPTY URL [WRITE-HEADER-VALUE] -> HTTP status of a
   fi
 }
 [ "$(command_as "${ingress}" "http://${app}:8099/${command_path}")" = "202" ] ||
-  fail "the ingress gateway address cannot send a command"
+  fail "an administrator cannot send a command through the ingress gateway"
+[ "$(command_as "${ingress}" "http://${app}:8099/${command_path}" 1 system-users)" = "403" ] ||
+  fail "somebody who is not an administrator can send a command"
+[ "$(as_ingress curl -s "http://${app}:8099/app/api/receiver")" = '{"error": "role_unknown"}' ] ||
+  fail "a request that does not say whose it is is answered"
 [ "$(command_as "" "http://${app}:8099/${command_path}")" = "403" ] ||
   fail "another container on the network can send commands to the UI"
 [ "$(command_as "${app}" "http://127.0.0.1:8099/${command_path}")" = "403" ] ||
@@ -534,6 +573,7 @@ docker logs "${app}" >"${work}/refusals.log" 2>&1
 grep -q "refused a web UI request from 172\.30\.33\." "${work}/refusals.log" ||
   fail "a refused peer is not reported in the log"
 pass "every peer but the ingress gateway is refused (403), and the refusal is logged"
+pass "behind the gateway only an administrator can send a command"
 
 # Second, independent control on writes: even from the gateway address, a
 # command without the header the UI's own script sends is refused, because a
@@ -546,7 +586,7 @@ pass "a command a cross-site page could send is refused (403)"
 # said so, and stopped; nothing listens on its port; the UI offers nothing.
 ingest_url="https://${app}:8443/api/biscuit_wardrive/v1/ingest"
 docker cp "${certs}/ca.crt" "${ingress}:/tmp/fleet-ca.crt"
-receiver_view() { as_ingress curl -fsS "http://${app}:8099/app/api/receiver" 2>/dev/null; }
+receiver_view() { as_admin -fsS "http://${app}:8099/app/api/receiver" 2>/dev/null; }
 docker logs "${app}" >"${work}/default.log" 2>&1
 grep -q "the upload receiver is off" "${work}/default.log" ||
   fail "the receiver service did not report that it is off"
@@ -602,10 +642,7 @@ jq '.receiver_enabled = true | .receiver_tls_cert = "/ssl/receiver.crt" | .recei
     | .mqtt_connection = "tls"' \
   "${work}/data/options.json" >"${work}/options.next"
 cat "${work}/options.next" >"${work}/data/options.json"
-# With a token, as the Supervisor gives every app one: the receiver must not
-# have it (below).
-not_for_the_receiver="$(openssl rand -hex 32)"
-start_app -e "SUPERVISOR_TOKEN=${not_for_the_receiver}"
+start_app
 wait_for "the node to report online beside the receiver" status_is online
 link_is '{"profile":"tls","tier":"tls-mutual","shared_account":false}' ||
   fail "the tls profile does not report a mutual-TLS connection"
@@ -757,7 +794,7 @@ if as_ingress curl -s -m 5 -o /dev/null "http://${app}:8443/api/biscuit_wardrive
 fi
 
 # The path a Home Assistant user takes: register the node in the admin UI.
-issued="$(as_ingress curl -fsS -X POST -H 'Content-Type: application/json' \
+issued="$(as_admin -fsS -X POST -H 'Content-Type: application/json' \
   -H 'X-Cookie-Jar-Request: 1' -d '{"name":"smoke node","quota_per_hour":5}' \
   "http://${app}:8099/app/api/receiver/nodes")"
 token="$(jq -r '.token' <<<"${issued}")"
@@ -770,7 +807,7 @@ pass "a node registered in the admin UI uploads over TLS; without its token: 401
 # A lookup list is fetched by the receiver, from a host with a name. Here that
 # name is the stand-in's, which refuses the connection: to get that far, the
 # receiver has to be able to look a name up and to open a connection.
-answer="$(as_ingress curl -sS -X POST -H 'Content-Type: application/json' -H 'X-Cookie-Jar-Request: 1' \
+answer="$(as_admin -sS -X POST -H 'Content-Type: application/json' -H 'X-Cookie-Jar-Request: 1' \
   -d "$(jq -n -c --arg url "https://${lists_host}/smoke/list/main/list.json" --arg pin "$(printf '%064d' 0)" \
     '{name: "smoke list", kind: "ieee_oui", url: $url, expected_sha256: $pin}')" \
   "http://${app}:8099/app/api/data/lookups")"
@@ -860,6 +897,7 @@ mkdir -p "${work}/homeassistant/.storage" "${work}/homeassistant/custom_componen
 echo "wifi_password: not-for-the-app" >"${work}/homeassistant/secrets.yaml"
 echo '{"tokens": "not-for-the-app"}' >"${work}/homeassistant/.storage/auth"
 echo '{"domain": "other"}' >"${work}/homeassistant/custom_components/other/manifest.json"
+docker rm -f "${info}" >/dev/null
 start_first
 
 setup_view() { as_ingress curl -fsS "http://${app}:8099/app/api/overview" 2>/dev/null; }

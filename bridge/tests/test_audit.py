@@ -74,6 +74,8 @@ def test_the_page_describes_every_field_and_every_word():
     ]
     code = (REPO / "bridge/biscuit_bridge/runner.py").read_text(encoding="utf-8")
     code += (REPO / "custom_components/the_cookie_jar/__init__.py").read_text(encoding="utf-8")
+    code += (REPO / "bridge/biscuit_bridge/webui_app/server.py").read_text(encoding="utf-8")
+    code += (REPO / "bridge/biscuit_bridge/commands.py").read_text(encoding="utf-8")
     assert named["Why it was not sent"] and all(
         f'"{word}"' in code for word in named["Why it was not sent"]
     )

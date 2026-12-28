@@ -28,13 +28,18 @@ never does it again: an operator who switches it off has the last word.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import http.client
 import json
 import logging
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .access import SUPERVISOR_WITH_GROUPS
 
 log = logging.getLogger("biscuit_bridge.supervisor")
 
@@ -42,6 +47,7 @@ SUPERVISOR_HOST = "supervisor"
 SUPERVISOR_PORT = 80
 SERVICE_PATH = "/services/mqtt"
 OWN_OPTIONS_PATH = "/addons/self/options"
+INFO_PATH = "/info"
 # Seconds for the whole exchange. The Supervisor is on the same host.
 TIMEOUT = 10.0
 # The entry is a few hundred bytes. Anything larger is not an entry.
@@ -50,6 +56,8 @@ MAX_RESPONSE_BYTES = 16 * 1024
 # What a provider (an app's slug) and a broker host may look like. Both end
 # up in log lines and in the interface, so neither is taken as it comes.
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+# How a version of the Supervisor begins; a development build has more behind it.
+_VERSION = re.compile(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
 _HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,251}[A-Za-z0-9])?")
 
 
@@ -145,6 +153,81 @@ def mqtt_service(
     if len(body) > MAX_RESPONSE_BYTES:
         raise ServiceUnavailable(MALFORMED, "the answer is too large to be a service entry")
     return _parse(_entry(body))
+
+
+def installed_version(
+    token: str | None,
+    *,
+    host: str = SUPERVISOR_HOST,
+    port: int = SUPERVISOR_PORT,
+    timeout: float = TIMEOUT,
+) -> tuple[int, ...]:
+    """The Supervisor's own version, or :class:`ServiceUnavailable`.
+
+    Every app may ask for it, without a permission in its manifest.
+    """
+    if not token:
+        raise ServiceUnavailable(NO_SUPERVISOR)
+    status, body = _exchange("GET", INFO_PATH, token, host, port, timeout)
+    if status != 200:
+        raise ServiceUnavailable(UNREACHABLE, f"HTTP {status}")
+    found = _VERSION.match(str(_entry(body).get("supervisor")))
+    if found is None:
+        raise ServiceUnavailable(MALFORMED, "the answer names no version")
+    return tuple(int(part) for part in found.groups())
+
+
+class GroupsFromSupervisor:
+    """Whether the groups that a request names are the Supervisor's own word.
+
+    ``await names_groups()`` is true from Supervisor ``SUPERVISOR_WITH_GROUPS``
+    on. That is asked for once. While the answer is no, or there is none, it is
+    asked again after ``AGAIN`` seconds: the Supervisor updates itself while the
+    app runs. ``version`` is called in a thread, and may block.
+    """
+
+    AGAIN = 15.0
+
+    def __init__(
+        self,
+        version: Callable[[], tuple[int, ...]],
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._version = version
+        self._clock = clock
+        self._lock = asyncio.Lock()
+        self._known = False
+        self._ask_from = float("-inf")
+        self._said = ""
+
+    async def __call__(self) -> bool:
+        if self._known:
+            return True
+        async with self._lock:
+            if not self._known and self._clock() >= self._ask_from:
+                await self._ask()
+                self._ask_from = self._clock() + self.AGAIN
+            return self._known
+
+    async def _ask(self) -> None:
+        try:
+            version = await asyncio.to_thread(self._version)
+        except ServiceUnavailable as err:
+            problem = f"its version could not be read ({err})"
+        else:
+            self._known = version >= _WITH_GROUPS
+            problem = f"it is version {'.'.join(map(str, version))}"
+        if not self._known and problem != self._said:
+            self._said = problem
+            log.warning(
+                "pages for administrators stay closed: they need Supervisor %s or later, and %s",
+                SUPERVISOR_WITH_GROUPS,
+                problem,
+            )
+
+
+_WITH_GROUPS = tuple(int(part) for part in SUPERVISOR_WITH_GROUPS.split("."))
 
 
 def offer_sidebar_entry(

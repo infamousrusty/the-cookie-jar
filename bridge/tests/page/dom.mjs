@@ -78,7 +78,9 @@ export class Element {
   }
   getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
   removeAttribute(name) { this.attributes.delete(name); }
-  get options() { return this.children.map((option) => option.getAttribute("value")); }
+  get options() {
+    return all(this, (el) => el.tagName === "OPTION").map((option) => option.getAttribute("value"));
+  }
   get value() {
     if (this.tagName !== "SELECT") return this.typed || "";
     return this.options.includes(this.typed) ? this.typed : this.options[0] || "";
@@ -89,13 +91,36 @@ export class Element {
   addEventListener(type, listener) {
     this.listeners.set(type, [...(this.listeners.get(type) || []), listener]);
   }
-  fire(type) {
-    for (const listener of this.listeners.get(type) || []) listener({ currentTarget: this, target: this });
+  /** True unless a listener has asked for the browser not to do what it does by itself. */
+  fire(type, more = {}) {
+    let goesOn = true;
+    const preventDefault = () => { goesOn = false; };
+    for (const listener of this.listeners.get(type) || []) {
+      listener({ currentTarget: this, target: this, preventDefault, ...more });
+    }
+    return goesOn;
   }
   focus() {
     if (!this.isConnected || this.disabled) return;
+    const before = document.activeElement;
     document.activeElement = this;
+    if (before !== this) before.fire("blur");
   }
+
+  // -- looking for elements, with the few kinds of selector the modules use
+  matches(selector) {
+    return selector.split(",").some((each) => {
+      const [, cls, name, , value] = /^\s*(?:\.([\w-]+)|\[([\w-]+)(="([^"]*)")?\])\s*$/.exec(each);
+      if (cls) return this.classList.contains(cls);
+      const has = name.startsWith("data-")
+        ? this.dataset[name.slice(5).replace(/-(.)/g, (_, letter) => letter.toUpperCase())] ?? null
+        : this.getAttribute(name);
+      return has !== null && (value === undefined || has === value);
+    });
+  }
+  querySelectorAll(selector) { return all(this, (el) => el.matches(selector)); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  closest(selector) { return this.matches(selector) ? this : this.parent && this.parent.closest(selector); }
 }
 
 /** Every element below `root` that passes. */
@@ -144,6 +169,8 @@ globalThis.Node = Element;
 globalThis.document = {
   hidden: false,
   createElement: (tag) => new Element(tag),
+  getElementById: (id) => all(document.body, (el) => el.id === id)[0] || null,
+  querySelector: (selector) => document.body.querySelector(selector),
   createTextNode: (text) => new Text(text),
   getSelection: () => null,
 };
