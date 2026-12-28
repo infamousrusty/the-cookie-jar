@@ -279,6 +279,8 @@ class Machine:
                     *("-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=8"),
                     *("-o", f"UserKnownHostsFile={self.folder}/known"),
                     *("-o", "StrictHostKeyChecking=accept-new"),
+                    # A machine that restarts does not say goodbye.
+                    *("-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"),
                     *("-o", "LogLevel=ERROR", f"{user}@{GUEST}", command),
                 ],
                 stdin=stdin,
