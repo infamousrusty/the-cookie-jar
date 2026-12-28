@@ -117,7 +117,7 @@ jobs:
       - name: Mint scoped App token (dev -> staging; contents only)
         id: token_ds
         if: ${{ inputs.direction == 'dev -> staging' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           # The App's Client ID is what GitHub recommends as the token issuer.
           # The numeric App ID is the fallback until PROMOTE_APP_CLIENT_ID is
@@ -129,7 +129,7 @@ jobs:
       - name: Mint scoped App token (staging -> main; contents + pull-requests)
         id: token_sm
         if: ${{ inputs.direction == 'staging -> main' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           # The App's Client ID is what GitHub recommends as the token issuer.
           # The numeric App ID is the fallback until PROMOTE_APP_CLIENT_ID is

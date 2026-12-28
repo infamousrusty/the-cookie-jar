@@ -60,7 +60,7 @@ jobs:
         # release-please opens no new release PR ("untagged, merged release PRs
         # outstanding"), so a second release cannot be proposed on top of an
         # unreleased one.
-        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
@@ -174,7 +174,7 @@ jobs:
         # target-branch stays dev because that is where the release PR was
         # merged; the release is created at that PR's merge commit, which is
         # the same SHA on main (main is a fast-forward mirror of dev).
-        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
