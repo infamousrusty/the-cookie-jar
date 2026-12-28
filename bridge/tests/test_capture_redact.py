@@ -42,6 +42,8 @@ def redact(line: str):
         ("RSP:stopscan:OK", "RSP:stopscan:OK"),
         ("STATUS:1:Ready", "STATUS:1:Ready"),
         ("STATUS:2:Scan started: all", "STATUS:2:Scan started: all"),
+        ("STATUS:1:Scan stopped", "STATUS:1:Scan stopped"),
+        ("STATUS:1:EAPOL scan stopped", "STATUS:1:EAPOL scan stopped"),
         ("TIME:REQUEST:", "TIME:REQUEST:"),
         (f"DATA:STA:{MAC},{MAC},-60", "DATA:STA:MAC,MAC,-60"),
         (f"DATA:STA:{MAC},-60,11", "DATA:STA:MAC,-60,11"),
@@ -64,6 +66,8 @@ def test_a_recognised_line_keeps_its_format_and_is_not_flagged(line, expected):
         # The reply to a scan is known as a whole and in its place only.
         ("STATUS:2:Scan started: Ann", "STATUS:2:Scan started: Xxx", "text"),
         ("STATUS:2:Scan started by Ann", "STATUS:2:Xxxx xxxxxxx xx Xxx", "text"),
+        ("STATUS:1:Scan stopped Ann", "STATUS:1:Xxxx stopped Xxx", "text"),
+        ("STATUS:1:Anna stopped", "STATUS:1:Xxxx stopped", "text"),
         ("ERROR:Scan started: all", "ERROR:Xxxx xxxxxxx: all", "text"),
         ("STATUS:1:\x1b[31m", "STATUS:1:?[00x", "text"),
         ("STATUS:07700900123", "STATUS:00000000000", "number"),

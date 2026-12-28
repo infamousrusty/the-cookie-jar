@@ -104,7 +104,11 @@ _KNOWN_NUMBERS = {
     "BEACON": re.compile(f"{_A_CHANNEL},{_A_SIGNAL}(?=,)"),
     "BT": re.compile(f"{_A_SIGNAL}(?=,)"),
 }
-_KNOWN_LINE = re.compile(r'STATUS:[0-9]{1,3}(?::Scan started)?(?=:)|\{"v":[0-9]{1,3}(?=[,}])')
+# What the firmware says when something has ended, word for word and nothing after it.
+_ENDED = "(?:Scan|EAPOL scan|Attack|Deauth|Foxhunt|Jam detect|Karma|Portal) stopped"
+_KNOWN_LINE = re.compile(
+    rf'STATUS:[0-9]{{1,3}}(?::Scan started(?=:)|:{_ENDED}\Z|(?=:))|\{{"v":[0-9]{{1,3}}(?=[,}}])'
+)
 # Station, access point, channel, signal. Shorter records are accepted too.
 _STATION = re.compile(rf"(DATA:STA:{_MAC}(?:,{_MAC})?)((?:,(?:{_A_CHANNEL}|{_BELOW_ZERO})){{1,2}})")
 
