@@ -42,6 +42,11 @@ class BleConfig:
     discover_timeout: float = 8.0
     # Optionally auto-connect to a specific device on start (BLE address).
     auto_connect: str | None = None
+    # Restore a link that ends without being asked to, and the one of the last
+    # run after a restart (link.py).
+    auto_reconnect: bool = True
+    # Where the Biscuit to go back to after a restart is kept. Empty: nowhere.
+    link_state: str = ""
     # Seconds of inactivity after which an idle connection is dropped so the
     # phone app / another host can take the single allowed central slot.
     idle_disconnect: float = 0.0  # 0 = never auto-disconnect
@@ -259,10 +264,18 @@ def load(path: str | None = None) -> BridgeConfig:
     )
 
     b = data.get("ble", {})
+    auto_reconnect = b.get("auto_reconnect", cfg.ble.auto_reconnect)
+    if not isinstance(auto_reconnect, bool):
+        raise ValueError("ble.auto_reconnect must be true or false")
+    link_state = b.get("link_state", cfg.ble.link_state)
+    if not isinstance(link_state, str):
+        raise ValueError("ble.link_state must be a path")
     cfg.ble = BleConfig(
         discover_interval=float(b.get("discover_interval", cfg.ble.discover_interval)),
         discover_timeout=float(b.get("discover_timeout", cfg.ble.discover_timeout)),
         auto_connect=os.environ.get("BLE_AUTO_CONNECT", b.get("auto_connect")) or None,
+        auto_reconnect=auto_reconnect,
+        link_state=link_state,
         idle_disconnect=float(b.get("idle_disconnect", cfg.ble.idle_disconnect)),
     )
 

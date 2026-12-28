@@ -14,6 +14,7 @@ Authoritative topic layout for the fleet. All topics are rooted at
 | `biscuit/<node_id>/observation/sta` | node→HA | 0 | no | JSON: one Wi-Fi station observation |
 | `biscuit/<node_id>/devices` | node→HA | 1 | yes | JSON: Biscuit devices discovered in range |
 | `biscuit/<node_id>/connected` | node→HA | 1 | yes | BLE address of the connected Biscuit (or empty) |
+| `biscuit/<node_id>/link` | node→HA | 1 | yes | the link to the Biscuit: `disconnected` / `connected` / `reconnecting` / `released` |
 | `biscuit/<node_id>/scan` | node→HA | 1 | yes | scan state: `idle` / `wifi` / `bt`, or a catalogue key (see below) |
 | `biscuit/<node_id>/connection` | node→HA | 1 | yes | how this node's broker connection is protected: `tls-mutual` (verified TLS with a client certificate), `tls` (verified TLS), `local` (plain MQTT that stays inside the Home Assistant host, or on the bridge's own machine) or `plain` (plain MQTT across the local network, by the operator's opt-in) |
 | `biscuit/<node_id>/cmd` | HA→node | 1 | no | JSON command (see below) |
@@ -91,12 +92,22 @@ shown in the app's Live results only, and so is every single beacon of
 
 - `devices`: `{"devices":[{"address":"AA:BB:…","name":"Biscuit","rssi":-50}]}`
 - `connected`: the BLE address of the Biscuit currently connected, or empty.
+- `link`: what the bridge's own Bluetooth link is doing.
+  - `connected`: it stands, to the Biscuit in `connected`.
+  - `reconnecting`: it was lost, and the bridge is trying to restore it, first
+    after a second, then less and less often, and at least once a minute.
+    `connected` is empty meanwhile. How soon a loss is noticed is up to
+    Bluetooth: at once when the Biscuit ends the link, and after the link's
+    supervision timeout (some seconds) when it is switched off or out of range.
+  - `released`: a `release` left the Biscuit to another program for 10 minutes.
+  - `disconnected`: no link is wanted.
 - `scan`: `idle`; `wifi` or `bt` after `start_wifi_scan` or `start_bt_scan`; or the
   catalogue key of a scan started with `run` or from the app's interface, such as
   `scan_all` or `wardriveall`. While scans take turns it changes with
   them, except from one `type` of `sniffbt` to another, which it does not tell
-  apart. It is `idle` also when the Biscuit rejected the scan, and after another
-  Biscuit has been connected to.
+  apart. It is `idle` also when the Biscuit rejected the scan, after another
+  Biscuit has been connected to, and when the link was lost. When the link is
+  restored **no scan and no attack is started again**: only a command does that.
 - `last_error`, in the answer to `get_status`: empty or a short code.
   `biscuit_refused` and `biscuit_error` stand for an error that the Biscuit
   reported; its own words can name a device, and are in the app's interface only.
@@ -214,7 +225,7 @@ broker is connected.
   and a queue would grow for as long as the outage lasted. Messages published
   with no connection are dropped.
 - **Retained state is restated on every connect:** `status` (`online`), the
-  discovery configurations, `devices`, `connected`, `scan` and the upload
+  discovery configurations, `devices`, `connected`, `link`, `scan` and the upload
   receiver's two topics, with their current values. A broker that lost its retained messages, or a state that
   changed during the outage, is corrected as soon as the bridge is back.
 - **Refused is not connected.** If the broker rejects the credentials the node
@@ -248,6 +259,7 @@ Published to `biscuit/<node_id>/cmd`:
 | `discover` | — | conn | — (BLE scan) | ✅ |
 | `connect` | `address` | conn | — | ✅ |
 | `disconnect` | — | conn | — | ✅ |
+| `release` | — | conn | — | ✅ |
 | `start_wifi_scan` | `mode` = `ap`\|`sta`\|`all` | device | `CMD:scanap:` / `CMD:scansta:` / `CMD:scanall:` | ✅ confirmed |
 | `start_bt_scan` | `type` = `all` (default) or [another type](command-catalogue.md#bluetooth-scanning-default-surface) | device | `CMD:sniffbt:type=<type>` | ✅ confirmed; six types read from the firmware only |
 | `stop_scan` | — | device | `CMD:stopscan:` | ✅ confirmed |
@@ -280,11 +292,18 @@ the broker takes at all is the broker's setting (`max_packet_size` in Mosquitto:
 Device (scan) commands require a connected Biscuit; if none is connected they
 return `{"ok":false,"error":"not_connected"}`.
 
+`release` lets go of the connected Biscuit, which takes one connection at a time,
+and connects to it again after 10 minutes. It is answered `reconnect_is_off` when
+the bridge does not restore links (`ble_auto_reconnect`). A `disconnect` lets go
+of it for good, and ends the attempts to restore a link that was lost.
+
 A `discover` or `connect` that Bluetooth cannot carry out returns a short
 code, never the library's message (which can hold a device address):
 `no_bluetooth_adapter` or `bluetooth_unavailable` (the host's Bluetooth; also
 shown as the `BLE-01` set-up finding), `device_not_found`, `connect_timeout`
-or `bluetooth_failed`. A fault in the bridge itself returns `internal_error`;
+or `bluetooth_failed`. A command for the Biscuit can come to `link_lost` (the
+link ended while it was being sent; it may or may not have arrived) or
+`command_not_sent` (the link stands, but did not take it). A fault in the bridge itself returns `internal_error`;
 its detail is in the app's log only.
 
 **Full catalogue.** Any documented command can be run by catalogue key:
@@ -340,6 +359,8 @@ Each node publishes retained discovery configs under the HA discovery prefix
 - `homeassistant/sensor/biscuit_<node_id>/last_wi_fi_ap/config` — "Last Wi-Fi AP":
   the same for an access point.
 - `homeassistant/sensor/biscuit_<node_id>/connected/config` — "Connected Biscuit".
+- `homeassistant/sensor/biscuit_<node_id>/biscuit_link/config` — "Biscuit link", from the
+  `link` topic.
 - `homeassistant/sensor/biscuit_<node_id>/scan/config` — "Scan state".
 - `homeassistant/sensor/biscuit_<node_id>/broker_connection/config` — "Broker
   connection" (diagnostic): `tls-mutual`, `tls`, `local` or `plain`, from the

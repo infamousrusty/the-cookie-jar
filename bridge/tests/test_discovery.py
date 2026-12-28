@@ -19,6 +19,7 @@ ENTITIES = {
     "biscuit_node-01_last_wi_fi_ap": "sensor.biscuit_node_01_last_wi_fi_ap",
     "biscuit_node-01_broker_connection": "sensor.biscuit_node_01_broker_connection",
     "biscuit_node-01_connected": "sensor.biscuit_node_01_connected",
+    "biscuit_node-01_biscuit_link": "sensor.biscuit_node_01_biscuit_link",
     "biscuit_node-01_scan": "sensor.biscuit_node_01_scan",
     "biscuit_node-01_link": "binary_sensor.biscuit_node_01_link",
 }

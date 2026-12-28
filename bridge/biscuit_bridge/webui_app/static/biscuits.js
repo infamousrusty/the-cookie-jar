@@ -41,7 +41,8 @@ const LOCAL_PROBLEMS = {
   bluetooth_unavailable: "Bluetooth on this machine cannot be used. Its adapter may be off, or its Bluetooth service not running.",
   device_not_found: "The Biscuit was not found. It may be out of range, or connected to something else: it accepts one connection at a time.",
   connect_timeout: "The Biscuit did not answer in time. It may be out of range, or connected to something else: it accepts one connection at a time.",
-  link_lost: "The connection to the Biscuit was lost. It may be switched off or out of range. Connect to it again under Devices.",
+  link_lost: "The connection to the Biscuit was lost. It may be switched off or out of range.",
+  command_not_sent: "The Biscuit is connected, but the command could not be sent to it. Try again.",
   bluetooth_failed: "The Bluetooth adapter refused. Try again, and check the app log if it keeps happening.",
   other_biscuit: ERRORS.other_biscuit,
   audit_unavailable: "The attack was not sent: the audit log could not be written. The disk may be full.",
@@ -81,6 +82,18 @@ export function isScanning(state) {
 export function linkState(d) {
   if (d.available) return ["online", "ok"];
   return d.connected ? ["connected, quiet", "warn"] : ["not connected", "warn"];
+}
+
+// What the app's own link to a Biscuit is doing, by its state (link.py).
+const LINK_STATES = {
+  connected: ["connected", "ok"],
+  reconnecting: ["reconnecting", "warn"],
+  released: ["released for now", "warn"],
+};
+
+/** How this app's own link is doing, as [words, pill class]. */
+export function ownLink(state) {
+  return Object.hasOwn(LINK_STATES, state) ? LINK_STATES[state] : ["not connected", "warn"];
 }
 
 /** The message a refused run shows: the specific interlock when we have it. */

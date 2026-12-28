@@ -489,6 +489,18 @@ def _problem(text: object) -> str:
     return _HARDWARE_ADDRESS.sub("(address)", shown)[:_LOCAL_ERROR_TEXT]
 
 
+def _link(state: dict[str, Any]) -> dict[str, Any]:
+    """The app's own link: what it is doing, and about which Biscuit."""
+    link = state.get("link") or {}
+    return {
+        "state": str(link.get("state") or "disconnected"),
+        "address": str(link.get("address") or ""),
+        "released_for": int(link.get("released_for") or 0),
+        # Whether a link that is lost, or released, is taken up again.
+        "restores": bool(link.get("restores")),
+    }
+
+
 def _local_devices(runner: Runner, turns_ended: bool) -> dict[str, Any]:
     """The Biscuits this app's own Bluetooth reaches, as the Devices view shows them."""
     state = runner.state_snapshot()
@@ -496,6 +508,7 @@ def _local_devices(runner: Runner, turns_ended: bool) -> dict[str, Any]:
     return {
         "transport": str(state.get("transport") or ""),
         "connected": str(state.get("connected") or ""),
+        "link": _link(state),
         "scan_state": str(state.get("scan_state") or "idle"),
         "counts": {kind: int(counts.get(kind, 0)) for kind in ("bt", "ap", "sta")},
         # The Biscuit the live list is about, while there is anything in it, or
@@ -936,8 +949,8 @@ async def _local_conn(
     body: dict[str, Any],
     answer: Callable[..., web.Response],
 ) -> web.Response:
-    """Search for Biscuits in range, connect to a found one, or disconnect."""
-    if command in ("discover", "disconnect"):
+    """Search for Biscuits in range, connect to one, or let go of it."""
+    if command in ("discover", "disconnect", "release"):
         if set(body) - {"command"}:
             return answer({"error": "bad_request"}, 400)
         # The bridge searches by itself every ``discover_interval``; this asks
@@ -951,13 +964,15 @@ async def _local_conn(
             async with rota.handover(_LOCAL):
                 await runner.submit_command({"command": command})
         return answer({"queued": command}, 202)
-    # connect: only to a Biscuit this app has found; the view offers no free text.
+    # connect: only to a Biscuit this app has found, or goes back to by itself;
+    # the view offers no free text.
     if set(body) - {"command", "address"}:
         return answer({"error": "bad_request"}, 400)
     address = body.get("address")
     if not isinstance(address, str) or not address:
         return answer({"error": "bad_request"}, 400)
-    if address not in {d.address for d in runner.devices}:
+    known = {d.address for d in runner.devices} | {_link(runner.state_snapshot())["address"]}
+    if address not in known:
         return answer({"error": "unknown_device"}, 404)
     async with rota.handover(_LOCAL, connects=True):
         await runner.submit_command({"command": "connect", "address": address})
@@ -1361,6 +1376,7 @@ def _overview_snapshot(runner: Runner) -> dict[str, Any]:
         "version": __version__,
         "transport": state.get("transport"),
         "connected": state.get("connected"),
+        "link": _link(state)["state"],
         "scan_state": state.get("scan_state"),
         # Weaker sightings are dropped before they are counted, so the counts
         # mean little without it. It can be changed over MQTT.

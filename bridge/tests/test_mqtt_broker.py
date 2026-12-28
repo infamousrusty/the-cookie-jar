@@ -251,8 +251,8 @@ def test_the_bridge_starts_without_a_broker_and_joins_it_when_it_appears(broker,
         try:
             _eventually(lambda: observer.latest(publisher.status_topic) == "online")
             _eventually(
-                lambda: len(observer.announced()) == 6,
-                message="the six discovery configurations",
+                lambda: len(observer.announced()) == 7,
+                message="the seven discovery configurations",
             )
             time.sleep(0.3)
             # What was published while the broker was away never arrives late.
@@ -311,6 +311,7 @@ def test_state_is_published_again_in_full_when_the_broker_comes_back(broker, tmp
             await asyncio.to_thread(_eventually, lambda: "connection lost" in caplog.text)
             # The node carries on while the broker is away, and its state moves.
             runner.connected = "AA:BB:CC:DD:EE:FF"
+            runner.link.up("AA:BB:CC:DD:EE:FF")
             runner._set_scan_state("bt")
             assert _queued(publisher) == 0
 
@@ -327,6 +328,9 @@ def test_state_is_published_again_in_full_when_the_broker_comes_back(broker, tmp
                 )
                 await asyncio.to_thread(
                     _eventually, lambda: observer.latest(f"{base}/connected") == "AA:BB:CC:DD:EE:FF"
+                )
+                await asyncio.to_thread(
+                    _eventually, lambda: observer.latest(f"{base}/link") == "connected"
                 )
                 await asyncio.to_thread(
                     _eventually, lambda: observer.latest(f"{base}/devices") == '{"devices": []}'
@@ -825,7 +829,7 @@ def test_what_the_bridge_publishes_and_where(broker, tmp_path):
             for topic, payload, _ in observer.messages
             if topic.startswith("homeassistant/") and topic.endswith("/config") and payload
         }
-        assert len(configs) == 6
+        assert len(configs) == 7
         # The tier of this connection is an entity too: here plain MQTT to a
         # broker on this machine, which is "local", and said so.
         assert observer.latest(f"{base}/connection") == "local"
@@ -958,7 +962,7 @@ def test_switching_the_receiver_off_withdraws_everything_it_had_retained(broker,
         publisher.disconnect()
     assert [topic for topic in after if "/receiver" in topic] == []
     # The node's own entities and state are untouched.
-    assert len([topic for topic in after if topic.endswith("/config")]) == 6
+    assert len([topic for topic in after if topic.endswith("/config")]) == 7
     assert after[publisher.status_topic] == "online"
 
 

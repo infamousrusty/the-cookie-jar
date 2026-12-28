@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from ..files import write_json_atomic
 from .ids import is_device_id, new_device_id
 
 REGISTRY_VERSION = 1
@@ -86,31 +87,6 @@ class Device:
 
 def _utcnow_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-
-def _fsync_directory(directory: Path) -> None:
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def _write_json_atomic(path: Path, data: Any) -> None:
-    """Write ``data`` as JSON 0600, durable against a crash at any point."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.tmp-{os.getpid()}")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=2, sort_keys=True)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        _fsync_directory(path.parent)
-    finally:
-        if temporary.exists():  # pragma: no cover - defensive: replace() normally consumes it
-            temporary.unlink(missing_ok=True)
 
 
 class Registry:
@@ -255,4 +231,4 @@ class Registry:
                 for d in self.devices()
             ],
         }
-        _write_json_atomic(self._path, payload)
+        write_json_atomic(self._path, payload)

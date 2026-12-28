@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 from fakes import ADDRESS, Scanner, ScannerDevice
 from harness import async_fire_time_changed
+from homeassistant.components.bluetooth import BaseHaScanner, HaScanner
 from homeassistant.util import dt as dt_util
 
 from custom_components.the_cookie_jar import coordinator
@@ -783,10 +784,15 @@ async def test_a_bluetooth_device_is_listed_with_the_scan_that_looked_for_it(
 @pytest.mark.parametrize(
     ("scanner", "path", "source"),
     [
-        (Scanner("hci0", "hci0 (00:00:00:00:00:01)"), "local", "hci0 (00:00:00:00:00:01)"),
+        # An adapter of the host has its address as its source, like a proxy.
+        (
+            Scanner("00:00:00:00:00:01", "hci0 (00:00:00:00:00:01)", kind=HaScanner),
+            "local",
+            "hci0 (00:00:00:00:00:01)",
+        ),
         (Scanner("AA:BB:CC:00:00:09", "esphome-proxy"), "proxy", "esphome-proxy"),
         (Scanner("AA:BB:CC:00:00:09"), "proxy", "AA:BB:CC:00:00:09"),
-        (Scanner(""), "unknown", "unknown"),
+        (Scanner("", kind=BaseHaScanner), "unknown", "unknown"),
     ],
 )
 async def test_the_connection_path_names_the_scanner_that_reaches_the_biscuit(

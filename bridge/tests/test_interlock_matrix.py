@@ -270,7 +270,7 @@ def test_the_commands_outside_the_catalogue_are_still_taken_over_mqtt(tmp_path, 
 
                 return did
 
-            for name in ("connect", "disconnect"):  # there is no Bluetooth here
+            for name in ("connect", "disconnect", "release"):  # there is no Bluetooth here
                 monkeypatch.setattr(bench.runner, f"_{name}", stands_in(name))
             search = stands_in("discover")
             monkeypatch.setattr(
@@ -283,7 +283,12 @@ def test_the_commands_outside_the_catalogue_are_still_taken_over_mqtt(tmp_path, 
 
     outcomes = asyncio.run(go())
     assert outcomes == [Outcome(SENT, tuple(c[k] for k in c if k == "frame"), ()) for c in commands]
-    assert done == [("discover",), ("connect", "02:00:00:00:00:02"), ("disconnect",)]
+    assert done == [
+        ("discover",),
+        ("connect", "02:00:00:00:00:02"),
+        ("release",),
+        ("disconnect",),
+    ]
 
 
 def test_a_command_is_on_record_before_it_is_sent(tmp_path):

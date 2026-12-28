@@ -7,19 +7,21 @@ import inspect
 from functools import wraps
 
 import pytest
-from bleak.exc import BleakError
 from bumble.device import Peer
 
-from biscuit_bridge import ble_transport
+from biscuit_bridge import ble_transport, link
 from biscuit_bridge.ble_transport import (
     BLUETOOTH_FAILED,
+    COMMAND_NOT_SENT,
     DEVICE_NOT_FOUND,
+    LINK_LOST,
     BiscuitBleClient,
     BluetoothError,
     discover,
 )
 from biscuit_bridge.config import BridgeConfig
-from biscuit_bridge.runner import LINK_LOST, Runner
+from biscuit_bridge.link import LinkState
+from biscuit_bridge.runner import Runner
 
 from .biscuit import (
     ADDRESS,
@@ -44,9 +46,13 @@ class Bench:
         self.radio = Radio()
         self.biscuit = SimulatedBiscuit(self.radio.link)
         self.lines: list[str] = []
+        self.losses = 0
 
     def client(self, address: str = ADDRESS) -> BiscuitBleClient:
-        return BiscuitBleClient(address, self.lines.append)
+        return BiscuitBleClient(address, self.lines.append, self._on_lost)
+
+    def _on_lost(self) -> None:
+        self.losses += 1
 
     async def connected(self) -> BiscuitBleClient:
         client = self.client()
@@ -64,6 +70,7 @@ def on_the_bench(test):
             monkeypatch.setattr(ble_transport, "BleakClient", bench.radio.client)
             monkeypatch.setattr(ble_transport, "BleakScanner", bench.radio.scanner)
             monkeypatch.setattr(ble_transport, "SETTLE_SECONDS", 0.0)
+            monkeypatch.setattr(link, "FIRST_PAUSE", 0.05)
             await bench.radio.start()
             await bench.biscuit.appear()
             async with asyncio.timeout(LIMIT_SECONDS):
@@ -179,8 +186,25 @@ async def test_disconnecting_leaves_the_biscuit_free_for_another_client(bench):
     await client.disconnect()
     await client.disconnect()  # a second time does no harm
     assert not client.is_connected
+    assert bench.losses == 0  # it was asked for
     await until(lambda: not bench.biscuit.connected)
     await bench.connected()
+
+
+@on_the_bench
+async def test_a_link_that_ends_while_it_is_made_is_a_failed_connect(bench):
+    """Not a lost link: the runner would restore what it never had."""
+    client = await bench.connected()
+    await client.disconnect()
+    ble_transport.SETTLE_SECONDS = 0.1  # put back by the bench
+    connecting = asyncio.create_task(client.connect())
+    await until(lambda: bench.biscuit.connected and client.is_connected)
+    await asyncio.sleep(0.05)
+    await bench.biscuit.drop_link()
+    with pytest.raises(BluetoothError) as failed:
+        await connecting
+    assert failed.value.code == LINK_LOST
+    assert bench.losses == 0
 
 
 # -- commands ----------------------------------------------------------------------
@@ -208,8 +232,9 @@ async def test_a_command_longer_than_one_write_is_refused_whole(bench):
     client = await bench.connected()
     longest = "CMD:x:" + "a" * (LARGEST_VALUE - 6)
     await client.send(longest)
-    with pytest.raises(BleakError):
+    with pytest.raises(BluetoothError) as failed:
         await client.send(longest + "aaa")
+    assert failed.value.code == COMMAND_NOT_SENT
     await until(lambda: len(bench.biscuit.commands) == 2)
     await asyncio.sleep(0.05)
     assert bench.biscuit.commands[1:] == [longest]
@@ -255,10 +280,11 @@ async def test_a_link_lost_while_idle(bench, how):
     client = await bench.connected()
     await getattr(bench.biscuit, how)()
     await until(lambda: not client.is_connected)
-    with pytest.raises(RuntimeError, match="not connected"):
-        await client.send("CMD:stopscan:")
-    with pytest.raises(RuntimeError, match="not connected"):
-        await client.read_status()
+    assert bench.losses == 1
+    for operation in (client.send("CMD:stopscan:"), client.read_status()):
+        with pytest.raises(BluetoothError) as failed:
+            await operation
+        assert failed.value.code == LINK_LOST
     await client.disconnect()
 
 
@@ -270,8 +296,9 @@ async def test_a_link_lost_during_an_operation_ends_it(bench):
     await asyncio.sleep(0.05)
     assert not reading.done()
     await bench.biscuit.drop_link()
-    with pytest.raises(BleakError):
+    with pytest.raises(BluetoothError) as failed:
         await reading
+    assert failed.value.code == LINK_LOST
     assert not client.is_connected
 
 
@@ -300,15 +327,25 @@ class Published:
     def __getattr__(self, name):
         return lambda *args, **_options: self.calls.append((name, *args))
 
+    def link(self) -> list[tuple[str, str]]:
+        """What was said about the link, in order, each change once."""
+        said = [c for c in self.calls if c[0] in ("publish_link", "publish_connected")]
+        return [c for c, before in zip(said, [None, *said], strict=False) if c != before]
+
+
+def bridge(tmp_path) -> Runner:
+    cfg = BridgeConfig()
+    cfg.legal.acceptance_log = str(tmp_path / "acceptance.jsonl")
+    cfg.ble.discover_timeout = SEARCH_SECONDS
+    cfg.ble.link_state = str(tmp_path / "link.json")
+    cfg.privacy.mac_hash_key = b"k" * 32
+    return Runner(cfg, Published())
+
 
 @on_the_bench
 async def test_find_connect_scan_and_stop(bench, tmp_path):
     bench.biscuit.answers = documented_answers()
-    cfg = BridgeConfig()
-    cfg.legal.acceptance_log = str(tmp_path / "acceptance.jsonl")
-    cfg.ble.discover_timeout = SEARCH_SECONDS
-    cfg.privacy.mac_hash_key = b"k" * 32
-    runner = Runner(cfg, Published())
+    runner = bridge(tmp_path)
     running = asyncio.create_task(runner.run())
 
     async def carry_out(**payload) -> None:
@@ -332,11 +369,122 @@ async def test_find_connect_scan_and_stop(bench, tmp_path):
         "Example, with a comma",
     }
 
-    await bench.biscuit.drop_link()
-    await until(lambda: not bench.biscuit.connected)
-    await carry_out(command="start_bt_scan")
-    await until(lambda: runner.last_error == LINK_LOST)
-    assert runner.connected == ""
-
     runner.stop()
     assert await running == 0
+    await until(lambda: not bench.biscuit.connected)
+
+
+@on_the_bench
+async def test_a_lost_link_is_said_at_once_and_restored_without_the_scan(bench, tmp_path):
+    bench.biscuit.answers = documented_answers()
+    runner = bridge(tmp_path)
+    running = asyncio.create_task(runner.run())
+    await runner.submit_command({"command": "connect", "address": ADDRESS})
+    await runner.submit_command({"command": "start_bt_scan"})
+    await until(lambda: runner.scan.key == "bt")
+    runner.pub.calls.clear()
+
+    before = asyncio.get_running_loop().time()
+    await bench.biscuit.drop_link()
+    await until(lambda: runner.link.state is LinkState.RECONNECTING)
+    assert asyncio.get_running_loop().time() - before < 0.5
+    assert (runner.connected, runner.scan.key, runner.last_error) == ("", "idle", LINK_LOST)
+    assert runner.pub.link() == [("publish_connected", ""), ("publish_link", "reconnecting")]
+    sent = len(bench.biscuit.commands)
+
+    await until(lambda: runner.connected == ADDRESS)
+    assert (runner.link.state, runner.last_error) == (LinkState.CONNECTED, "")
+    # The clock was set again, and nothing else was started.
+    assert [c[:10] for c in bench.biscuit.commands[sent:]] == ["TIME:SYNC:"]
+    assert runner.scan.key == "idle"
+
+    await runner.submit_command({"command": "disconnect"})
+    await until(lambda: not bench.biscuit.connected)
+    await asyncio.sleep(0.5)
+    assert not bench.biscuit.connected
+    assert runner.link.state is LinkState.DISCONNECTED
+    runner.stop()
+    assert await running == 0
+
+
+@on_the_bench
+async def test_a_released_biscuit_can_be_used_by_somebody_else(bench, tmp_path):
+    runner = bridge(tmp_path)
+    running = asyncio.create_task(runner.run())
+    await runner.submit_command({"command": "release"})
+    await runner.submit_command({"command": "connect", "address": ADDRESS})
+    await runner.submit_command({"command": "release"})
+    await until(lambda: runner.link.state is LinkState.RELEASED)
+    results = [c[1] for c in runner.pub.calls if c[0] == "publish_command_result"]
+    assert results == [
+        {"ok": False, "command": "release", "error": "not_connected"},
+        {"ok": True, "command": "connect", "address": ADDRESS},
+        {"ok": True, "command": "release", "seconds": 600},
+    ]
+    assert runner.state_snapshot()["link"] == {
+        "state": "released",
+        "address": ADDRESS,
+        "released_for": 600,
+        "restores": True,
+    }
+    phone = device("phone", OTHER_ADDRESS, bench.radio.link)
+    await phone.power_on()
+    await phone.connect(ADDRESS)
+    assert bench.biscuit.connected
+    runner.stop()
+    assert await running == 0
+
+
+@on_the_bench
+async def test_a_connect_waits_for_a_search_that_is_going_on(bench, tmp_path):
+    """The bridge searches by itself every so often; BlueZ refuses a second search."""
+    runner = bridge(tmp_path)
+    running = asyncio.create_task(runner.run())
+    await until(lambda: bench.radio.searching)
+    await runner.submit_command({"command": "connect", "address": ADDRESS})
+    await until(lambda: runner.connected or runner.last_error)
+    assert (runner.connected, runner.last_error) == (ADDRESS, "")
+    runner.stop()
+    assert await running == 0
+
+
+@on_the_bench
+async def test_the_bridge_stops_in_the_middle_of_an_attempt(bench, tmp_path):
+    runner = bridge(tmp_path)
+    running = asyncio.create_task(runner.run())
+    await runner.submit_command({"command": "connect", "address": ADDRESS})
+    await until(lambda: runner.connected)
+    await bench.biscuit.drop_link()
+    await until(lambda: bench.radio.searching and runner.link.state is LinkState.RECONNECTING)
+    runner.stop()
+    assert await running == 0
+    assert not bench.radio.searching  # it waited for that
+    assert not bench.radio.held and not bench.biscuit.connected
+    # It is still wanted, so the next start goes back to it.
+    again = bridge(tmp_path)
+    running = asyncio.create_task(again.run())
+    await until(lambda: again.connected == ADDRESS)
+    again.stop()
+    assert await running == 0
+
+
+@on_the_bench
+async def test_a_hundred_losses_leave_nothing_behind(bench, tmp_path):
+    runner = bridge(tmp_path)
+    running = asyncio.create_task(runner.run())
+    await until(lambda: runner.devices)  # the first search is over
+    await runner.submit_command({"command": "connect", "address": ADDRESS})
+    await until(lambda: runner.connected)
+    bench.radio.quick = True
+    tasks = len(asyncio.all_tasks())
+    for _ in range(100):
+        runner.link._connected_at -= link.SOUND_AFTER  # it stood for a while
+        await bench.biscuit.drop_link()
+        await until(lambda: runner.link.state is LinkState.RECONNECTING)
+        await until(lambda: runner.connected)
+        assert len(bench.radio.held) <= 2  # the new one, and the old one being let go
+    await until(lambda: len(bench.radio.held) == 1)
+    await until(lambda: len(asyncio.all_tasks()) <= tasks)
+    runner.stop()
+    assert await running == 0
+    assert not bench.radio.held

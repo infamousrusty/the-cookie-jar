@@ -637,8 +637,8 @@ def test_with_a_receiver_its_entities_are_announced_with_the_bridges_own():
         for topic, payload, _, _ in sent
         if payload
     )
-    # The bridge's own six are still there, and nothing of the receiver's is cleared.
-    assert len([payload for _, payload, _, _ in sent if payload]) == 6 + len(expected)
+    # The bridge's own seven are still there, and nothing of the receiver's is cleared.
+    assert len([payload for _, payload, _, _ in sent if payload]) == 7 + len(expected)
     assert not [topic for topic, payload, _, _ in sent if not payload and "/receiver" in topic]
 
 
@@ -659,8 +659,8 @@ def test_without_a_receiver_its_entities_and_topics_are_withdrawn():
             "biscuit/node-01/receiver/status",
         )
     ]
-    # The bridge's six are announced.
-    assert len([payload for _, payload, _, _ in sent if payload]) == 6
+    # The bridge's seven are announced.
+    assert len([payload for _, payload, _, _ in sent if payload]) == 7
 
 
 # -- the runner ---------------------------------------------------------------

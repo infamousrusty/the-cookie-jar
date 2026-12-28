@@ -20,8 +20,8 @@ The rules, for each Biscuit:
 * While Home Assistant, or the Biscuit behind it, cannot be reached, the same
   scan is tried again, less and less often, for ``PATIENCE_SECONDS``. A walk out
   of range does not end the turns. On this app's own Bluetooth a lost connection
-  does: nothing connects to the Biscuit again but the operator. The turns belong
-  to the link they began on.
+  does: the turns belong to the link they began on, and the app that restores it
+  starts nothing (ADR-0037).
 * A restart of Home Assistant ends them: it has forgotten what the Biscuit was
   told, and that may have been a Stop. For the same reason no scan is sent to a
   Home Assistant that cannot be asked first.
@@ -130,6 +130,8 @@ class Line(Protocol):
     async def told(self) -> str | None:
         """What it was told last (``ScanState.told``); ``None``: not known.
 
+        ``LINK_LOST`` when that was over a link that has ended by itself.
+
         Raises ``ScanError`` when there is nobody to ask, or who does not know it.
         """
 
@@ -189,6 +191,8 @@ class LocalLine:
     def _objection(self) -> str:
         """What stands against the next scan at the moment that it is to be written."""
         if self._runner.scan is not self._link:
+            if self._runner.doing()["scan_told"] == LINK_LOST:
+                return LINK_LOST
             return TAKEN_OVER if self._runner.connected else "not_connected"
         # A Stop over MQTT may have waited before it. The first scan is what the
         # operator has asked for since.
@@ -253,6 +257,8 @@ class _Rota:
         """Why the turns end when it was told this last; "" when they go on."""
         if told in (None, REJECTED) or self.is_from_here(told):
             return ""
+        if told == LINK_LOST:
+            return LINK_LOST
         # Its first scan has gone out, so somebody has forgotten that.
         return RESTARTED if told == NOTHING_TOLD else TAKEN_OVER
 

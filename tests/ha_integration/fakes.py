@@ -4,15 +4,27 @@ from __future__ import annotations
 
 import asyncio
 
+from homeassistant.components.bluetooth import BaseHaRemoteScanner
+
 ADDRESS = "AA:BB:CC:DD:EE:FF"
 
 
 class Scanner:
-    """The part of a Bluetooth scanner the integration reads: its identity."""
+    """The part of a Bluetooth scanner the integration reads: its identity.
 
-    def __init__(self, source: str, name: str | None = None) -> None:
+    Passes for one of ``kind``, Home Assistant's class of it: a proxy, unless given.
+    """
+
+    def __init__(
+        self, source: str, name: str | None = None, *, kind: type = BaseHaRemoteScanner
+    ) -> None:
         self.source = source
         self.name = name
+        self._kind = kind
+
+    @property
+    def __class__(self) -> type:
+        return self._kind
 
 
 class ScannerDevice:

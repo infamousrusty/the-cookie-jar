@@ -32,6 +32,7 @@ if str(BRIDGE) not in sys.path:
 
 from biscuit_bridge import receiver_entities  # noqa: E402
 from biscuit_bridge.config import BridgeConfig  # noqa: E402
+from biscuit_bridge.link import LinkState  # noqa: E402
 from biscuit_bridge.mqtt_publisher import MqttPublisher  # noqa: E402
 
 BASE = "biscuit/node-01"
@@ -111,7 +112,7 @@ async def test_home_assistant_accepts_every_discovery_message(hass):
     await _feed(hass, messages)
 
     announced = {topic: json.loads(payload) for topic, payload in messages if payload}
-    assert len(announced) == 6 + 2 + len(receiver_entities.SENSORS)
+    assert len(announced) == 7 + 2 + len(receiver_entities.SENSORS)
     for topic, config in announced.items():
         made = _entity_id(hass, topic.split("/")[1], config["unique_id"])
         assert made == config["default_entity_id"], f"{topic} was not turned into that entity"
@@ -170,6 +171,15 @@ async def test_what_showed_the_last_sighting_goes_when_the_app_is_updated(hass, 
     assert _entity_id(hass, "sensor", "biscuit_node-01_ap") is None
     assert "Example" not in str([state.as_dict() for state in hass.states.async_all()])
     assert "Example" not in "".join(r.getMessage() for r in caplog.records if r.levelno > 10)
+
+
+async def test_home_assistant_shows_every_state_of_the_link(hass):
+    """An enum sensor refuses a state that is not among its options."""
+    await _feed(hass, _published(receiver=False))
+    entity = _entity_id(hass, "sensor", "biscuit_node-01_biscuit_link")
+    for state in LinkState:
+        await _feed(hass, [(BRIDGE_STATUS, "online"), ("biscuit/node-01/link", state.value)])
+        assert hass.states.get(entity).state == state
 
 
 async def test_receiver_entities_show_the_published_numbers(hass):

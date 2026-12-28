@@ -1509,6 +1509,12 @@ class StubRunner:
             "transport": "ble",
             "devices": [{"address": "11:22:33:44:55:66", "name": "Local", "rssi": -60}],
             "connected": "",
+            "link": {
+                "state": "released",
+                "address": "11:22:33:44:55:77",
+                "released_for": 599,
+                "restores": True,
+            },
             "scan_state": "idle",
             "counts": {"bt": 0, "ap": 0, "sta": 0},
             "attacks_enabled": self._attacks_enabled,
@@ -1547,6 +1553,12 @@ def test_the_view_lists_both_paths_and_the_catalogue():
             {"address": "11:22:33:44:55:66", "name": "Local", "rssi": -60}
         ]
         assert body["local"]["problem"] == "discover: No Bluetooth adapters found."
+        assert body["local"]["link"] == {
+            "state": "released",
+            "address": "11:22:33:44:55:77",
+            "released_for": 599,
+            "restores": True,
+        }
         assert body["local"]["attacks_enabled"] is True
         assert body["local"]["terms_accepted"] is True
         # The whole catalogue is offered; the view groups by category and shows
@@ -1688,7 +1700,13 @@ def test_a_remote_command_without_the_write_header_is_refused():
             {"command": "connect", "address": "11:22:33:44:55:66"},
             {"command": "connect", "address": "11:22:33:44:55:66"},
         ),
+        # The Biscuit that was released is not in range of a search now.
+        (
+            {"command": "connect", "address": "11:22:33:44:55:77"},
+            {"command": "connect", "address": "11:22:33:44:55:77"},
+        ),
         ({"command": "disconnect"}, {"command": "disconnect"}),
+        ({"command": "release"}, {"command": "release"}),
         # A search for Biscuits in range, asked for now instead of waiting for
         # the bridge's own next round.
         ({"command": "discover"}, {"command": "discover"}),
@@ -1765,6 +1783,7 @@ def test_a_local_attack_is_refused_when_the_master_switch_is_off():
         ({"command": "connect", "address": "AA:AA:AA:AA:AA:AA"}, 404),  # not discovered
         ({"command": "connect"}, 400),  # no address
         ({"command": "disconnect", "address": "x"}, 400),  # stray field
+        ({"command": "release", "seconds": 5}, 400),  # stray field
         ({"command": "discover", "address": "x"}, 400),  # stray field
         ({"command": ["discover"]}, 400),  # not a name at all
         ({"command": {}}, 400),

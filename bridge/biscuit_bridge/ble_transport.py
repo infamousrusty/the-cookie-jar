@@ -81,17 +81,30 @@ BLUETOOTH_UNAVAILABLE = "bluetooth_unavailable"
 DEVICE_NOT_FOUND = "device_not_found"
 CONNECT_TIMEOUT = "connect_timeout"
 BLUETOOTH_FAILED = "bluetooth_failed"
+# The Biscuit is no longer there; and: it is, but did not take the command.
+LINK_LOST = "link_lost"
+COMMAND_NOT_SENT = "command_not_sent"
 # Codes that describe this host rather than one device or one attempt.
 HOST_CODES = frozenset({NO_ADAPTER, BLUETOOTH_UNAVAILABLE})
-BLUETOOTH_CODES = HOST_CODES | {DEVICE_NOT_FOUND, CONNECT_TIMEOUT, BLUETOOTH_FAILED}
+BLUETOOTH_CODES = HOST_CODES | {
+    DEVICE_NOT_FOUND,
+    CONNECT_TIMEOUT,
+    COMMAND_NOT_SENT,
+    BLUETOOTH_FAILED,
+}
 # D-Bus errors that mean the same: BlueZ is not running, the adapter is off.
 _HOST_DBUS_ERRORS = frozenset(
     {"org.freedesktop.DBus.Error.ServiceUnknown", "org.bluez.Error.NotReady"}
 )
 
 
+# What bleak and the D-Bus connection below it raise. EOFError: the system bus
+# closed the connection, as when its daemon is restarted.
+_FAILURES = (BleakError, TimeoutError, OSError, EOFError)
+
+
 class BluetoothError(Exception):
-    """Bluetooth could not be used for a discover or a connect.
+    """Bluetooth could not be used for a discover, a connect or a command.
 
     An expected condition on a host without (working) Bluetooth, not a defect:
     the caller reports ``code`` and logs one line, with no traceback.
@@ -132,6 +145,7 @@ def bluetooth_error(exc: BaseException) -> BluetoothError:
     if isinstance(exc, BleakError):
         return BluetoothError(BLUETOOTH_FAILED, detail)
     # OSError: the system D-Bus socket is missing or refuses (no host D-Bus).
+    # EOFError: it was there and has gone.
     return BluetoothError(BLUETOOTH_UNAVAILABLE, detail or type(exc).__name__)
 
 
@@ -161,7 +175,7 @@ async def discover(timeout: float = 8.0) -> list[DiscoveredDevice]:
     _require_bleak()
     try:
         found = await BleakScanner.discover(timeout=timeout, return_adv=True)
-    except (BleakError, OSError) as exc:
+    except _FAILURES as exc:
         raise bluetooth_error(exc) from exc
     out: list[DiscoveredDevice] = []
     for addr, (dev, adv) in found.items():
@@ -188,13 +202,22 @@ class BiscuitBleClient:
     reassembled into lines (bounded: see ``stream.LineAssembler``) and passed
     to ``on_line``. Answering TIME:REQUEST: is the caller's job (the runner
     rate limits it); a time sync is sent once on connect.
+
+    ``on_lost`` is called once when a link that stood ends without
+    ``disconnect`` having been called. A link that ends while it is being made
+    is a failed ``connect`` instead.
     """
 
-    def __init__(self, address: str, on_line: LineHandler):
+    def __init__(
+        self, address: str, on_line: LineHandler, on_lost: Callable[[], None] | None = None
+    ):
         _require_bleak()
         self.address = address
         self._on_line = on_line
+        self._on_lost = on_lost
         self._client: BleakClient | None = None
+        self._standing = False  # connected and set up
+        self._releasing: asyncio.Task[None] | None = None
         self._lines = LineAssembler()
 
     @property
@@ -203,30 +226,53 @@ class BiscuitBleClient:
 
     async def connect(self, timeout: float = 25.0) -> None:
         """Connect and subscribe; raises :class:`BluetoothError` when that fails."""
-        self._client = BleakClient(self.address, timeout=timeout)
+        self._standing = False
+        self._client = BleakClient(
+            self.address, disconnected_callback=self._handle_end, timeout=timeout
+        )
         try:
             await self._client.connect()
             self._lines.reset()
             await self._client.start_notify(RSP_CHAR, self._handle_notify)
-        except (BleakError, TimeoutError, OSError) as exc:
+        except _FAILURES as exc:
             raise bluetooth_error(exc) from exc
         # Give the device a moment, then proactively sync time (the reference
         # client does this; the device may also prompt with TIME:REQUEST:).
         await asyncio.sleep(SETTLE_SECONDS)
         await self.send_time_sync()
+        self._standing = True
         log.info("connected to Biscuit %s", self.address)
 
     async def disconnect(self) -> None:
-        if self._client is None:
+        client, self._client = self._client, None
+        if self._releasing is not None:
+            await asyncio.wait({self._releasing})
+        if client is None:
             return
         try:
-            await self._client.stop_notify(RSP_CHAR)
+            await client.stop_notify(RSP_CHAR)
         except Exception as exc:  # best-effort: link may already be gone
             log.debug("stop_notify during disconnect failed: %s", exc)
+        await self._release(client)
+
+    async def _release(self, client: BleakClient) -> None:
+        """Let go of the link and of what bleak holds for it, a D-Bus connection."""
         try:
-            await self._client.disconnect()
-        finally:
-            self._client = None
+            await client.disconnect()
+        except _FAILURES as exc:
+            # bleak has let go of it all the same.
+            log.warning("the Biscuit was not released cleanly: %s", bluetooth_error(exc))
+
+    def _handle_end(self, client: BleakClient) -> None:
+        """Called by bleak when the link ends, also when it was asked to."""
+        if not self._standing or client is not self._client:
+            return
+        self._standing = False
+        self._client = None
+        # bleak keeps its D-Bus connection until it is told to disconnect.
+        self._releasing = asyncio.get_running_loop().create_task(self._release(client))
+        if self._on_lost is not None:
+            self._on_lost()
 
     def _handle_notify(self, _handle, data: bytearray) -> None:
         for line in self._lines.feed(data):
@@ -236,16 +282,32 @@ class BiscuitBleClient:
                 log.exception("line handler raised")
 
     async def send(self, cmd: str) -> None:
-        client = self._client
-        if client is None or not client.is_connected:
-            raise RuntimeError("not connected")
-        await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
+        """Write one command; raises :class:`BluetoothError` when it did not go out."""
+        client = self._live()
+        try:
+            await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
+        except _FAILURES as exc:
+            raise self._failed(client, exc) from exc
 
     async def send_time_sync(self) -> None:
         await self.send(f"TIME:SYNC:{iso_local_now()}:")
 
     async def read_status(self) -> bytes:
-        client = self._client
-        if client is None or not client.is_connected:
-            raise RuntimeError("not connected")
-        return bytes(await client.read_gatt_char(STATUS_CHAR))
+        client = self._live()
+        try:
+            return bytes(await client.read_gatt_char(STATUS_CHAR))
+        except _FAILURES as exc:
+            raise self._failed(client, exc) from exc
+
+    def _live(self) -> BleakClient:
+        if self._client is None or not self._client.is_connected:
+            raise BluetoothError(LINK_LOST, "")
+        return self._client
+
+    @staticmethod
+    def _failed(client: BleakClient, exc: Exception) -> BluetoothError:
+        """Why an operation on a link that stood came to nothing."""
+        error = bluetooth_error(exc)
+        if error.about_host:
+            return error
+        return BluetoothError(COMMAND_NOT_SENT if client.is_connected else LINK_LOST, error.detail)
