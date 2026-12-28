@@ -1,0 +1,91 @@
+#!/usr/sbin/nft -f
+# Everything the gateway may receive and send. Loaded as a whole or not at all by
+# cookie-jar-gateway-firewall.service, before the network is configured.
+#
+# Only the table "inet cookie_jar" belongs to this file, and it is never
+# "flush ruleset": a table that something else added is left alone.
+#
+# Two places add to it:
+#   /etc/cookie-jar-gateway/management.nft   who may use SSH, written by the set-up
+#   /usr/share/cookie-jar-gateway/firewall.d what other packages of ours need
+# Without the first one nobody can reach SSH, which is the safe way round.
+
+table inet cookie_jar
+delete table inet cookie_jar
+
+table inet cookie_jar {
+    set management4 {
+        type ipv4_addr
+        flags interval
+        auto-merge
+    }
+
+    set management6 {
+        type ipv6_addr
+        flags interval
+        auto-merge
+    }
+
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iif "lo" accept
+        ct state vmap { established : accept, related : accept, invalid : drop }
+
+        # Neighbour discovery and router advertisements are only valid from this link.
+        icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept
+        icmpv6 type { mld-listener-query, mld-listener-report,
+                      mld2-listener-report } ip6 saddr fe80::/10 accept
+
+        # The answer to a DHCPv6 question goes to a group, so it is not "established".
+        ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+
+        icmp type echo-request ip saddr @management4 limit rate 5/second accept
+        icmpv6 type echo-request ip6 saddr @management6 limit rate 5/second accept
+        tcp dport 22 ip saddr @management4 accept
+        tcp dport 22 ip6 saddr @management6 accept
+
+        # The counter stands first so that it counts every packet; the limit then
+        # decides which of them are also logged.
+        counter name dropped_in limit rate 5/minute log prefix "cookie-jar-in: "
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        counter name dropped_forward
+    }
+
+    # Every program that talks to the network has a user of its own, and gets
+    # what that user needs. A service that is taken over cannot call anybody else.
+    chain output {
+        type filter hook output priority filter; policy drop;
+
+        oif "lo" accept
+        ct state vmap { established : accept, related : accept, invalid : drop }
+
+        icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert,
+                      mld-listener-report, mld2-listener-report } accept
+        udp sport 68 udp dport 67 accept
+        udp sport 546 udp dport 547 accept
+
+        meta skuid "systemd-resolve" meta l4proto { tcp, udp } th dport { 53, 853 } accept
+        meta skuid "systemd-timesync" udp dport 123 accept
+        meta skuid "_apt" tcp dport 443 accept
+
+        jump services_out
+
+        counter name dropped_out limit rate 5/minute log prefix "cookie-jar-out: " flags skuid
+        reject with icmpx admin-prohibited
+    }
+
+    # For the services that other packages add.
+    chain services_out {
+    }
+
+    counter dropped_in { }
+    counter dropped_forward { }
+    counter dropped_out { }
+}
+
+include "/etc/cookie-jar-gateway/management*.nft"
+include "/usr/share/cookie-jar-gateway/firewall.d/*.nft"

@@ -73,6 +73,7 @@ nav:
       - Device lines, JSON by schema version (design): ingest/device-lines.md
       - Signed files and duplicates (design): ingest/signed-files.md
       - Software radio (design): ingest/sdr.md
+  - Gateway for remote devices: gateway/README.md
   - Roadmap: ROADMAP.md
   - Decisions:
       - Index: architecture/decisions/README.md
@@ -112,3 +113,4 @@ nav:
       - 0034 One product, installed by the app: architecture/decisions/0034-one-product-the-app-installs-its-integration.md
       - 0035 Listen for several things in turns: architecture/decisions/0035-listen-for-several-things-in-turns.md
       - 0036 Decide by class who may use a command: architecture/decisions/0036-decide-by-class-who-may-use-a-command.md
+      - 0081 Separate Debian gateway: architecture/decisions/0081-a-separate-debian-gateway-for-remote-devices.md

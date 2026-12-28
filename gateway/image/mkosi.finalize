@@ -1,0 +1,41 @@
+#!/bin/bash
+# Refuse an image that is not what it should be, before it is written.
+set -euo pipefail
+
+fail() {
+  echo "mkosi.finalize: $*" >&2
+  exit 1
+}
+
+root="$BUILDROOT"
+
+cp "$PACKAGEDIR"/cookie-jar-gateway-os_*.deb "$OUTPUTDIR/"
+
+# Empty and not "uninitialized": the machine gets a name of its own at the first
+# start, without the questions that systemd asks on a machine nobody has set up.
+: >"$root/etc/machine-id"
+rm -f "$root/var/lib/dbus/machine-id" "$root/etc/.pwd.lock" "$root/etc/hostname-"
+ln -sfn ../run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
+
+rm -rf "$root/boot/loader"
+for kind in vmlinuz initrd.img; do
+  compgen -G "$root/boot/$kind-*" >/dev/null || fail "/boot has no $kind"
+done
+
+for file in EFI/BOOT/BOOTX64.EFI EFI/BOOT/fbx64.efi EFI/debian/shimx64.efi \
+  EFI/debian/BOOTX64.CSV EFI/systemd/systemd-bootx64.efi; do
+  [[ -s "$root/efi/$file" ]] || fail "the start partition has no $file"
+done
+cmp -s "$root/efi/EFI/BOOT/BOOTX64.EFI" "$root/efi/EFI/debian/shimx64.efi" ||
+  fail "the first program to start is not the signed shim"
+entries=("$root"/efi/loader/entries/cookie-jar-gateway-*+3.conf)
+[[ ${#entries[@]} -eq 1 && -s "${entries[0]}" ]] || fail "one start entry with 3 tries is needed"
+while read -r kind path; do
+  [[ -s "$root/efi$path" ]] || fail "the start entry names a $kind that is not there: $path"
+done < <(grep -E '^(linux|initrd) ' "${entries[0]}")
+
+[[ ! -e "$root/efi/loader/random-seed" ]] || fail "a random seed is in the image"
+compgen -G "$root/etc/ssh/ssh_host_*" >/dev/null && fail "an SSH host key is in the image"
+if grep -Ev '^[^:]+:(\*|!\*?|!!):' "$root/etc/shadow" | cut -d: -f1 | grep .; then
+  fail "these accounts have a password"
+fi

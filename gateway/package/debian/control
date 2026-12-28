@@ -1,0 +1,41 @@
+Source: cookie-jar-gateway
+Section: admin
+Priority: optional
+Maintainer: The Cookie Jar <infamousrusty@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/infamousrusty/the-cookie-jar
+Vcs-Browser: https://github.com/infamousrusty/the-cookie-jar
+Vcs-Git: https://github.com/infamousrusty/the-cookie-jar.git
+
+Package: cookie-jar-gateway-os
+Architecture: all
+Depends:
+ ca-certificates,
+ kmod,
+ libnss-myhostname,
+ libnss-resolve,
+ nftables,
+ openssh-server,
+ openssh-sftp-server,
+ python3 (>= 3.13),
+ sudo,
+ systemd (>= 257),
+ systemd-boot,
+ systemd-repart,
+ systemd-resolved,
+ systemd-timesyncd,
+ systemd-zram-generator,
+ tzdata,
+ unattended-upgrades,
+ usbguard,
+ ${misc:Depends},
+Description: The Cookie Jar gateway: settings of the whole machine
+ Turns a minimal Debian into the machine that holds the radio and serial devices
+ of The Cookie Jar: a firewall that drops by default in both directions, USB
+ devices that are blocked until somebody admits them, SSH with keys from named
+ networks only, and unattended security updates with a restart at night.
+ .
+ It takes over the machine that it is installed on. It is meant for the gateway
+ image and not for a computer that does anything else.

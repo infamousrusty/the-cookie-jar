@@ -1,0 +1,47 @@
+"""One machine for all tests of the image, started from nothing."""
+
+from __future__ import annotations
+
+import os
+import shutil
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+import vm
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--image", type=Path, required=True, help="the image, as it was built")
+
+
+@pytest.fixture(scope="session")
+def machine(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[vm.Machine]:
+    folder = tmp_path_factory.mktemp("machine")
+    network = vm.make_network(folder)
+    machine = vm.Machine(request.config.getoption("--image").resolve(), folder)
+    machine.set_up()
+    machine.start()
+    try:
+        machine.wait_for_ssh()
+        yield machine
+    finally:
+        try:
+            if kept := os.environ.get("KEEP_LOGS"):
+                keep(machine, Path(kept))
+        finally:
+            machine.cut_power()
+            network.kill()
+
+
+def keep(machine: vm.Machine, target: Path) -> None:
+    """What explains a failure: the serial line, the journal and the last screen."""
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ("serial.log", "qemu.log"):
+        shutil.copy(machine.folder / name, target)
+    if machine.process and machine.process.poll() is None:
+        journal = machine.ssh("sudo journalctl --no-pager --boot all", check=False)
+        (target / "journal.txt").write_text(journal.stdout)
+        shutil.copy(machine.screen("last"), target)

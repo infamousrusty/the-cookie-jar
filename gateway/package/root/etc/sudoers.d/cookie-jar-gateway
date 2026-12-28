@@ -1,0 +1,3 @@
+# The account has no password at all, only SSH keys, so there is none to ask for.
+# sudo is here for its log: it says who did what.
+gateway ALL=(ALL:ALL) NOPASSWD: ALL

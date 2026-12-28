@@ -1,0 +1,19 @@
+#!/bin/bash
+# Make the start partition with the scripts that Debian's packages run on a machine:
+# the signed shim, the signed systemd-boot, and the kernel with its initramfs.
+set -euo pipefail
+
+unset KERNEL_INSTALL_BYPASS
+# /efi is a folder here and a partition of its own on the machine.
+export SYSTEMD_ESP_PATH=/efi SYSTEMD_RELAX_ESP_CHECKS=1 BOOT_MNT=/efi
+
+update-initramfs -c -k all
+DPKG_MAINTSCRIPT_PACKAGE=systemd-boot DPKG_MAINTSCRIPT_NAME=postinst \
+  /var/lib/dpkg/info/systemd-boot.postinst configure ""
+# On the start partition both names are one file, and the shim is written last. This
+# folder still tells them apart.
+mv /efi/EFI/BOOT/BOOTX64.efi /efi/EFI/BOOT/BOOTX64.EFI
+printf 'timeout 0\neditor no\nauto-firmware no\n' >/efi/loader/loader.conf
+
+# Everybody gets this image, so nothing in it may be a secret or a name of one machine.
+rm -f /efi/loader/random-seed /var/lib/systemd/random-seed /etc/ssh/ssh_host_*

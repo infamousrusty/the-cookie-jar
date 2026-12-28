@@ -1,0 +1,117 @@
+# The gateway image: lint and unit tests, then the image itself, built and tested in a
+# virtual machine with Secure Boot on. Every day as well, because the image is made from
+# the Debian packages of the day: a change there that breaks it shows up here, before
+# it reaches a gateway at night or as soon after as possible.
+name: Gateway image
+
+on:
+  push:
+    branches: [main, dev]
+    paths: ["gateway/**", ".github/workflows/gateway.yml"]
+  pull_request:
+    paths: ["gateway/**", ".github/workflows/gateway.yml"]
+  schedule:
+    - cron: "17 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gateway-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Gateway lint and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The version that the gateway's Debian has.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install tooling
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint, format, types and security
+        run: |
+          ruff check gateway
+          ruff format --check gateway
+          mypy --strict --python-version 3.13 gateway/package/root/usr/lib/cookie-jar-gateway/*.py
+          bandit --quiet --configfile pyproject.toml --recursive gateway/package
+
+      - name: Unit tests
+        run: python -m pytest --config-file=/dev/null gateway/tests/unit
+
+  image:
+    name: Gateway image in a virtual machine
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            debian-archive-keyring dnsmasq-base gpg iproute2 iputils-ping mtools nmap \
+            openssh-client openssl ovmf python3-pytest qemu-system-x86 zstd
+
+      # mkosi is not on PyPI. The commit is the one of the tag v27.1.
+      - name: Fetch mkosi
+        env:
+          MKOSI_COMMIT: ecf7f5702bb2052b7a69cab3fe7d37bc3b9ad77b
+        run: |
+          git init --quiet "${RUNNER_TEMP}/mkosi"
+          cd "${RUNNER_TEMP}/mkosi"
+          git fetch --quiet --depth 1 https://github.com/systemd/mkosi.git "${MKOSI_COMMIT}"
+          git checkout --quiet --detach "${MKOSI_COMMIT}"
+
+      - name: Build
+        working-directory: gateway/image
+        run: sudo "${RUNNER_TEMP}/mkosi/bin/mkosi" build
+
+      - name: Test
+        run: |
+          [ -e /dev/kvm ] || echo "::warning::no /dev/kvm on this runner, so this takes long"
+          sudo CI=true KEEP_LOGS="${RUNNER_TEMP}/logs" gateway/tests/image/run.sh \
+            gateway/image/mkosi.output/cookie-jar-gateway_*.raw.zst -v
+
+      - name: Keep the logs of a failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-logs
+          path: ${{ runner.temp }}/logs
+          retention-days: 7
+
+      # Not from a pull request: people install what they find here.
+      - name: Collect the image
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir collected
+          cp gateway/image/mkosi.output/cookie-jar-gateway_*.{raw.zst,SHA256SUMS,manifest} \
+            gateway/image/mkosi.output/cookie-jar-gateway-os_*.deb \
+            gateway/write-image.sh gateway/setup.example.toml collected/
+
+      - name: Keep the image
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-image
+          path: collected
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

@@ -1,0 +1,18 @@
+# What runs on the gateway, by name. Whatever else a package brings stays off.
+enable apt-daily.timer
+enable apt-daily-upgrade.timer
+enable cookie-jar-gateway-firewall.service
+enable cookie-jar-gateway-setup.service
+enable dpkg-db-backup.timer
+enable fstrim.timer
+enable reboot.target
+enable ssh.service
+enable systemd-boot-update.service
+enable systemd-networkd.service
+enable systemd-networkd-wait-online.service
+enable systemd-pstore.service
+enable systemd-resolved.service
+enable systemd-timesyncd.service
+enable unattended-upgrades.service
+enable usbguard.service
+disable *

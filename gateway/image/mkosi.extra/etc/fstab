@@ -1,0 +1,3 @@
+# The partitions have fixed names in the image. /tmp is in memory (tmp.mount).
+PARTUUID=5a7b7a1c-3b1e-4c43-9d0a-0e9d3f0c7e02 /    ext4 noatime,errors=remount-ro,x-systemd.growfs 0 1
+PARTUUID=5a7b7a1c-3b1e-4c43-9d0a-0e9d3f0c7e01 /efi vfat umask=0077,nodev,nosuid,noexec,noatime 0 2

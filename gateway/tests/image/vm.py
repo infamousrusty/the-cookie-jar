@@ -1,0 +1,273 @@
+"""The gateway image in a virtual machine, on a network that ends in this process.
+
+Everything runs in a network namespace of its own (see ``run.sh``), so the machine under
+test reaches this process and nothing else, and no rule or address of the host changes.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final
+
+WRITER: Final = Path(__file__).parents[2] / "write-image.sh"
+FIRMWARE: Final = Path("/usr/share/OVMF")
+TAP: Final = "gw0"
+MAC: Final = "52:54:00:c0:0c:1e"
+#: The network of the machine. ``HOST`` is where its owner works; ``STRANGER`` is a second
+#: address of this process, on the same wire but outside the management networks.
+HOST: Final = "10.77.0.1"
+STRANGER: Final = "10.77.1.1"
+GUEST: Final = "10.77.0.2"
+#: The start partition begins at the first megabyte of the image.
+ESP_OFFSET: Final = 1024 * 1024
+
+
+def run(*command: str | Path, timeout: float = 60, **options: Any) -> str:
+    done = subprocess.run(
+        [str(part) for part in command],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+        timeout=timeout,
+        **options,
+    )
+    return done.stdout
+
+
+def make_network(folder: Path) -> subprocess.Popen[bytes]:
+    """The wire, two addresses on it, and a DHCP and DNS server."""
+    run("ip", "link", "set", "lo", "up")
+    run("ip", "tuntap", "add", TAP, "mode", "tap")
+    for address in (f"{HOST}/16", f"{STRANGER}/16"):
+        run("ip", "address", "add", address, "dev", TAP)
+    run("ip", "link", "set", TAP, "up")
+    return subprocess.Popen(
+        [
+            "dnsmasq",
+            "--keep-in-foreground",
+            "--conf-file=/dev/null",
+            "--user=root",
+            f"--interface={TAP}",
+            "--bind-interfaces",
+            f"--dhcp-range={GUEST},{GUEST},255.255.0.0,1h",
+            f"--dhcp-host={MAC},{GUEST}",
+            f"--dhcp-leasefile={folder / 'leases'}",
+            "--no-resolv",
+            "--no-hosts",
+            f"--address=/deb.debian.org/{HOST}",
+            f"--address=/debian.pool.ntp.org/{HOST}",
+        ]
+    )
+
+
+@contextmanager
+def loop_device(file: Path) -> Iterator[str]:
+    """The file as a disk."""
+    device = run("losetup", "--find", "--show", file).strip()
+    try:
+        yield device
+    finally:
+        run("losetup", "--detach", device)
+
+
+@dataclass
+class Machine:
+    #: As it is downloaded: packed, with the checksum beside it.
+    image: Path
+    folder: Path
+    disk_size: str = "8G"
+    process: subprocess.Popen[bytes] | None = None
+    _control: socket.socket | None = field(default=None, repr=False)
+    _events: list[str] = field(default_factory=list, repr=False)
+
+    def __post_init__(self) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.disk = self.folder / "disk.raw"
+        shutil.copyfile(FIRMWARE / "OVMF_VARS_4M.ms.fd", self.folder / "vars.fd")
+        self.key = self.folder / "key"
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "owner", "-f", self.key)
+        settings = self.folder / "setup.toml"
+        settings.write_text(self.settings())
+        run("truncate", "--size", self.disk_size, self.disk)
+        with loop_device(self.disk) as device:
+            run(WRITER, self.image, device, settings, input=f"{device}\n", timeout=300)
+
+    # The start partition, as its owner sees it on another computer
+
+    @property
+    def _esp(self) -> str:
+        return f"{self.disk}@@{ESP_OFFSET}"
+
+    def put(self, name: str, text: str) -> None:
+        source = self.folder / "put"
+        source.write_text(text, encoding="utf-8")
+        subprocess.run(["mmd", "-D", "s", "-i", self._esp, "::/cookie-jar"], check=False, stderr=-3)
+        run("mcopy", "-o", "-i", self._esp, source, f"::/cookie-jar/{name}")
+
+    def listed(self, folder: str) -> list[str]:
+        return run("mdir", "-b", "-i", self._esp, f"::{folder}").splitlines()
+
+    def settings(self, **changes: str) -> str:
+        values = {
+            "hostname": '"gateway-under-test"',
+            "timezone": '"Europe/London"',
+            "ssh_keys": f'["{self.key.with_suffix(".pub").read_text().strip()}"]',
+            "management": f'["{HOST}/32"]',
+        } | changes
+        return "".join(f"{name} = {text}\n" for name, text in values.items())
+
+    def set_up(self, **changes: str) -> None:
+        self.put("setup.toml", self.settings(**changes))
+
+    # Power
+
+    def start(self) -> None:
+        (self.folder / "monitor").unlink(missing_ok=True)
+        fast = os.access("/dev/kvm", os.R_OK | os.W_OK)
+        self.process = subprocess.Popen(
+            [
+                "qemu-system-x86_64",
+                *("-machine", "q35,smm=on"),
+                *("-accel", "kvm" if fast else "tcg,thread=multi"),
+                *("-cpu", "host" if fast else "max"),
+                *("-smp", "2" if fast else "4"),
+                *("-m", "2048"),
+                "-nodefaults",
+                *("-display", "none"),
+                *("-vga", "std"),
+                *("-global", "driver=cfi.pflash01,property=secure,value=on"),
+                *(
+                    "-drive",
+                    f"if=pflash,format=raw,unit=0,readonly=on,file={FIRMWARE}/OVMF_CODE_4M.ms.fd",
+                ),
+                *("-drive", f"if=pflash,format=raw,unit=1,file={self.folder}/vars.fd"),
+                *("-drive", f"if=none,id=disk,format=raw,discard=unmap,file={self.disk}"),
+                *("-device", "nvme,drive=disk,serial=gateway,bootindex=1"),
+                *("-netdev", f"tap,id=net,ifname={TAP},script=no,downscript=no"),
+                *("-device", f"e1000e,netdev=net,mac={MAC}"),
+                *("-device", "qemu-xhci,id=usb"),
+                *("-device", "i6300esb"),
+                *("-serial", f"file:{self.folder}/serial.log"),
+                *("-qmp", f"unix:{self.folder}/monitor,server=on,wait=off"),
+            ],
+            stderr=(self.folder / "qemu.log").open("ab"),
+        )
+        deadline = time.monotonic() + 20
+        while not (self.folder / "monitor").exists():
+            if time.monotonic() > deadline or self.process.poll() is not None:
+                raise RuntimeError("QEMU did not start")
+            time.sleep(0.1)
+        self._control = socket.socket(socket.AF_UNIX)
+        self._control.settimeout(30)
+        self._control.connect(str(self.folder / "monitor"))
+        self._lines = self._control.makefile("r", encoding="utf-8")
+        self._lines.readline()
+        self.monitor("qmp_capabilities")
+
+    def monitor(self, command: str, **arguments: Any) -> Any:
+        assert self._control and self.process
+        if (code := self.process.poll()) is not None:
+            raise RuntimeError(f"QEMU has ended with {code}")
+        self._control.sendall(json.dumps({"execute": command, "arguments": arguments}).encode())
+        while True:
+            answer = json.loads(self._lines.readline())
+            if "event" in answer:
+                self._events.append(answer["event"])
+            if "return" in answer:
+                return answer["return"]
+            if "error" in answer:
+                raise RuntimeError(answer["error"]["desc"])
+
+    def happened(self, name: str) -> bool:
+        """Whether this happened since the last time that it was asked for, such as ``RESET``."""
+        self.monitor("query-status")
+        found = name in self._events
+        self._events.clear()
+        return found
+
+    def wait_for_event(self, name: str, timeout: float) -> None:
+        deadline = time.monotonic() + timeout
+        while not self.happened(name):
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"no {name} after {timeout:.0f} s; see {self.screen(name)}")
+            time.sleep(0.5)
+
+    def screen(self, name: str) -> Path:
+        target = self.folder / f"{name}.png"
+        self.monitor("screendump", filename=str(target), format="png")
+        return target
+
+    def disconnect(self) -> None:
+        if self._control:
+            self._lines.close()
+            self._control.close()
+            self._control = None
+
+    def cut_power(self) -> None:
+        self.disconnect()
+        if self.process:
+            self.process.kill()
+            self.process.wait()
+            self.process = None
+
+    def shut_down(self) -> None:
+        self.root("systemctl --no-block poweroff")
+        assert self.process
+        self.process.wait(timeout=120)
+        self.cut_power()
+
+    # The network
+
+    def ssh(
+        self,
+        command: str,
+        *,
+        user: str = "gateway",
+        source: str = HOST,
+        key: Path | None = None,
+        timeout: float = 90,
+        check: bool = True,
+        given: Path = Path(os.devnull),
+    ) -> subprocess.CompletedProcess[str]:
+        with given.open("rb") as stdin:
+            done = subprocess.run(
+                [
+                    *("ssh", "-F", "/dev/null", "-i", str(key or self.key), "-b", source),
+                    *("-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=8"),
+                    *("-o", f"UserKnownHostsFile={self.folder}/known"),
+                    *("-o", "StrictHostKeyChecking=accept-new"),
+                    *("-o", "LogLevel=ERROR", f"{user}@{GUEST}", command),
+                ],
+                stdin=stdin,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        said = f"{command}: {done.returncode}: {done.stdout[-3000:]}\n{done.stderr}"
+        assert not check or done.returncode == 0, said
+        return done
+
+    def root(self, command: str, **options: Any) -> str:
+        return self.ssh(f"sudo bash -euo pipefail -c {shlex.quote(command)}", **options).stdout
+
+    def send(self, file: Path, target: str) -> None:
+        self.root(f"cat > {target}", given=file)
+
+    def wait_for_ssh(self, timeout: float = 300) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            assert self.process and self.process.poll() is None, "the machine is off"
+            if self.ssh("true", check=False).returncode == 0:
+                return
+            time.sleep(1)
+        raise TimeoutError(f"no SSH after {timeout:.0f} s; see {self.screen('no-ssh')}")
