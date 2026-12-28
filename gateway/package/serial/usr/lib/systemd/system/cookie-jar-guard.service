@@ -1,0 +1,51 @@
+[Unit]
+Description=Pass the serial devices on to The Cookie Jar
+Documentation=https://github.com/infamousrusty/the-cookie-jar/tree/main/gateway
+After=systemd-tmpfiles-setup.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/cookie-jar-serial/guard.py
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=always
+RestartSec=2s
+# Time to end the scans of every device.
+TimeoutStopSec=30s
+
+User=cookie-jar-guard
+# Which devices still have to be told to stop.
+StateDirectory=cookie-jar-guard
+StateDirectoryMode=0700
+CapabilityBoundingSet=
+DevicePolicy=closed
+IPAddressDeny=any
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=128M
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+TasksMax=32
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

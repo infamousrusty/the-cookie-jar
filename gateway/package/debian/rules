@@ -1,0 +1,15 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@ --with installsysusers
+
+# What runs is said in the preset (see postinst). Nothing is ever stopped or started
+# here, above all not the firewall: every update is followed by a restart anyway.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
+
+# usbguard refuses to start if others can read its rules.
+execute_after_dh_fixperms:
+	chmod 0700 debian/cookie-jar-gateway-os/etc/cookie-jar-gateway/usb.d
+	chmod 0600 debian/cookie-jar-gateway-os/etc/cookie-jar-gateway/usb.d/00-base.conf \
+	  debian/cookie-jar-gateway-os/etc/cookie-jar-gateway/usbguard-daemon.conf

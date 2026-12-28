@@ -1,0 +1,58 @@
+[Unit]
+Description=Serial device %i for The Cookie Jar
+Documentation=https://github.com/infamousrusty/the-cookie-jar/tree/main/gateway
+BindsTo=dev-%i.device
+After=dev-%i.device systemd-tmpfiles-setup.service
+# So that it stops after the guard, which still has to tell the device something then.
+Before=cookie-jar-guard.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+# One at a time, only at a local socket, and nobody is thrown out by the next one.
+# There is no control port ("admin"): it had a fault up to version 4.6.9, and nothing
+# here needs it.
+ExecStart=/usr/sbin/ser2net -n -u -Y 'connection: &device\n\
+  accepter: unix(perm=660),/run/cookie-jar-serial/%i/socket\n\
+  connector: serialdev(nouucplock=true),/dev/%i,115200n81,local\n\
+  options:\n\
+    kickolduser: false\n\
+    max-connections: 1\n'
+Restart=on-failure
+RestartSec=2s
+RuntimeDirectory=cookie-jar-serial/%i
+RuntimeDirectoryMode=0750
+
+User=cookie-jar-serial
+Group=cookie-jar-guard
+SupplementaryGroups=dialout
+DevicePolicy=closed
+DeviceAllow=/dev/%i rw
+UMask=0007
+
+CapabilityBoundingSet=
+IPAddressDeny=any
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=64M
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+TasksMax=16

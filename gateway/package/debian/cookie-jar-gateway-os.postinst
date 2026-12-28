@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+# The image applies the whole preset once. An update applies it to our own units
+# only, so that a new one runs and what the owner changed elsewhere stays.
+if [ "$1" = configure ] && [ -n "$2" ]; then
+  for unit in /usr/lib/systemd/system/cookie-jar-gateway-*.service; do
+    systemctl preset "$(basename "$unit")"
+  done
+fi
+
+#DEBHELPER#

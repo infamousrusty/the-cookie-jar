@@ -1,0 +1,17 @@
+# Copy this file to setup.toml, change it, and give it to write-image.sh. It is
+# taken over at the first start and then removed from the gateway's start partition.
+
+# Who may sign in as "gateway": the public keys, from files that end in .pub.
+# There is no password, and nobody can sign in at the screen.
+ssh_keys = [
+  "ssh-ed25519 AAAA... you@your-computer",
+]
+
+# From where: the networks, or single addresses, of the computers you work on.
+# Everybody else finds nothing at the gateway's address.
+management = [
+  "192.168.1.0/24",
+]
+
+hostname = "cookie-jar-gateway"
+timezone = "Europe/London"

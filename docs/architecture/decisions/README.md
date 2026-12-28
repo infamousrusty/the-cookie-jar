@@ -44,3 +44,5 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0034 | [One product: the app installs its Home Assistant integration](0034-one-product-the-app-installs-its-integration.md) | accepted | 2026-12-25 |
 | 0035 | [Listen for several things in turns, run by the app](0035-listen-for-several-things-in-turns.md) | accepted | 2026-12-25 |
 | 0036 | [Decide by class who may use a command](0036-decide-by-class-who-may-use-a-command.md) | accepted | 2026-12-26 |
+| 0081 | [A separate Debian gateway for remote devices](0081-a-separate-debian-gateway-for-remote-devices.md) | proposed | 2026-12-28 |
+| 0082 | [Let the gateway decide what a serial device is sent](0082-let-the-gateway-decide-what-a-serial-device-is-sent.md) | proposed | 2026-12-28 |
