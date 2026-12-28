@@ -30,6 +30,9 @@ ESPHome native OTA is **authenticated** (password) and integrity-checked, and
 HA shows update availability per node. This is materially better than the stock
 firmware's unsigned OTA — prefer it for any unit you can reflash.
 
+A board that is only for testing radios takes the
+[development image](development-image.md) instead.
+
 ## 3. Route 2 — bridge provisioning (stock firmware kept)
 
 1. Wire a USB-UART tap to the WROOM→C5 line (read-only TX tap by default).

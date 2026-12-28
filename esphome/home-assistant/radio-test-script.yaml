@@ -1,0 +1,189 @@
+# Home Assistant script: one test board sends, the other listens, and the result
+# is pass, fail, inconclusive or error. See docs/development-image.md.
+#
+# To add it: Settings > Automations & scenes > Scripts > Create script, then
+# "Edit in YAML" in the menu, and paste this whole file.
+alias: Cookie Jar radio test
+description: >-
+  Sends harmless numbered Bluetooth messages from one test board and counts them
+  on the other.
+icon: mdi:access-point-check
+mode: single
+fields:
+  sender:
+    name: Sender
+    required: true
+    selector:
+      device:
+        filter:
+          - integration: esphome
+            manufacturer: the-cookie-jar
+            model: development-image
+  listener:
+    name: Listener
+    required: true
+    selector:
+      device:
+        filter:
+          - integration: esphome
+            manufacturer: the-cookie-jar
+            model: development-image
+  seconds:
+    name: Duration
+    default: 20
+    required: true
+    selector:
+      number: {min: 5, max: 60, unit_of_measurement: s}
+  answers:
+    name: Send answers back
+    description: The listener answers every message over the air, and the sender counts the answers.
+    default: false
+    required: true
+    selector:
+      boolean: {}
+  needed:
+    name: Needed to pass
+    description: The share of the messages that has to arrive.
+    default: 90
+    required: true
+    selector:
+      number: {min: 1, max: 100, unit_of_measurement: "%"}
+sequence:
+  - variables:
+      # A board's actions are named after it: cookie_jar_test_ and the end of its address.
+      boards: >-
+        {% set found = namespace(names=[]) %}
+        {% for board in [sender, listener] %}
+          {% set macs = device_attr(board, 'connections') | selectattr(0, 'eq', 'mac') | map(attribute=1) | list %}
+          {% set found.names = found.names
+             + ['esphome.cookie_jar_test_' ~ (macs | first | default('')).replace(':', '')[-6:] | lower] %}
+        {% endfor %}
+        {{ found.names }}
+      # It starts with a letter, so that it is never taken for a number.
+      run_id: "{{ 'a%03x%04x%04x%04x' | format(range(4096) | random, range(65536) | random, range(65536) | random, range(65536) | random) }}"
+      duration: "{{ seconds | default(20) | int }}"
+      with_answers: "{{ answers | default(false) | bool }}"
+      share: "{{ needed | default(90) | int }}"
+      # An answer is on air for a second, so messages with answers go more slowly.
+      interval_ms: "{{ 2000 if answers | default(false) | bool else 1000 }}"
+  - if: "{{ sender == listener }}"
+    then:
+      - variables:
+          response: {result: error, why: Choose two different boards.}
+      - action: persistent_notification.create
+        data:
+          title: "Radio test: error"
+          message: "{{ response.why }}"
+      - stop: The test did not start.
+        response_variable: response
+
+  # What stays when a board does not answer.
+  - variables:
+      listening: {accepted: false, refusal: no answer}
+      sending: {accepted: false, refusal: no answer}
+      sent_report: {}
+      heard_report: {}
+
+  # The listener first, so that it is ready for message 1.
+  - if: "{{ with_answers }}"
+    then:
+      - action: "{{ boards[1] }}_echo"
+        data:
+          run_id: "{{ run_id }}"
+          seconds: "{{ duration + 6 }}"
+        response_variable: listening
+        continue_on_error: true
+    else:
+      - action: "{{ boards[1] }}_listen"
+        data:
+          run_id: "{{ run_id }}"
+          seconds: "{{ duration + 6 }}"
+        response_variable: listening
+        continue_on_error: true
+  - if: "{{ listening.accepted }}"
+    then:
+      - delay: {seconds: 2}
+      - action: "{{ boards[0] }}_broadcast"
+        data:
+          run_id: "{{ run_id }}"
+          seconds: "{{ duration }}"
+          interval_ms: "{{ interval_ms }}"
+          hear_echoes: "{{ with_answers }}"
+        response_variable: sending
+        continue_on_error: true
+  - if: "{{ sending.accepted }}"
+    then:
+      - delay: {seconds: "{{ duration + 1 }}"}
+  - action: "{{ boards[0] }}_stop"
+    continue_on_error: true
+  - action: "{{ boards[1] }}_stop"
+    continue_on_error: true
+  - action: "{{ boards[0] }}_report"
+    response_variable: sent_report
+    continue_on_error: true
+  - action: "{{ boards[1] }}_report"
+    response_variable: heard_report
+    continue_on_error: true
+
+  - variables:
+      outcome: >-
+        {% set sent = sent_report.sent | default(0) | int %}
+        {% if not listening.accepted %}
+          {{ {'result': 'error', 'why': 'The listener refused: ' ~ listening.refusal} }}
+        {% elif not sending.accepted %}
+          {{ {'result': 'error', 'why': 'The sender refused: ' ~ sending.refusal} }}
+        {% elif sent_report.run_id | default('') != run_id %}
+          {{ {'result': 'error', 'why': 'The sender did not report on this test.'} }}
+        {% elif heard_report.run_id | default('') != run_id %}
+          {{ {'result': 'error', 'why': 'The listener did not report on this test.'} }}
+        {% elif sent_report.end != 'finished' or sent == 0 %}
+          {{ {'result': 'error', 'why': 'The sender did not finish: ' ~ sent_report.end} }}
+        {% elif heard_report.end not in ['stopped', 'finished'] %}
+          {{ {'result': 'inconclusive', 'why': 'The listener ended early: ' ~ heard_report.end} }}
+        {% elif (heard_report.elapsed_ms - heard_report.listening_ms) * 10 > sent_report.elapsed_ms %}
+          {{ {'result': 'inconclusive', 'why': 'The listener was not listening all the time.'} }}
+        {% elif heard_report.heard * 100 < sent * share %}
+          {{ {'result': 'fail', 'why': 'Too few messages arrived.'} }}
+        {% elif with_answers and sent_report.heard * 100 < sent * share %}
+          {{ {'result': 'fail', 'why': 'The messages arrived, but too few answers came back.'} }}
+        {% else %}
+          {{ {'result': 'pass', 'why': 'Enough messages arrived.'} }}
+        {% endif %}
+  - action: persistent_notification.create
+    data:
+      title: "Radio test: {{ outcome.result }}"
+      message: >-
+        {{ outcome.why }}
+
+
+        | | |
+
+        |---|---|
+
+        | Sender | {{ device_attr(sender, 'name') }} |
+
+        | Listener | {{ device_attr(listener, 'name') }} |
+
+        | Sent | {{ sent_report.sent | default('none') }} |
+
+        | Heard | {{ heard_report.heard | default('none') }} (numbers {{ heard_report.heard_numbers | default('none', true) }}) |
+
+        | Answers heard | {{ sent_report.heard | default('none') if with_answers else 'not asked for' }} |
+
+        | Signal | {{ heard_report.rssi_median | default('none') }} dBm in the middle,
+        {{ heard_report.rssi_min | default('none') }} to {{ heard_report.rssi_max | default('none') }} |
+
+        | Listening | {{ (heard_report.listening_ms | default(0) / 1000) | round(1) }} s |
+
+        | Transmit power level | {{ sent_report.power_level | default('none') }} (8 is 0 dBm) |
+
+        | Run | {{ run_id }} |
+  - variables:
+      response:
+        result: "{{ outcome.result }}"
+        why: "{{ outcome.why }}"
+        run_id: "{{ run_id }}"
+        sender: "{{ sent_report }}"
+        listener: "{{ heard_report }}"
+  - stop: The test has ended.
+    response_variable: response

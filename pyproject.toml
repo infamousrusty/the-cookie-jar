@@ -78,7 +78,7 @@ exclude_dirs = ["bridge/tests", "firmware"]
 # pytest + coverage.
 # ---------------------------------------------------------------------------
 [tool.pytest.ini_options]
-testpaths = ["bridge/tests"]
+testpaths = ["bridge/tests", "tests/firmware"]
 pythonpath = ["bridge"]
 addopts = "-q"
 
