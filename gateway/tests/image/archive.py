@@ -21,6 +21,7 @@ class Archive:
         self.folder = base / "www"
         self._work = base / "work"
         self._work.mkdir()
+        self._published = 0
         self._homes = [base / "right", base / "wrong"]
         for home in self._homes:
             home.mkdir(mode=0o700)
@@ -76,4 +77,6 @@ class Archive:
         )
         target = self.folder / "dists/trixie-security/InRelease"
         self._gpg(self._homes[other_key], "--clearsign", "--output", target, release)
-        os.utime(target)
+        # HTTP counts in whole seconds: two versions of the same second look like one.
+        self._published = max(int(time.time()) - BEHIND, self._published + 1)
+        os.utime(target, (self._published, self._published))
