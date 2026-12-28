@@ -1,4 +1,4 @@
-"""Buttons on a Biscuit's device page: start a passive scan, stop a scan.
+"""Buttons on a Biscuit's device page: start a passive scan, stop a scan, let go of it.
 
 A claimed Biscuit reports nothing until it is told to scan, and a deployment
 that reaches its Biscuits only through a Bluetooth proxy has no other operator
@@ -13,6 +13,9 @@ They are deliberately not a second way to run the catalogue:
   because it goes through ``async_run_command(..., allow_gated=False)``, where
   the shared core refuses every gated key whatever the options say;
 * everything else stays on the ``run_command`` action, behind the interlocks.
+
+"Release for 10 minutes" sends the Biscuit nothing. It ends the link, so that the
+phone app can have it, and Home Assistant takes it back afterwards (ADR-0038).
 """
 
 from __future__ import annotations
@@ -22,10 +25,11 @@ from dataclasses import dataclass
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import async_run_command, async_stop_scan
+from . import async_release, async_run_command, async_stop_scan
 from .const import CONF_ADDRESS
 from .core import audit
 from .core.audit import Caller
@@ -61,6 +65,12 @@ BUTTONS: tuple[BiscuitButtonDescription, ...] = (
         icon="mdi:stop-circle-outline",
         command_key=None,
     ),
+)
+RELEASE = ButtonEntityDescription(
+    key="release",
+    translation_key="release",
+    icon="mdi:bluetooth-off",
+    entity_category=EntityCategory.CONFIG,
 )
 
 
@@ -100,27 +110,31 @@ async def async_setup_entry(
 ) -> None:
     address = entry.data[CONF_ADDRESS]
     async_add_entities(
-        BiscuitButton(entry, address, description) for description in offered_buttons()
+        [
+            *(BiscuitButton(entry, address, description) for description in offered_buttons()),
+            BiscuitReleaseButton(entry, address, RELEASE),
+        ]
     )
 
 
-class BiscuitButton(ButtonEntity):
-    """Sends one fixed command to the Biscuit when pressed.
-
-    Always available: a press on a Biscuit whose link has dropped reconnects,
-    and one that cannot be reached fails with the reason shown to the user.
-    """
+class _Button(ButtonEntity):
+    """Always available: a press that comes to nothing says why."""
 
     _attr_has_entity_name = True
-    entity_description: BiscuitButtonDescription
 
     def __init__(
-        self, entry: ConfigEntry, address: str, description: BiscuitButtonDescription
+        self, entry: ConfigEntry, address: str, description: ButtonEntityDescription
     ) -> None:
         self.entity_description = description
         self._entry = entry
         self._attr_unique_id = f"{address}_btn_{description.key}"
         self._attr_device_info = biscuit_device_info(entry, address)
+
+
+class BiscuitButton(_Button):
+    """Sends one fixed command to the Biscuit when pressed, and connects first if need be."""
+
+    entity_description: BiscuitButtonDescription
 
     async def async_press(self) -> None:
         key = self.entity_description.command_key
@@ -130,3 +144,10 @@ class BiscuitButton(ButtonEntity):
             await async_run_command(
                 self.hass, self._entry, key, allow_gated=False, caller=Caller(audit.BUTTON)
             )
+
+
+class BiscuitReleaseButton(_Button):
+    """Ends the link for ten minutes."""
+
+    async def async_press(self) -> None:
+        await async_release(self.hass, self._entry)

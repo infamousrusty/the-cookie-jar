@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 from homeassistant.components.bluetooth import BaseHaRemoteScanner
 
@@ -109,6 +110,8 @@ class FakeLink:
         self.hold: asyncio.Event | None = None  # set to delay establish_connection
         self.hold_closing: asyncio.Event | None = None  # and to delay a disconnect
         self.establishing = 0
+        # When it was last heard; None: it is heard all the time.
+        self.heard_at: float | None = None
         self._callbacks: dict[FakeClient, object] = {}
 
     @property
@@ -120,6 +123,15 @@ class FakeLink:
         if self.reachable or (not connectable and self.passive_scanners):
             return object()
         return None
+
+    def last_service_info(self, _hass, _address, connectable=True):
+        """Like the manager: when the device was last heard, by the integration's clock."""
+        if self.device_from_address(_hass, _address, connectable) is None:
+            return None
+        from custom_components.the_cookie_jar import link
+
+        now = link.time.monotonic() + 0.001
+        return SimpleNamespace(time=now if self.heard_at is None else self.heard_at)
 
     def scanner_devices(self, _hass, _address, connectable=True):
         scanners = self.connectable_scanners + ([] if connectable else self.passive_scanners)
@@ -143,7 +155,7 @@ class FakeLink:
 
 
 class FakeClock:
-    """Replaces the ``time`` module inside the coordinator only.
+    """Replaces the ``time`` module inside the connection and its keeper only.
 
     The event loop keeps the real clock, so timers still run.
     """

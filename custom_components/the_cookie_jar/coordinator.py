@@ -5,6 +5,8 @@ Crucially this does NOT require a Bluetooth adapter on the Home Assistant host:
 connection over the best available path, including an **ESPHome Bluetooth Proxy**
 node with active connections. Proxy-only deployments are first-class.
 
+When to connect is decided in ``link.py`` (ADR-0038), and by whoever sends a command.
+
 Parsing, data minimisation, command policy and the bounded reassembly of
 notifications into lines are the project's shared, unit-tested core (vendored
 under ./core/). This module is the HA/Bluetooth glue.
@@ -36,7 +38,7 @@ from homeassistant.helpers.event import async_call_later
 from .capture import CaptureSession
 from .capture_buffer import RX, TX
 from .const import (
-    ANSWER_WITHIN_SECONDS,
+    AVAILABLE_AFTER_LOSS_SECONDS,
     CMD_CHAR,
     DEFAULT_MIN_RSSI,
     DIS_FIRMWARE_CHAR,
@@ -44,9 +46,9 @@ from .const import (
     DIS_SOFTWARE_CHAR,
     DOMAIN,
     LINE_ERROR_LOG_INTERVAL_SECONDS,
+    RELEASE_SECONDS,
     RSP_CHAR,
     SETTINGS_CHAR,
-    STALE_AFTER_SECONDS,
     STATUS_CHAR,
     UPDATE_COOLDOWN_SECONDS,
 )
@@ -72,6 +74,7 @@ from .core.sighting import (
     sighting,
 )
 from .core.stream import TIME_SYNC_MIN_INTERVAL, LineAssembler, MinInterval
+from .link import LinkKeeper, StartTask, Unreachable
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,7 +87,11 @@ class Reachability(StrEnum):
     NOT_SEEN = "not_seen"  # no scanner hears it at all
 
 
-class BiscuitUnreachableError(RuntimeError):
+class CalledOffError(RuntimeError):
+    """The command is no longer wanted; it was not written."""
+
+
+class BiscuitUnreachableError(Unreachable):
     """No scanner that can open a connection currently hears the Biscuit.
 
     Raised before any connection is attempted, so it is told apart from a
@@ -96,6 +103,8 @@ class BiscuitUnreachableError(RuntimeError):
     def __init__(self, address: str, reachability: Reachability, scanners: tuple[str, ...]) -> None:
         self.address = address
         self.reachability = reachability
+        self.code = reachability.value
+        self.misconfigured = reachability is Reachability.PASSIVE_ONLY
         self.scanners = scanners
         if reachability is Reachability.PASSIVE_ONLY:
             heard_by = ", ".join(scanners) or "a passive scanner"
@@ -240,6 +249,9 @@ class BiscuitConnection:
         # client holding the Biscuit's single central slot.
         self._connect_lock = asyncio.Lock()
         self._closed = False
+        self._keeper = LinkKeeper(
+            hass, address, self.async_connect, self._why_unreachable, self._notify_listeners
+        )
         self._lines = LineAssembler()
         # Holds nothing until a Home Assistant administrator opens a bounded
         # window (ADR-0027). The app's capture_enabled option turns the app's
@@ -283,13 +295,10 @@ class BiscuitConnection:
         # self-diagnostics / health (surfaced to HA device health)
         self.last_seen: float | None = None  # wall clock, for display only
         self._last_seen_monotonic: float | None = None  # for interval arithmetic
-        self._last_sent_monotonic: float | None = None
-        self._unanswered: CALLBACK_TYPE | None = None  # cancels ``_look_for_answer``
+        # Ends the time for which a lost link does not count yet (``is_available``).
+        self._just_lost: CALLBACK_TYPE | None = None
         self.connection_path: str = "unknown"  # "proxy" | "local" | "unknown"
         self.connection_source: str = ""  # scanner/proxy name
-        # How the Bluetooth stack heard the Biscuit at the last connect attempt:
-        # a Reachability value, or "unknown" before the first attempt.
-        self.reachability: str = "unknown"
         self.connect_failures = 0
         self.line_errors = 0
 
@@ -315,9 +324,47 @@ class BiscuitConnection:
 
     # -- connection ------------------------------------------------------
 
-    async def async_connect(self) -> None:
+    @callback
+    def async_keep_connected(self, start_task: StartTask) -> None:
+        """Connect when the Biscuit is heard, and again when the link is lost."""
+        self._keeper.start(start_task)
+
+    @property
+    def released_for(self) -> float:
+        """How many seconds the Biscuit is still left to somebody else; 0 when it is not."""
+        return 0.0 if self.connected else self._keeper.held_off_for
+
+    async def async_release(self) -> None:
+        """Leave the Biscuit to somebody else, the phone app for one, for ten minutes.
+
+        What it is doing goes on. A command that is sent to it meanwhile takes it
+        back. The app's scans that take turns are such commands: they end (ADR-0035).
+        """
+        self._keeper.hold_off(RELEASE_SECONDS)
+        self.scan.asked(by_app=False)
+        await self.async_disconnect()
+        # A command that was connecting all the while has taken it back since. It was
+        # asked for before the release.
+        self._keeper.hold_off(RELEASE_SECONDS)
+
+    def _why_unreachable(self) -> BiscuitUnreachableError | None:
+        try:
+            _async_connectable_device(self.hass, self.address)
+        except BiscuitUnreachableError as exc:
+            return exc
+        return None
+
+    @property
+    def reachability(self) -> str:
+        """How the Bluetooth stack hears the Biscuit now; one with a link says nothing."""
+        why = None if self.connected else self._why_unreachable()
+        return (why.reachability if why else Reachability.CONNECTABLE).value
+
+    async def async_connect(self, wanted: Callable[[], bool] = lambda: True) -> None:
+        """See to it that there is a link, unless by then nobody wants it any more."""
         async with self._connect_lock:
-            await self._async_connect_locked()
+            if wanted() and not (self.connected and self._client is not None):
+                await self._async_connect_locked()
 
     async def _async_connect_locked(self) -> None:
         from bleak_retry_connector import (
@@ -328,16 +375,12 @@ class BiscuitConnection:
         if self._closed:
             # The connection that takes the place of this one would find the slot taken.
             raise RuntimeError(f"{self.address} is being set up anew")
-        if self.connected and self._client is not None:
-            return
 
         try:
             ble_device = _async_connectable_device(self.hass, self.address)
-        except BiscuitUnreachableError as exc:
+        except BiscuitUnreachableError:
             self.connect_failures += 1
-            self.reachability = exc.reachability.value
             raise
-        self.reachability = Reachability.CONNECTABLE.value
         client = None
         try:
             client = await establish_connection(
@@ -350,8 +393,9 @@ class BiscuitConnection:
             self._time_sync_gate.reset()
             self._client = client
             await client.start_notify(RSP_CHAR, self._on_notify)
-        except Exception:
-            self.connect_failures += 1
+        except BaseException as exc:  # an attempt can be called off as well
+            if isinstance(exc, Exception):
+                self.connect_failures += 1
             self._client = None
             if client is not None:
                 # The Biscuit accepts one central: a half-open client left
@@ -362,6 +406,8 @@ class BiscuitConnection:
             self.connect_failures += 1
             raise RuntimeError(f"{self.address} disconnected while subscribing")
         self.connected = True
+        self._no_longer_just_lost()
+        self._keeper.up()
         self.last_error = ""
         self._mark_seen()
         self._update_connection_path()
@@ -411,10 +457,16 @@ class BiscuitConnection:
             _LOGGER.debug("disconnect failed: %s", exc)
 
     @callback
-    def _mark_disconnected(self) -> None:
+    def _mark_disconnected(self, *, asked: bool) -> None:
+        if asked:
+            self._no_longer_just_lost()
+        elif self.connected:
+            self._just_lost = async_call_later(
+                self.hass, AVAILABLE_AFTER_LOSS_SECONDS, self._lost_for_good
+            )
         self.connected = False
+        self._keeper.ended(asked=asked)
         self.scan.lost()
-        self._stop_waiting_for_answer()
         # A partial line from this link must not be joined to the next one.
         self._lines.reset()
         # Drop a merged update that is still owed; the state is written now.
@@ -431,12 +483,35 @@ class BiscuitConnection:
         if client is not self._client:
             return  # a client we already let go of (deliberate disconnect)
         self._client = None
-        self._mark_disconnected()
-        _LOGGER.info("Biscuit %s disconnected", self.address)
+        self._mark_disconnected(asked=False)
+        _LOGGER.info("the link to Biscuit %s was lost", self.address)
+
+    async def _async_give_up(self, client) -> None:
+        """A link that takes no command is none, also when nobody reports its end.
+
+        A Bluetooth service on the host that crashed reports nothing, for one.
+        """
+        if client is not self._client:
+            return  # it was reported meanwhile
+        async with self._connect_lock:
+            self._on_disconnected(client)
+            await self._async_close(client)
+
+    @callback
+    def _lost_for_good(self, _now: datetime.datetime) -> None:
+        self._just_lost = None
+        self._notify_listeners()
+
+    @callback
+    def _no_longer_just_lost(self) -> None:
+        if self._just_lost is not None:
+            self._just_lost()
+            self._just_lost = None
 
     async def async_close(self) -> None:
         """Disconnect for good: also a command that is waiting now does not connect again."""
         self._closed = True
+        await self._keeper.stop()
         await self.async_disconnect()
 
     async def async_disconnect(self) -> None:
@@ -444,12 +519,25 @@ class BiscuitConnection:
             client, self._client = self._client, None
             if client is not None:
                 await self._async_close(client)
-            self._mark_disconnected()
+            self._mark_disconnected(asked=True)
 
-    async def async_send(self, cmd: str, *, shown: str | None = None) -> None:
-        """Write one command. ``shown`` is the same without a password that is in it."""
-        if not self.connected or self._client is None:
-            await self.async_connect()
+    async def async_send(
+        self,
+        cmd: str,
+        *,
+        shown: str | None = None,
+        wanted: Callable[[], bool] = lambda: True,
+    ) -> None:
+        """Write one command. ``shown`` is the same without a password that is in it.
+
+        ``wanted`` is asked at the moment that it is to be written: connecting can
+        take a minute.
+        """
+        # Also when there is a link: it can have come up a moment ago, and what waited
+        # for it goes first. They are written in the order in which they came.
+        await self.async_connect(wanted)
+        if not wanted():
+            raise CalledOffError(f"{self.address}: the command is no longer wanted")
         client = self._client
         if client is None:
             raise RuntimeError(f"{self.address} is not connected")
@@ -459,33 +547,11 @@ class BiscuitConnection:
         self.capture.record(TX, cmd if shown is None else shown)
         self.last_error = ""  # it was about an earlier command
         self.scan.writing(cmd)
-        await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
-        if client is not self._client:
-            return  # the link was lost meanwhile
-        self._last_sent_monotonic = time.monotonic()
-        self._stop_waiting_for_answer()
-        self._unanswered = async_call_later(self.hass, ANSWER_WITHIN_SECONDS, self._look_for_answer)
-
-    @callback
-    def _look_for_answer(self, _now: datetime.datetime) -> None:
-        """The time to answer a command is over: ``is_available`` may say something else now.
-
-        Nothing else would tell the entities: a Biscuit that is silent sends no
-        notification. One that was heard shortly before the command is given up
-        on later, so this looks again then.
-        """
-        self._unanswered = None
-        seen, sent = self._last_seen_monotonic, self._last_sent_monotonic
-        if self.is_available() and seen is not None and sent is not None and seen < sent:
-            left = STALE_AFTER_SECONDS - (time.monotonic() - seen)
-            self._unanswered = async_call_later(self.hass, left, self._look_for_answer)
-        self._notify_listeners()
-
-    @callback
-    def _stop_waiting_for_answer(self) -> None:
-        if self._unanswered is not None:
-            self._unanswered()
-            self._unanswered = None
+        try:
+            await client.write_gatt_char(CMD_CHAR, cmd.encode("utf-8"), response=False)
+        except Exception:
+            await self._async_give_up(client)
+            raise
 
     # -- notify handling -------------------------------------------------
 
@@ -606,20 +672,14 @@ class BiscuitConnection:
         return max(0.0, time.monotonic() - self._last_seen_monotonic)
 
     def is_available(self) -> bool:
-        """Health signal for HA: connected and seen within the stale window.
+        """Health signal for HA: there is a link, or it was lost a moment ago.
 
-        A proxy-only deployment uses this to tell when a Biscuit has dropped even
-        though the integration is still loaded. A Biscuit whose scan finds
-        nothing is silent: one that has just been sent a command is given the
-        time to answer it.
+        A Biscuit that has nothing to say is silent, and is there all the same: the
+        radio notices by itself when it is not. When it was last heard is shown
+        beside it. A link that is back within ``AVAILABLE_AFTER_LOSS_SECONDS`` was
+        never away for the entities. One that was ended on purpose is gone at once.
         """
-        if not self.connected:
-            return False
-        sent = self._last_sent_monotonic
-        if sent is not None and time.monotonic() - sent < ANSWER_WITHIN_SECONDS:
-            return True
-        since = self.seconds_since_seen()  # never None once connected
-        return since is not None and since < STALE_AFTER_SECONDS
+        return self.connected or self._just_lost is not None
 
     def health_snapshot(self) -> dict:
         since = self.seconds_since_seen()

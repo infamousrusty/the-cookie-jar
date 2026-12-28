@@ -113,6 +113,9 @@ export const ERRORS = {
     "Home Assistant's side is older than this app and cannot do this." + SEE_DEVICES,
   ha_unauthorized: "Home Assistant refused this app's access.",
   ha_unavailable: "Home Assistant is not answering.",
+  outcome_unknown:
+    "Home Assistant did not say in time what became of that command. The Biscuit may still carry it out, so look at what it does before you send it again.",
+  stopped_meanwhile: "That was called off: the Biscuit was stopped or released after it.",
   ha_restarting: "Home Assistant is restarting. This page carries on by itself when it is back.",
   restart_refused:
     "Home Assistant refused to restart. It does so while its configuration has an error, or while it is updating its database. Its log, and a notification there, say which.",

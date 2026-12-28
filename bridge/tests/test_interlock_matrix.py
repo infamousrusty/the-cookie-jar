@@ -382,8 +382,18 @@ class HomeAssistant:
     async def gates(self, _device_id: str, _key: str) -> bool:
         return True
 
+    def in_order(self, _device_id: str) -> bool:
+        return True
+
     async def command(
-        self, device_id: str, key: str, *, args: str, confirm: str, user: str | None
+        self,
+        device_id: str,
+        key: str,
+        *,
+        args: str,
+        confirm: str,
+        user: str | None,
+        objection: object = None,
     ) -> str:
         self.asked.append({"device": device_id, "key": key, "args": args, "confirm": confirm})
         if self._reason:

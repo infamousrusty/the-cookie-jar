@@ -191,7 +191,7 @@ async def test_a_claim_under_the_new_name_keeps_the_entities(hass, link, old_int
     assert kept.config_entry_id == after.entry_id
     assert kept.id == renamed.id  # what an automation made in the editor refers to
     assert (kept.name, kept.area_id) == ("What it does", area.id)
-    assert hass.states.get(kept.entity_id).state == "idle"  # ours, not "old"
+    assert hass.states.get(kept.entity_id).state == "unknown"  # ours, not "old"
     assert registry.async_get(off).platform == DOMAIN
     assert registry.async_get(off).disabled_by is er.RegistryEntryDisabler.USER
     # Every entity is on the new device, and none is left under the old name.
@@ -403,7 +403,7 @@ async def test_a_disabled_biscuit_is_taken_over_and_enabled(hass, link, old_inte
     (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), result["result"].entry_id)
     assert device.disabled_by is None
     assert er.async_get(hass).async_get(scan).disabled_by is None
-    assert hass.states.get(scan).state == "idle"
+    assert hass.states.get(scan).state == "unknown"
 
 
 async def test_a_device_that_was_switched_off_stays_off(hass, link, old_integration):
@@ -422,7 +422,7 @@ async def test_a_device_that_was_switched_off_stays_off(hass, link, old_integrat
     devices.async_update_device(device.id, disabled_by=None)
     await hass.async_block_till_done()
     ours = er.async_entries_for_config_entry(er.async_get(hass), result["result"].entry_id)
-    assert len(ours) == 10
+    assert len(ours) == 11
     assert [e.unique_id for e in ours if e.disabled_by] == [f"{ADDRESS}_bt"]
 
 
@@ -487,6 +487,21 @@ async def test_a_biscuit_in_both_is_removed_from_the_old_one(hass, link, old_int
     assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "leftover_removed")
     assert not hass.config_entries.async_entries(LEGACY_DOMAIN)
     assert ours.state is ConfigEntryState.LOADED
+
+
+async def test_one_that_has_left_the_old_one_meanwhile_is_only_already_set_up(
+    hass, link, old_integration
+):
+    await claim(hass, link)
+    before = old_entry(hass)
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_ADDRESS: ADDRESS}
+    )
+    assert result["step_id"] == "leftover"
+    await hass.config_entries.async_remove(before.entry_id)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "already_configured")
 
 
 async def test_one_ignored_here_is_taken_over_all_the_same(hass, link, old_integration):
@@ -586,7 +601,7 @@ async def test_a_take_over_that_was_cut_off_is_finished_at_the_next_start(
         after.entry_id,
         "What it does",
     )
-    assert hass.states.get(kept.entity_id).state == "idle"
+    assert hass.states.get(kept.entity_id).state == "unknown"
     assert entities.async_get(off).platform == DOMAIN
     assert entities.async_get(off).disabled_by is er.RegistryEntryDisabler.USER
     device = devices.async_get(kept.device_id)
@@ -616,7 +631,7 @@ async def test_a_biscuit_claimed_right_after_a_start_gets_what_a_power_cut_left(
     assert hass.states.get(scan).state == "unavailable"
     await load(hass, after)
     assert registry.async_get(scan).platform == DOMAIN
-    assert hass.states.get(scan).state == "idle"
+    assert hass.states.get(scan).state == "unknown"
 
 
 async def test_one_that_was_disabled_and_cut_off_is_enabled(hass, link, old_integration):
@@ -627,7 +642,7 @@ async def test_one_that_was_disabled_and_cut_off_is_enabled(hass, link, old_inte
     await hass.async_block_till_done()
     await load(hass, await cut_off(hass, before))
     assert er.async_get(hass).async_get(scan).disabled_by is None
-    assert hass.states.get(scan).state == "idle"
+    assert hass.states.get(scan).state == "unknown"
 
 
 @pytest.mark.parametrize("entities_written", [False, True])
@@ -750,10 +765,15 @@ async def test_the_device_is_taken_over_before_the_connection_is_tried(
     (old_device,) = dr.async_entries_for_config_entry(dr.async_get(hass), before.entry_id)
     dr.async_get(hass).async_update_device(old_device.id, name_by_user="On the shelf")
     seen = []
-    devices = dr.async_get(hass).devices
-    watch_connecting(
-        monkeypatch, link, lambda: seen.extend(device.name_by_user for device in devices.values())
-    )
+
+    def look():
+        registry = dr.async_get(hass)
+        # The devices, or in earlier releases their ids.
+        seen.extend(
+            registry.async_get(getattr(item, "id", item)).name_by_user for item in registry.devices
+        )
+
+    watch_connecting(monkeypatch, link, look)
     await hass.config_entries.flow.async_configure(await open_take_over(hass), {})
     await hass.async_block_till_done()
     assert seen == ["On the shelf"]

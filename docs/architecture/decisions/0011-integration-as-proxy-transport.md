@@ -57,4 +57,5 @@ This refines ADR-0004; it does not supersede it.
 - [Unified add-on UI](../../unified-ui.md)
 - Refined by
   [ADR-0034](0034-one-product-the-app-installs-its-integration.md): the integration
-  is called The Cookie Jar (`the_cookie_jar`), and the app installs it.
+  is called The Cookie Jar (`the_cookie_jar`), and the app installs it; and by
+  [ADR-0038](0038-the-integration-keeps-the-link.md): it connects by itself.

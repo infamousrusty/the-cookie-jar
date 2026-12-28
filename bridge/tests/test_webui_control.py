@@ -110,6 +110,7 @@ class FakeHa:
         self.heard_calls: list[tuple] = []
         self.scan_state = "idle"
         self.gated = True  # its integration knows which commands are attacks
+        self.keeps_order = True
         self.gates_refusal: HaDevicesError | None = None  # when it has to be asked
         self.refusal: HaDevicesError | None = None  # what the next commands get
         self.heard_refusal: HaDevicesError | None = None  # what every question gets
@@ -118,6 +119,7 @@ class FakeHa:
         self.address = ADDRESS
         self.answer_heard = asyncio.Event()
         self.answer_heard.set()
+        self.held: asyncio.Event | None = None  # until then only a Stop is answered
 
     async def heard(self, device_id):
         self.heard_calls.append(("list", device_id))
@@ -151,14 +153,21 @@ class FakeHa:
             }
         ]
 
+    def in_order(self, _device_id) -> bool:
+        return self.keeps_order
+
     async def gates(self, _device_id, key) -> bool:
         if self.gates_refusal is not None and key.startswith("sniff_pmkid_d"):
             raise self.gates_refusal
         return self.gated
 
-    async def command(self, device_id, key, *, args="", confirm="", user=None):
+    async def command(self, device_id, key, *, args="", confirm="", user=None, objection=None):
+        if objection is not None and (why := objection()):
+            raise HaDevicesError(why)
         self.commands.append((device_id, key, args, confirm))
         self.users.append(user)
+        if self.held is not None and key != "stopscan":
+            await self.held.wait()
         if self.refusal is not None:
             raise self.refusal
         self.scan_state = "idle" if key == "stopscan" else key
@@ -914,18 +923,21 @@ def test_a_command_ends_the_turns_of_its_biscuit_if_it_was_sent(biscuit, command
         ("ha_device_not_found", False),
         ("biscuit_unreachable", False),
         ("ha_unavailable", False),
+        ("outcome_unknown", False),
     ],
 )
-def test_a_command_that_fails_ends_the_turns_unless_it_was_refused(refusal, go_on):
+@pytest.mark.parametrize("key", ["scan_ap", "stopscan"])
+def test_a_command_that_fails_ends_the_turns_unless_it_was_refused(key, refusal, go_on):
     ha = FakeHa()
 
     async def body(client):
         await _post(client, THROUGH_HA + "/scan", SEVERAL)
         ha.refusal = HaDevicesError(refusal)
-        await _post(client, THROUGH_HA + "/command", {"key": "stopscan"})
+        await _post(client, THROUGH_HA + "/command", {"key": key})
         return await _rota(client, THROUGH_HA) is not None
 
-    assert _listen(body, ha=ha) is go_on
+    # A Stop ends them before anybody can refuse it.
+    assert _listen(body, ha=ha) is (go_on and key != "stopscan")
 
 
 @pytest.mark.parametrize("key", ["atk_rickroll", "sniff_pmkid_d", "sniff_pmkid_dl"])
@@ -957,6 +969,35 @@ def test_an_attack_refused_on_the_apps_own_bluetooth_goes_on_record(sent):
     assert (status, data["reason"]) == (422, "terms_not_accepted")
     assert runner.audited == [("refused", "sniff_pmkid_d", "terms_not_accepted", LOCAL)]
     assert runner.submitted == []
+
+
+@pytest.mark.parametrize("keeps_order", [True, False])
+def test_a_stop_goes_at_once_where_what_came_before_it_is_still_carried_out_first(keeps_order):
+    """Half a minute can pass until Home Assistant has reached the Biscuit."""
+    ha = FakeHa()
+    ha.keeps_order = keeps_order
+
+    async def sent(client, count):
+        async with asyncio.timeout(5):
+            while len(ha.commands) < count:
+                await asyncio.sleep(0.001)
+
+    async def body(client):
+        ha.held = asyncio.Event()
+        scan = asyncio.create_task(_post(client, THROUGH_HA + "/command", {"key": "scan_ap"}))
+        await sent(client, 1)
+        stop = asyncio.create_task(_post(client, THROUGH_HA + "/command", {"key": "stopscan"}))
+        if keeps_order:
+            assert (await stop)[0] == 200
+            assert not scan.done()
+        else:
+            await asyncio.sleep(0.1)
+            assert len(ha.commands) == 1
+        ha.held.set()
+        assert ((await scan)[0], (await stop)[0]) == (200, 200)
+        return [key for _device, key, *_ in ha.commands]
+
+    assert _listen(body, ha=ha) == ["scan_ap", "stopscan"]
 
 
 def test_the_turns_are_told_also_while_home_assistant_does_not_answer():
@@ -1170,7 +1211,10 @@ def test_turns_that_a_lost_connection_ended_can_go_on_when_it_is_made_again():
         ("bad_request", 400, "refused"),
         ("integration_outdated", 503, "refused"),
         ("app_outdated", 503, "refused"),
+        # A Stop came first, and it was held back in the app.
+        ("stopped_meanwhile", 409, "refused"),
         # It may have been sent: Home Assistant did not say.
+        ("outcome_unknown", 504, "failed"),
         ("ha_unavailable", 503, "failed"),
         ("ha_bad_response", 502, "failed"),
         # The integration had it, and has it in its own log.

@@ -210,6 +210,8 @@ def device_summary(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any] | 
         "proxy": _text(conn.connection_source),
         "reachability": _text(conn.reachability),
         "seconds_since_seen": round(since, 1) if since is not None else None,
+        # For how long it is still left to the phone app, or whoever wants it.
+        "released_for": round(conn.released_for),
         "scan_state": _text(conn.scan.key) or "idle",
         **_scan_details(conn),
         "counts": {kind: int(conn.counts.get(kind, 0)) for kind in ("bt", "ap", "sta")},
@@ -546,10 +548,7 @@ async def ws_capture_clear(
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    """Register every command once per Home Assistant run."""
-    flag = f"{DOMAIN}_websocket_registered"
-    if hass.data.get(flag):
-        return
+    """Register every command."""
     websocket_api.async_register_command(hass, ws_devices)
     websocket_api.async_register_command(hass, ws_command)
     websocket_api.async_register_command(hass, ws_observations)
@@ -559,4 +558,3 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_capture_fetch)
     websocket_api.async_register_command(hass, ws_capture_stop)
     websocket_api.async_register_command(hass, ws_capture_clear)
-    hass.data[flag] = True

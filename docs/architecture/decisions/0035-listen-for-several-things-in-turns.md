@@ -114,7 +114,8 @@ starts by itself.
 **Requests to Home Assistant run side by side.** It can take seconds to reach a
 Biscuit that is far away. That must not hold up a Stop for another one, nor the
 page, so the app no longer waits for one answer before it asks the next thing
-(`ha_devices.py`). Commands to one Biscuit still go one after another.
+(`ha_devices.py`). Commands to one Biscuit still go one after another, except a Stop,
+which waits for nothing since [ADR-0038](0038-the-integration-keeps-the-link.md).
 
 **What is not offered.** Every attack, what records handshakes, what needs the
 Biscuit to join a network, and a few scans whose results the app cannot get: the

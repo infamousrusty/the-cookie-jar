@@ -10,7 +10,7 @@ nothing may.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from typing import ClassVar
 
@@ -323,6 +323,87 @@ def test_a_stop_sent_while_a_turn_is_being_started_is_the_last_thing_the_biscuit
         await time_for_turns()
         assert line.log == [*KEYS[:2], "stop"]
         assert rota.status("b") is None
+
+    run(scenario)
+
+
+def test_a_stop_that_waits_for_nothing_ends_the_turn_that_is_being_started():
+    """Behind Home Assistant that turn arrives first: it carries out what it gets in order."""
+
+    async def scenario(rota):
+        line = FakeLine(hold_at=2)
+        await rota.start("b", line, THREE, TURN)
+        await line.holding.wait()
+        async with rota.halt("b"):
+            line.log.append("stop")
+        assert rota.status("b") is None
+        await time_for_turns()
+        assert line.log == [*KEYS[:2], "stop"]
+
+    run(scenario)
+
+
+def test_a_stop_during_the_first_scan_leaves_no_turns_behind():
+    async def scenario(rota):
+        line = FakeLine(hold_at=1)
+        starting = asyncio.create_task(rota.start("b", line, THREE, TURN))
+        await line.holding.wait()
+        async with rota.halt("b"):
+            line.log.append("stop")
+        line.release.set()
+        with pytest.raises(ScanError) as stopped:
+            await starting
+        assert stopped.value.code == "stopped_meanwhile"
+        assert rota.status("b") is None
+        await time_for_turns()
+        assert line.log == [KEYS[0], "stop"]
+        # The next choice is a new one.
+        await rota.start("b", FakeLine(), THREE, LONG)
+        assert rota.status("b")["ended"] == ""
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("arrives", [True, False])
+def test_the_turns_end_whether_or_not_the_stop_arrives(arrives):
+    async def scenario(rota):
+        line = FakeLine()
+        await rota.start("b", line, THREE, TURN)
+        with nullcontext() if arrives else pytest.raises(ScanError):
+            async with rota.halt("b"):
+                if not arrives:
+                    raise AWAY
+        assert await _whether_they_go_on(rota, line) is False
+
+    run(scenario)
+
+
+def test_a_stop_calls_off_what_was_asked_for_before_it_only():
+    async def scenario(rota):
+        before, elsewhere = rota.objection("b"), rota.objection("another")
+        assert before() == ""
+        async with rota.halt("b"):
+            assert before() == "stopped_meanwhile"
+        assert (before(), elsewhere()) == ("stopped_meanwhile", "")
+        assert rota.objection("b")() == ""
+
+    run(scenario)
+
+
+def test_after_a_stop_nothing_more_is_stopped_for_a_handover():
+    async def scenario(rota):
+        stopped = []
+
+        async def stop():
+            stopped.append(True)
+
+        async with rota.handover("b"):
+            pass
+        later = rota.stopper("b", stop)
+        async with rota.halt("b"):
+            pass
+        await later()
+        assert stopped == []
 
     run(scenario)
 

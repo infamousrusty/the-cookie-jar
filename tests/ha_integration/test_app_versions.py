@@ -48,7 +48,7 @@ async def test_one_release_works_with_itself(hass, entry, config_api, app_client
     [biscuit] = await app_client.devices()
     assert (app_client.fit, said(hass)) == ("yes", None)
     device = device_id(hass, entry)
-    assert (biscuit["device_id"], biscuit["scan_state"]) == (device, "idle")
+    assert (biscuit["device_id"], biscuit["scan_state"]) == (device, "")  # nobody has told it
     user = hass_admin_user.id  # the app says who asked
     assert await app_client.command(device, "scan_ap", user=user) == "scan_ap"
     assert (await app_client.heard(device))["scan_state"] == "scan_ap"

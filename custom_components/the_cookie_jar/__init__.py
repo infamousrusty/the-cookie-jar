@@ -10,18 +10,25 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import Future
 from datetime import datetime, timedelta
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import EVENT_FLOW_DISCOVERED, ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Context, Event, HomeAssistant, ServiceCall, callback
-from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceValidationError,
+    Unauthorized,
+    UnknownUser,
+)
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.typing import ConfigType
 from homeassistant.util.hass_dict import HassKey
 
 from .const import (
@@ -31,11 +38,12 @@ from .const import (
     DEFAULT_MIN_RSSI,
     DOMAIN,
     OPT_ATTACKS_ENABLED,
+    OPT_KEEP_CONNECTED,
     OPT_MAC_MODE,
     OPT_MIN_RSSI,
     OPT_REGION,
 )
-from .coordinator import BiscuitConnection
+from .coordinator import BiscuitConnection, CalledOffError
 from .core import audit, legal
 from .core.audit import AuditLog, Caller
 from .core.catalogue import BT_SCAN_TYPES, INDEX
@@ -49,6 +57,7 @@ from .legal_store import AcceptanceLedger
 from .websocket import async_register as _async_register_websocket
 
 _LOGGER = logging.getLogger(__name__)
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
 
 # ``ScanState.told`` by entry id, for while an entry is loaded anew, which saving
@@ -119,7 +128,19 @@ def _mac_hash_key(hass: HomeAssistant, entry: ConfigEntry) -> bytes:
     return bytes.fromhex(key_hex)
 
 
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Offer the actions, and the app's commands (ADR-0016), whether a Biscuit is loaded or not.
+
+    An automation that uses one can then be checked, and says what is wrong when it
+    runs while no Biscuit is.
+    """
+    _async_register_services(hass)
+    _async_register_websocket(hass)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Set one Biscuit up. It need not be there: the link comes when it is heard (ADR-0038)."""
     address = entry.data[CONF_ADDRESS]
     conn = BiscuitConnection(
         hass,
@@ -132,16 +153,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if before is not None:
         conn.scan.told = before.told
     entry.runtime_data = conn
-    # First: connecting can take a minute, in which Home Assistant may be stopped.
     async_adopt(hass, entry)
-
-    # Connect lazily; a proxy may not have the device connectable yet. Try once
-    # but don't fail setup if it isn't reachable this instant.
-    try:
-        await conn.async_connect()
-    except Exception as exc:
-        _LOGGER.warning("initial connect to %s deferred: %s", address, exc)
-
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
 
@@ -162,9 +174,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass, _forget, timedelta(seconds=EXPIRE_EVERY_SECONDS), cancel_on_shutdown=True
         )
     )
-    _async_register_services(hass)
-    # The add-on's interface reaches this Biscuit through these (ADR-0016).
-    _async_register_websocket(hass)
+
+    async def _stopping(_event: Event) -> None:
+        # Bluetooth on the host goes on without Home Assistant, and would keep the
+        # Biscuit connected to nobody.
+        await conn.async_close()
+
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _stopping))
+    if entry.options.get(OPT_KEEP_CONNECTED, True):
+        conn.async_keep_connected(
+            lambda work: entry.async_create_background_task(hass, work, f"{DOMAIN} link {address}")
+        )
     return True
 
 
@@ -211,9 +231,9 @@ def _stops(hass: HomeAssistant) -> Counter[str]:
 
 def _entry_for_device(hass: HomeAssistant, device_id: str) -> ConfigEntry:
     if dr.async_get(hass).async_get(device_id) is None:
-        raise HomeAssistantError("unknown device")
+        raise ServiceValidationError("unknown device")
     if (entry := entry_for_device(hass, device_id)) is None:
-        raise HomeAssistantError("device is not a Biscuit")
+        raise ServiceValidationError("device is not a Biscuit")
     return entry
 
 
@@ -231,12 +251,16 @@ def _connection_for(
     scan = conn.scan if conn else waiting.setdefault(entry.entry_id, ScanState())
     scan.asked(by_app=by_app)
     if conn is None:
-        raise HomeAssistantError("this Biscuit is not loaded at the moment")
+        raise ServiceValidationError("this Biscuit is not loaded at the moment")
     return conn
 
 
 async def _async_send(
-    conn: BiscuitConnection, command: str, ble_command: str, shown: str | None = None
+    conn: BiscuitConnection,
+    command: str,
+    ble_command: str,
+    shown: str | None = None,
+    wanted: Callable[[], bool] = lambda: True,
 ) -> None:
     """Write one command, turning a failure into an error the UI can show.
 
@@ -245,7 +269,9 @@ async def _async_send(
     as an unknown error. The reason is kept in the message.
     """
     try:
-        await conn.async_send(ble_command, shown=shown)
+        await conn.async_send(ble_command, shown=shown, wanted=wanted)
+    except CalledOffError:
+        raise
     except Exception as exc:
         raise HomeAssistantError(f"could not send {command} to the Biscuit: {exc}") from exc
 
@@ -299,7 +325,7 @@ async def async_run_command(
                 hass,
                 audit.of_command(audit.REFUSED, spec, caller, device=address, detail=str(exc)),
             )
-        raise HomeAssistantError(f"command refused: {exc}") from exc
+        raise ServiceValidationError(f"command refused: {exc}") from exc
 
     spec = INDEX[p.command]
     attempt = audit.of_command(audit.ATTEMPT, spec, caller, device=address, frame=p.shown)
@@ -308,14 +334,14 @@ async def async_run_command(
         if p.audit:
             _put_on_record(hass, audit.outcome(attempt, event, detail))
 
+    def wanted() -> bool:
+        return not p.is_attack or stops[entry.entry_id] == before
+
     try:
         if checked is not None and p.is_attack:
             if not await _async_audit(hass, attempt):
                 came_to(audit.FAILED, audit.AUDIT_UNAVAILABLE)
                 raise HomeAssistantError(f"command refused: {audit.AUDIT_UNAVAILABLE}")
-            if stops[entry.entry_id] != before:
-                came_to(audit.FAILED, "stopped_meanwhile")
-                raise HomeAssistantError("command refused: stopped_meanwhile")
         elif checked is not None and p.audit:
             _put_on_record(hass, attempt)
         try:
@@ -328,10 +354,13 @@ async def async_run_command(
             came_to(audit.FAILED, "loaded_anew")
             raise HomeAssistantError("this Biscuit was loaded anew meanwhile, so nothing was sent")
         try:
-            await _async_send(conn, p.command, p.ble_command, p.shown)
+            await _async_send(conn, p.command, p.ble_command, p.shown, wanted)
         except HomeAssistantError:
             came_to(audit.FAILED, "send_failed")
             raise
+    except CalledOffError:
+        came_to(audit.FAILED, "stopped_meanwhile")
+        raise HomeAssistantError("command refused: stopped_meanwhile") from None
     except asyncio.CancelledError:  # an automation that was started again, for one
         came_to(audit.FAILED, "cancelled")
         raise
@@ -345,6 +374,14 @@ async def async_stop_scan(hass: HomeAssistant, entry: ConfigEntry) -> None:
     conn = _connection_for(hass, entry)
     await _async_send(conn, "stop_scan", "CMD:stopscan:")
     conn.set_scan_state("idle")
+
+
+async def async_release(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Leave the Biscuit of ``entry`` to somebody else for ten minutes (ADR-0038)."""
+    _stops(hass)[entry.entry_id] += 1  # nor is an attack still wanted that waits for the link
+    release = _connection_for(hass, entry).async_release()
+    # Once begun it is finished, also when the automation that asked for it is not.
+    await asyncio.shield(hass.async_create_task(release, f"{DOMAIN} release"))
 
 
 def _by_action(call: ServiceCall) -> Caller:
@@ -380,9 +417,6 @@ async def async_check_caller(
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
-    if hass.services.has_service(DOMAIN, SERVICE_RUN):
-        return
-
     async def _run(call: ServiceCall) -> None:
         entry = _entry_for_device(hass, call.data["device_id"])
         caller = _by_action(call)

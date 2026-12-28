@@ -11,6 +11,12 @@ The rules, for each Biscuit:
   (``handover``). Then the turns are over, whether it arrived or not: whatever
   the operator did last is what happens, a Stop above all. They go on only after
   a command that the checks refused, which was never to be sent.
+* A Stop for a Biscuit behind Home Assistant waits for nothing (``halt``), because
+  what is on its way to that Biscuit can take half a minute. The integration carries
+  out what it is given in order, so the Stop still comes last. (Under its earlier
+  name it does not, and the Stop waits: ``HaDevices.in_order``.) What the operator
+  asked for before it and is not on its way yet is not sent any more
+  (``objection``).
 * A Biscuit takes commands from elsewhere too (Home Assistant's buttons and
   automations, MQTT). When the last thing it was told is not one of these scans,
   somebody wanted something else, and the turns end instead of taking it back.
@@ -56,9 +62,11 @@ from .ha_devices import (
     DEVICE_NOT_FOUND,
     INTEGRATION_MISSING,
     INTEGRATION_OUTDATED,
+    STOPPED_MEANWHILE,
     UNAUTHORIZED,
     HaDevices,
     HaDevicesError,
+    Objection,
 )
 from .loops import being_cancelled
 from .runner import FROM_INTERFACE, INTERNAL_ERROR, LINK_LOST
@@ -104,7 +112,7 @@ _CHECKS = frozenset(
 )
 _REFUSED = _CHECKS | {NOT_TAKEN, INTERNAL}
 # With these a command was not sent, so what the Biscuit is doing has not changed.
-_NOT_SENT = _CHECKS | {INTEGRATION_MISSING, DEVICE_NOT_FOUND, UNAUTHORIZED}
+_NOT_SENT = _CHECKS | {INTEGRATION_MISSING, DEVICE_NOT_FOUND, UNAUTHORIZED, STOPPED_MEANWHILE}
 # With these a scan is refused on this app's own Bluetooth, and so would the next
 # one be: the link is gone, or somebody else has used it.
 _FOR_GOOD = frozenset({LINK_LOST, "not_connected", TAKEN_OVER})
@@ -151,16 +159,24 @@ class HomeAssistantLine:
         *,
         user: str | None = None,
         lost: Callable[[HaDevicesError, str], None] = lambda _error, _key: None,
+        objection: Objection | None = None,
     ) -> None:
         self._ha = ha
         self._device_id = device_id
         self._user = user  # who chose the scans
         # Told of a scan that failed on the way, and its key: the audit log's part.
         self._lost = lost
+        self._objection = objection  # a Stop since the scans were chosen
 
     async def send(self, scan: Scan) -> None:
         try:
-            await self._ha.command(self._device_id, scan.key, args=scan.args, user=self._user)
+            await self._ha.command(
+                self._device_id,
+                scan.key,
+                args=scan.args,
+                user=self._user,
+                objection=self._objection,
+            )
         except HaDevicesError as err:
             self._lost(err, scan.key)
             raise ScanError(err.code, err.reason) from None
@@ -320,6 +336,9 @@ class ScanRota:
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         # Set, and forgotten, when a command has gone out (``stopper``).
         self._replaced: dict[str, asyncio.Event] = {}
+        # Set, and forgotten, by a Stop (``halt``). One lives for as long as there is
+        # something that a Stop would call off.
+        self._stopped: WeakValueDictionary[str, asyncio.Event] = WeakValueDictionary()
         self._marks = itertools.count()
 
     async def start(
@@ -330,8 +349,9 @@ class ScanRota:
         The first scan has been started when this returns. ``whose`` can be given
         to ``status`` again when the target is not always the same Biscuit. Raises ``ValueError``
         for topics that ``scans.turns`` does not take, and ``ScanError`` when
-        the Biscuit did not start it.
+        the Biscuit did not start it, or was told to stop meanwhile.
         """
+        objection = self.objection(target)
         wanted = frozenset(topics)
         rota = _Rota(
             scans=turns(wanted),
@@ -341,6 +361,8 @@ class ScanRota:
         )
         async with self._command(target):
             await self._send(rota, line, 0)
+            if why := objection():  # the Stop went out after that scan
+                raise ScanError(why)
             self._gone_out(target)
             self._drop(target)
             self._rotas[target] = rota
@@ -361,6 +383,26 @@ class ScanRota:
             yield
             self._gone_out(target)
             self._drop(target, unless_ended=connects)
+
+    @asynccontextmanager
+    async def halt(self, target: str) -> AsyncIterator[None]:
+        """Send the Biscuit a Stop, at once: the turns end, and so does what waits.
+
+        Only for a way that keeps what it is given in order.
+        """
+        if (stopped := self._stopped.pop(target, None)) is not None:
+            stopped.set()
+        self._drop(target, unless_ended=True)
+        yield
+        self._gone_out(target)
+        self._drop(target)
+
+    def objection(self, target: str) -> Objection:
+        """What to ask before a command is sent: whether a Stop has come since now."""
+        stopped = self._stopped.get(target)
+        if stopped is None:
+            stopped = self._stopped[target] = asyncio.Event()
+        return lambda: STOPPED_MEANWHILE if stopped.is_set() else ""
 
     def stopper(
         self, target: str, stop: Callable[[], Awaitable[object]]
@@ -499,7 +541,7 @@ class ScanRota:
         del self._rotas[target]
         if rota.task is not None:
             # It is asleep or waiting for the lock: it sends only with the lock
-            # held, and that is ours.
+            # held, and that is ours. Or else a Stop follows what it has just sent.
             rota.task.cancel()
 
     def _finish(self, rota: _Rota, why: str) -> None:

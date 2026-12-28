@@ -86,7 +86,7 @@ Most of what stands in `detail` is the error that the command was answered with
 
 | Detail | |
 |---|---|
-| `stopped_meanwhile` | Somebody pressed Stop while the attack was waiting for the terms to be read or for its own attempt to be written |
+| `stopped_meanwhile` | Somebody pressed Stop, or released the Biscuit, before the command went out: while an attack waited for the terms, for its record or for the connection, or while a command from the app was still waiting its turn |
 | `loaded_anew` | The Biscuit was loaded anew in Home Assistant while the attack was waiting, which saving its options does |
 | `not_loaded` | It was not loaded there |
 | `cancelled` | The action was called off, by an automation that was started again for one. Whether the command arrived is not known |

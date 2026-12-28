@@ -7,9 +7,10 @@ import logging
 import os
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
-from fakes import ADDRESS
+from fakes import ADDRESS, FakeClient
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
@@ -26,6 +27,7 @@ from test_websocket import (
 )
 
 import custom_components.the_cookie_jar as integration
+from custom_components.the_cookie_jar import link as link_keeper
 from custom_components.the_cookie_jar.const import (
     AUDIT_LOG_FILENAME,
     DOMAIN,
@@ -278,6 +280,56 @@ async def test_a_stop_is_not_overtaken_by_an_attack_that_still_waits(
     assert await run(hass, armed, ATTACK) == ""
 
 
+@pytest.mark.parametrize("calls_off", ["stop_scan", "release"])
+async def test_an_attack_that_waits_for_the_connection_can_still_be_called_off(
+    hass, link, armed, calls_off
+):
+    link.hold = asyncio.Event()
+    link.drop()
+    # Something else is on its way as well, and is no attack: it goes out before the Stop.
+    scan = hass.async_create_task(run(hass, armed, "scan_all"))
+    await until(lambda: link.establishing == 2)
+    attack = hass.async_create_task(run(hass, armed, ATTACK))
+    await until(lambda: (ATTACK, "attempt", "") in events(hass))
+    what = {"stop_scan": integration.async_stop_scan, "release": integration.async_release}
+    calling_off = hass.async_create_task(what[calls_off](hass, armed))
+    for _ in range(6):  # it has begun, and waits for the connection as well
+        await asyncio.sleep(0)
+    link.hold.set()
+    assert await attack == "command refused: stopped_meanwhile"
+    assert await scan == ""
+    await calling_off
+    stopped = [b"CMD:stopscan:"] if calls_off == "stop_scan" else []
+    assert link.client.writes == [b"CMD:scanall:", *stopped]
+    assert (ATTACK, "failed", "stopped_meanwhile") in events(hass)
+    assert armed.runtime_data.connected is (calls_off == "stop_scan")
+    assert (armed.runtime_data.released_for > 0) is (calls_off == "release")
+
+
+async def test_an_attack_that_waits_for_its_record_does_not_take_a_released_biscuit_back(
+    hass, link, armed, disk
+):
+    attack = hass.async_create_task(run(hass, armed, ATTACK))
+    await until(disk.asked.is_set)
+    await integration.async_release(hass, armed)
+    disk.goes_on.set()
+    assert await attack == "command refused: stopped_meanwhile"
+    assert (link.establishing, armed.runtime_data.connected) == (1, False)
+    assert armed.runtime_data.released_for > 0
+
+
+async def test_an_attack_that_is_called_off_does_not_even_connect(hass, link, armed):
+    link.hold = asyncio.Event()
+    with patch.object(link_keeper, "CHECK_SECONDS", 0):
+        link.drop()
+        await until(lambda: link.establishing == 2)  # Home Assistant, by itself
+    attack = hass.async_create_task(run(hass, armed, ATTACK))
+    await until(lambda: (ATTACK, "attempt", "") in events(hass))
+    await integration.async_release(hass, armed)
+    assert await attack == "command refused: stopped_meanwhile"
+    assert (link.establishing, len(link.clients)) == (2, 1)
+
+
 @pytest.mark.parametrize("held", ["the record", "the link"])
 async def test_an_action_that_is_cancelled_has_an_outcome(
     hass, link, armed, disk, monkeypatch, held
@@ -333,7 +385,7 @@ async def test_a_password_reaches_the_biscuit_and_nothing_else(
     args = f"ssid=Example,password={PASSWORD}{more}"
     client = await hass_ws_client(hass)
     if not works:
-        monkeypatch.setattr(link.client, "write_gatt_char", lost)
+        monkeypatch.setattr(FakeClient, "write_gatt_char", lost)
     reply = await call(
         client,
         type="the_cookie_jar/capture/start",

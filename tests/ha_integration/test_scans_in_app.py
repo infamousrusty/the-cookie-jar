@@ -221,7 +221,7 @@ async def test_a_stop_in_home_assistant_holds_when_a_turn_waited_for_the_connect
         line = HomeAssistantLine(app_client, device)
         await rota.start("it", line, ["networks", "trackers"], 0.05)
         link.hold = asyncio.Event()
-        app_client._timeout = 0.3
+        app_client._command_timeout = 0.3
         link.drop()
         await until(lambda: link.establishing == 2)  # the turn, on its way
         stopping = hass.async_create_task(
@@ -236,6 +236,28 @@ async def test_a_stop_in_home_assistant_holds_when_a_turn_waited_for_the_connect
     finally:
         link.hold.set()
         await rota.aclose()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_stop_from_the_app_comes_last_also_when_the_biscuit_is_not_connected(
+    hass, link, app_client
+):
+    """The app sends it while the scan before it still waits for the connection (ADR-0035)."""
+    entry = await add_entry(hass)
+    device = device_id(hass, entry)
+    try:
+        await app_client.command(device, "scan_ap")
+        link.hold = asyncio.Event()
+        link.drop()
+        scan = asyncio.create_task(app_client.command(device, "scan_all"))
+        await until(lambda: link.establishing == 2)
+        stop = asyncio.create_task(app_client.command(device, "stopscan"))
+        assert await app_client.devices()  # which is answered after both have arrived
+        link.hold.set()
+        assert await asyncio.gather(scan, stop) == ["scan_all", "stopscan"]
+        assert link.client.writes == [b"CMD:scanall:", b"CMD:stopscan:"]
+    finally:
+        link.hold.set()
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 

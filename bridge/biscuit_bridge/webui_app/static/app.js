@@ -35,6 +35,7 @@ import {
   menuOpen,
   once,
   field,
+  release,
   render,
   reveal,
   saveAsFile,
@@ -707,12 +708,17 @@ function redrawKeepingFocus(slot, content) {
 
 /**
  * Controls for one Biscuit, which `dev.name` names in every question.
- * `run(key, args, confirm)` returns the api()
+ * `send(key, args, confirm)` returns the api()
  * result, and `why` puts a refusal into words; `id` names the Biscuit in focus
  * keys and in `kept`, which holds what was chosen and typed across a rebuild.
  */
-function deviceControls(dev, catalogue, run, say, id, kept, why = refusalText) {
+function deviceControls(dev, catalogue, send, say, id, kept, why = refusalText) {
   const children = [];
+  const run = (key, args, confirm) => {
+    // What is asked for after a Stop can be stopped, whatever became of that one.
+    if (key !== "stopscan") release(stop);
+    return send(key, args, confirm);
+  };
   const offered = new Set(catalogue.map((c) => c.key));
   const asked = (what) => "Confirm for " + dev.name + ": " + what;
 
@@ -724,7 +730,8 @@ function deviceControls(dev, catalogue, run, say, id, kept, why = refusalText) {
   });
   const quick = (key, label) => keyed(button(label, act(key), "secondary"), id + ":" + key);
   const quickRow = QUICK_SCANS.filter(([key]) => offered.has(key)).map(([key, label]) => quick(key, label));
-  if (offered.has("stopscan")) quickRow.push(quick("stopscan", "Stop"));
+  const stop = quick("stopscan", "Stop");
+  if (offered.has("stopscan")) quickRow.push(stop);
   if (quickRow.length) children.push(h("div", { class: "actions" }, quickRow));
 
   // The full catalogue of benign commands: pick, give arguments if needed, run.

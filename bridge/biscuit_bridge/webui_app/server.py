@@ -548,6 +548,8 @@ _HA_STATUS = {
     "ha_unauthorized": 503,
     "ha_unavailable": 503,
     "biscuit_unreachable": 504,
+    "outcome_unknown": 504,
+    "stopped_meanwhile": 409,
 }
 
 
@@ -562,6 +564,7 @@ _NEVER_ARRIVED = frozenset(
         "integration_missing",
         "ha_device_not_found",
         "ha_unauthorized",
+        "stopped_meanwhile",
     }
 )
 
@@ -709,15 +712,25 @@ def _control_routes(
             key, args, confirm = _run_fields(runner, body, caller, node="", device=device_id)
         except ReceiverError as err:
             return answer({"error": err.code}, err.status)
+        # A Stop does not wait for what is on its way, which can take half a minute,
+        # where that is still carried out first.
+        stops = key in INDEX and INDEX[key].stops
+        at_once = stops and ha.in_order(device_id)
+        objection = None if stops else rota.objection(target)
         try:
-            async with rota.handover(target):
+            async with rota.halt(target) if at_once else rota.handover(target):
                 # The integration refuses an attack that lacks one of its three
                 # interlocks, and puts the attempt on record. One from before this
                 # command was known to be an attack would run it.
                 if not await ha.gates(device_id, key):
                     raise HaDevicesError(INTEGRATION_OUTDATED)
                 sent = await ha.command(
-                    device_id, key, args=args, confirm=confirm, user=caller.user
+                    device_id,
+                    key,
+                    args=args,
+                    confirm=confirm,
+                    user=caller.user,
+                    objection=objection,
                 )
         except HaDevicesError as err:
             note_lost(err, device_id, key, caller)
@@ -846,8 +859,11 @@ def _control_routes(
         def lost(err: HaDevicesError, key: str) -> None:
             note_lost(err, device_id, key, caller)
 
-        line = HomeAssistantLine(ha, device_id, user=caller.user, lost=lost)
-        return await start_scan(request, _through_ha(device_id), line)
+        target = _through_ha(device_id)
+        line = HomeAssistantLine(
+            ha, device_id, user=caller.user, lost=lost, objection=rota.objection(target)
+        )
+        return await start_scan(request, target, line)
 
     async def local_scan(request: web.Request) -> web.StreamResponse:
         if (refused := _not_admin(request)) is not None:
@@ -1264,9 +1280,15 @@ def _capture_routes(
             return answer({"error": "bad_request"}, 400)
         if scan and scan not in SCANS:
             return answer({"error": "bad_request"}, 400)
-        source = BiscuitCapture(ha, device_id, scan=scan, user=audit.user_id(_actor(request)))
+        target = _through_ha(device_id)
+        source = BiscuitCapture(
+            ha,
+            device_id,
+            scan=scan,
+            user=audit.user_id(_actor(request)),
+            objection=rota.objection(target),
+        )
         if scan:
-            target = _through_ha(device_id)
             async with rota.handover(target):
                 await service.start(source, seconds=seconds)
             source.stop_scan = rota.stopper(target, source.stop_scan)

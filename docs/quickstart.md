@@ -209,7 +209,9 @@ model.
 2. **Read its details** in the **Biscuit app**: the **firmware version** (such as
    `v1.7.52`) and the **serial number**. DIY units often show
    **Serial: `Not provisioned`**.
-3. **Disconnect the Biscuit app.** A Biscuit accepts one connection at a time.
+3. **Disconnect the Biscuit app.** A Biscuit accepts one connection at a time. From
+   now on Home Assistant has it; to use the Biscuit app later, press
+   **Release for 10 minutes** on the Biscuit's device page.
 
 **Then:**
 
@@ -221,7 +223,9 @@ model.
    Assistant connects, reads both from the device, and adds it only if they match.
 4. The Biscuit is now a device in Home Assistant, with scan buttons, sensors
    (Link, Scan state, **Last seen**, **Connection path**) and
-   **Connectivity**. In the app it is under **Devices** and **Live results**.
+   **Connectivity**. In the app it is under **Devices** and **Live results**. Home
+   Assistant [stays connected to it](https://github.com/infamousrusty/the-cookie-jar/blob/main/custom_components/the_cookie_jar/README.md#staying-connected),
+   and connects again by itself when it was away.
 
 A Biscuit in range of the host's own adapter needs no claim to be used in the
 app: under **Devices**, press **Connect** beside it in "This app's Bluetooth".
@@ -262,9 +266,9 @@ What the commands are, and which of them the interlocks do not cover, is in
 
 ## 6. Verify health (avoid misconfiguration)
 
-- The device's **Connectivity** binary sensor is `connected` when the Biscuit is
-  reachable and recently seen; it goes `disconnected` if the Biscuit drops —
-  this is how an installation with proxies notices a node going away.
+- The device's **Connectivity** binary sensor is `connected` while Home Assistant is
+  connected to the Biscuit. It goes `disconnected` when a lost link is not back within
+  45 seconds: this is how an installation with proxies notices a node going away.
 - **Last seen** shows when data last arrived; **Connection path** shows whether
   it is reached via a proxy or a local adapter, and which scanner.
 - Download **diagnostics** from the device page (personal data redacted) for
@@ -275,6 +279,7 @@ What the commands are, and which of them the interlocks do not cover, is in
 | Symptom | Likely cause | Fix |
 |--------|--------------|-----|
 | Biscuit never discovered | No proxy/adapter in range, or phone app holds the single BLE central | Add a proxy in range; disconnect the phone app |
+| The Biscuit app cannot connect | Home Assistant has the Biscuit, which takes one connection at a time | Press **Release for 10 minutes** on its device page in Home Assistant |
 | Connects then drops repeatedly | Proxy out of range / overloaded | Add/rebalance proxies; check **Connection path** |
 | Attack command refused `terms_not_accepted` | First-run terms not accepted for this device | Accept the terms (see §5) |
 | Attack refused `attacks_disabled` | Master switch off | Enable it (requires terms first) |

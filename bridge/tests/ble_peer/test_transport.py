@@ -9,7 +9,7 @@ from functools import wraps
 import pytest
 from bumble.device import Peer
 
-from biscuit_bridge import ble_transport, link
+from biscuit_bridge import ble_transport, link, pauses
 from biscuit_bridge.ble_transport import (
     BLUETOOTH_FAILED,
     COMMAND_NOT_SENT,
@@ -70,7 +70,7 @@ def on_the_bench(test):
             monkeypatch.setattr(ble_transport, "BleakClient", bench.radio.client)
             monkeypatch.setattr(ble_transport, "BleakScanner", bench.radio.scanner)
             monkeypatch.setattr(ble_transport, "SETTLE_SECONDS", 0.0)
-            monkeypatch.setattr(link, "FIRST_PAUSE", 0.05)
+            monkeypatch.setattr(pauses, "FIRST_PAUSE", 0.05)
             await bench.radio.start()
             await bench.biscuit.appear()
             async with asyncio.timeout(LIMIT_SECONDS):

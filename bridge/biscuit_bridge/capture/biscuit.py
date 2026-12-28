@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 
-from ..ha_devices import CAPTURE_PAGE, UNAVAILABLE, HaDevices, HaDevicesError
+from ..ha_devices import CAPTURE_PAGE, UNAVAILABLE, HaDevices, HaDevicesError, Objection
 from ..scan_state import IDLE
 from .service import ENDED_LOST, ENDED_STOPPED, ENDED_TIME, RawLine
 
@@ -51,6 +51,7 @@ class BiscuitCapture:
         scan: str = "",
         user: str | None = None,
         poll: float = _POLL_SECONDS,
+        objection: Objection | None = None,
     ) -> None:
         if scan and scan not in SCANS:
             raise ValueError("not a scan a capture may run")
@@ -58,6 +59,7 @@ class BiscuitCapture:
         self._device_id = device_id
         self._scan = scan
         self._user = user  # who asked for the window
+        self._objection = objection  # why its scan is not to be started after all
         self._scanning = False
         self._began = False  # that is known
         # How the scan is stopped at the end. The app puts another way here when
@@ -91,7 +93,9 @@ class BiscuitCapture:
         # given up half way, must not leave it running.
         self._scanning = True
         try:
-            await self._ha.command(self._device_id, self._scan, user=self._user)
+            await self._ha.command(
+                self._device_id, self._scan, user=self._user, objection=self._objection
+            )
         except BaseException:
             try:
                 await self.close()
