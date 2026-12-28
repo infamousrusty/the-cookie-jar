@@ -41,7 +41,7 @@ with its own risks in section 4.
 | App ↔ the host's system bus | For the host's own Bluetooth adapter (`host_dbus`). The AppArmor profile allows BlueZ and no other service, where the bus enforces such rules (section 4) |
 | ESPHome node ↔ HA | Encrypted **native API** (per-node PSK) + authenticated OTA |
 | Node internals (add-on ↔ stock host) | Add-on **holds its own keys**; does not inherit trust from host firmware |
-| ESP-NOW mesh | **Out of the trust boundary.** Shared static PSK (`BiscuitNode2026`, inferred) is assumed compromised; never used to authenticate anything that matters |
+| ESP-NOW mesh | **Out of the trust boundary.** Shared static PSK (a fixed key in the firmware, inferred) is assumed compromised; never used to authenticate anything that matters |
 
 ## 3. Controls (implemented in this repo)
 

@@ -14,7 +14,7 @@ The Biscuit is a **two-MCU wireless tool**. The **ESP32-C5** owns Wi-Fi (dual-ba
 
 **The most useful finding for the add-on:** the BLE observations the WROOM makes are already serialised as **plain-text `DATA:BT:<name>,<mac>,<rssi>,<type>` records** and pushed over the UART bridge to the C5. That stream — not the BLE radio — is the cleanest tap point for a HAOS bridge, and it already classifies device types (BLE, Classic, Meshtastic, Axon body-cam, etc.).
 
-**Security headline:** no Secure Boot, no flash encryption, OTA is integrity-only (SHA-256, no code signing) on both chips, and the ESP-NOW mesh appears to use a **single hard-coded pre-shared key** (`BiscuitNode2026`, *inferred*). Treat the host as untrusted; the add-on should hold its own keys.
+**Security headline:** no Secure Boot, no flash encryption, OTA is integrity-only (SHA-256, no code signing) on both chips, and the ESP-NOW mesh appears to use a **single hard-coded pre-shared key** (a fixed key in the firmware, *inferred*). Treat the host as untrusted; the add-on should hold its own keys.
 
 ---
 
@@ -72,7 +72,7 @@ SHA-256 of all artefacts is in `SHA256SUMS` in this folder (all re-verified `OK`
  │  • HID-over-GATT        │  WROOM_UART_FETCH     │  • captive portal        │
  │  • ESP-NOW mesh "hub"   │  heartbeat/ping       │  • ESP-NOW (shares mesh) │
  └───────────┬────────────┘                       └────────────┬────────────┘
-             │ ESP-NOW (static PMK "BiscuitNode2026", inferred)              │
+             │ ESP-NOW (static PMK in the firmware, inferred)                │
              ▼                                                               ▼
    proximity DIY nodes (role-assigned: scan / deauth / HID; MAC-addressed)   local app over Wi-Fi
 ```
@@ -90,7 +90,7 @@ SHA-256 of all artefacts is in `SHA256SUMS` in this folder (all re-verified `OK`
 This is almost certainly the mechanism behind *"proximity DIY C5 nodes"*:
 - The WROOM is an **ESP-NOW hub** (`Initializing ESP-NOW hub…`, `Hub active, waiting for nodes…`).
 - Nodes **enroll** via a discovery/challenge flow (`Discovery started, timeout`, `challenge_admitted`, `HID node %s enrolled`), are added as **encrypted peers** (`esp_now_set_pmk`, `Encrypted peer limit reached`), and are assigned **roles** (`Role %s for node %d`, `Refusing deauth role for a non-dedicated Node`, `single-chip device node`).
-- **Key management (inferred, high confidence):** the ESP-NOW primary master key (PMK) is the literal ASCII `BiscuitNode2026`, sitting immediately beside `esp_now_set_pmk` in the binary. If so, **every Biscuit node in the ecosystem shares one static, guessable key** — any device with the firmware (or the key) can join or spoof the mesh. This needs confirming by disassembly, but the string adjacency is strong.
+- **Key management (inferred, high confidence):** the ESP-NOW primary master key (PMK) is a fixed key in the firmware, inferred from string adjacency. If so, **every Biscuit node in the ecosystem shares one static, guessable key** — any device with the firmware (or the key) can join or spoof the mesh. This needs confirming by disassembly, but the string adjacency is strong.
 - Node identity labels seen: `BiscuitNode…`, `nodeId`, role maps, and a `Refusing BiscuitNode OTA for a non-dedicated Node` guard (nodes can be OTA-updated over ESP-NOW).
 
 **Implication for the add-on:** an add-on can present as an **ESP-NOW node** and receive role assignments and data from the hub using the existing protocol — but it would rely on that static PMK, which is a weak trust boundary. A dedicated, authenticated side-channel (the add-on holding its own keys) is the stronger design.
@@ -122,7 +122,7 @@ This is almost certainly the mechanism behind *"proximity DIY C5 nodes"*:
    Have the add-on (its own MCU, e.g. an ESP32 with Wi-Fi) consume the **`DATA:BT:` UART stream** the WROOM already emits, parse the `name,mac,rssi,type` records, and republish them to HAOS as **MQTT** (with MQTT discovery for auto-entities) or REST/webhook. This reuses the existing, documented-ish text protocol and keeps the Biscuit tool intact. Main work is confirming the exact UART framing (needs a logic-analyser capture or disassembly — not fully recoverable from strings).
 
 3. **Join the add-on to the ESP-NOW mesh and bridge from there.**
-   The add-on enrolls as an ESP-NOW node, receives observations/roles from the WROOM hub, and bridges to HA. Workable but depends on the **static `BiscuitNode2026` PMK** (weak), and the protocol framing is proprietary. Least recommended unless mesh participation is itself a goal.
+   The add-on enrolls as an ESP-NOW node, receives observations/roles from the WROOM hub, and bridges to HA. Workable but depends on the **static PMK in the firmware** (weak), and the protocol framing is proprietary. Least recommended unless mesh participation is itself a goal.
 
 ### 6.3 Design constraints the firmware imposes on any receiver
 - **Dual-band RF:** the C5 uses 2.4 **and** 5 GHz; an add-on front end must cover both. BLE/ESP-NOW are 2.4 GHz only.
@@ -134,7 +134,7 @@ This is almost certainly the mechanism behind *"proximity DIY C5 nodes"*:
 ## 7. Recommended next steps
 
 1. **Confirm the UART framing** between WROOM and C5 — the single biggest unknown for routes 2 and 3. Capture a live inter-MCU UART with a logic analyser, or disassemble around `UARTCAP`/`DATA:BT:`/`invalid_frame`.
-2. **Confirm the ESP-NOW PMK** (`BiscuitNode2026`) by disassembly before relying on — or warning about — the mesh trust model.
+2. **Confirm the ESP-NOW PMK** (a fixed key in the firmware) by disassembly before relying on — or warning about — the mesh trust model.
 3. **Verify ESPHome's current ESP32-C5 support** if route 1 is preferred on a C5-class node; the WROOM (classic ESP32) is safe today.
 4. **Decide the receiver topology:** dedicated ESPHome node (clean, separate) vs. add-on bridge that preserves the Biscuit tool (route 2). This is the main product decision.
 
