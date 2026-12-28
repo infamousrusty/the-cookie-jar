@@ -1,0 +1,5 @@
+bad_frame
+bad_record
+newer_schema
+not_offered
+out_of_range

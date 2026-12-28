@@ -109,6 +109,7 @@ PAGES = [
     *ROOT.glob("*.md"),
     *(ROOT / "docs").glob("*.md"),
     *(ROOT / "docs/security").glob("*.md"),
+    *(ROOT / "docs/sdr").glob("*.md"),
     ROOT / "addon/README.md",
     ROOT / "addon/config.yaml",
     ROOT / "addon/translations/en.yaml",

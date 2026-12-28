@@ -13,6 +13,12 @@ A receive-only USB stick adds two kinds of data the ESP32 boards cannot hear:
 | 1090 MHz | readsb | Aircraft: ADS-B and Mode S |
 | 433 or 868 MHz | rtl_433 | Weather sensors, meters, tyre sensors and similar |
 
+!!! info "A platform of the project's own is being built"
+    This page is about reading the output of a decoder app that somebody else
+    wrote, which stays possible. The [software radio platform](../sdr/README.md)
+    is the project's own console for several receivers. It is separate from the
+    app too.
+
 **One stick receives one band at a time.** Both at once need two sticks.
 
 **Recommendation:** the stick belongs to a separate decoder app. The Cookie Jar

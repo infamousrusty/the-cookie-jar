@@ -1,0 +1,162 @@
+"""The records and frames of the SDR platform, and nothing that acts on them.
+
+This package reads and writes no files, opens no connection and knows no driver.
+Everything else in the platform may import it; it imports nothing of the rest.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from .activity import (
+    AuditEvent,
+    ContentClass,
+    DecoderInstance,
+    DecoderLimits,
+    DecoderResult,
+    DecoderState,
+    IdMode,
+    Outcome,
+    Recording,
+    RecordingKind,
+    RecordingState,
+    SignalEvent,
+)
+from .base import VERSION, Contract, Part, checked, decode, encode, from_mapping, now
+from .capabilities import (
+    CorrectionRange,
+    Delivery,
+    DeliveryMode,
+    DeviceCapabilities,
+    FrequencyRange,
+    GainRange,
+    GainUnit,
+    LockReport,
+    Operation,
+    RateRange,
+    RetuneBoundary,
+    SampleFormat,
+    Transport,
+)
+from .catalogue import BandEntry, BandPlan, FrequencyBookmark, ReceiveMode, Reception
+from .devices import DeviceState, NodeKind, NodeState, SDRDevice, SDRNode
+from .errors import ERROR_CODES, ContractError
+from .frames import AudioFrame, Flag, Frame, SpectrumFrame, Stamp, decode_frame
+from .ids import IdKind, new_id
+from .scanning import (
+    Detection,
+    Lockout,
+    PriorityChannel,
+    Resume,
+    ScanJob,
+    ScanMode,
+    ScanProfile,
+    ScanRange,
+    ScanState,
+    Threshold,
+    Timing,
+)
+from .sessions import (
+    PRIORITY,
+    DeviceStatus,
+    LeasePurpose,
+    ReceiverConfiguration,
+    ReceiverLease,
+    ReceiverSession,
+    SessionState,
+)
+
+#: Every record with a published schema, by the name of the schema.
+RECORDS: Final[dict[str, type[Contract]]] = {
+    "sdr-node": SDRNode,
+    "sdr-device": SDRDevice,
+    "device-capabilities": DeviceCapabilities,
+    "device-status": DeviceStatus,
+    "receiver-configuration": ReceiverConfiguration,
+    "receiver-session": ReceiverSession,
+    "receiver-lease": ReceiverLease,
+    "scan-profile": ScanProfile,
+    "scan-job": ScanJob,
+    "frequency-bookmark": FrequencyBookmark,
+    "band-plan": BandPlan,
+    "signal-event": SignalEvent,
+    "decoder-instance": DecoderInstance,
+    "decoder-result": DecoderResult,
+    "recording": Recording,
+    "audit-event": AuditEvent,
+}
+
+__all__ = [
+    "ERROR_CODES",
+    "PRIORITY",
+    "RECORDS",
+    "VERSION",
+    "AudioFrame",
+    "AuditEvent",
+    "BandEntry",
+    "BandPlan",
+    "ContentClass",
+    "Contract",
+    "ContractError",
+    "CorrectionRange",
+    "DecoderInstance",
+    "DecoderLimits",
+    "DecoderResult",
+    "DecoderState",
+    "Delivery",
+    "DeliveryMode",
+    "Detection",
+    "DeviceCapabilities",
+    "DeviceState",
+    "DeviceStatus",
+    "Flag",
+    "Frame",
+    "FrequencyBookmark",
+    "FrequencyRange",
+    "GainRange",
+    "GainUnit",
+    "IdKind",
+    "IdMode",
+    "LeasePurpose",
+    "LockReport",
+    "Lockout",
+    "NodeKind",
+    "NodeState",
+    "Operation",
+    "Outcome",
+    "Part",
+    "PriorityChannel",
+    "RateRange",
+    "ReceiveMode",
+    "ReceiverConfiguration",
+    "ReceiverLease",
+    "ReceiverSession",
+    "Reception",
+    "Recording",
+    "RecordingKind",
+    "RecordingState",
+    "Resume",
+    "RetuneBoundary",
+    "SDRDevice",
+    "SDRNode",
+    "SampleFormat",
+    "ScanJob",
+    "ScanMode",
+    "ScanProfile",
+    "ScanRange",
+    "ScanState",
+    "SessionState",
+    "SignalEvent",
+    "SpectrumFrame",
+    "Stamp",
+    "Threshold",
+    "Timing",
+    "Transport",
+    "checked",
+    "decode",
+    "decode_frame",
+    "encode",
+    "from_mapping",
+    "new_id",
+    "now",
+]

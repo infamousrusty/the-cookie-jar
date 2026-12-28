@@ -46,6 +46,11 @@
 /custom_components/the_cookie_jar/core/parser.py      @infamousrusty
 /custom_components/the_cookie_jar/coordinator.py      @infamousrusty
 
+# --- Software radio platform (reads whatever is on the air) ---
+/sdr/                                       @infamousrusty
+/docs/sdr/                                  @infamousrusty
+/scripts/export_sdr_schemas.py              @infamousrusty
+
 # --- Identity / pseudonymisation (data-protection controls) ---
 /bridge/biscuit_bridge/identity.py          @infamousrusty
 /custom_components/the_cookie_jar/core/identity.py    @infamousrusty
