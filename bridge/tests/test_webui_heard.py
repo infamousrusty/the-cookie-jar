@@ -15,6 +15,7 @@ import pytest
 from hearing import hear
 
 import biscuit_bridge.webui_app as webui_app
+from biscuit_bridge.groups import ALL_TOPICS
 from biscuit_bridge.heard import FINDS, HeardTable
 from biscuit_bridge.parser import parse_line
 from biscuit_bridge.scan_rota import INTERNAL, NOT_TAKEN, RESTARTED, TAKEN_OVER
@@ -367,4 +368,4 @@ def test_what_is_found_everywhere_is_a_topic(tmp_path):
     """The page names a few topics itself."""
     source = (_STATIC / "listen.js").read_text(encoding="utf-8")
     [named] = re.findall(r"const EVERYWHERE = (\[.*?\]);", source)
-    assert set(json.loads(named)) < {topic.id for topic in TOPICS}
+    assert set(json.loads(named)) < {topic.id for topic in ALL_TOPICS}

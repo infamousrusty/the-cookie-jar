@@ -320,6 +320,7 @@ update moves an install to plain MQTT.
 | `legal_region` | Terms variant for this node: `uk_eu`, `us` or `international` (default). A country code or locale is accepted |
 | `attacks_enabled` | Master switch for offensive commands on this app's own Bluetooth. Off by default. **It has no effect yet**: the app cannot record the acceptance of the terms, so these commands stay refused (`terms_not_accepted`). For a Biscuit the integration reaches, the integration's own options apply |
 | `capture_enabled` | Off by default. When on, an administrator can record up to 2 minutes of what a Biscuit sends, under **Capture** in the app, to share for decoder development. Names, addresses and positions are replaced before anything is shown; nothing is written to disk |
+| `board_ports` | The USB ports of boards other than a Biscuit that are plugged into this machine. The app can use these and no other. Add the board under **Devices** afterwards. Empty by default. **Home Assistant does not start the app while a port on this list is missing**, so take a board off it before you unplug it for good. Boards reached over Bluetooth do not go here |
 | `receiver_enabled` | Run the upload receiver. Off by default. See below |
 | `receiver_tls_cert` / `receiver_tls_key` | The certificate (full chain) and key the upload port serves, under `/ssl`. Defaults `/ssl/fullchain.pem` and `/ssl/privkey.pem`, where the Let's Encrypt app writes them |
 | `receiver_retention_days` | Uploads and what was indexed from them are deleted after this many days (1 to 365, default 14) |

@@ -1,4 +1,4 @@
-// "Live results": what a Biscuit has heard in the last half hour, one row for
+// "Live results": what a Biscuit, or another board, has heard in the last half hour, one row for
 // each access point, Bluetooth device, Wi-Fi client or detection (ADR-0028).
 //
 // The list lives in memory where the Biscuit is connected (Home Assistant, or
@@ -11,7 +11,8 @@ import { api, button, ERRORS, field, formatNumber, h, once, release, render, sel
 import { setupHint } from "./setup.js";
 import { ageText, DEVICES_ROUTE, linkState, liveRoute, localProblem, ownLink, remoteProblem, scanLabel, signalText, whyRefused } from "./biscuits.js";
 import { aboutText, isOf, KINDS, kindText, unnamedText } from "./heard.js";
-import { endedText, listenPicker, nothingYetText, refusedText, rotaText, roundSeconds, roundTexts } from "./listen.js";
+import { boardPath, boardProblem, groupChooser, listBoards, partTexts, saidOf, TOGETHER } from "./boards.js";
+import { endedText, EVERYDAY, listenPicker, nothingYetText, refusedText, rotaText, roundSeconds, roundTexts, TURN_SECONDS } from "./listen.js";
 
 const REFRESH_MS = 2000;
 // The Biscuits themselves (names, links) change seldom: every fifth round.
@@ -19,16 +20,10 @@ const BISCUITS_EVERY = 5;
 // The integration in Home Assistant and this app do not go together: it is not used.
 const APART = new Set(["integration_outdated", "app_outdated"]);
 // A device not heard for this long is shown as quiet. A Biscuit that scans Wi-Fi
-// reports a network once or twice a minute, and a client many times.
-const QUIET_SECONDS = { ap: 180, bt: 60, sta: 60, find: 180 };
+// reports a network once or twice a minute, and a client many times. A sniffer goes
+// through the sixteen Zigbee channels, and a sensor there says little.
+const QUIET_SECONDS = { ap: 180, bt: 60, sta: 60, find: 180, zigbee: 600 };
 
-// The everyday choices of what to listen for. One scan hears each of them.
-const EVERYDAY = [
-  ["Scan Wi-Fi", ["networks", "clients"]],
-  ["Scan Bluetooth", ["bluetooth"]],
-  ["Scan both", ["networks", "bluetooth"]],
-];
-const TURN_SECONDS = 60; // of no account for a single scan
 // The words for those scans when they were started somewhere else, by catalogue key.
 const SCANNING = {
   scan_all: "scanning Wi-Fi",
@@ -73,7 +68,7 @@ function aged(answer, seconds) {
   };
 }
 
-/** Every Biscuit whose list can be shown, as {target, name, link, commands, topics}. */
+/** Every Biscuit and board whose list can be shown, as {target, name, link, commands, topics}; `board` for a board. */
 function listBiscuits(data) {
   const found = [];
   const remote = data.homeassistant || {};
@@ -95,13 +90,13 @@ function listBiscuits(data) {
     // Its list outlives the connection, for as long as anything is in it.
     found.push({ target: "local", name: local.heard_from, link: ownLink(local.link.state), commands: false });
   }
-  return found;
+  return [...found, ...listBoards(data)];
 }
 
 function pathOf(target) {
-  return target === "local"
+  return boardPath(target) || (target === "local"
     ? "api/control/devices/local"
-    : "api/control/devices/ha/" + encodeURIComponent(target.slice("ha:".length));
+    : "api/control/devices/ha/" + encodeURIComponent(target.slice("ha:".length)));
 }
 
 /** One device's row: `el`, and `update(item, about, quiet)` which changes only what is different. */
@@ -220,6 +215,8 @@ function kindFilter(onChange) {
       for (const o of options) {
         const count = o.kind ? items.filter((item) => isOf(o.kind, item)).length : items.length;
         setText(o.el, o.text + " " + formatNumber(count));
+        // Only some boards hear it, and most operators have none of those.
+        if (o.kind === "zigbee") o.el.hidden = !count && chosen !== o.kind;
       }
     },
   };
@@ -232,7 +229,8 @@ export async function liveView(main, params) {
   let target = wanted;
   let known = []; // the Biscuits last listed
   let summaries = new Map(); // what each catalogue command does, by key
-  let topics = []; // everything that can be listened for
+  let topics = []; // everything that can be listened for, by a Biscuit
+  let boardTopics = []; // and by some other board
   let heard = null; // the last answer about `target`
   let heardAt = 0; // when the list in it was as it is
   let failing = ""; // why it cannot be asked for now, as a code
@@ -249,7 +247,7 @@ export async function liveView(main, params) {
 
   // -- the Biscuit and its scans ----------------------------------------------
   const picker = h("select");
-  const pickerField = field("Biscuit", picker);
+  const pickerField = field("Device", picker);
   const link = h("span", { class: "pill", attrs: { hidden: true } });
   const scan = h("span", { class: "pill", attrs: { hidden: true } });
   const note = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
@@ -267,7 +265,7 @@ export async function liveView(main, params) {
   // Why a command came to nothing is known only after it was sent.
   const trouble = announced();
 
-  const whyNot = (r, biscuit) => whyRefused(r, biscuit && biscuit.topics, topics);
+  const whyNot = (r, biscuit) => whyRefused(r, biscuit && !biscuit.board && biscuit.topics, topics);
 
   /** Nothing of what was said before holds any more: the operator does something else. */
   function quiet() {
@@ -313,27 +311,33 @@ export async function liveView(main, params) {
     refresh();
     return r.ok;
   }
+  const group = groupChooser(() => drawBiscuit());
+  const members = () => group.chosen().map((b) => b.id);
   const pressed = (work) => (event) => once(event.currentTarget, work);
   const halt = button("Stop", pressed(stop), "secondary");
   function listen(ids, seconds, tell) {
     release(halt); // what is asked for after a Stop can be stopped, whatever became of that one
-    return ask("/scan", { listen: ids, seconds }, tell);
+    return ask("/scan", {
+      listen: ids, seconds, ...(target === TOGETHER ? { boards: members(), everyone: group.everyone() } : {}),
+    }, tell);
   }
   function stop() {
     const turning = Boolean(heard) && roundSeconds(heard.rota) > 0;
     return ask("/command", { ...(target === "local" ? { command: "run" } : {}), key: STOP, args: "", confirm: "" }, say, (r, biscuit) => {
       // The turns end in the app, whether or not the Biscuit can be told.
       const over = turning && Boolean(r.data) && r.data.rota === null;
-      if (r.code === "outcome_unknown") return (over ? "No more scans are started. " : "") + whyNot(r, biscuit);
-      return (over ? "No more scans are started, but the Biscuit could not be told to stop the one it runs. "
+      if (r.code === "outcome_unknown") return saidOf(biscuit, over ? "No more scans are started. " : "") + whyNot(r, biscuit);
+      return saidOf(biscuit, over ? "No more scans are started, but the Biscuit could not be told to stop the one it runs. "
         : "The Biscuit could not be told to stop. ") + whyNot(r, biscuit);
     });
   }
+  const everyday = EVERYDAY.map(([text, ids]) => [button(text, pressed(() => listen(ids, TURN_SECONDS)), "secondary"), ids]);
   const scans = h("div", { class: "actions" }, [
-    ...EVERYDAY.map(([text, ids]) => button(text, pressed(() => listen(ids, TURN_SECONDS)), "secondary")),
+    ...everyday.map(([el]) => el),
     halt,
   ]);
   const turns = h("p", { class: "live-turns", attrs: { hidden: true } });
+  const parts = h("ul", { attrs: { hidden: true } });
   const missing = announced();
   // Announced, unlike the line above, which counts down, and unlike its age.
   const over = h("span", { attrs: { role: "status" } });
@@ -385,8 +389,10 @@ export async function liveView(main, params) {
   const controls = h("div", { class: "card", attrs: { hidden: true } }, [
     h("div", { class: "live-biscuit" }, [pickerField, link, scan]),
     instead,
+    group.el,
     scans,
     turns,
+    parts,
     missing,
     ended,
     note,
@@ -405,7 +411,7 @@ export async function liveView(main, params) {
   ]);
   const loading = h("p", { class: "placeholder", text: "Loading…" });
   render(main, [
-    ...viewHeader("Live results", "What your Biscuit hears, one line for each device, kept up to date while this page is open."),
+    ...viewHeader("Live results", "What your Biscuit or board hears, one line for each device, kept up to date while this page is open."),
     problem,
     nothing,
     controls,
@@ -466,7 +472,8 @@ export async function liveView(main, params) {
       picker.dataset.shape = shape;
     }
     picker.value = target;
-    setText(instead, wanted === target ? "" : "The Biscuit shown here before is not available at the moment. This is " + biscuit.name + ".");
+    const shown = biscuit.board ? "The device" : "The Biscuit";
+    setText(instead, wanted === target ? "" : shown + " shown here before is not available at the moment. This is " + biscuit.name + ".");
     link.hidden = !biscuit.link;
     if (biscuit.link) {
       setText(link, biscuit.link[0]);
@@ -480,8 +487,14 @@ export async function liveView(main, params) {
       scan.className = "pill" + (heard.scan_state === "idle" && !takingTurns ? "" : " ok");
     }
     scans.hidden = choice.el.hidden = !biscuit.commands;
+    group.el.hidden = target !== TOGETHER;
+    if (target === TOGETHER) group.offer(biscuit.members);
     if (biscuit.commands) {
-      choice.offer(target, topics, biscuit.topics);
+      // A board does what its firmware can, and nothing else is offered: updating changes little there.
+      const able = target === TOGETHER ? [...new Set(group.chosen().flatMap((b) => b.topics))] : biscuit.topics;
+      const offered = biscuit.board ? boardTopics.filter((topic) => able.includes(topic.id)) : topics;
+      for (const [el, ids] of everyday) el.hidden = !ids.every((id) => offered.some((topic) => topic.id === id));
+      choice.offer(target, offered, able, biscuit.board ? planAt(biscuit) : undefined);
       if (heard) choice.reflect(heard.rota);
     }
     drawTurns();
@@ -496,13 +509,23 @@ export async function liveView(main, params) {
     const reported = lastSaid = (heard && heard.problem) || (refusing ? lastSaid : "");
     // Said once when it is also why the turns ended.
     setText(trouble, reported.startsWith("discover: ") || (rota && rota.ended === reported) ? ""
-      : target === "local" ? localProblem(reported) : remoteProblem(reported));
+      : biscuit.board ? boardProblem(reported) : target === "local" ? localProblem(reported) : remoteProblem(reported));
+  }
+
+  /** Where the app says what a choice for this board, or for those that take part, comes to. */
+  function planAt(board) {
+    const which = board.members ? members() : [board.id];
+    return "api/control/boards/plan?boards=" + which.map(encodeURIComponent).join(",")
+      + (board.members && group.everyone() ? "&everyone=1" : "") + "&listen=";
   }
 
   /** What has its turn, in a place as high as the longest text of the round: the list below stays still. */
   function drawTurns() {
-    const text = heard ? rotaText(heard, choice.titles()) : "";
-    const all = heard ? roundTexts(heard, choice.titles()) : [];
+    const biscuit = current();
+    // Every topic there is: what runs need not be among what is offered now.
+    const titles = new Map([...boardTopics, ...topics].map((topic) => [topic.id, topic.title]));
+    const text = heard ? saidOf(biscuit, rotaText(heard, titles)) : "";
+    const all = heard ? roundTexts(heard, titles).map((each) => saidOf(biscuit, each)) : [];
     const shape = JSON.stringify(all);
     if (!turns.firstChild || turns.dataset.shape !== shape) {
       render(turns, [h("span"), ...all.map((each) => h("span", { class: "live-turn-room", text: each, attrs: { "aria-hidden": "true" } }))]);
@@ -511,11 +534,18 @@ export async function liveView(main, params) {
     setText(turns.firstChild, text);
     turns.hidden = !text;
     const rota = heard && heard.rota;
-    setText(missing, refusedText(rota, choice.titles()));
-    setText(over, heard ? endedText(heard, failing) : "");
+    const doings = heard ? partTexts(heard.parts, titles) : [];
+    if (heard && (heard.unheard || []).length) doings.push("None of these boards can listen for: " + heard.unheard.map((id) => titles.get(id)).join(", ") + ".");
+    if (parts.dataset.shape !== JSON.stringify(doings)) {
+      parts.dataset.shape = JSON.stringify(doings);
+      render(parts, doings.map((each) => h("li", { text: each })));
+    }
+    parts.hidden = !doings.length;
+    setText(missing, saidOf(biscuit, refusedText(rota, titles)));
+    setText(over, heard ? saidOf(biscuit, endedText(heard, failing)) : "");
     setText(overSince, rota && rota.ended ? "That was " + (rota.ended_age < 90 ? "just now" : ageText(rota.ended_age)) + "." : "");
     ended.classList.toggle("notice", Boolean(over.textContent));
-    const { commands, topics: able } = current();
+    const { commands, topics: able } = biscuit;
     // Not for what this Biscuit's side of the app cannot do (any more): the list would stay empty.
     again.hidden = !over.textContent || !commands || !rota.chosen.every((id) => able.includes(id));
   }
@@ -538,7 +568,7 @@ export async function liveView(main, params) {
     const items = heard ? heard.items : [];
     kinds.update(items);
     const names = new Map(items.filter((item) => item.kind === "ap").map((item) => [item.id.toUpperCase(), item.name]));
-    const titles = new Map(topics.map((topic) => [topic.id, topic.title]));
+    const titles = new Map([...boardTopics, ...topics].map((topic) => [topic.id, topic.title]));
     const about = (item) => aboutText(item, names, titles);
     // What has its turn only now and then is not quiet between two of them.
     const round = roundSeconds(heard && heard.rota);
@@ -556,13 +586,13 @@ export async function liveView(main, params) {
 
     empty.hidden = !heard || shown.length > 0;
     if (heard) {
-      setText(empty, items.length
+      setText(empty, saidOf(current(), items.length
         ? "Nothing in the list matches."
         : paused
           ? "Nothing in the list. Resume to see what the Biscuit hears."
           : (heard.scan_known && heard.scan_state !== "idle") || round
             ? nothingYetText(heard)
-            : (heard.frames ? "No devices heard yet." : "Nothing heard yet.") + (current().commands ? " Start a scan above." : ""));
+            : (heard.frames ? "No devices heard yet." : "Nothing heard yet.") + (current().commands ? " Start a scan above." : "")));
       const parts = [];
       if (paused) parts.push("Paused: the list is not being updated.");
       if (heard.total > items.length) {
@@ -584,7 +614,7 @@ export async function liveView(main, params) {
     const hint = setupHint(remote.setup, data.version);
     render(nothing, [
       h("h2", { class: "card-title", text: "No Biscuit to listen to" }),
-      h("p", { text: "Connect a Biscuit first: through Home Assistant and a Bluetooth proxy, or to this app's own Bluetooth." }),
+      h("p", { text: "Connect a Biscuit first: through Home Assistant and a Bluetooth proxy, or to this app's own Bluetooth. Or add another board under Devices." }),
       hint || unreachable ? h("p", { class: "notice", text: hint || ERRORS[remote.error] || ERRORS.ha_unavailable }) : null,
       local.problem && !(remote.devices || []).length ? h("p", { class: "muted", text: "This app's own Bluetooth: " + localProblem(local.problem) }) : null,
       h("div", { class: "row" }, [h("a", { class: "btn", href: DEVICES_ROUTE, text: "Open Devices" })]),
@@ -621,6 +651,7 @@ export async function liveView(main, params) {
     }
     summaries = new Map((r.data.catalogue || []).map((c) => [c.key, c.summary]));
     topics = r.data.topics || [];
+    boardTopics = (r.data.boards || {}).topics || [];
     const remote = r.data.homeassistant || {};
     const found = listBiscuits(r.data);
     follow(found);
@@ -633,7 +664,7 @@ export async function liveView(main, params) {
     // That the integration it has and this app do not go together is an answer.
     const unknown = remote.enabled && !remote.reachable && (missing ? isStarting() : !APART.has(remote.error));
     // Nor does the page turn away from one that it still says it could not stop.
-    const kept = known.filter((b) => b.target !== "local" && (unknown || b.target === failed) && !found.some((f) => f.target === b.target));
+    const kept = known.filter((b) => b.target.startsWith("ha:") && (unknown || b.target === failed) && !found.some((f) => f.target === b.target));
     if (missing || remote.reachable) kept.forEach((b) => { b.link = NOT_CONNECTED; });
     known = [...kept, ...found];
     const before = target;

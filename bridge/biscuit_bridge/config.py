@@ -77,6 +77,15 @@ class CaptureConfig:
 
 
 @dataclass
+class BoardsConfig:
+    # Where the list of boards other than a Biscuit is kept (boards.py, ADR-0070).
+    # Empty: the interface offers none, because there is nowhere to keep them.
+    registry: str = ""
+    # The serial ports that a board may be on. Any other is left alone.
+    ports: tuple[str, ...] = ()
+
+
+@dataclass
 class ReceiverConfig:
     # Admin socket of the wardrive receiver service, when one runs beside the
     # bridge (the add-on sets this when the receiver is enabled). With it, the
@@ -198,6 +207,7 @@ class BridgeConfig:
     node: NodeConfig = field(default_factory=NodeConfig)
     webui: WebUiConfig = field(default_factory=WebUiConfig)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
+    boards: BoardsConfig = field(default_factory=BoardsConfig)
     receiver: ReceiverConfig = field(default_factory=ReceiverConfig)
     homeassistant: HomeAssistantConfig = field(default_factory=HomeAssistantConfig)
     attacks: AttacksConfig = field(default_factory=AttacksConfig)
@@ -295,6 +305,14 @@ def load(path: str | None = None) -> BridgeConfig:
     if not isinstance(capture_enabled, bool):
         raise ValueError("capture.enabled must be true or false")
     cfg.capture = CaptureConfig(enabled=capture_enabled)
+
+    listed = data.get("boards", {})
+    registry, ports = listed.get("registry", ""), listed.get("ports", [])
+    if not isinstance(registry, str) or (registry and not Path(registry).is_absolute()):
+        raise ValueError("boards.registry must be an absolute path")
+    if not isinstance(ports, list) or not all(isinstance(port, str) and port for port in ports):
+        raise ValueError("boards.ports must be a list of device paths")
+    cfg.boards = BoardsConfig(registry=registry, ports=tuple(ports))
 
     r = data.get("receiver", {})
     admin_socket = r.get("admin_socket")

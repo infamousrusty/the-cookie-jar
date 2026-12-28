@@ -46,7 +46,8 @@ BLUETOOTH = "bt"
 ACCESS_POINT = "ap"
 STATION = "sta"
 FOUND = "find"  # something a scan was looking for; ``what`` says which
-KINDS = (BLUETOOTH, ACCESS_POINT, STATION, FOUND)
+LOW_POWER = "zigbee"  # Zigbee and Thread: only boards other than a Biscuit hear them
+KINDS = (BLUETOOTH, ACCESS_POINT, STATION, FOUND, LOW_POWER)
 DISCONNECT = "disconnect"
 # ``detail`` of a client that was heard asking for a network.
 ASKED = "asked"
@@ -74,6 +75,17 @@ OBSERVATIONS = (
     DisconnectObservation,
     Detection,
 )
+
+
+@dataclass(frozen=True)
+class LowPowerObservation:
+    """A device that was heard on IEEE 802.15.4. No Biscuit reports one."""
+
+    address: str  # its own, of eight octets; or "1A62/0001", which its network gave it
+    network: str  # four hexadecimal digits, empty when the frame does not say
+    channel: int | None = None
+    rssi: int | None = None
+    encrypted: bool = False
 
 
 @dataclass(frozen=True)
@@ -127,7 +139,7 @@ class Sighting:
         return {"id": self.id, "bssid": self.network or None, **radio}
 
 
-def sighting(obs: Observation, policy: Policy) -> Sighting | None:
+def sighting(obs: Observation | LowPowerObservation, policy: Policy) -> Sighting | None:
     """``obs`` as it may be shown; ``None`` when nothing may be known of it."""
     if obs.rssi is not None and obs.rssi < policy.min_rssi:
         return None
@@ -186,7 +198,27 @@ def sighting(obs: Observation, policy: Policy) -> Sighting | None:
         )
     if isinstance(obs, DisconnectObservation):
         return _disconnect(obs, policy)
+    if isinstance(obs, LowPowerObservation):
+        return _low_power(obs, policy)
     return _detection(obs, policy)
+
+
+def _low_power(obs: LowPowerObservation, policy: Policy) -> Sighting:
+    # Not subject to ``drop_randomised``, which is about people's devices: these are
+    # lamps, sensors and locks, and those on Thread choose their address at random.
+    given = "/" in obs.address and policy.mac_mode == MacMode.TRUNCATED
+    return Sighting(
+        kind=LOW_POWER,
+        # What a network gave it has no vendor's part to keep.
+        id=obs.network + "/XXXX" if given else _shown(obs.address, policy),
+        detail="encrypted" if obs.encrypted else "",
+        rssi=obs.rssi,
+        channel=obs.channel,
+        band="2.4GHz",
+        network=obs.network,
+        live_only=True,
+        ref=_ref(LOW_POWER, obs.address, policy),
+    )
 
 
 def _disconnect(obs: DisconnectObservation, policy: Policy) -> Sighting | None:

@@ -87,11 +87,13 @@ from ..receiver_admin import (
 )
 from ..scan_rota import HomeAssistantLine, Line, LocalLine, ScanError, ScanRota
 from ..scans import TOPIC_IDS, TOPICS, turns
+from .boards import BoardRoutes
 from .changes import Changelog
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
 
+    from ..boards import BoardService
     from ..ha_setup import HaSetup
     from ..runner import Runner
     from ..supervisor import Access
@@ -584,7 +586,11 @@ _MAX_TOPICS_TEXT = 512
 
 
 def _control_routes(
-    runner: Runner, ha: HaDevices | None, ha_setup: HaSetup | None, rota: ScanRota
+    runner: Runner,
+    ha: HaDevices | None,
+    ha_setup: HaSetup | None,
+    rota: ScanRota,
+    boards: BoardService | None,
 ) -> list[web.RouteDef]:
     """The Devices view: Biscuits on this app's Bluetooth and behind Home Assistant.
 
@@ -685,6 +691,8 @@ def _control_routes(
                 "topics": [
                     {"id": t.id, "radio": t.radio, "title": t.title, "hint": t.hint} for t in TOPICS
                 ],
+                # Those that are no Biscuit, with topics of their own (webui_app/boards.py).
+                "boards": None if boards is None else boards.overview(),
             }
         )
 
@@ -1455,6 +1463,7 @@ def build_shell_app(
     ha_setup: HaSetup | None = None,
     names_groups: Callable[[], Awaitable[bool]] | None = None,
     access: Access | None = None,
+    boards: BoardService | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -1474,6 +1483,8 @@ def build_shell_app(
     ``names_groups`` says whether the Supervisor names a user's groups
     (``supervisor.GroupsFromSupervisor``); without it nobody who comes through
     ingress is an administrator. ``access`` is how the app reaches the Supervisor.
+    ``boards`` are the boards other than a Biscuit, or ``None`` where there is no
+    place to keep their list (ADR-0070).
     """
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
@@ -1522,7 +1533,8 @@ def build_shell_app(
                 lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
                 access,
             ),
-            *_control_routes(runner, ha_devices, ha_setup, rota),
+            *_control_routes(runner, ha_devices, ha_setup, rota, boards),
+            *BoardRoutes(boards, not_admin=_not_admin, json_object=_json_object).routes(),
             *_data_routes(receiver_admin),
             *_capture_routes(capture, ha_devices, rota),
             # Static assets under a dedicated, non-root prefix so they never

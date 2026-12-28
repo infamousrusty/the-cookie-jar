@@ -337,11 +337,14 @@ def test_the_live_results_buttons_take_one_scan_each():
     from biscuit_bridge.catalogue import INDEX, STOP_COMMANDS
     from biscuit_bridge.scans import turns
 
-    source = (_STATIC / "live.js").read_text(encoding="utf-8")
+    source = (_STATIC / "listen.js").read_text(encoding="utf-8")
     start = source.index("const EVERYDAY = [")
     table = source[start : source.index("\n];", start)]
     choices = re.findall(r'(?m)^  \["[^"]+", (\[[^\]]+\])\],$', table)
+    # The last one is for the boards that hear Zigbee, and not on a Biscuit's page.
+    assert choices.pop() == json.dumps(["zigbee"])
     assert len(choices) == 3
+    source = (_STATIC / "live.js").read_text(encoding="utf-8")
     # Each of those scans has words of its own for when it was started elsewhere.
     words = source[source.index("const SCANNING = {") :]
     for topics in choices:

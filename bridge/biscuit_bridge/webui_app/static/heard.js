@@ -1,4 +1,4 @@
-// What one entry of a Biscuit's list is, in words (ADR-0028, ADR-0035).
+// What one entry of a device's list is, in words (ADR-0028, ADR-0035).
 //
 // The Biscuit names things in short codes. A code that is not listed here is
 // shown as it came, never as if it were known. Names come from other people's
@@ -15,6 +15,7 @@ export const KINDS = [
   ["bt", "Bluetooth", "Bluetooth"],
   ["sta", "Wi-Fi clients", "Wi-Fi client"],
   ["find", "Detections", "Detection"],
+  ["zigbee", "Zigbee and Thread", "Zigbee or Thread device"],
 ];
 const KIND_LABEL = Object.fromEntries(KINDS.map(([kind, , one]) => [kind, one]));
 const UNNAMED = { ap: "Hidden network", bt: "No name given", find: "No name given" };
@@ -137,6 +138,7 @@ function clientText(item, names) {
 export function aboutText(item, names, titles) {
   if (item.kind === "find") return detectionText(item, names);
   if (item.kind === "sta") return clientText(item, names);
+  if (item.kind === "zigbee") return [item.network && "In network " + item.network, item.detail].filter(Boolean).join(", ");
   // An access point's security comes as "[WPA2_PSK]".
   const plain = own(TRACKERS, item.detail) || item.detail.replace(/[[\]]+/g, " ").replace(/_/g, " ").trim();
   // Which scan reported it is a fact. That it is what the scan looks for is

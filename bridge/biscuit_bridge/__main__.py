@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import signal
 import sys
 import threading
@@ -91,6 +92,28 @@ async def _amain(cfg) -> int:
 
         capture = CaptureService()
 
+    # The boards other than a Biscuit (ADR-0070). Those that Home Assistant reaches
+    # are reached as the Biscuits there are; one on a port of this machine needs nothing.
+    boards = None
+    if cfg.boards.registry:
+        from .boards import BoardService
+        from .ha_boards import HaBoards
+        from .platform.registry import Registry
+        from .routes import line_transport
+
+        relay = HaBoards(access) if ha_devices is not None else None
+        boards = BoardService(
+            Registry.load(Path(cfg.boards.registry)),
+            runner.policy,
+            lambda endpoint: line_transport(endpoint, relay),
+            allowed_ports=cfg.boards.ports,
+            ports=ha_devices,
+            radios=relay,
+            # A container's host name is its app's name, with other dashes.
+            app=os.environ.get("HOSTNAME", "").replace("-", "_"),
+        )
+        runner.look_after("looking after the boards", boards.run)
+
     # Optional web UI (add-on device management view).
     aiorunner = None
     if cfg.webui.enabled:
@@ -111,6 +134,7 @@ async def _amain(cfg) -> int:
                     partial(supervisor.installed_version, access)
                 ),
                 access=access,
+                boards=boards,
             )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)

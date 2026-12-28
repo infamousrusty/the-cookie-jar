@@ -194,7 +194,7 @@ def _with_board(
             await _until(lambda: session.phase is Phase.READY)
             await asyncio.wait_for(check(player, dispatcher, device.device_id), 20)
         finally:
-            await player._end()
+            await player.end()
             running.cancel()
             with suppress(asyncio.CancelledError):
                 await running

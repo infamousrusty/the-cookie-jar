@@ -877,7 +877,7 @@ class Runner:
 
     def _note(self, obs: Observation) -> None:
         """An observation, to wherever it may go: what may be known of it decides ``sighting``."""
-        seen = sighting(obs, self._policy())
+        seen = sighting(obs, self.policy(self.heard))
         if seen is None:
             return
         if not seen.live_only:
@@ -890,14 +890,15 @@ class Runner:
 
     # -- helpers ---------------------------------------------------------
 
-    def _policy(self) -> Policy:
+    def policy(self, table: HeardTable) -> Policy:
+        """The operator's choices, for sightings that go into ``table``."""
         privacy = self.cfg.privacy
         return Policy(
             mac_mode=privacy.mac_mode,
             mac_hash_key=privacy.mac_hash_key,
             min_rssi=self.min_rssi,
             drop_randomised=privacy.drop_randomised,
-            ref_key=self.heard.ref_key,
+            ref_key=table.ref_key,
         )
 
     def _set_scan_state(self, state: str, kind: str = "") -> None:

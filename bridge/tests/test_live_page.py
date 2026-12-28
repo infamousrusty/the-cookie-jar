@@ -40,8 +40,8 @@ def page(tmp_path):
         # there this must never pass by being skipped.
         assert os.environ.get("GITHUB_ACTIONS") != "true", "Node is missing: not tested"
         pytest.skip("Node is not installed")
-    for name in ("ui.js", "biscuits.js", "setup.js", "heard.js", "listen.js", "live.js"):
-        shutil.copyfile(_STATIC / name, tmp_path / name)
+    for name in ("ui", "biscuits", "setup", "heard", "listen", "boards", "live"):
+        shutil.copyfile(_STATIC / f"{name}.js", tmp_path / f"{name}.js")
     for helper in _PAGE.glob("*.mjs"):
         shutil.copyfile(helper, tmp_path / helper.name)
     (tmp_path / "package.json").write_text('{"type": "module"}', encoding="utf-8")

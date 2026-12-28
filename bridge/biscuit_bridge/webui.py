@@ -43,6 +43,7 @@ from .stream import MinInterval
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from aiohttp.typedefs import Middleware
 
+    from .boards import BoardService
     from .capture import CaptureService
     from .ha_devices import HaDevices
     from .ha_setup import HaSetup
@@ -107,6 +108,7 @@ def build_app(
     ha_setup: HaSetup | None = None,
     names_groups: Callable[[], Awaitable[bool]] | None = None,
     access: Access | None = None,
+    boards: BoardService | None = None,
 ) -> web.Application:
     # Order matters: a peer that may not use the interface learns nothing from
     # it, not even its response headers. Everyone else gets the interface's
@@ -138,6 +140,7 @@ def build_app(
             ha_setup=ha_setup,
             names_groups=names_groups,
             access=access,
+            boards=boards,
         ),
     )
     return app
@@ -156,6 +159,7 @@ async def start(
     ha_setup: HaSetup | None = None,
     names_groups: Callable[[], Awaitable[bool]] | None = None,
     access: Access | None = None,
+    boards: BoardService | None = None,
 ) -> web.AppRunner:
     # The configuration loader has checked this already; a listener is too
     # easy to start from other code to rely on that alone.
@@ -170,6 +174,7 @@ async def start(
         ha_setup=ha_setup,
         names_groups=names_groups,
         access=access,
+        boards=boards,
     )
     # No per-request access log. Every legitimate request comes from the one
     # gateway address, so the log would identify nobody, and it would let a

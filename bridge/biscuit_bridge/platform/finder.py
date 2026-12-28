@@ -25,6 +25,7 @@ from enum import StrEnum
 from typing import Any
 
 from ..transports.base import FrameTransport, Transport
+from ..transports.link import cause
 from .adapter import Adapter, FirmwareInfo, FrameAdapter, Translator
 
 log = logging.getLogger("biscuit_bridge.platform.finder")
@@ -53,6 +54,8 @@ class Finding:
     info: FirmwareInfo | None = None
     # What this version is documented to do. A session confirms it before it is offered.
     capabilities: frozenset[str] = field(default_factory=frozenset)
+    # Why it could not be opened, one of ``transports.link.CAUSES`` or empty.
+    why: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +81,7 @@ async def find(
     """
     spoke = False
     opened = False
+    why = ""
     questions = list(dict.fromkeys(filter(None, (a.identify_request() for a in adapters))))
     talks: list[tuple[Callable[[], Any], Sequence[Translator[Any]], list[bytes], float]] = [
         (transport, adapters, questions, banner)
@@ -86,19 +90,20 @@ async def find(
         if (request := question.adapter.identify_request()) is not None:
             talks.append((question.transport, [question.adapter], [request], 0.0))
     for open_, who, ask, first in talks:
-        talk = _Talk(open_(), who)
         try:
+            talk = _Talk(open_(), who)
             finding = await talk.run(ask, first, answer)
         except Exception as exc:
             # A port that is gone in between, or that refuses this one way of opening it.
             log.debug("a port could not be asked (%s)", type(exc).__name__)
+            why = why or cause(exc)
             continue
         opened = True
         spoke = spoke or talk.spoke
         if finding is not None:
             return finding
     if not opened:
-        return Finding(Outcome.UNAVAILABLE)
+        return Finding(Outcome.UNAVAILABLE, why=why)
     return Finding(Outcome.UNKNOWN if spoke else Outcome.SILENT)
 
 

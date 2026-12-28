@@ -13,6 +13,7 @@ export { all, assert, choose, press, tick, visible };
 
 const TOPICS = [
   { id: "networks", title: "Networks", hint: "", radio: "wifi" },
+  { id: "clients", title: "Clients", hint: "", radio: "wifi" },
   { id: "probes", title: "Looking", hint: "", radio: "wifi" },
   { id: "bluetooth", title: "Bluetooth devices", hint: "", radio: "bluetooth" },
   { id: "airtag", title: "AirTags", hint: "", radio: "bluetooth" },
@@ -23,6 +24,17 @@ const EVERY_TOPIC = TOPICS.map((topic) => topic.id);
 export const biscuit = (id, name, more = {}) => ({
   device_id: id, name, connected: true, available: true, topics: EVERY_TOPIC, ...more,
 });
+
+/** A board that is no Biscuit, and hears what is in `topics`. */
+export const board = (id, name, topics, more = {}) => ({
+  device_id: id, name, firmware: "GhostESP", version: "2.2.2", board: "", route: "serial", enabled: true,
+  state: "ready", why: "", problem: "", scanning: false, topics, heard: 0, ...more,
+});
+export const BOARD_TOPICS = [
+  { id: "networks", title: "Networks", hint: "", radio: "wifi" },
+  { id: "bluetooth", title: "Bluetooth devices", hint: "", radio: "bluetooth" },
+  { id: "zigbee", title: "Zigbee devices", hint: "", radio: "802.15.4" },
+];
 
 /** What the app says of the scans that take turns. */
 export const rota = (chosen, more = {}) => ({
@@ -46,6 +58,9 @@ export const app = {
   homeassistant: { enabled: true, reachable: true, devices: [biscuit("a", "Kitchen"), biscuit("b", "Shed")] },
   local: { transport: "ble", connected: "" },
   heard: { a: heard(), b: heard() }, // or { status, ...answer } for a failure
+  boards: null, // or { devices, topics }: the boards other than a Biscuit
+  plan: { shared: [], unheard: [] }, // who of them would listen for what
+  planned: "", // what the page asked that for
   refusal: null, // the answer to the next writes, as { status, error, reason }
   slow: {}, // by Biscuit: a promise that the answers to its writes wait for
   listed: 0, // how often the page has asked for the Biscuits
@@ -54,14 +69,18 @@ export const sent = [];
 
 async function answer(method, path, body) {
   const url = new URL(path, "http://page/app/");
+  if (url.pathname.endsWith("/boards/plan")) {
+    app.planned = url.search;
+    return app.plan;
+  }
   if (url.pathname.endsWith("/scans/plan")) {
     return { turns: url.searchParams.get("listen").split(",").map((id) => [id]) };
   }
   if (method === "GET" && url.pathname.endsWith("/control/devices")) {
     app.listed += 1;
-    return { version: app.version, topics: TOPICS, catalogue: [], homeassistant: app.homeassistant, local: app.local };
+    return { version: app.version, topics: TOPICS, catalogue: [], homeassistant: app.homeassistant, local: app.local, boards: app.boards };
   }
-  const [, id, what] = /\/devices\/(?:ha\/)?([a-z]+)\/(.*)$/.exec(url.pathname);
+  const [, id, what] = /\/devices\/(?:ha\/|board\/)?([a-z]+)\/(.*)$/.exec(url.pathname);
   if (method === "GET") return app.heard[id];
   sent.push([id, what, body]);
   await app.slow[id];
@@ -112,3 +131,16 @@ export const pills = () => all(document.body, (el) => el.classList.contains("pil
 export const names = () => all(document.body, (el) => el.classList.contains("live-name")).map((el) => el.textContent);
 export const line = (cls) => only(all(document.body, (el) => el.classList.contains(cls)), cls);
 export const biscuits = () => all(document.body, (el) => el.tagName === "SELECT")[0];
+/** Two boards beside the Biscuits: one hears Wi-Fi and Bluetooth, and one Zigbee. */
+export function withBoards() {
+  app.boards = { topics: BOARD_TOPICS, read_only: false, devices: [
+    board("attic", "Biscuit tin", ["networks", "bluetooth"]),
+    board("hall", "Hall", ["zigbee"], { firmware: "802.15.4 sniffer", version: "" }),
+  ] };
+  Object.assign(app.heard, { attic: heard(), hall: heard(), boards: heard({ parts: [], unheard: [] }) });
+}
+export const labels = () => all(document.body, (el) => el.tagName === "BUTTON" && visible(el)).map((el) => el.textContent);
+/** All that can be read on the page outside the controls. */
+export const text = () => all(document.body, (el) => ["P", "LI", "SPAN", "DIV"].includes(el.tagName) && visible(el) && !el.children.length)
+  .map((el) => el.textContent).join("\n");
+export const boxesOf = (root) => all(root, (el) => el.getAttribute("type") === "checkbox");

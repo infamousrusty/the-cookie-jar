@@ -128,6 +128,15 @@ configuration:
       decoder development. Network names, device names, addresses and
       positions are replaced before anything is shown. Nothing is written to
       disk, and a capture is forgotten after 15 minutes.
+  board_ports:
+    name: USB ports with a board on them
+    description: >-
+      For boards other than a Biscuit that are plugged into this machine: a
+      GhostESP board, say, or a Zigbee sniffer. Choose each one's port here,
+      then add the board under Devices in the app. The app can use no other
+      port. Take a board off this list before you unplug it for good: Home
+      Assistant does not start the app while a port on it is missing. A board
+      that is reached over Bluetooth does not go here.
   receiver_enabled:
     name: Enable the upload receiver
     description: >-

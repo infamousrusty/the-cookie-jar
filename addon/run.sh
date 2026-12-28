@@ -74,6 +74,8 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   def opt: if . == null or . == "" then empty else str end;
   def int: if type == "number" and . == floor then tostring
            else error("expected an integer, got \(type)") end;
+  def list(item): if type == "array" then "[" + (map(item) | join(", ")) + "]"
+                  else error("expected a list, got \(type)") end;
   def bool: if type == "boolean" then tostring else error("expected a boolean, got \(type)") end;
   # An install made before this option existed has no value for it: that is
   # "ask", never a profile chosen for the operator.
@@ -115,6 +117,11 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "[capture]",
   # Absent in options saved before the option existed: off.
   "enabled = \(.capture_enabled == true)",
+  "",
+  "[boards]",
+  "registry = \("\($data_dir)/devices.json" | str)",
+  # Absent in options saved before the option existed: none.
+  "ports = \(.board_ports // [] | list(str))",
   "",
   "[homeassistant]",
   "devices = true",

@@ -26,12 +26,14 @@ class TransportHealth:
     ``open`` is whether the link is currently usable; ``detail`` is a short,
     non-sensitive reason when it is not (never a device address or payload).
     ``links`` counts how often the link was made: when it grows, the device was
-    away in between, and whatever it was doing it may no longer do.
+    away in between, and whatever it was doing it may no longer do. ``why`` is the
+    cause as far as it is known, one of ``link.CAUSES`` or empty.
     """
 
     open: bool
     detail: str = ""
     links: int = 0
+    why: str = ""
 
 
 @runtime_checkable

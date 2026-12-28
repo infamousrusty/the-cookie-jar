@@ -128,6 +128,7 @@ options:
   integration: "install"
   attacks_enabled: false
   capture_enabled: false
+  board_ports: []
   legal_region: "international"
   receiver_enabled: false
   receiver_tls_cert: "/ssl/fullchain.pem"
@@ -169,6 +170,12 @@ schema:
   # Let an administrator record a short window of a Biscuit's raw lines in the
   # app, to write a decoder from. Redacted before anyone sees it (ADR-0027).
   capture_enabled: bool
+  # The USB ports with another board than a Biscuit on them (ADR-0070). The app is
+  # given these and no other: that is why it does not ask for `uart`, which opens
+  # every serial device of the host to it, a Zigbee or Z-Wave stick included.
+  # The Supervisor starts no app while a port in its options is missing.
+  board_ports:
+    - device(subsystem=tty)
   # Which terms variant applies to this node. Country codes and locales are
   # accepted too; anything unrecognised falls back to `international`.
   legal_region: str

@@ -9,7 +9,17 @@
 import { api, button, field, formatNumber, h, once, release, render, SEE_DEVICES, select } from "./ui.js";
 import { reasonText } from "./biscuits.js";
 
-const RADIOS = [["wifi", "Wi-Fi"], ["bluetooth", "Bluetooth"], ["both", "Wi-Fi and Bluetooth"]];
+// The everyday choices, on buttons. One scan hears each of them, on a Biscuit.
+export const EVERYDAY = [
+  ["Scan Wi-Fi", ["networks", "clients"]],
+  ["Scan Bluetooth", ["bluetooth"]],
+  ["Scan both", ["networks", "bluetooth"]],
+  ["Scan Zigbee and Thread", ["zigbee"]],
+];
+export const TURN_SECONDS = 60; // of no account for a single scan
+
+const RADIOS = [["wifi", "Wi-Fi"], ["bluetooth", "Bluetooth"], ["both", "Wi-Fi and Bluetooth"], ["802.15.4", "Zigbee and Thread"]];
+const PLAN = "api/control/scans/plan?listen=";
 const TURNS = [["15", "15 seconds"], ["30", "30 seconds"], ["60", "1 minute"], ["120", "2 minutes"], ["300", "5 minutes"]];
 // A Wi-Fi scan reports a network once or twice a minute.
 const USUAL_TURN = "60";
@@ -17,7 +27,7 @@ const USUAL_TURN = "60";
 const REMEMBERED_SECONDS = 1800;
 // What there is some of nearly everywhere. The other topics are searches, and
 // most of the time a search finds nothing.
-const EVERYWHERE = ["networks", "clients", "beacons", "bluetooth"];
+const EVERYWHERE = ["networks", "clients", "beacons", "bluetooth", "zigbee"];
 
 function roundText(seconds) {
   return seconds < 120 ? seconds + " seconds" : "about " + formatNumber(Math.round(seconds / 60)) + " minutes";
@@ -29,6 +39,8 @@ const listed = (ids, titles) => ids.map((id) => titles.get(id) || id).join(", ")
 /** What the scans that were chosen are doing (`rota` in the answer `heard`), or "" for none. */
 export function rotaText({ rota, connected, scan_known: known }, titles) {
   if (!rota || rota.ended) return "";
+  // Only a board's single scan is started again by the app.
+  if (rota.turns.length === 1 && rota.waiting) return "To be listened for: " + listed(rota.turns[0], titles) + ". " + reasonText(rota.waiting) + " The app keeps trying.";
   // Known only while it was told so over the present link: it may have been off and on since.
   if (rota.turns.length === 1) return connected && known ? "Listening for: " + listed(rota.turns[0], titles) + "." : "";
   const next = listed(rota.turns[rota.next], titles);
@@ -101,7 +113,8 @@ export function roundSeconds(rota) {
 
 /**
  * The folded picker: `el`; `offer(target, topics, able)` for the Biscuit that is
- * shown, with every topic and the ids its side of the app can do;
+ * shown, with every topic and the ids its side of the app can do, and the
+ * address that says what a choice comes to;
  * `reflect(rota)` to show what is running; `renamed(before, now)` for a Biscuit that has
  * another target now; `quiet()` to take back why a start failed, once
  * something else has been done; and `focus()`. `start(ids, seconds, say)` is called to begin and
@@ -112,6 +125,7 @@ export function listenPicker(start, touched) {
   let titles = new Map();
   let shape = "";
   let asked = 0; // the last preview asked for
+  let planAt = PLAN;
   // The choice made for each Biscuit: `ids` as wanted, also what it cannot do
   // at the moment; `open` while it is being made and has not been started; and
   // `running`, the one last shown because it was running.
@@ -149,7 +163,7 @@ export function listenPicker(start, touched) {
   }, "secondary");
   const el = h("details", { class: "listen" }, [
     summary,
-    h("p", { class: "muted", text: "Tick as much as you like. A Biscuit runs one scan at a time: where one scan hears several of these it is used, and scans that cannot be combined take turns and fill the same list. The Bluetooth scans also ask the devices nearby for their name, as a phone does." }),
+    h("p", { class: "muted", text: "Tick as much as you like. One device runs one scan at a time: where one scan hears several of these it is used, and scans that cannot be combined take turns and fill the same list. The Bluetooth scans also ask the devices nearby for their name, as a phone does." }),
     older,
     groups,
     preview,
@@ -183,9 +197,10 @@ export function listenPicker(start, touched) {
     // Unticking stays possible: a disabled button gives up keyboard focus.
     begin.disabled = !ids.length;
     if (!ids.length) return tell("Nothing is ticked yet.", []);
-    const r = await api("GET", "api/control/scans/plan?listen=" + ids.join(","));
+    const r = await api("GET", planAt + ids.join(","));
     if (number !== asked) return; // the choice has changed since
-    tell(r.ok ? "" : r.error, r.ok ? r.data.turns : []);
+    if (r.ok && r.data.shared) share(r.data);
+    else tell(r.ok ? "" : r.error, r.ok ? r.data.turns : []);
   }
 
   let turns = [];
@@ -195,6 +210,17 @@ export function listenPicker(start, touched) {
     turnField.hidden = order.hidden = !several;
     render(order, several ? turns.map((ids) => h("li", { text: listed(ids, titles) })) : []);
     preview.textContent = trouble || (several ? severalText() : "One scan hears all of this.");
+  }
+
+  /** What boards do: one by itself like a Biscuit, or each its part. */
+  function share({ shared, unheard }) {
+    if (shared.length === 1) return tell("", shared[0].turns);
+    turns = [];
+    turnField.hidden = !shared.some((one) => one.turns.length > 1);
+    order.hidden = false;
+    render(order, shared.map((one) => h("li", { text: one.name + ": " + (one.turns.map((ids) => listed(ids, titles)).join(", then ") || "nothing") })));
+    preview.textContent = "This is who listens for what."
+      + (unheard.length ? " None of them can listen for: " + listed(unheard, titles) + "." : "");
   }
 
   function severalText() {
@@ -207,10 +233,10 @@ export function listenPicker(start, touched) {
     mine.seconds = turn.value;
     mine.open = true;
     say("");
-    tell("", turns);
+    if (turns.length) tell("", turns);
   });
 
-  function offer(target, topics, able) {
+  function offer(target, topics, able, plan = PLAN) {
     const theirs = choices.get(target) || blank();
     choices.set(target, theirs);
     if (theirs !== mine) {
@@ -221,9 +247,10 @@ export function listenPicker(start, touched) {
       show();
     }
     titles = new Map(topics.map((topic) => [topic.id, topic.title]));
-    const now = JSON.stringify([topics.map((topic) => topic.id), able]);
+    const now = JSON.stringify([topics.map((topic) => topic.id), able, plan]);
     if (now === shape) return;
     shape = now;
+    planAt = plan;
     boxes.clear();
     const box = (topic) => {
       const input = h("input", { attrs: { type: "checkbox", id: "f-listen-" + topic.id, disabled: !able.includes(topic.id) || null } });

@@ -41,6 +41,7 @@ from biscuit_bridge.webui_app import server  # noqa: E402
 
 WRITE = {WRITE_HEADER: "1"}
 DEVICE = "abcdef0123456789"
+BOARD = "d_0"
 
 
 class StubRunner:
@@ -203,6 +204,22 @@ _CONTROL_ROUTES = (
     ("POST", f"/app/api/control/devices/ha/{DEVICE}/heard/clear", True),
     ("GET", "/app/api/control/devices/local/heard", False),
     ("POST", "/app/api/control/devices/local/heard/clear", True),
+    # Other boards (test_board_routes).
+    ("POST", "/app/api/control/boards", True),
+    ("POST", "/app/api/control/boards/look", True),
+    ("POST", "/app/api/control/boards/ask", True),
+    ("GET", "/app/api/control/boards/plan", False),
+    ("POST", f"/app/api/control/boards/{BOARD}/name", True),
+    ("POST", f"/app/api/control/boards/{BOARD}/enabled", True),
+    ("POST", f"/app/api/control/boards/{BOARD}/remove", True),
+    ("GET", f"/app/api/control/devices/board/{BOARD}/heard", False),
+    ("POST", f"/app/api/control/devices/board/{BOARD}/heard/clear", True),
+    ("POST", f"/app/api/control/devices/board/{BOARD}/scan", True),
+    ("POST", f"/app/api/control/devices/board/{BOARD}/command", True),
+    ("GET", "/app/api/control/devices/boards/heard", False),
+    ("POST", "/app/api/control/devices/boards/heard/clear", True),
+    ("POST", "/app/api/control/devices/boards/scan", True),
+    ("POST", "/app/api/control/devices/boards/command", True),
 )
 
 
@@ -210,7 +227,7 @@ def test_every_control_route_is_in_the_list_above():
     app = build_app(StubRunner(), (), None, FakeHa())
     [shell] = [r._app for r in app.router.resources() if hasattr(r, "_app")]
     served = {
-        (route.method, route.resource.canonical.replace("{device_id}", DEVICE))
+        (route.method, route.resource.canonical.format(device_id=DEVICE, board_id=BOARD))
         for route in shell.router.routes()
         if "/api/control/" in route.resource.canonical and route.method != "HEAD"
     }
@@ -301,7 +318,7 @@ def test_an_administrator_reaches_the_devices_view():
 
     status, data = _run(_serve(runner, ha, body))
     assert status == 200
-    assert set(data) == {"version", "local", "homeassistant", "catalogue", "topics"}
+    assert set(data) == {"version", "local", "homeassistant", "catalogue", "topics", "boards"}
     # The app's own version: the view names it when the integration in Home
     # Assistant is missing or older than the app.
     assert data["version"] == __version__

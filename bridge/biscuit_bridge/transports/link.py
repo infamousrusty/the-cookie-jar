@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import logging
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -65,6 +66,41 @@ class HungUp(LinkLost):
     """The other side closed the link in good order."""
 
 
+# Why a link cannot be opened, in words that name no device and no place. The first ones
+# are what the integration answers (``ha_boards``), the last ones this machine's.
+CAUSES = frozenset(
+    {
+        "not_seen",
+        "passive_only",
+        "connect_failed",
+        "not_allowed",
+        "home_assistant_too_old",
+        "integration_missing",
+        "ha_unavailable",
+        "in_use",
+        "not_there",
+        "no_permission",
+    }
+)
+_BY_NUMBER = {
+    errno.ENOENT: "not_there",
+    errno.ENODEV: "not_there",
+    errno.ENXIO: "not_there",
+    errno.EACCES: "no_permission",
+    errno.EPERM: "no_permission",
+    errno.EBUSY: "in_use",
+    errno.EAGAIN: "in_use",  # locked by another program
+}
+
+
+def cause(exc: BaseException) -> str:
+    """Why a link could not be opened, one of ``CAUSES``; empty when that is not known."""
+    if isinstance(exc, LinkLost):
+        return str(exc) if str(exc) in CAUSES else ""
+    number = exc.errno if isinstance(exc, OSError) else None
+    return _BY_NUMBER.get(number, "") if number is not None else ""
+
+
 class ByteLink(Protocol):
     """One open link that carries bytes."""
 
@@ -94,6 +130,7 @@ class KeptLink:
         "_opener",
         "_opening",
         "_retry",
+        "_why",
         "_write_lock",
         "name",
     )
@@ -113,6 +150,7 @@ class KeptLink:
         self._retry = asyncio.Event()
         self._closed = False
         self._detail = ""
+        self._why = ""
         self._opened_at = 0.0
 
     async def open(self) -> None:
@@ -132,7 +170,7 @@ class KeptLink:
         self._retry.set()
 
     def health(self) -> TransportHealth:
-        return TransportHealth(self._link is not None, self._detail, self._links)
+        return TransportHealth(self._link is not None, self._detail, self._links, self._why)
 
     # -- for the transport on top ------------------------------------------------
 
@@ -197,7 +235,7 @@ class KeptLink:
             except Exception as exc:
                 # Once, not at every try.
                 level = logging.DEBUG if self._detail == DOWN_OPEN_FAILED else logging.WARNING
-                self._detail = DOWN_OPEN_FAILED
+                self._detail, self._why = DOWN_OPEN_FAILED, cause(exc)
                 log.log(level, "%s: open failed (%s)", self.name, type(exc).__name__)
                 raise
             if self._closed:  # closed while it was being opened
@@ -206,7 +244,7 @@ class KeptLink:
                 raise LinkLost("transport is closed")
             self._started()
             self._link = link
-            self._detail = ""
+            self._detail = self._why = ""
             self._links += 1
             self._opened_at = asyncio.get_running_loop().time()
 

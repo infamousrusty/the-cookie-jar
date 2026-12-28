@@ -678,6 +678,24 @@ def test_capturing_is_off_unless_switched_on(launch, monkeypatch):
         assert _load(launch, started, monkeypatch).capture.enabled is expected
 
 
+def test_the_app_is_given_the_ports_of_the_boards_and_no_other(launch, monkeypatch):
+    assert MANIFEST["options"]["board_ports"] == []
+    assert MANIFEST["schema"]["board_ports"] == ["device(subsystem=tty)"]
+    # Each of these would open every device of its kind.
+    assert not {"uart", "usb", "devices", "full_access", "privileged"} & set(MANIFEST)
+    before = _options()
+    del before["board_ports"]
+    port = "/dev/serial/by-id/usb-Example_0001-if00"
+    for options, expected in ((before, ()), (_options(board_ports=[port]), (port,))):
+        proc, started = launch(options)
+        assert proc.returncode == 0, proc.stderr
+        boards = _load(launch, started, monkeypatch).boards
+        assert boards.ports == expected
+        assert boards.registry == str(launch.data / "devices.json")
+    for wrong in ("/dev/ttyACM0", [1], {"a": 1}):
+        assert launch(_options(board_ports=wrong))[0].returncode != 0
+
+
 def test_the_ui_accepts_the_ingress_gateway_and_nobody_else(launch, monkeypatch):
     # The container is on a network shared with every other app on the host,
     # and the UI has no login of its own: ingress is the only client.

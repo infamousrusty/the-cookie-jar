@@ -57,6 +57,7 @@ import {
   signalText,
   whyRefused,
 } from "./biscuits.js";
+import { addBoard, boardsCard, boardsShape } from "./boards.js";
 import { DATA_VIEWS } from "./data.js";
 import { mapView } from "./mapview.js";
 import { liveView } from "./live.js";
@@ -1076,12 +1077,17 @@ async function devicesView(main) {
   const heldSlot = h("div");
   const remoteSlot = h("div");
   const localSlot = h("div", {}, [h("div", { class: "card" }, [h("p", { class: "placeholder", text: "Loading…" })])]);
+  const boardsSlot = h("div");
+  const adding = addBoard(() => load());
+  adding.el.hidden = true;
   render(main, [
-    ...viewHeader("Devices", "Every Biscuit this app can drive: in range of its own Bluetooth, or connected to Home Assistant through a proxy."),
+    ...viewHeader("Devices", "Every device this app can drive: Biscuits in range of its own Bluetooth or behind Home Assistant's, and other boards."),
     staleSlot,
     heldSlot,
     remoteSlot,
     localSlot,
+    boardsSlot,
+    adding.el,
     h("p", { class: "muted", text: "What a scan sees can be personal data. Use it only within an authorised scope, and keep it no longer than you need." }),
   ]);
   // Kept across a rebuild of a card, per Biscuit: its status line, and the
@@ -1140,7 +1146,11 @@ async function devicesView(main) {
     last = r.data;
     const catalogue = last.catalogue || [];
     const local = last.local;
+    const { boards } = last;
+    adding.el.hidden = !boards || boards.read_only;
+    if (boards) adding.update(boards);
     const held = [
+      boards ? draw("boards", boardsSlot, boardsShape(boards), () => boardsCard(boards, load, { notes: (id) => noteLine(notes, id), keyed, cardTitle }), boards) : false,
       drawRemote(last),
       draw("local", localSlot, localShape(local, catalogue), () => localCard(local, catalogue, load, notes, kept), local),
     ];

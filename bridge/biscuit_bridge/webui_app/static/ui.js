@@ -120,6 +120,22 @@ export const ERRORS = {
   restart_refused:
     "Home Assistant refused to restart. It does so while its configuration has an error, or while it is updating its database. Its log, and a notification there, say which.",
   ha_bad_response: "Home Assistant gave an answer this page does not understand.",
+  // Other boards.
+  boards_not_enabled: "This app has no place to keep a list of boards.",
+  boards_read_only: "The list of boards is from a newer version of this app. It is used as it is and cannot be changed here.",
+  boards_not_saved: "The list of boards could not be saved. Nothing was changed. The disk may be full.",
+  bad_board_name: "Give it a name of 1 to 64 printable characters.",
+  board_not_found: "That board was removed.",
+  board_added_already: "A board is added on that place already.",
+  board_off: "That board is switched off. Switch it on under Devices.",
+  board_link_lost: "The board could not be reached. It may be unplugged or out of range.",
+  too_many_boards: "The app already has its maximum number of boards.",
+  place_not_found: "That list is old. Look for boards again.",
+  place_not_usable: "The app cannot use that place.",
+  not_identified: "Ask who it is first.",
+  device_not_ready: "The board is not ready. It may be unplugged, out of range or still starting.",
+  not_offered: "The board's firmware cannot do that.",
+  in_flight: "It is still busy with the last thing it was asked.",
   // Capture: a short recording of a Biscuit's lines.
   capture_disabled: "Capturing is turned off in this app's configuration.",
   capture_busy: "Home Assistant is already capturing from that Biscuit. That window closes by itself within five minutes.",
