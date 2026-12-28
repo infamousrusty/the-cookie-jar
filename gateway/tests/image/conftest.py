@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -42,6 +43,9 @@ def keep(machine: vm.Machine, target: Path) -> None:
     for name in ("serial.log", "qemu.log"):
         shutil.copy(machine.folder / name, target)
     if machine.process and machine.process.poll() is None:
-        journal = machine.ssh("sudo journalctl --no-pager --boot all", check=False)
-        (target / "journal.txt").write_text(journal.stdout)
         shutil.copy(machine.screen("last"), target)
+    journal = machine.journal()
+    (target / "journal.txt").write_text(journal)
+    if machine.process is None:
+        # Nobody got in. Then the reason stands at the end, and is wanted in the log as well.
+        print("\n".join(journal.splitlines()[-150:]), file=sys.stderr)

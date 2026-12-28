@@ -30,6 +30,8 @@ STRANGER: Final = "10.77.1.1"
 GUEST: Final = "10.77.0.2"
 #: The start partition begins at the first megabyte of the image.
 ESP_OFFSET: Final = 1024 * 1024
+#: The system's own partition comes after the start partition of one gigabyte.
+ROOT_OFFSET: Final = 1025 * 1024 * 1024
 
 
 def run(*command: str | Path, timeout: float = 60, **options: Any) -> str:
@@ -219,6 +221,18 @@ class Machine:
             self.process.kill()
             self.process.wait()
             self.process = None
+
+    def journal(self) -> str:
+        """What the machine wrote down. From its disk, and without power, if nobody gets in."""
+        done = self.ssh("sudo journalctl --no-pager --boot all", check=False)
+        if done.returncode == 0:
+            return done.stdout
+        self.cut_power()
+        found = self.folder / "journal"
+        found.mkdir(exist_ok=True)
+        disk = f"{self.disk}?offset={ROOT_OFFSET}"
+        run("debugfs", "-R", f"rdump /var/log/journal {found}", disk, stderr=subprocess.DEVNULL)
+        return run("journalctl", "--no-pager", "--directory", found / "journal")
 
     def shut_down(self) -> None:
         self.root("systemctl --no-block poweroff")
