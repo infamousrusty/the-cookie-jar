@@ -15,6 +15,12 @@ import logging
 from typing import ClassVar
 
 import pytest
+from bleak.exc import (
+    BleakBluetoothNotAvailableError,
+    BleakDBusError,
+    BleakDeviceNotFoundError,
+)
+from bleak.exc import BleakBluetoothNotAvailableReason as Reason
 
 from biscuit_bridge import ble_transport
 from biscuit_bridge import runner as runner_module
@@ -37,10 +43,9 @@ from biscuit_bridge.runner import (
 )
 
 ADDRESS = "AA:BB:CC:DD:EE:01"
-
-
-class BleakDeviceNotFoundError(ble_transport.BleakError):
-    """Named as bleak names it; classified by name, as bleak is optional here."""
+NO_ADAPTER_FOUND = BleakBluetoothNotAvailableError(
+    "No Bluetooth adapters found.", Reason.NO_BLUETOOTH
+)
 
 
 # -- classifying what bleak raises ---------------------------------------------
@@ -49,26 +54,35 @@ class BleakDeviceNotFoundError(ble_transport.BleakError):
 @pytest.mark.parametrize(
     ("exc", "code", "about_host"),
     [
-        (ble_transport.BleakError("No Bluetooth adapters found."), NO_ADAPTER, True),
+        *(
+            (BleakBluetoothNotAvailableError("whatever it says", reason), code, True)
+            for reason, code in {
+                Reason.NO_BLUETOOTH: NO_ADAPTER,
+                Reason.NO_BLE_CENTRAL_ROLE: NO_ADAPTER,
+                Reason.POWERED_OFF: BLUETOOTH_UNAVAILABLE,
+                Reason.DENIED_BY_SYSTEM: BLUETOOTH_UNAVAILABLE,
+                Reason.UNKNOWN: BLUETOOTH_UNAVAILABLE,
+            }.items()
+        ),
         (
-            ble_transport.BleakError("No powered Bluetooth adapters found."),
+            BleakDBusError("org.bluez.Error.NotReady", ["Resource Not Ready"]),
             BLUETOOTH_UNAVAILABLE,
             True,
         ),
         (
-            ble_transport.BleakError("[org.bluez.Error.NotReady] Resource Not Ready"),
+            BleakDBusError("org.freedesktop.DBus.Error.ServiceUnknown", ["org.bluez"]),
             BLUETOOTH_UNAVAILABLE,
             True,
         ),
         (
-            ble_transport.BleakError("[org.freedesktop.DBus.Error.ServiceUnknown] org.bluez"),
-            BLUETOOTH_UNAVAILABLE,
-            True,
+            BleakDBusError("org.bluez.Error.Failed", ["le-connection-abort"]),
+            BLUETOOTH_FAILED,
+            False,
         ),
         (FileNotFoundError(2, "No such file or directory"), BLUETOOTH_UNAVAILABLE, True),
         (ConnectionRefusedError(111, "Connection refused"), BLUETOOTH_UNAVAILABLE, True),
         (
-            BleakDeviceNotFoundError(f"Device with address {ADDRESS} was not found."),
+            BleakDeviceNotFoundError(ADDRESS, f"Device with address {ADDRESS} was not found."),
             DEVICE_NOT_FOUND,
             False,
         ),
@@ -95,7 +109,7 @@ def test_discover_raises_a_bluetooth_error_on_a_host_without_an_adapter(monkeypa
     monkeypatch.setattr(
         ble_transport,
         "BleakScanner",
-        _Scanner(ble_transport.BleakError("No Bluetooth adapters found.")),
+        _Scanner(NO_ADAPTER_FOUND),
     )
     with pytest.raises(BluetoothError) as raised:
         asyncio.run(ble_transport.discover(0.1))
@@ -107,7 +121,9 @@ def test_discover_raises_a_bluetooth_error_on_a_host_without_an_adapter(monkeypa
 class _FailingBleakClient:
     """A bleak client whose connect fails as bleak's does."""
 
-    exc: BaseException = BleakDeviceNotFoundError(f"Device with address {ADDRESS} was not found.")
+    exc: BaseException = BleakDeviceNotFoundError(
+        ADDRESS, f"Device with address {ADDRESS} was not found."
+    )
 
     def __init__(self, address, timeout):
         self.address = address

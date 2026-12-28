@@ -89,7 +89,7 @@ class _Scanner(BaseBleakScanner):
             platform_data=(),
         )
         address = advertisement.address.to_string(False)
-        found = self.create_or_update_device(address, data.local_name, None, data)
+        found = self.create_or_update_device(address, address, data.local_name, None, data)
         self.call_detection_callbacks(found, data)
 
 
@@ -109,7 +109,11 @@ class _Client(BaseBleakClient):
     def is_connected(self) -> bool:
         return self._connection is not None
 
-    async def connect(self, **_options) -> bool:
+    @property
+    def name(self) -> str:
+        return self.address
+
+    async def connect(self, pair: bool, **_options) -> None:
         host = self.radio.host
         if not await self._in_range():
             raise BleakDeviceNotFoundError(self.address, f"{self.address} was not found.")
@@ -121,7 +125,6 @@ class _Client(BaseBleakClient):
         await self._peer.request_mtu(self.radio.mtu)
         await self._peer.discover_all()
         self.services = _services(self._peer)
-        return True
 
     async def _in_range(self) -> bool:
         """Like BlueZ, which connects only to a device that it has seen."""
@@ -134,23 +137,19 @@ class _Client(BaseBleakClient):
         if self._disconnected_callback is not None:
             self._disconnected_callback()
 
-    async def disconnect(self) -> bool:
+    async def disconnect(self) -> None:
         if self._connection is not None:
             await self._connection.disconnect()
-        return True
 
-    async def pair(self, *_args, **_options) -> bool:
+    async def pair(self, *_args, **_options) -> None:
         raise NotImplementedError
 
-    async def unpair(self) -> bool:
+    async def unpair(self) -> None:
         raise NotImplementedError
 
-    async def get_services(self, **_options) -> BleakGATTServiceCollection:
-        assert self.services is not None
-        return self.services
-
-    async def read_gatt_char(self, char_specifier, **_options) -> bytearray:
-        return bytearray(await self._do(self._remote(char_specifier).read_value()))
+    async def read_gatt_char(self, characteristic, **_options) -> bytearray:
+        self._live()
+        return bytearray(await self._do(characteristic.obj.read_value()))
 
     async def write_gatt_char(self, characteristic, data, response) -> None:
         connection = self._live()
@@ -162,30 +161,20 @@ class _Client(BaseBleakClient):
         self._live()
         await self._do(characteristic.obj.subscribe(lambda value: callback(bytearray(value))))
 
-    async def stop_notify(self, char_specifier) -> None:
-        remote = self._remote(char_specifier)
-        await self._do(remote.unsubscribe())
+    async def stop_notify(self, characteristic) -> None:
+        self._live()
+        await self._do(characteristic.obj.unsubscribe())
 
-    async def read_gatt_descriptor(self, handle, **_options) -> bytearray:
+    async def read_gatt_descriptor(self, descriptor, **_options) -> bytearray:
         raise NotImplementedError
 
-    async def write_gatt_descriptor(self, handle, data) -> None:
+    async def write_gatt_descriptor(self, descriptor, data) -> None:
         raise NotImplementedError
 
     def _live(self) -> Connection:
         if self._connection is None:
             raise BleakError(NOT_CONNECTED)
         return self._connection
-
-    def _remote(self, char_specifier):
-        self._live()
-        if isinstance(char_specifier, BleakGATTCharacteristic):
-            return char_specifier.obj
-        assert self.services is not None
-        found = self.services.get_characteristic(char_specifier)
-        if found is None:
-            raise BleakError(f"Characteristic {char_specifier} was not found!")
-        return found.obj
 
     async def _do(self, operation):
         """Carry out one operation; a link that ends meanwhile is bleak's error, not bumble's."""
@@ -212,77 +201,36 @@ class _Client(BaseBleakClient):
 
 
 def _services(peer: Peer) -> BleakGATTServiceCollection:
+    connection = peer.connection
     found = BleakGATTServiceCollection()
     for remote in peer.services:
-        service = _Service(remote)
+        service = BleakGATTService(remote, remote.handle, _text(remote.uuid))
         found.add_service(service)
         for characteristic in remote.characteristics:
-            found.add_characteristic(_Characteristic(characteristic, service, peer.connection))
+            found.add_characteristic(
+                BleakGATTCharacteristic(
+                    characteristic,
+                    characteristic.handle,
+                    _text(characteristic.uuid),
+                    [
+                        name
+                        for flag, name in _PROPERTIES.items()
+                        if flag in characteristic.properties
+                    ],
+                    lambda: connection.att_mtu - MTU_HEADER,
+                    service,
+                )
+            )
     return found
+
+
+_PROPERTIES = {
+    Characteristic.Properties.READ: "read",
+    Characteristic.Properties.WRITE: "write",
+    Characteristic.Properties.WRITE_WITHOUT_RESPONSE: "write-without-response",
+    Characteristic.Properties.NOTIFY: "notify",
+}
 
 
 def _text(value) -> str:
     return str(uuid.UUID(bytes=value.to_bytes(force_128=True)[::-1]))
-
-
-class _Service(BleakGATTService):
-    def __init__(self, obj) -> None:
-        super().__init__(obj)
-        self._characteristics: list[BleakGATTCharacteristic] = []
-
-    @property
-    def handle(self) -> int:
-        return self.obj.handle
-
-    @property
-    def uuid(self) -> str:
-        return _text(self.obj.uuid)
-
-    @property
-    def characteristics(self) -> list[BleakGATTCharacteristic]:
-        return self._characteristics
-
-    def add_characteristic(self, characteristic: BleakGATTCharacteristic) -> None:
-        self._characteristics.append(characteristic)
-
-
-class _Characteristic(BleakGATTCharacteristic):
-    def __init__(self, obj, service: _Service, connection: Connection) -> None:
-        super().__init__(obj, lambda: connection.att_mtu - MTU_HEADER)
-        self._service = service
-
-    @property
-    def service_uuid(self) -> str:
-        return self._service.uuid
-
-    @property
-    def service_handle(self) -> int:
-        return self._service.handle
-
-    @property
-    def handle(self) -> int:
-        return self.obj.handle
-
-    @property
-    def uuid(self) -> str:
-        return _text(self.obj.uuid)
-
-    @property
-    def properties(self) -> list[str]:
-        names = {
-            Characteristic.Properties.READ: "read",
-            Characteristic.Properties.WRITE: "write",
-            Characteristic.Properties.WRITE_WITHOUT_RESPONSE: "write-without-response",
-            Characteristic.Properties.NOTIFY: "notify",
-        }
-        return [name for flag, name in names.items() if flag in self.obj.properties]
-
-    @property
-    def descriptors(self) -> list:
-        return []
-
-    def get_descriptor(self, _specifier) -> None:
-        return None
-
-    def add_descriptor(self, descriptor) -> None:
-        raise NotImplementedError

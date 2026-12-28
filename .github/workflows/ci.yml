@@ -25,10 +25,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # The MQTT broker tests skip when the broker is not installed, which is
-      # right on a laptop and wrong here: with this set its absence is a
-      # failure, so the suite cannot report green for tests that did not run.
+      # The tests that need an MQTT broker or a D-Bus daemon skip when it is not
+      # installed, which is right on a laptop and wrong here: with these set its
+      # absence is a failure, so the suite cannot report green for tests that
+      # did not run.
       BRIDGE_REQUIRE_BROKER: "1"
+      BRIDGE_REQUIRE_DBUS: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -32,17 +32,33 @@ from .stream import LineAssembler
 if TYPE_CHECKING:
     # Real types for the checker, whether or not bleak is installed locally.
     from bleak import BleakClient, BleakScanner
-    from bleak.exc import BleakError
+    from bleak.exc import (
+        BleakBluetoothNotAvailableError,
+        BleakBluetoothNotAvailableReason,
+        BleakDBusError,
+        BleakDeviceNotFoundError,
+        BleakError,
+    )
 else:
     try:
         from bleak import BleakClient, BleakScanner
-        from bleak.exc import BleakError
+        from bleak.exc import (
+            BleakBluetoothNotAvailableError,
+            BleakBluetoothNotAvailableReason,
+            BleakDBusError,
+            BleakDeviceNotFoundError,
+            BleakError,
+        )
     except ImportError:  # pragma: no cover - import guard for test environments
         BleakClient = None
         BleakScanner = None
 
         class BleakError(Exception):
             """Stand-in so the error handling below can be named and tested."""
+
+        # Without bleak nothing raises these.
+        BleakBluetoothNotAvailableError = BleakDBusError = BleakDeviceNotFoundError = ()
+        BleakBluetoothNotAvailableReason = None
 
 
 log = logging.getLogger("biscuit_bridge.ble")
@@ -68,6 +84,10 @@ BLUETOOTH_FAILED = "bluetooth_failed"
 # Codes that describe this host rather than one device or one attempt.
 HOST_CODES = frozenset({NO_ADAPTER, BLUETOOTH_UNAVAILABLE})
 BLUETOOTH_CODES = HOST_CODES | {DEVICE_NOT_FOUND, CONNECT_TIMEOUT, BLUETOOTH_FAILED}
+# D-Bus errors that mean the same: BlueZ is not running, the adapter is off.
+_HOST_DBUS_ERRORS = frozenset(
+    {"org.freedesktop.DBus.Error.ServiceUnknown", "org.bluez.Error.NotReady"}
+)
 
 
 class BluetoothError(Exception):
@@ -88,23 +108,28 @@ class BluetoothError(Exception):
         return self.code in HOST_CODES
 
 
+def _not_available_code(reason: BleakBluetoothNotAvailableReason) -> str:
+    """No adapter that can connect to a Biscuit, or one that cannot be used now."""
+    absent = (
+        BleakBluetoothNotAvailableReason.NO_BLUETOOTH,
+        BleakBluetoothNotAvailableReason.NO_BLE_CENTRAL_ROLE,
+    )
+    return NO_ADAPTER if reason in absent else BLUETOOTH_UNAVAILABLE
+
+
 def bluetooth_error(exc: BaseException) -> BluetoothError:
     """Classify a failure from bleak, D-Bus or the connect timeout."""
     detail = str(exc).strip()
     if isinstance(exc, TimeoutError):
         return BluetoothError(CONNECT_TIMEOUT, detail)
+    if isinstance(exc, BleakBluetoothNotAvailableError):
+        # Its text is the message and the reason in one tuple.
+        return BluetoothError(_not_available_code(exc.reason), str(exc.args[0]))
+    if isinstance(exc, BleakDeviceNotFoundError):
+        return BluetoothError(DEVICE_NOT_FOUND, detail)
+    if isinstance(exc, BleakDBusError) and exc.dbus_error in _HOST_DBUS_ERRORS:
+        return BluetoothError(BLUETOOTH_UNAVAILABLE, detail)
     if isinstance(exc, BleakError):
-        if type(exc).__name__ == "BleakDeviceNotFoundError":
-            return BluetoothError(DEVICE_NOT_FOUND, detail)
-        if "no bluetooth adapters found" in detail.lower():
-            return BluetoothError(NO_ADAPTER, detail)
-        # BlueZ not running, or the adapter switched off.
-        if (
-            "ServiceUnknown" in detail
-            or "NotReady" in detail
-            or "no powered bluetooth adapters" in detail.lower()
-        ):
-            return BluetoothError(BLUETOOTH_UNAVAILABLE, detail)
         return BluetoothError(BLUETOOTH_FAILED, detail)
     # OSError: the system D-Bus socket is missing or refuses (no host D-Bus).
     return BluetoothError(BLUETOOTH_UNAVAILABLE, detail or type(exc).__name__)
