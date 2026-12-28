@@ -6,12 +6,15 @@ test reaches this process and nothing else, and no rule or address of the host c
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
 import shutil
 import socket
 import subprocess
+import sys
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -91,6 +94,7 @@ class Machine:
     process: subprocess.Popen[bytes] | None = None
     _control: socket.socket | None = field(default=None, repr=False)
     _events: list[str] = field(default_factory=list, repr=False)
+    _one_at_a_time: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -154,7 +158,7 @@ class Machine:
                 ),
                 *("-drive", f"if=pflash,format=raw,unit=1,file={self.folder}/vars.fd"),
                 *("-drive", f"if=none,id=disk,format=raw,discard=unmap,file={self.disk}"),
-                *("-device", f"{os.environ.get('DISK', 'nvme')},drive=disk,serial=gateway,bootindex=1"),
+                *("-device", "nvme,drive=disk,serial=gateway,bootindex=1"),
                 *("-netdev", f"tap,id=net,ifname={TAP},script=no,downscript=no"),
                 *("-device", f"e1000e,netdev=net,mac={MAC}"),
                 *("-device", "qemu-xhci,id=usb"),
@@ -175,15 +179,45 @@ class Machine:
         self._lines = self._control.makefile("r", encoding="utf-8")
         self._lines.readline()
         self.monitor("qmp_capabilities")
+        threading.Thread(
+            target=self._help_the_firmware, args=(self.process, 60 if fast else 180), daemon=True
+        ).start()
+
+    def _help_the_firmware(self, process: subprocess.Popen[bytes], patience: float) -> None:
+        """Press reset when the firmware of the virtual machine does not get to the disk.
+
+        On GitHub's machines, which are virtual themselves, about one cold start in fifteen
+        ends in "No bootable option" or in nothing at all, with an NVMe and with a SATA disk.
+        The same disk starts after a reset. This is before the first byte of the image runs,
+        and an image that has no start program still fails, because this gives up.
+        """
+        log, seen, presses = self.folder / "serial.log", 0, 0
+        deadline: float | None = time.monotonic() + patience
+        while process.poll() is None and presses < 3:
+            time.sleep(1)
+            said = log.read_text(errors="replace")[seen:] if log.exists() else ""
+            if "starting Boot" in said:
+                deadline = None
+            if "No bootable option" in said or (deadline and time.monotonic() > deadline):
+                seen, presses = seen + len(said), presses + 1
+                deadline = time.monotonic() + patience
+                print(f"the firmware did not start: {said[-200:]!r}", file=sys.stderr)
+                with contextlib.suppress(RuntimeError, OSError, AssertionError):
+                    self.monitor("system_reset")
 
     def monitor(self, command: str, **arguments: Any) -> Any:
+        with self._one_at_a_time:
+            return self._monitor(command, arguments)
+
+    def _monitor(self, command: str, arguments: dict[str, Any]) -> Any:
         assert self._control and self.process
         if (code := self.process.poll()) is not None:
             raise RuntimeError(f"QEMU has ended with {code}")
         self._control.sendall(json.dumps({"execute": command, "arguments": arguments}).encode())
         while True:
             answer = json.loads(self._lines.readline())
-            if "event" in answer:
+            # Not those that did not come from the machine itself.
+            if "event" in answer and answer.get("data", {}).get("guest", True):
                 self._events.append(answer["event"])
             if "return" in answer:
                 return answer["return"]

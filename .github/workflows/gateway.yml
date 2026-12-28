@@ -56,47 +56,6 @@ jobs:
       - name: Unit tests
         run: python -m pytest --config-file=/dev/null gateway/tests/unit
 
-  hunt:
-    name: Temporary, first starts of the image (${{ matrix.n }}, ${{ matrix.again }})
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [nvme, ide-hd]
-        again: [1, 2, 3]
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install the tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends \
-            debian-archive-keyring dnsmasq-base gpg iproute2 iputils-ping mtools nmap \
-            openssh-client openssl ovmf python3-pytest qemu-system-x86 zstd
-
-      # mkosi is not on PyPI. The commit is the one of the tag v27.1.
-      - name: Fetch mkosi
-        env:
-          MKOSI_COMMIT: ecf7f5702bb2052b7a69cab3fe7d37bc3b9ad77b
-        run: |
-          git init --quiet "${RUNNER_TEMP}/mkosi"
-          cd "${RUNNER_TEMP}/mkosi"
-          git fetch --quiet --depth 1 https://github.com/systemd/mkosi.git "${MKOSI_COMMIT}"
-          git checkout --quiet --detach "${MKOSI_COMMIT}"
-
-      - name: Build
-        working-directory: gateway/image
-        run: sudo "${RUNNER_TEMP}/mkosi/bin/mkosi" build
-
-      - name: Start it again and again
-        run: >-
-          sudo DISK=${{ matrix.n }} timeout 900 unshare --net -- python3 gateway/tests/image/firstboot.py
-          gateway/image/mkosi.output/cookie-jar-gateway_*.raw.zst 25
-
   image:
     name: Gateway image in a virtual machine
     runs-on: ubuntu-latest
