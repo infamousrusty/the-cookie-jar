@@ -383,6 +383,10 @@ restart of the app.
 - A Biscuit takes one connection at a time, so its phone app cannot connect
   while this app holds the link. Under **Devices**, choose **Release for 10
   minutes**, or **Disconnect** to let go of it for good.
+- **Disconnect** stops a scan or an attack that you started from here before it lets
+  go, and so does the end of the app. When the Biscuit does not confirm that within a
+  second, the page and the log say that it may still be running. **Release** leaves it
+  running.
 - **Disconnect** is remembered over a restart. A connection is restored only to
   the Biscuit that you connected to yourself.
 - Switch `ble_auto_reconnect` off to have none of this: a lost link then stays

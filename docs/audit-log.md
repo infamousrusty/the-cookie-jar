@@ -21,7 +21,9 @@ known whether it did.
 Every command that attacks, transmits, captures handshakes or packets, or manages
 the Biscuit, whether it was sent or refused; what is done with a
 [capture window](unified-ui.md); and the acceptance of the terms. A scan that only
-listens is not, and neither is stopping one.
+listens is not, and neither is stopping one, nor the stop that the app or the integration
+sends by itself before it closes a connection
+([ADR-0047](architecture/decisions/0047-stop-what-was-started-before-letting-go.md)).
 
 - **Before it is sent.** A command leaves an `attempt` before it goes out, and
   `sent` or `failed` after, with the same `id`. An attempt without either means

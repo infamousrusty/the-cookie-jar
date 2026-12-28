@@ -299,6 +299,7 @@ def test_every_bluetooth_error_code_has_words_in_the_devices_view():
     search (``DISCOVER_FAILED``), so that is checked here too.
     """
     from biscuit_bridge import audit, ble_transport, runner
+    from biscuit_bridge.stops import STOP_NOT_CONFIRMED
 
     codes = {
         ble_transport.NO_ADAPTER,
@@ -316,6 +317,9 @@ def test_every_bluetooth_error_code_has_words_in_the_devices_view():
     table = source[start : source.index("};", start)]
     assert set(re.findall(r"(?m)^  (\w+): \"", table)) == codes
     assert f'problem.startsWith("{runner.DISCOVER_FAILED}")' in source
+    # A Biscuit of either half can have been let go without its stop.
+    assert f"  {STOP_NOT_CONFIRMED}: STOP_NOT_CONFIRMED," in table
+    assert f'if (problem === "{STOP_NOT_CONFIRMED}") return STOP_NOT_CONFIRMED;' in source
 
 
 def test_every_state_of_the_link_has_words():

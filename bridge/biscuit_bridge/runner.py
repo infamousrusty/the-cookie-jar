@@ -60,6 +60,7 @@ from .preflight import Finding
 from .receiver_entities import ReceiverMonitor, StatusSource
 from .scan_state import ELSEWHERE, ScanState
 from .sighting import OBSERVATIONS, Observation, Policy, sighting
+from .stops import MAY_STILL_RUN, STOP_LIMIT, STOP_NOT_CONFIRMED, OwedStops
 from .stream import TIME_SYNC_MIN_INTERVAL, MinInterval
 
 log = logging.getLogger("biscuit_bridge.runner")
@@ -87,10 +88,10 @@ BLUETOOTH_NOT_USABLE = "BLE-01"
 # Discovery that keeps failing is retried less and less often, up to this.
 DISCOVERY_BACKOFF_MAX = 900.0
 
-# How long letting go of the Biscuit may take when the app stops. A call to the
-# host's Bluetooth service has no time limit of its own. BlueZ takes two seconds
-# for an ordinary disconnection, and the image's init (s6-overlay) ends whatever
-# is still running three seconds after the stop.
+# How long letting go of the Biscuit may take when the app stops, after the stop that
+# comes first (``stops.STOP_LIMIT``). A call to the host's Bluetooth service has no time
+# limit of its own, and BlueZ takes two seconds for an ordinary disconnection. The
+# image's init gives both together the time that addon/Dockerfile sets.
 RELEASE_TIMEOUT = 2.5
 
 
@@ -177,6 +178,8 @@ class Runner:
         self.devices: list[DiscoveredDevice] = []
         self.connected: str = ""
         self.scan = ScanState()
+        self.stops = OwedStops()  # for one Biscuit, also while it has no link
+        self._stops_for = ""
         self.link = LinkKeeper(
             self._open,
             self._link_changed,
@@ -416,8 +419,9 @@ class Runner:
     async def _teardown(self) -> None:
         """Let go of the Biscuit, then of the broker. Neither may hold up the end."""
         try:
-            async with asyncio.timeout(RELEASE_TIMEOUT):
+            async with asyncio.timeout(STOP_LIMIT + RELEASE_TIMEOUT):
                 await self.link.close()
+                await self._stop_what_runs()
                 if self._ble is not None:
                     await self._ble.disconnect()
         except Exception as exc:
@@ -672,6 +676,7 @@ class Runner:
         self.last_error = ""  # it was about an earlier command
         self.scan.asked(by_app=caller.source != audit.MQTT)
         self.scan.writing(p.ble_command)
+        self.stops.writing(p.ble_command)
         try:
             await ble.send(p.ble_command)
         except (Exception, asyncio.CancelledError) as exc:
@@ -701,6 +706,7 @@ class Runner:
 
     def _note_refusal(self, answer: RspFrame) -> None:
         """The Biscuit has answered a command; what matters is when it rejects one."""
+        self.stops.answered(answer)
         if answer.refusal is None:
             log.debug("the Biscuit answered a command")
             return
@@ -717,8 +723,11 @@ class Runner:
     async def _connect(self, address: str) -> None:
         if self.cfg.transport != "ble":
             raise CommandError("ble_transport_disabled")
-        await self._disconnect()
+        stopped = await self._disconnect()
         await self._open(address)
+        # The same Biscuit can still be stopped, before it is told anything else.
+        if not stopped and not (self.stops and await self._stop_what_runs()):
+            self.last_error = STOP_NOT_CONFIRMED
         self._reply({"command": "connect"}, ok=True, extra={"address": address})
 
     async def _open(self, address: str) -> None:
@@ -743,6 +752,9 @@ class Runner:
                     self._bluetooth_failed(failed)
                 raise
         self._list_for(address)
+        if address.upper() != self._stops_for.upper():
+            self.stops.forget()  # they were for another one
+            self._stops_for = address
         self._ble = client
         self._bluetooth_works()
         self.last_error = ""
@@ -764,6 +776,8 @@ class Runner:
         if not self.cfg.ble.auto_reconnect:
             raise CommandError(RECONNECT_IS_OFF)
         address = self.connected
+        # What it is doing goes on, and is for whoever takes it over (ADR-0037).
+        self.stops.forget()
         await self._let_go()
         await self.link.release(address)
         self._reply({"command": "release"}, ok=True, extra={"seconds": round(RELEASE_SECONDS)})
@@ -781,10 +795,30 @@ class Runner:
             self.heard.clear()
             self.heard_from = address
 
-    async def _disconnect(self) -> None:
-        """Let go of the Biscuit, and do not go back to it."""
+    async def _disconnect(self) -> bool:
+        """Let go of the Biscuit, and do not go back to it.
+
+        What was started on it is stopped first (ADR-0047); whether it confirmed that.
+        """
         await self.link.leave()
+        stopped = await self._stop_what_runs()
         await self._let_go()
+        if not stopped:
+            self.last_error = STOP_NOT_CONFIRMED
+        return stopped
+
+    async def _stop_what_runs(self) -> bool:
+        """Also when there is no link: then nothing can confirm it."""
+
+        async def send(ble_command: str) -> None:
+            if self._ble is None:
+                raise BluetoothError(LINK_LOST, "")
+            await self._ble.send(ble_command)
+
+        if await self.stops.deliver(send):
+            return True
+        log.warning("%s", MAY_STILL_RUN)
+        return False
 
     async def _let_go(self) -> None:
         if self._ble is not None:
@@ -794,6 +828,7 @@ class Runner:
 
     def _gone(self) -> None:
         self._ble = None
+        self.stops.link_ended()
         self.connected = ""
         # It was about the link that has just ended (or the attempt before the
         # one now starting); kept, it would read as a problem with the next.

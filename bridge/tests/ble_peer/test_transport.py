@@ -22,6 +22,7 @@ from biscuit_bridge.ble_transport import (
 from biscuit_bridge.config import BridgeConfig
 from biscuit_bridge.link import LinkState
 from biscuit_bridge.runner import Runner
+from biscuit_bridge.stops import STOP_LIMIT, STOP_NOT_CONFIRMED
 
 from .biscuit import (
     ADDRESS,
@@ -394,6 +395,7 @@ async def test_a_lost_link_is_said_at_once_and_restored_without_the_scan(bench, 
 
     await until(lambda: runner.connected == ADDRESS)
     assert (runner.link.state, runner.last_error) == (LinkState.CONNECTED, "")
+    await until(lambda: len(bench.biscuit.commands) > sent)
     # The clock was set again, and nothing else was started.
     assert [c[:10] for c in bench.biscuit.commands[sent:]] == ["TIME:SYNC:"]
     assert runner.scan.key == "idle"
@@ -405,6 +407,143 @@ async def test_a_lost_link_is_said_at_once_and_restored_without_the_scan(bench, 
     assert runner.link.state is LinkState.DISCONNECTED
     runner.stop()
     assert await running == 0
+
+
+PROBES = {"command": "run", "key": "sniff_probe"}
+
+
+async def scanning(bench, tmp_path) -> tuple[Runner, asyncio.Task[int]]:
+    """A bridge that has started a scan on the Biscuit."""
+    runner = bridge(tmp_path)
+    running = asyncio.create_task(runner.run())
+    await runner.submit_command({"command": "connect", "address": ADDRESS})
+    await runner.submit_command(PROBES)
+    await until(lambda: bench.biscuit.commands[-1:] == ["CMD:sniffprobe:"])
+    return runner, running
+
+
+@pytest.mark.parametrize("closing", ["disconnect", "connect", "the end of the app"])
+@on_the_bench
+async def test_what_runs_is_stopped_before_the_link_is_closed(bench, tmp_path, closing):
+    bench.biscuit.answers = documented_answers()
+    runner, running = await scanning(bench, tmp_path)
+    sent = len(bench.biscuit.commands)
+    if closing == "the end of the app":
+        runner.stop()
+        await running
+    else:
+        await runner.submit_command({"command": closing, "address": ADDRESS})
+        if closing == "disconnect":
+            await until(lambda: runner.link.state is LinkState.DISCONNECTED)
+        else:
+            await until(lambda: runner.scan.key == "idle" and runner.connected)
+    assert bench.biscuit.commands[sent] == "CMD:stopscan:"
+    assert [c for c in bench.biscuit.commands[sent + 1 :] if not c.startswith("TIME:")] == []
+    assert runner.last_error == ""
+    runner.stop()
+    assert await running == 0
+
+
+@on_the_bench
+async def test_a_stop_without_an_answer_holds_nothing_up_and_is_said(bench, tmp_path, caplog):
+    bench.biscuit.answers = documented_answers()
+    runner, running = await scanning(bench, tmp_path)
+    bench.biscuit.silent = True
+    before = asyncio.get_running_loop().time()
+    await runner.submit_command({"command": "disconnect"})
+    await until(lambda: runner.link.state is LinkState.DISCONNECTED and not runner.connected)
+    await until(lambda: runner.last_error)
+    assert asyncio.get_running_loop().time() - before < STOP_LIMIT + 1
+    assert runner.last_error == STOP_NOT_CONFIRMED
+    assert "may still be running" in caplog.text
+    # The next connection to the same Biscuit begins with it.
+    bench.biscuit.silent = False
+    sent = len(bench.biscuit.commands)
+    await runner.submit_command({"command": "connect", "address": ADDRESS})
+    await until(lambda: runner.connected == ADDRESS and not runner.stops)
+    assert [c for c in bench.biscuit.commands[sent:] if c[:5] != "TIME:"] == ["CMD:stopscan:"]
+    assert runner.last_error == ""
+    runner.stop()
+    assert await running == 0
+
+
+@on_the_bench
+async def test_a_scan_outlives_a_lost_link_and_so_does_its_stop(bench, tmp_path):
+    bench.biscuit.answers = documented_answers()
+    runner, running = await scanning(bench, tmp_path)
+    await bench.biscuit.drop_link()
+    await until(lambda: runner.link.state is LinkState.RECONNECTING)
+    await until(lambda: runner.connected == ADDRESS)
+    runner.stop()
+    assert await running == 0
+    assert bench.biscuit.commands[-1] == "CMD:stopscan:"
+
+
+@pytest.mark.parametrize("asked", ["disconnect", "connect", "connect to another"])
+@on_the_bench
+async def test_what_cannot_be_stopped_as_the_link_is_lost_is_said(bench, tmp_path, asked):
+    bench.biscuit.answers = documented_answers()
+    runner, running = await scanning(bench, tmp_path)
+    await bench.biscuit.drop_link()
+    await until(lambda: runner.link.state is LinkState.RECONNECTING)
+    if asked == "connect to another":
+        runner._stops_for = "AA:BB:CC:00:00:99"  # as if what runs were running there
+    sent = len(bench.biscuit.commands)
+    await runner.submit_command({"command": asked.split()[0], "address": ADDRESS})
+    ended = LinkState.DISCONNECTED if asked == "disconnect" else LinkState.CONNECTED
+    await until(lambda: runner.link.state is ended)
+    if asked == "connect":  # it can be stopped now, and is
+        await until(lambda: not runner.stops)
+        assert "CMD:stopscan:" in bench.biscuit.commands[sent:]
+        assert runner.last_error == ""
+    else:
+        await until(lambda: runner.last_error == STOP_NOT_CONFIRMED)
+        assert "CMD:stopscan:" not in bench.biscuit.commands[sent:]
+        assert bool(runner.stops) is (asked == "disconnect")
+    runner.stop()
+    assert await running == 0
+
+
+@on_the_bench
+async def test_a_link_lost_while_it_is_let_go_is_not_restored(bench, tmp_path):
+    bench.biscuit.answers = documented_answers()
+    runner, running = await scanning(bench, tmp_path)
+    bench.biscuit.silent = True
+    sent = len(bench.biscuit.commands)
+    await runner.submit_command({"command": "disconnect"})
+    await until(lambda: "CMD:stopscan:" in bench.biscuit.commands[sent:])
+    await bench.biscuit.drop_link()
+    await until(lambda: runner.last_error == STOP_NOT_CONFIRMED)
+    await asyncio.sleep(0.2)
+    assert (runner.link.state, runner.link.address) == (LinkState.DISCONNECTED, "")
+    assert (runner.connected, runner.last_error) == ("", STOP_NOT_CONFIRMED)
+    runner.stop()
+    assert await running == 0
+
+
+@on_the_bench
+async def test_a_stop_just_before_the_disconnect_is_waited_for_too(bench, tmp_path):
+    bench.biscuit.answers = documented_answers()
+    runner, running = await scanning(bench, tmp_path)
+    bench.biscuit.silent = True
+    await runner.submit_command({"command": "stop_scan"})
+    await runner.submit_command({"command": "disconnect"})
+    await until(lambda: runner.last_error == STOP_NOT_CONFIRMED)
+    runner.stop()
+    assert await running == 0
+
+
+@on_the_bench
+async def test_a_released_biscuit_goes_on(bench, tmp_path):
+    bench.biscuit.answers = documented_answers()
+    runner, running = await scanning(bench, tmp_path)
+    sent = len(bench.biscuit.commands)
+    await runner.submit_command({"command": "release"})
+    await until(lambda: not bench.biscuit.connected)
+    runner.stop()
+    assert await running == 0
+    assert bench.biscuit.commands[sent:] == []
+    assert runner.last_error == ""
 
 
 @on_the_bench

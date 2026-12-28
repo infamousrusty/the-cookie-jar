@@ -197,6 +197,12 @@ Assistant. Whichever of the two lets go first then ends it for both.
   Biscuit's options. Home Assistant then connects to send a command, and does not
   connect again when that link ends.
 
+Before Home Assistant lets go of a Biscuit for good (it stops, or the Biscuit's options are
+saved, or it is renamed or removed), it stops the scan or the attack that was started on
+it. If the Biscuit does not confirm that, the log says that it may still be running. After
+a change of the options the stop is sent again as soon as there is a connection. **Release
+for 10 minutes** leaves it running.
+
 When it cannot connect, it waits longer after each failure, from a few seconds up to
 about a minute, for as long as the Biscuit is heard. The log says so once, and again only when
 the reason changes ([ADR-0038](../../docs/architecture/decisions/0038-the-integration-keeps-the-link.md)).
@@ -224,8 +230,9 @@ bytes is dropped whole, entity state is written at most once a second while a
 scan streams results (the first result immediately), and a repeated
 `TIME:REQUEST:` is answered at most once every 10 seconds. The health
 attributes count `dropped_lines` and `line_errors`, and `last_error` is a code:
-`biscuit_refused` or `biscuit_error`. What the Biscuit said about it can name a
-network or a device, so only the app's interface shows it.
+`biscuit_refused` or `biscuit_error`, or `stop_not_confirmed` when a scan or an attack may
+still be running after the connection was closed. What the Biscuit said about an error can
+name a network or a device, so only the app's interface shows it.
 
 ## When a Biscuit will not connect
 

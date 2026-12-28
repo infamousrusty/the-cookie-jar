@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from types import SimpleNamespace
 
 from homeassistant.components.bluetooth import BaseHaRemoteScanner
+
+from custom_components.the_cookie_jar.core.catalogue import STOP_COMMANDS
 
 ADDRESS = "AA:BB:CC:DD:EE:FF"
 
@@ -37,6 +40,11 @@ class ScannerDevice:
 
 class CharacteristicNotFound(Exception):
     """What a read of a characteristic the device does not have raises."""
+
+
+def _confirms_a_stop(command: bytes) -> bytes | None:
+    word = command.decode().split(":")[1]
+    return f"RSP:{word}:OK\n".encode() if word in STOP_COMMANDS else None
 
 
 class FakeClient:
@@ -77,9 +85,13 @@ class FakeClient:
     async def write_gatt_char(self, _char, data, response=False) -> None:
         if self._link.write_error is not None:
             raise self._link.write_error
+        if self._link.hold_writing is not None:
+            await self._link.hold_writing.wait()
         self.writes.append(bytes(data))
         if self._link.answer is not None:
             self.send(self._link.answer)
+        if self._link.answers is not None and (answer := self._link.answers(bytes(data))):
+            self.send(answer)
 
     def send(self, data: bytes) -> None:
         """Deliver one notification, as the Bluetooth stack would."""
@@ -106,9 +118,12 @@ class FakeLink:
         self.close_error: Exception | None = None
         self.write_error: Exception | None = None
         self.answer: bytes | None = None  # what comes back before a write returns
+        # What comes back for a command that was written. Like a Biscuit, for a stop.
+        self.answers: Callable[[bytes], bytes | None] | None = _confirms_a_stop
         self.drop_while_subscribing = False
         self.hold: asyncio.Event | None = None  # set to delay establish_connection
         self.hold_closing: asyncio.Event | None = None  # and to delay a disconnect
+        self.hold_writing: asyncio.Event | None = None  # and a write
         self.establishing = 0
         # When it was last heard; None: it is heard all the time.
         self.heard_at: float | None = None

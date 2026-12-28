@@ -37,6 +37,11 @@ arch:
 # The base image runs s6-overlay v3 as PID 1. Docker's own init (the default,
 # `init: true`) would take PID 1 instead and s6 then refuses to start.
 init: false
+# How long the Supervisor waits after a stop before it ends the container by force; its
+# default of 10 seconds is shorter than what a clean end can take. An upload that is
+# coming in gets 30 seconds to finish, and after that the app stops what it started on
+# a connected Biscuit and lets go of it. Usually all of that is over in a second or two.
+timeout: 60
 
 # Web UI (device list / select / manage) served through HA ingress.
 # ingress_port and startup use their defaults (8099 / application).

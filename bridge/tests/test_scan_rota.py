@@ -1172,6 +1172,7 @@ class Connected:
     is_connected = True
 
     def __init__(self, address, *, on_line, on_lost) -> None:
+        self.on_line = on_line
         self.on_lost = on_lost
 
     async def connect(self) -> None:
@@ -1182,6 +1183,8 @@ class Connected:
 
     async def send(self, command) -> None:
         self.sent.append(command)
+        if "stop" in command:  # as a Biscuit does; without it the stop would stay owed
+            self.on_line(f"RSP:{command.split(':')[1]}:OK")
 
 
 @asynccontextmanager
@@ -1344,19 +1347,20 @@ CONNECT = {"command": "connect", "address": "02:00:00:00:00:01"}
 
 
 @pytest.mark.parametrize(
-    ("commands", "searching", "ended", "stopped"),
+    ("commands", "searching", "ended", "stops"),
     [
-        ((STOP,), False, "taken_over", True),
-        ((STOP, CONNECT), False, "taken_over", True),
-        ((STOP, DISCONNECT, CONNECT), False, "taken_over", True),
-        ((CONNECT,), False, "taken_over", False),
-        ((DISCONNECT,), False, "not_connected", False),
+        ((STOP,), False, "taken_over", 1),
+        ((STOP, CONNECT), False, "taken_over", 1),
+        ((STOP, DISCONNECT, CONNECT), False, "taken_over", 1),
+        # Whoever closes the link stops the scan first (ADR-0047).
+        ((CONNECT,), False, "taken_over", 1),
+        ((DISCONNECT,), False, "not_connected", 1),
         # The connect waits for the search, and the Stop for the connect.
-        ((CONNECT, STOP), True, "taken_over", True),
+        ((CONNECT, STOP), True, "taken_over", 2),
     ],
 )
 def test_no_scan_follows_what_an_automation_did_while_the_app_was_connecting(
-    tmp_path, monkeypatch, commands, searching, ended, stopped
+    tmp_path, monkeypatch, commands, searching, ended, stops
 ):
     """The turn changes several times while the link is being made."""
 
@@ -1374,7 +1378,7 @@ def test_no_scan_follows_what_an_automation_did_while_the_app_was_connecting(
             await until(lambda: rota.status("local")["ended"])
             await asyncio.sleep(12 * TURN)
             assert rota.status("local")["ended"] == ended
-            assert Connected.sent == ["CMD:sniffprobe:", *["CMD:stopscan:"] * stopped]
+            assert Connected.sent == ["CMD:sniffprobe:", *["CMD:stopscan:"] * stops]
 
     run(scenario)
 
