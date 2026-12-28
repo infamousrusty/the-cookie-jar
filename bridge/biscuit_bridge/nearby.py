@@ -7,8 +7,8 @@ suggestion: the board is then asked who it is (``platform/finder.py``), and the 
 adds it.
 
 Not every radio that can be seen can be used this way. The mesh radios want a PIN before
-they talk, and a Bluetooth proxy cannot give one. They are listed all the same, with what
-to do instead, because "nothing found" would be wrong.
+they talk, and a Bluetooth proxy gives none unless it is configured for that one radio.
+They are listed all the same, with what to do instead, because "nothing found" would be wrong.
 
 Pure: no I/O, no state.
 """

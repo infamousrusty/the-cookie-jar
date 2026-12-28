@@ -51,10 +51,13 @@ firmware is one new adapter, and works by every way that its radio offers.
 An earlier version of these pages said that a Bluetooth proxy reaches a Biscuit and nothing
 else. That was wrong: Bruce and a pair of GhostESP boards offer their consoles too.
 
-**Why a mesh radio is not reached through a Bluetooth proxy.** It wants a PIN, and an
-ESPHome proxy pairs only with devices that ask for none. Meshtastic can be told to ask for
-none. Then everybody within range can read its channels' keys and send in its name, so the
-app does not suggest it. Use the cable or the radio's Wi-Fi.
+**Why a mesh radio is not reached through a Bluetooth proxy.** The app has
+no Bluetooth link for mesh radios, and an ESPHome proxy as it comes cannot answer their PIN.
+For Meshtastic a proxy can be configured to answer a fixed PIN, radio by radio, as
+[its integration describes](https://github.com/meshtastic/home-assistant#readme). MeshCore's
+[integration](https://github.com/meshcore-dev/meshcore-ha#readme) says that a proxy does not
+work with its PIN. Switching the PIN off is no way round it: then everybody within range can
+connect to the radio. Use the cable or the radio's Wi-Fi.
 
 ## Boards for the job
 
