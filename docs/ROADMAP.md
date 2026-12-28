@@ -106,7 +106,7 @@ Independent of each other; slotted between the items above.
 | Web UI reachable through ingress only: the add-on's UI accepted any peer on the container network, where Home Assistant requires an ingress server to accept the Supervisor's gateway alone | **done**: allow-list enforced before any route, loopback by default outside the add-on, and the image job tests it on a network laid out like the Supervisor's |
 | Cross-site request defence for the web UI: the command route accepted any POST a browser could be made to send, relying on ingress's session cookie alone | **done**: every state-changing request needs a custom header and must not be marked cross-site, on the legacy page and the unified UI alike |
 | Tests for the adapter layers: a Home Assistant harness for `the_cookie_jar` (coordinator, config flow, diagnostics), handler tests for `webui_app`, receiver coverage floor 72% → 85% | *in progress*: the harness, the connection, set-up, entities, services and diagnostics are done (`tests/ha_integration/`); the claim steps of the config flow and the onboarding probe followed with the connection-failure fix, then the options flow with its terms step, the acceptance record and a 95% coverage floor for the integration; `webui_app` handlers and the receiver floor remain |
-| `the_cookie_jar`: reconnect by itself after the link drops (today the drop is shown and the next command reconnects), and re-evaluate the stale window on a timer and decide whether an idle Biscuit should count as stale | *next* (first hardware answer, 2026-12-15: an idle Biscuit on firmware `v1.7.52` stayed shown as connected through a proxy for more than five minutes, so it is heard from inside the stale window; how often it speaks when idle is not measured yet) |
+| `the_cookie_jar`: connect by itself after a start and after the link drops, and decide whether an idle Biscuit should count as gone | **done** ([ADR-0038](architecture/decisions/0038-the-integration-keeps-the-link.md)): the link is restored when the Biscuit is heard, a button leaves it to the phone app for ten minutes, and an idle Biscuit that is connected counts as there. How it behaves on a real Biscuit is a step of the [hardware checklist](testing-hardware.md) |
 | Shared DPIA, privacy notice and Wireless Telegraphy Act 2006 s48 statement covering both halves of the platform | *next* (owner sign-off required) |
 | OpenSSF Scorecard: `scorecard.yml` on every promotion to `main`, weekly and on branch-protection changes; SHA-pinned, job-scoped permissions, results to code scanning and published for the README badge | *in progress* |
 | Image and release verification for users: exact `gh attestation verify` and `cosign verify` commands pinned to the release workflow's certificate identity (`release-please.yml` on `refs/heads/main`) and the GitHub Actions OIDC issuer, in `SECURITY.md` and [image publishing](security/image-publishing.md#verifying-an-image). Keep them in every future install or release document, and update them in the same pull request if the release workflow's path, its branch or the signing method changes | *in progress* |
@@ -216,7 +216,9 @@ Decided on 2026-12-14 and recorded:
   ([ADR-0011](architecture/decisions/0011-integration-as-proxy-transport.md)).
   Bluetooth-proxy transport only, with no operator interface of its own
   beyond three buttons for passive scans and stop
-  ([ADR-0015](architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md)).
+  ([ADR-0015](architecture/decisions/0015-passive-scan-buttons-on-the-biscuit-recon-device.md))
+  and one that releases the Biscuit
+  ([ADR-0038](architecture/decisions/0038-the-integration-keeps-the-link.md)).
   The app's interface shows and fully drives the Biscuits it reaches, through
   two admin-only WebSocket commands that route every command through the
   integration's own gated path, so the attack interlocks and audit log are the

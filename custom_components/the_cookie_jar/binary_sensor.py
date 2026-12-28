@@ -1,10 +1,10 @@
 """Connectivity binary sensor — the canonical HA 'is this node up?' signal.
 
 Device class ``connectivity`` is the idiomatic Home Assistant way to surface a
-node's up/down health. It is ``on`` when the Biscuit is connected and has been
-heard from within the stale window, and ``off`` when it has dropped. The entity
-itself stays available so it can report ``off`` rather than disappearing — which
-is what lets a proxy-only deployment actually see a drop.
+node's up/down health. It is ``on`` while the Biscuit is connected, and ``off`` when
+it is not. A link that is lost is given a moment to come back first; the Link sensor
+shows every loss at once. The entity itself stays available so it can report ``off``
+rather than disappearing, which is what lets a proxy-only deployment see a drop.
 """
 
 from __future__ import annotations
@@ -14,13 +14,13 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import CONF_ADDRESS
 from .coordinator import BiscuitConnection
-from .entity import biscuit_device_info
+from .entity import BiscuitEntity
 
 
 async def async_setup_entry(
@@ -30,25 +30,14 @@ async def async_setup_entry(
     async_add_entities([BiscuitConnectivity(conn, entry, entry.data[CONF_ADDRESS])])
 
 
-class BiscuitConnectivity(BinarySensorEntity):
-    _attr_should_poll = False
-    _attr_has_entity_name = True
+class BiscuitConnectivity(BiscuitEntity, BinarySensorEntity):
     _attr_translation_key = "connectivity"
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, conn: BiscuitConnection, entry: ConfigEntry, address: str) -> None:
-        self._conn = conn
-        self._address = address
+        super().__init__(conn, entry, address)
         self._attr_unique_id = f"{address}_connectivity"
-        self._attr_device_info = biscuit_device_info(entry, address)
-
-    async def async_added_to_hass(self) -> None:
-        self.async_on_remove(self._conn.add_listener(self._handle_update))
-
-    @callback
-    def _handle_update(self) -> None:
-        self.async_write_ha_state()
 
     @property
     def is_on(self) -> bool:

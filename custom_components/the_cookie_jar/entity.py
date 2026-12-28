@@ -1,13 +1,14 @@
-"""The device that a Biscuit is in Home Assistant."""
+"""The device that a Biscuit is in Home Assistant, and what its entities have in common."""
 
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.entity import DeviceInfo, Entity
 
 from .const import CONF_FIRMWARE, CONF_SERIAL, DOMAIN
+from .coordinator import BiscuitConnection
 
 
 @callback
@@ -36,3 +37,18 @@ def biscuit_device_info(entry: ConfigEntry, address: str) -> DeviceInfo:
         serial_number=entry.data.get(CONF_SERIAL),
         sw_version=entry.data.get(CONF_FIRMWARE),
     )
+
+
+class BiscuitEntity(Entity):
+    """One that shows something of the connection to a Biscuit, and changes with it."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+
+    def __init__(self, conn: BiscuitConnection, entry: ConfigEntry, address: str) -> None:
+        self._conn = conn
+        self._address = address
+        self._attr_device_info = biscuit_device_info(entry, address)
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(self._conn.add_listener(self.async_write_ha_state))

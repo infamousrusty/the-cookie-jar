@@ -33,6 +33,7 @@ OPT_ATTACKS_ENABLED = "attacks_enabled"
 OPT_MAC_MODE = "mac_mode"
 OPT_MIN_RSSI = "min_rssi"
 OPT_REGION = "region"
+OPT_KEEP_CONNECTED = "keep_connected"
 
 DEFAULT_MIN_RSSI = -95
 AUDIT_LOG_FILENAME = "biscuit-audit.log"
@@ -40,11 +41,11 @@ AUDIT_LOG_FILENAME = "biscuit-audit.log"
 # First-run legal interlock: immutable, tamper-evident acceptance ledger.
 ACCEPTANCE_LOG_FILENAME = "biscuit-acceptance.jsonl"
 
-# Device is considered to have dropped if nothing has been seen for this long.
-STALE_AFTER_SECONDS = 120
-# A Biscuit answers a command within a tenth of a second, through a proxy in a
-# little more.
-ANSWER_WITHIN_SECONDS = 10
+# For how long a Biscuit whose link was lost still counts as there: the link is
+# usually back by then.
+AVAILABLE_AFTER_LOSS_SECONDS = 45
+# For how long a release leaves the Biscuit to somebody else.
+RELEASE_SECONDS = 600
 
 # Entity state is written at most once per this many seconds while notifications
 # stream in (the first update is immediate, the rest are merged).

@@ -25,19 +25,10 @@ from .ble_transport import BluetoothError
 from .commands import looks_like_ble_address
 from .files import write_json_atomic
 from .loops import being_cancelled
+from .pauses import LONGEST_PAUSE, SOUND_AFTER, pause_before
 
 log = logging.getLogger("biscuit_bridge.link")
 
-# Seconds before an attempt to restore the link: doubled each time, up to the maximum.
-FIRST_PAUSE = 1.0
-LONGEST_PAUSE = 60.0
-_DOUBLINGS = 6  # 1, 2, 4 … 60
-# Each pause is shortened by up to this part of it, so that two apps that lost
-# the same Biscuit do not go on asking for it at the same moments.
-JITTER = 0.25
-# A link that held this long was sound: the next loss starts with a short pause
-# again. One that ends sooner goes on with the longer ones.
-SOUND_AFTER = 60.0
 # How long a release leaves the Biscuit to somebody else.
 RELEASE_SECONDS = 600.0
 
@@ -229,6 +220,6 @@ class LinkKeeper:
             pause = self._next_pause()
 
     def _next_pause(self) -> float:
-        pause = min(FIRST_PAUSE * 2.0 ** min(self._attempts, _DOUBLINGS), LONGEST_PAUSE)
+        pause = pause_before(self._attempts, self._chance())
         self._attempts += 1
-        return float(pause * (1.0 - JITTER * self._chance()))
+        return pause

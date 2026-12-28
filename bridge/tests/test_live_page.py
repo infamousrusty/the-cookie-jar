@@ -77,7 +77,7 @@ def test_what_is_ticked_is_listened_for(page):
     assert.equal(document.activeElement.textContent, "Choose what to listen for");
     const turns = line("live-turns").firstChild;
     assert.equal(turns.textContent, "Taking turns. Now: Looking (40 s left). Next: AirTags.");
-    assert.deepEqual(pills(), ["online", "taking turns"]);
+    assert.deepEqual(pills(), ["connected", "taking turns"]);
     // For one scan there is no turn to choose.
     picker().open = true;
     tick("f-listen-airtag", false);
@@ -339,7 +339,7 @@ def test_the_page_stays_with_a_biscuit_that_is_taken_over(page, others, turning)
     assert.equal(biscuits().value, "ha:c");
     assert.equal(biscuits().children.length, 1 + others);
     assert.equal(history.url, "#/control/live?device=ha%3Ac");
-    assert.deepEqual(pills(), ["online", "idle"]);
+    assert.deepEqual(pills(), ["connected", "idle"]);
     assert.deepEqual(names(), ["Tag"]);
     const said = announced();
     assert.ok(!said.some((text) => text.includes("not available at the moment")));
@@ -562,7 +562,8 @@ def test_only_what_was_asked_last_is_said_to_have_failed(page, first, second):
     const buttons = (text) =>
       all(document.body, (el) => el.tagName === "BUTTON" && el.textContent === text);
     const busy = (text) => buttons(text)[0].getAttribute("aria-disabled") === "true";
-    assert.deepEqual([busy(first), busy(second)], [true, true]);
+    // Whatever is asked for after a Stop can be stopped, though that one has no answer yet.
+    assert.deepEqual([busy(first), busy(second)], [first !== "Stop", true]);
     app.refusal = { status: 504, error: "biscuit_unreachable", rota: null };
     answered[0]();
     await settle();
@@ -622,7 +623,7 @@ def test_what_was_asked_before_a_command_is_not_shown_after_it(page):
     await settle();
     arrives();
     await settle();
-    assert.deepEqual(pills(), ["online", "idle"]);
+    assert.deepEqual(pills(), ["connected", "idle"]);
     """)
 
 
@@ -720,6 +721,20 @@ def test_a_stop_for_one_biscuit_does_not_wait_for_another(page):
     const failed = announced().filter((text) => text.startsWith("Kitchen: "));
     assert.equal(failed.length, 1);
     assert.match(failed[0], /could not reach that Biscuit/);
+    """)
+
+
+def test_what_is_asked_for_after_a_stop_can_be_stopped(page):
+    """Home Assistant may take half a minute to answer the first Stop."""
+    page("""
+    await open();
+    app.slow.a = new Promise(() => {});
+    press("Stop");
+    press("Scan Wi-Fi");
+    press("Stop");
+    await settle();
+    const asked = sent.map(([, what, body]) => body.key || what);
+    assert.deepEqual(asked, ["stopscan", "scan", "stopscan"]);
     """)
 
 
@@ -869,6 +884,39 @@ def test_that_a_stop_ended_the_turns_is_said_of_its_biscuit(page):
     """)
 
 
+def test_a_stop_without_an_answer_is_not_said_to_have_failed(page):
+    page("""
+    app.heard.a = heard({ scan_state: "sniff_probe", rota: rota(["probes", "airtag"]) });
+    await open();
+    app.refusal = { status: 504, error: "outcome_unknown", rota: null };
+    press("Stop");
+    await settle();
+    const [said] = announced().filter((text) => /did not say in time/.test(text));
+    assert.match(said, /^No more scans are started. Home Assistant did not say in time/);
+    assert.match(said, /may still carry it out/);
+    """)
+
+
+@pytest.mark.parametrize(
+    ("link", "shown"),
+    [
+        ({"connected": True, "available": True}, "connected"),
+        # An integration from before said that of one that had been silent for a while.
+        ({"connected": True, "available": False}, "connected"),
+        ({"connected": False, "available": True, "released_for": 0}, "connection lost"),
+        ({"connected": False, "available": False}, "not connected"),
+        ({"connected": False, "available": False, "released_for": 541}, "released for 10 min"),
+        ({"connected": False, "available": False, "released_for": 1}, "released for 1 min"),
+    ],
+)
+def test_the_state_of_the_link_in_words(page, link, shown):
+    page(f"""
+    app.homeassistant.devices[0] = biscuit("a", "Kitchen", {json.dumps(link)});
+    await open();
+    assert.equal(pills()[0], {json.dumps(shown)});
+    """)
+
+
 def test_that_a_list_was_not_cleared_is_said_whatever_is_shown(page):
     """Somebody who believes it was may leave other people's data on the page."""
     page("""
@@ -1011,10 +1059,10 @@ def test_nothing_is_said_of_a_scan_that_is_not_known(page):
     page("""
     app.heard.a = heard({ scan_known: false });
     await open();
-    assert.deepEqual(pills(), ["online"]);
+    assert.deepEqual(pills(), ["connected"]);
     app.heard.a = heard();
     await later();
-    assert.deepEqual(pills(), ["online", "idle"]);
+    assert.deepEqual(pills(), ["connected", "idle"]);
     """)
 
 

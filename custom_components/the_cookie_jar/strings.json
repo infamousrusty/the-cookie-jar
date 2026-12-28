@@ -9,6 +9,11 @@
           "firmware": "Firmware version (required)",
           "serial": "Serial number",
           "claim_by_mac": "Claim by MAC (device has no real serial)"
+        },
+        "data_description": {
+          "firmware": "As on the device's page in the Biscuit app. It is compared with what the Biscuit itself reports.",
+          "serial": "As on the same page. It shows that you have this Biscuit in front of you, and not one next door.",
+          "claim_by_mac": "For a Biscuit whose page says \"Not provisioned\" instead of a serial number."
         }
       },
       "take_over": {
@@ -24,6 +29,9 @@
         "description": "Choose a Biscuit that Home Assistant knows of, or enter its Bluetooth address, which the Biscuit app shows on the device's page. A new Biscuit has to be switched on, and disconnected from the app.",
         "data": {
           "address": "Biscuit or Bluetooth address"
+        },
+        "data_description": {
+          "address": "Six pairs of digits and letters, such as 02:00:00:00:00:01."
         }
       }
     },
@@ -56,7 +64,15 @@
           "attacks_enabled": "Enable attack commands (authorised use only)",
           "region": "Legal region (terms of use)",
           "mac_mode": "MAC handling (data minimisation)",
-          "min_rssi": "RSSI floor (dBm)"
+          "min_rssi": "RSSI floor (dBm)",
+          "keep_connected": "Stay connected to the Biscuit"
+        },
+        "data_description": {
+          "attacks_enabled": "One of three interlocks. The terms have to be accepted, and every attack confirmed, as well.",
+          "region": "Which terms of use are shown and have to be accepted.",
+          "mac_mode": "How the Bluetooth devices and Wi-Fi clients that the Biscuit hears are named: hashed (a pseudonym that only this Biscuit's entry can make), truncated (the maker's half of the address) or raw (the address itself).",
+          "min_rssi": "What is heard more weakly than this is left out.",
+          "keep_connected": "Home Assistant connects when it hears the Biscuit, and again when the link is lost. When this is off it connects only to send a command. The Biscuit accepts one connection at a time: the button Release for 10 minutes leaves it to the phone app."
         }
       },
       "terms": {
@@ -65,6 +81,10 @@
         "data": {
           "accepted_by": "Accepted by (your name / role)",
           "accept": "I have read and accept these terms of use"
+        },
+        "data_description": {
+          "accepted_by": "Goes into the acceptance record, which is kept for good.",
+          "accept": "Without this, attack commands stay off."
         }
       }
     },
@@ -90,6 +110,9 @@
       },
       "stop_scan": {
         "name": "Stop scan"
+      },
+      "release": {
+        "name": "Release for 10 minutes"
       }
     },
     "sensor": {

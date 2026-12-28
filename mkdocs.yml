@@ -113,3 +113,4 @@ nav:
       - 0035 Listen for several things in turns: architecture/decisions/0035-listen-for-several-things-in-turns.md
       - 0036 Decide by class who may use a command: architecture/decisions/0036-decide-by-class-who-may-use-a-command.md
       - 0037 Restore the link the operator wanted: architecture/decisions/0037-restore-the-link-the-operator-wanted-and-nothing-else.md
+      - 0038 The integration keeps the link to a Biscuit: architecture/decisions/0038-the-integration-keeps-the-link.md

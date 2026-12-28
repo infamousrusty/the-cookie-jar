@@ -15,7 +15,7 @@ import pytest
 from fakes import ADDRESS
 from harness import MockConfigEntry
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, EntityCategory
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -86,15 +86,17 @@ def scan_state(hass) -> str:
 # -- what the buttons do -------------------------------------------------------
 
 
-async def test_the_device_has_the_three_buttons_and_they_are_primary_controls(hass, link, entry):
+async def test_the_scan_buttons_are_primary_controls_and_the_release_is_not(hass, link, entry):
     registry = er.async_get(hass)
     for key in ("scan_bt", "scan_wifi", "stop_scan"):
         entity_id = entity_id_of(hass, "button", f"btn_{key}")
         assert registry.async_get(entity_id).entity_category is None
         assert hass.states.get(entity_id).state == STATE_UNKNOWN  # never pressed
+    release = registry.async_get(entity_id_of(hass, "button", "btn_release"))
+    assert release.entity_category is EntityCategory.CONFIG
     [device] = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     on_device = er.async_entries_for_device(registry, device.id)
-    assert sum(e.domain == "button" for e in on_device) == 3
+    assert sum(e.domain == "button" for e in on_device) == 4
 
 
 @pytest.mark.parametrize(
@@ -111,6 +113,7 @@ async def test_a_scan_button_starts_its_scan(hass, link, entry, key, written, st
 
 
 async def test_the_stop_button_stops_the_scan(hass, link, entry):
+    assert scan_state(hass) == "unknown"  # nobody has told it anything yet
     await press(hass, "scan_bt")
     await press(hass, "stop_scan")
     assert link.client.writes[-1] == b"CMD:stopscan:"
@@ -141,7 +144,7 @@ async def test_a_write_that_fails_is_reported_and_does_not_change_the_scan_state
     link.write_error = OSError("link lost mid-write")
     with pytest.raises(HomeAssistantError, match=r"could not send scan_all.*link lost mid-write"):
         await press(hass, "scan_wifi")
-    assert scan_state(hass) == "idle"
+    assert scan_state(hass) == "unknown"
 
 
 async def test_the_actions_report_an_unreachable_biscuit_the_same_way(hass, link, entry):

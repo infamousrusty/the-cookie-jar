@@ -71,7 +71,8 @@ def _scrub_addresses(value: Any) -> Any:
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
-    conn: BiscuitConnection = entry.runtime_data
+    # None while the entry is not loaded: Home Assistant offers the download all the same.
+    conn: BiscuitConnection | None = getattr(entry, "runtime_data", None)
     address = entry.data[CONF_ADDRESS]
 
     region = legal.normalise_region(
@@ -84,6 +85,7 @@ async def async_get_config_entry_diagnostics(
 
     data = {
         "entry": {
+            "state": entry.state.value,
             "options": dict(entry.options),
             "version": entry.version,
         },
@@ -91,7 +93,7 @@ async def async_get_config_entry_diagnostics(
             "firmware": entry.data.get(CONF_FIRMWARE),
             "claim_by_mac": bool(entry.data.get(CONF_CLAIM_BY_MAC, False)),
         },
-        "health": conn.health_snapshot(),
+        "health": conn.health_snapshot() if conn else None,
         "interlock": {
             "attacks_enabled": bool(entry.options.get(OPT_ATTACKS_ENABLED, False)),
             "region": region,
@@ -99,7 +101,7 @@ async def async_get_config_entry_diagnostics(
             "terms_accepted": terms_accepted,
             "acceptance_ledger_intact": ledger_intact,
         },
-        "last_bt": conn.last_bt,
-        "last_ap": conn.last_ap,
+        "last_bt": conn.last_bt if conn else None,
+        "last_ap": conn.last_ap if conn else None,
     }
     return _scrub_addresses(async_redact_data(data, TO_REDACT))

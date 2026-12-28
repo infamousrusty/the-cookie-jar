@@ -80,8 +80,11 @@ export function isScanning(state) {
 
 /** How a Biscuit behind Home Assistant is doing, as [words, pill class]. */
 export function linkState(d) {
-  if (d.available) return ["online", "ok"];
-  return d.connected ? ["connected, quiet", "warn"] : ["not connected", "warn"];
+  if (d.connected) return ["connected", "ok"];
+  if (d.released_for > 0) return ["released for " + Math.ceil(d.released_for / 60) + " min", "warn"];
+  // For a short while after a loss the integration still counts it as there. Whether
+  // it connects again by itself is an option.
+  return [d.available ? "connection lost" : "not connected", "warn"];
 }
 
 // What the app's own link to a Biscuit is doing, by its state (link.py).

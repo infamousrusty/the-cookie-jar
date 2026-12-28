@@ -16,7 +16,14 @@ import pytest
 
 aiohttp = pytest.importorskip("aiohttp")
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
-from test_ha_devices import DEVICE_ID, WRITE, biscuit, heard_answer, run  # noqa: E402
+from test_ha_devices import (  # noqa: E402
+    DEVICE_ID,
+    WRITE,
+    _asked,
+    biscuit,
+    heard_answer,
+    run,
+)
 
 from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEADER  # noqa: E402
 from biscuit_bridge.capture import CaptureService  # noqa: E402
@@ -609,6 +616,25 @@ def test_a_failed_stop_does_not_lose_the_lines_and_is_reported():
         assert status["released"] is False
         assert scans(fake) == ["scan_all", "stopscan", "stopscan"]
         assert window.cleared == 1
+
+    serve(scenario)
+
+
+def test_a_stop_calls_off_the_scan_of_a_recording_that_is_being_started():
+    """Home Assistant may take a while to open the window, and somebody presses Stop."""
+
+    async def scenario(fake, call):
+        Window(fake)
+        opens = fake.held["the_cookie_jar/capture/start"] = asyncio.Event()
+        starting = asyncio.create_task(call("POST", "/start", {**START, "scan": "scan_all"}))
+        await _asked(fake, 1)
+        control = f"/app/api/control/devices/ha/{DEVICE_ID}"
+        stop, _ = await call("POST", "/command", {"key": "stopscan"}, api=control)
+        assert stop.status == 200
+        opens.set()
+        started, answer = await starting
+        assert (started.status, answer["error"]) == (409, "stopped_meanwhile")
+        assert "scan_all" not in scans(fake)
 
     serve(scenario)
 

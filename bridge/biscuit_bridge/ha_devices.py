@@ -31,7 +31,10 @@ This module is deliberately narrow, in the same way as ``receiver_admin``:
 One connection is held, opened on first use and dropped when it fails, so
 the next request opens a fresh one. Requests run side by side and their answers
 are told apart by number: a command to a Biscuit that Home Assistant is still
-trying to reach does not hold up a Stop for another.
+trying to reach holds up no Stop, for that one or another. Except for a Biscuit that
+the integration has under its earlier name, which does not keep to the order that it
+is given (``in_order``). A command has more time than a question, and when no answer
+comes it is said that it may have been carried out (``OUTCOME_UNKNOWN``).
 
 The app may meet the integration in another version than its own: each says which
 version of these commands it speaks (``handshake.py``), and one that does not go
@@ -48,6 +51,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -70,6 +74,10 @@ WS_URL = "ws://supervisor/core/websocket"  # nosemgrep
 SUPERVISOR_ENV = "SUPERVISOR_TOKEN"
 
 _TIMEOUT_SECONDS = 10.0
+# The integration may have to connect to the Biscuit before it can send it a command.
+# Through a Bluetooth proxy that can take 20 seconds, and well over a minute to be
+# given up.
+_COMMAND_SECONDS = 30.0
 _MAX_MESSAGE_BYTES = 256 * 1024
 _MAX_DEVICES = 64
 _MAX_TEXT = 64
@@ -115,6 +123,14 @@ BAD_RESPONSE = "ha_bad_response"
 BAD_REQUEST = "bad_request"
 CAPTURE_BUSY = "capture_busy"  # the Biscuit already has a capture window open
 RESTART_REFUSED = "restart_refused"  # Home Assistant found a reason not to restart
+# Home Assistant was given a command, and did not say what became of it. It may still
+# carry it out: that is not known to have failed.
+OUTCOME_UNKNOWN = "outcome_unknown"
+# A command was held back, because the operator pressed Stop after asking for it.
+STOPPED_MEANWHILE = "stopped_meanwhile"
+
+# Asked at the moment that a command is to be sent: "", or the code for why it no longer is.
+type Objection = Callable[[], str]
 
 # A restart is preceded by a check of Home Assistant's whole configuration.
 _RESTART_SECONDS = 60.0
@@ -236,6 +252,7 @@ def _device(raw: object) -> dict[str, Any] | None:
     if not isinstance(counts, dict):
         counts = {}
     path = raw.get("connection_path")
+    scan = _scan_details(raw)
     return {
         "device_id": device_id,
         "name": _text(raw.get("name")) or "Biscuit",
@@ -247,9 +264,11 @@ def _device(raw: object) -> dict[str, Any] | None:
         "proxy": _text(raw.get("proxy")),
         "reachability": _text(raw.get("reachability")),
         "seconds_since_seen": since,
-        # "" when it says nothing of that: not known, which is not idle.
-        "scan_state": _text(raw.get("scan_state")),
-        **_scan_details(raw),
+        # For how long Home Assistant leaves it to whoever wants it (ADR-0038).
+        "released_for": _count(raw.get("released_for")),
+        # "" when that is not known, which is not idle.
+        "scan_state": _text(raw.get("scan_state")) if scan["scan_known"] else "",
+        **scan,
         "counts": {kind: _count(counts.get(kind)) for kind in ("bt", "ap", "sta")},
         # Whether this Biscuit's attack master switch is on. The app offers the
         # attack controls only then; the terms acceptance and the per-command
@@ -458,13 +477,23 @@ class _Link:
 class HaDevices:
     """Client for the ``the_cookie_jar`` WebSocket commands."""
 
-    def __init__(self, token: str, url: str = WS_URL, *, timeout: float = _TIMEOUT_SECONDS):
+    def __init__(
+        self,
+        token: str,
+        url: str = WS_URL,
+        *,
+        timeout: float = _TIMEOUT_SECONDS,
+        command_timeout: float = _COMMAND_SECONDS,
+    ):
         if not token:
             raise ValueError("a Supervisor token is required")
         self._token = token
         self._url = url
         self._timeout = timeout
+        self._command_timeout = command_timeout
         self._link: _Link | None = None
+        # The Biscuits that a command went to under the integration's earlier name.
+        self._under_old_name: set[str] = set()
         self._readers: set[asyncio.Task[None]] = set()
         self._ids = itertools.count(1)
         self._lock = asyncio.Lock()
@@ -537,13 +566,26 @@ class HaDevices:
         args: object = "",
         confirm: object = "",
         user: str | None = None,
+        objection: Objection | None = None,
     ) -> str:
-        """Run a catalogue command. ``user``: the id of who asked for it, if anybody is known."""
+        """Run a catalogue command. ``user``: the id of who asked for it, if anybody is known.
+
+        ``objection`` can hold it back until the moment that it is sent.
+        """
         fields = validate_command(device_id, key, args, confirm)
-        result = await self._ask("command", user, **fields)
+        result = await self._ask("command", user, objection, **fields)
         if not isinstance(result, dict) or result.get("sent") != fields["key"]:
             raise HaDevicesError(BAD_RESPONSE)
         return fields["key"]
+
+    def in_order(self, device_id: str) -> bool:
+        """Whether commands to this Biscuit are carried out in the order that they are given.
+
+        The integration under its earlier name first reads or writes a file for each,
+        and sends them in the order in which that is done. So it is given one after
+        the other has been answered, a Stop too.
+        """
+        return device_id not in self._under_old_name
 
     async def gates(self, device_id: str, key: str) -> bool:
         """Whether the integration that has this Biscuit knows ``key`` for an attack, if it is one.
@@ -669,7 +711,14 @@ class HaDevices:
                 reader.cancel()
             await asyncio.gather(*readers, return_exceptions=True)
 
-    async def _ask(self, command: str, user: str | None = None, /, **fields: object) -> object:
+    async def _ask(
+        self,
+        command: str,
+        user: str | None = None,
+        objection: Objection | None = None,
+        /,
+        **fields: object,
+    ) -> object:
         """Send one of the integration's commands for a Biscuit, under its old name if need be.
 
         Nothing is run for a name Home Assistant does not know, nor for a Biscuit
@@ -695,10 +744,19 @@ class HaDevices:
                 names = (LEGACY_INTEGRATION,)
         refusal = HaDevicesError(INTEGRATION_MISSING)
         for name in names:
+            ours, acts = name == INTEGRATION, command == "command"
+            if acts and not ours:
+                self._under_old_name.add(str(fields["device_id"]))
             try:
-                message = {"type": f"{name}/{command}", **fields}
-                named = user if name == INTEGRATION else None
-                return await self._request(message, judged_on=judged_on, user=named)
+                return await self._request(
+                    {"type": f"{name}/{command}", **fields},
+                    # A Stop waits for what the old one is doing, so that gets less time.
+                    timeout=None if ours else self._timeout,
+                    judged_on=judged_on,
+                    user=user if ours else None,
+                    acts=acts,
+                    objection=objection,
+                )
             except HaDevicesError as err:
                 if err.code == DEVICE_NOT_FOUND:
                     refusal = err
@@ -715,10 +773,17 @@ class HaDevices:
         timeout: float | None = None,
         judged_on: _Link | None = None,
         user: str | None = None,
+        acts: bool = False,
+        objection: Objection | None = None,
     ) -> object:
         """Ask one thing, and wait for its answer; others can be asked meanwhile."""
         _link, answer = await self._exchange(
-            message, timeout=timeout, judged_on=judged_on, user=user
+            message,
+            timeout=timeout,
+            judged_on=judged_on,
+            user=user,
+            acts=acts,
+            objection=objection,
         )
         return _result(answer, message["type"])
 
@@ -729,37 +794,50 @@ class HaDevices:
         timeout: float | None = None,
         judged_on: _Link | None = None,
         user: str | None = None,
+        acts: bool = False,
+        objection: Objection | None = None,
     ) -> tuple[_Link, dict[str, Any]]:
         """The answer to one message, and the connection it came over.
 
         ``judged_on``: only while this connection is in use. When it is gone Home
         Assistant may have been restarted, and what is behind the next one has not
         said its version. ``user``: told to an integration that has, and that goes
-        together with this app.
+        together with this app. ``acts``: it is a command for a Biscuit. That has more
+        time, and no answer to it does not mean that nothing was done.
         """
         link: _Link | None = None
         number = before = 0
+        given = False
+        if timeout is None:
+            timeout = self._command_timeout if acts else self._timeout
         try:
-            async with asyncio.timeout(timeout or self._timeout):
+            async with asyncio.timeout(timeout):
                 # One opens the connection while the others wait for it.
                 async with self._lock:
                     if judged_on is not None and judged_on is not self._link:
                         raise HaDevicesError(UNAVAILABLE)
                     link = await self._connection()
+                    if objection is not None and (why := objection()):
+                        raise HaDevicesError(why)
                     if user and link.fit in handshake.TOGETHER:
                         message = {**message, "user": user}
                     # Home Assistant takes them in rising order only.
                     number = next(self._ids)
                     answered = link.waiting[number] = asyncio.get_running_loop().create_future()
                     before = link.answers
+                    given = True
                     await link.ws.send_str(json.dumps({"id": number, **message}))
                 return link, await answered
+        except HaDevicesError:
+            if acts and given:  # the connection ended before the answer came
+                raise HaDevicesError(OUTCOME_UNKNOWN) from None
+            raise
         except (TimeoutError, aiohttp.ClientError, OSError) as exc:
             # Slow to carry out one thing is not gone: other answers still come.
             if link is self._link and link is not None and link.answers == before:
                 self._link = None  # the next question opens another
             log.warning("Home Assistant did not answer: %s", type(exc).__name__)
-            raise HaDevicesError(UNAVAILABLE) from None
+            raise HaDevicesError(OUTCOME_UNKNOWN if acts and given else UNAVAILABLE) from None
         finally:
             if link is not None:
                 link.waiting.pop(number, None)

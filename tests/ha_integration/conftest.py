@@ -26,6 +26,7 @@ from homeassistant.setup import async_setup_component  # noqa: E402
 import custom_components.the_cookie_jar  # noqa: E402, F401
 from biscuit_bridge.ha_devices import HaDevices  # noqa: E402
 from custom_components.the_cookie_jar import coordinator  # noqa: E402
+from custom_components.the_cookie_jar import link as keeper  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -39,8 +40,18 @@ def _private_config_dir(hass, tmp_path):
     hass.config.config_dir = str(tmp_path)
 
 
+@pytest.fixture(autouse=True)
+def _nothing_that_home_assistant_will_remove(caplog):
+    """Home Assistant logs a warning when an integration uses what a later release removes."""
+    yield
+    said = [r.getMessage() for when in ("setup", "call") for r in caplog.get_records(when)]
+    outdated = ("Detected that custom integration 'the_cookie_jar'", "deprecated")
+    assert not [m for m in said if "the_cookie_jar" in m and any(o in m for o in outdated)]
+
+
 @pytest.fixture
 def link():
+    """The Bluetooth link. An entry that is set up is connected at once: see test_link.py."""
     fake = FakeLink()
     with (
         patch.object(
@@ -49,6 +60,8 @@ def link():
         patch.object(
             coordinator.bluetooth, "async_scanner_devices_by_address", fake.scanner_devices
         ),
+        patch.object(coordinator.bluetooth, "async_last_service_info", fake.last_service_info),
+        patch.object(keeper, "SETTLE_SECONDS", 0.0),
         patch("bleak_retry_connector.establish_connection", fake.establish),
     ):
         yield fake
@@ -57,7 +70,7 @@ def link():
 @pytest.fixture
 def clock():
     fake = FakeClock()
-    with patch.object(coordinator, "time", fake):
+    with patch.object(coordinator, "time", fake), patch.object(keeper, "time", fake):
         yield fake
 
 

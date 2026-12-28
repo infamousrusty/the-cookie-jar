@@ -66,6 +66,7 @@ def biscuit(**overrides: Any) -> dict[str, Any]:
         "proxy": "cs-1",
         "reachability": "connectable",
         "seconds_since_seen": 4.2,
+        "released_for": 0,
         "scan_state": "idle",
         "scan_known": True,
         "scan_told": "idle",
@@ -323,16 +324,69 @@ def test_a_command_that_takes_long_does_not_hold_up_the_others():
     run(scenario)
 
 
+def test_a_command_has_more_time_than_a_question():
+    """Home Assistant may have to connect to the Biscuit first."""
+
+    async def scenario(fake, client, _server):
+        assert HaDevices(TOKEN)._command_timeout == 30.0
+        await client.devices()
+        client._timeout = 0.05
+        fake.held["the_cookie_jar/command"] = asyncio.Event()
+        slow = asyncio.create_task(client.command(DEVICE_ID, "scan_ap"))
+        await asyncio.sleep(4 * client._timeout)
+        assert not slow.done()
+        fake.held["the_cookie_jar/command"].set()
+        assert await slow == "scan_ap"
+
+    run(scenario)
+
+
+def test_a_command_without_an_answer_is_not_said_to_have_failed():
+    """Home Assistant had it, and may still carry it out."""
+
+    async def scenario(fake, client, _server):
+        fake.close_on = "the_cookie_jar/command"
+        with pytest.raises(HaDevicesError) as err:
+            await client.command(DEVICE_ID, "scan_ap")
+        assert err.value.code == "outcome_unknown"
+        # One that cannot have arrived has failed, and nobody has to go and look.
+        fake.close_after_auth = True
+        with pytest.raises(HaDevicesError) as err:
+            await client.command(DEVICE_ID, "scan_ap")
+        assert err.value.code == "ha_unavailable"
+
+    run(scenario)
+
+
+def test_a_command_can_be_called_off_until_it_is_sent():
+    async def scenario(fake, client, _server):
+        # Which versions they have is asked first, and here that takes a while.
+        fake.held["the_cookie_jar/devices"] = asyncio.Event()
+        why = [""]
+        waiting = asyncio.create_task(
+            client.command(DEVICE_ID, "scan_ap", objection=lambda: why[0])
+        )
+        await _asked(fake, 1, lists=True)
+        why[0] = "stopped_meanwhile"
+        fake.held["the_cookie_jar/devices"].set()
+        with pytest.raises(HaDevicesError) as err:
+            await waiting
+        assert err.value.code == "stopped_meanwhile"
+        assert fake.asked == []
+
+    run(scenario)
+
+
 def test_no_answer_to_one_question_leaves_a_connection_that_answers_others():
     async def scenario(fake, client, _server):
-        client._timeout = 0.2
+        client._command_timeout = 0.2
         fake.held["the_cookie_jar/command"] = asyncio.Event()
         slow = asyncio.create_task(client.command(DEVICE_ID, "scan_ap"))
         await _asked(fake, 1)
         await client.devices()
         with pytest.raises(HaDevicesError) as err:
             await slow
-        assert err.value.code == "ha_unavailable"
+        assert err.value.code == "outcome_unknown"
         # The answer comes after all, and is nobody's.
         fake.held["the_cookie_jar/command"].set()
         assert len(await client.devices()) == 1
@@ -373,15 +427,15 @@ def test_one_that_gives_up_does_not_take_the_connection_from_the_others():
 
     async def scenario(fake, client, _server):
         fake.held["the_cookie_jar/command"] = asyncio.Event()
-        client._timeout = 0.2
+        client._command_timeout = 0.2
         first = asyncio.create_task(client.command(DEVICE_ID, "scan_ap"))
         await _asked(fake, 1)
-        client._timeout = 2.0
+        client._command_timeout = 2.0
         second = asyncio.create_task(client.command("f" * 32, "scan_ap"))
         await _asked(fake, 2)
         with pytest.raises(HaDevicesError) as err:
             await first
-        assert err.value.code == "ha_unavailable"
+        assert err.value.code == "outcome_unknown"
         # Nothing at all has come over that connection, so another is used now.
         assert len(await client.devices()) == 1
         assert fake.connections == 2
@@ -522,6 +576,15 @@ def test_a_path_that_is_not_even_text_is_unknown():
     run(scenario)
 
 
+def test_for_how_long_a_biscuit_is_released_gets_through():
+    async def scenario(fake, client, _server):
+        fake.devices = [biscuit(released_for=541)]
+        [device] = await client.devices()
+        assert device["released_for"] == 541
+
+    run(scenario)
+
+
 def test_devices_are_reduced_to_known_fields_of_known_types():
     async def scenario(fake, client, _server):
         fake.devices = [
@@ -532,6 +595,7 @@ def test_devices_are_reduced_to_known_fields_of_known_types():
                 address="not an address",
                 connection_path="teleport",
                 seconds_since_seen="soon",
+                released_for="ten minutes",
                 counts={"bt": -1, "ap": True, "sta": 2, "other": 9},
                 connected="yes",
                 attacks_enabled="on",  # only a real ``True`` enables it
@@ -547,6 +611,7 @@ def test_devices_are_reduced_to_known_fields_of_known_types():
         assert device["address"] == ""
         assert device["connection_path"] == "unknown"
         assert device["seconds_since_seen"] is None
+        assert device["released_for"] == 0
         assert device["counts"] == {"bt": 0, "ap": 0, "sta": 2}
         assert device["connected"] is False
         assert device["attacks_enabled"] is False
@@ -689,6 +754,36 @@ def test_an_integration_not_renamed_yet_is_driven_all_the_same():
             "the_cookie_jar/devices",
             "biscuit_recon/observations",
         ]
+
+    run(scenario)
+
+
+def test_under_its_old_name_it_is_given_one_command_after_the_other():
+    """It reads and writes files for each, and sends them in the order that it is done."""
+
+    async def scenario(fake, client, _server):
+        fake.integration = "biscuit_recon"
+        assert client.in_order(DEVICE_ID) is True  # nothing is on its way
+        fake.held["biscuit_recon/command"] = asyncio.Event()
+        slow = asyncio.create_task(client.command(DEVICE_ID, "scan_ap"))
+        await _asked(fake, 1)
+        assert client.in_order(DEVICE_ID) is False
+        assert client.in_order("b" * 32) is True
+        fake.held["biscuit_recon/command"].set()
+        assert await slow == "scan_ap"
+
+    run(scenario)
+
+
+def test_a_stop_does_not_wait_half_a_minute_for_the_old_one():
+    async def scenario(fake, client, _server):
+        fake.integration = "biscuit_recon"
+        await client.devices()
+        client._timeout = 0.1
+        fake.held["biscuit_recon/command"] = asyncio.Event()
+        async with asyncio.timeout(5):
+            with pytest.raises(HaDevicesError, match="outcome_unknown"):
+                await client.command(DEVICE_ID, "scan_ap")
 
     run(scenario)
 
@@ -885,7 +980,7 @@ def test_the_versions_are_compared_before_anything_else_is_asked():
         assert kinds == ["devices", "command", "command"]
         # Home Assistant was restarted, and has an earlier integration since.
         fake.api, fake.close_on = None, "the_cookie_jar/command"
-        with pytest.raises(HaDevicesError, match="ha_unavailable"):
+        with pytest.raises(HaDevicesError, match="outcome_unknown"):
             await client.command(DEVICE_ID, "scan_ap")
         fake.close_on = ""
         with pytest.raises(HaDevicesError, match="integration_outdated"):
@@ -996,6 +1091,10 @@ def test_what_a_biscuit_does_is_not_known_when_nothing_says_it():
         for said in (None, 7):
             fake.devices = [{**biscuit(), "scan_state": said}]
             assert (await client.devices())[0]["scan_state"] == ""
+        # Over a new link a Biscuit can still do what it was told over the last one.
+        fake.devices = [{**biscuit(), "scan_state": "idle", "scan_known": False}]
+        [device] = await client.devices()
+        assert (device["scan_state"], device["scan_known"]) == ("", False)
 
     run(scenario)
 
@@ -1665,6 +1764,74 @@ def test_a_remote_refusal_carries_only_a_known_reason():
         assert resp.status == 422
         refused = {"error": "command_refused", "reason": "terms_not_accepted"}
         assert await resp.json() == {**refused, "rota": None}
+
+    routes(scenario)
+
+
+def _post(http, what: str, **body: Any) -> asyncio.Task[Any]:
+    async def answer() -> tuple[int, dict[str, Any]]:
+        reply = await http.post(
+            f"/app/api/control/devices/ha/{DEVICE_ID}/{what}", json=body, headers=WRITE
+        )
+        return reply.status, await reply.json()
+
+    return asyncio.create_task(answer())
+
+
+def _keys(fake: FakeHomeAssistant) -> list[str]:
+    return [message["key"] for message in fake.asked if "key" in message]
+
+
+def test_a_stop_goes_out_while_a_command_is_on_its_way():
+    """That can take half a minute, when Home Assistant has to connect to the Biscuit."""
+
+    async def scenario(fake, runner, http):
+        on_the_way = fake.held["the_cookie_jar/command"] = asyncio.Event()
+        command = _post(http, "command", key="scan_ap")
+        await _asked(fake, 1)
+        # Asked for as well before the Stop, and still waiting for that one.
+        waiting = _post(http, "command", key="wardrive")
+        listening = _post(http, "scan", listen=["probes", "frames"], seconds=60)
+        await asyncio.sleep(0.05)
+        stop = _post(http, "command", key="stopscan")
+        await _asked(fake, 2)
+        assert _keys(fake) == ["scan_ap", "stopscan"]
+        on_the_way.set()
+        assert await command == (200, {"sent": "scan_ap"})
+        assert await stop == (200, {"sent": "stopscan"})
+        for given_up in (waiting, listening):
+            status, reply = await given_up
+            assert (status, reply["error"], reply["rota"]) == (409, "stopped_meanwhile", None)
+        assert _keys(fake) == ["scan_ap", "stopscan"]
+        assert ("wardrive", "stopped_meanwhile") in runner.audited
+        # What is asked for afterwards is new.
+        assert await _post(http, "command", key="scan_ap") == (200, {"sent": "scan_ap"})
+
+    routes(scenario)
+
+
+def test_a_stop_while_the_first_of_several_scans_is_on_its_way_ends_them_all():
+    async def scenario(fake, _runner, http):
+        on_the_way = fake.held["the_cookie_jar/command"] = asyncio.Event()
+        listening = _post(http, "scan", listen=["probes", "frames"], seconds=60)
+        await _asked(fake, 1)
+        stop = _post(http, "command", key="stopscan")
+        await _asked(fake, 2)
+        on_the_way.set()
+        assert await stop == (200, {"sent": "stopscan"})
+        status, reply = await listening
+        assert (status, reply) == (409, {"error": "stopped_meanwhile", "rota": None})
+        assert _keys(fake)[1:] == ["stopscan"]
+
+    routes(scenario)
+
+
+def test_a_command_without_an_answer_is_told_apart_and_on_record():
+    async def scenario(fake, runner, http):
+        fake.close_on = "the_cookie_jar/command"
+        status, reply = await _post(http, "command", key="wardrive")
+        assert (status, reply["error"]) == (504, "outcome_unknown")
+        assert runner.audited == [("wardrive", "outcome_unknown")]
 
     routes(scenario)
 

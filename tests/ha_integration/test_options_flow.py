@@ -30,6 +30,7 @@ from custom_components.the_cookie_jar.const import (
     DEFAULT_MIN_RSSI,
     DOMAIN,
     OPT_ATTACKS_ENABLED,
+    OPT_KEEP_CONNECTED,
     OPT_MAC_MODE,
     OPT_MIN_RSSI,
     OPT_REGION,
@@ -156,9 +157,17 @@ async def test_options_without_attacks_are_saved_with_no_terms_and_no_record(has
         OPT_REGION: "us",
         OPT_MAC_MODE: "truncated",
         OPT_MIN_RSSI: -80,
+        OPT_KEEP_CONNECTED: True,
     }
     assert not ledger_path(hass).exists()
     assert on_record(hass) == []
+
+
+async def test_the_form_shows_that_staying_connected_is_off(hass, entry):
+    """Else it would be on again as soon as another option is saved."""
+    await save_options(hass, entry, **{OPT_KEEP_CONNECTED: False})
+    form = await open_options(hass, entry)
+    assert form["data_schema"]({})[OPT_KEEP_CONNECTED] is False
 
 
 @pytest.mark.parametrize(
@@ -223,7 +232,9 @@ async def test_the_terms_are_not_accepted_without_a_tick_and_a_name(hass, entry,
 
 
 async def test_accepting_records_it_once_in_the_ledger_and_the_audit_log_then_arms(hass, entry):
-    terms = await save_options(hass, entry, attacks_enabled=True, region="uk_eu", min_rssi=-70)
+    terms = await save_options(
+        hass, entry, attacks_enabled=True, region="uk_eu", min_rssi=-70, keep_connected=False
+    )
     result = await answer_terms(hass, terms["flow_id"], accepted_by="  Jane Doe, owner ")
     assert result["type"] is FlowResultType.CREATE_ENTRY
     # Everything chosen on the first form is saved, not only the switch.
@@ -232,6 +243,7 @@ async def test_accepting_records_it_once_in_the_ledger_and_the_audit_log_then_ar
         OPT_REGION: "uk_eu",
         OPT_MAC_MODE: "hashed",
         OPT_MIN_RSSI: -70,
+        OPT_KEEP_CONNECTED: False,
     }
 
     [recorded] = ledger_entries(hass)

@@ -617,8 +617,9 @@ takes.
 - **One connection.** The bridge holds one WebSocket connection to Core,
   opened on first use and reopened after a failure. Requests run side by side on
   it, so that a Biscuit that is hard to reach does not hold up a Stop for another;
-  commands to one Biscuit go one after another. The view refreshes every five seconds while it is open, and stops
-  when the operator leaves it.
+  commands to one Biscuit go one after another, except a Stop, which waits for nothing
+  ([ADR-0038](architecture/decisions/0038-the-integration-keeps-the-link.md)). The view
+  refreshes every five seconds while it is open, and stops when the operator leaves it.
 - **Outside Home Assistant** (no Supervisor token), the second path says so
   and every command to it answers 404.
 

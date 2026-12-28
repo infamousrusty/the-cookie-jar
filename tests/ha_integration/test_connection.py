@@ -15,20 +15,20 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from fakes import ADDRESS, Scanner, ScannerDevice
+from fakes import ADDRESS, FakeClient, Scanner, ScannerDevice
 from harness import async_fire_time_changed
 from homeassistant.components.bluetooth import BaseHaScanner, HaScanner
 from homeassistant.util import dt as dt_util
 
 from custom_components.the_cookie_jar import coordinator
 from custom_components.the_cookie_jar.const import (
-    ANSWER_WITHIN_SECONDS,
-    STALE_AFTER_SECONDS,
+    AVAILABLE_AFTER_LOSS_SECONDS,
     UPDATE_COOLDOWN_SECONDS,
 )
 from custom_components.the_cookie_jar.coordinator import (
     BiscuitConnection,
     BiscuitUnreachableError,
+    CalledOffError,
     Reachability,
 )
 from custom_components.the_cookie_jar.core.identity import MacMode
@@ -483,7 +483,7 @@ async def test_concurrent_connects_open_one_client(hass, link):
 
 async def test_an_unreachable_device_is_counted_and_reported(hass, link):
     conn = make(hass)
-    assert conn.health_snapshot()["reachability"] == "unknown"
+    assert conn.health_snapshot()["reachability"] == "connectable"
     link.reachable = False
     with pytest.raises(RuntimeError, match="not reachable") as raised:
         await conn.async_connect()
@@ -512,7 +512,9 @@ async def test_a_device_only_a_passive_proxy_hears_is_reported_as_such(hass, lin
     assert link.establishing == 0  # no connection was attempted
 
     link.reachable = True  # the proxy now offers active connections
+    assert conn.health_snapshot()["reachability"] == "connectable"
     await conn.async_connect()
+    link.reachable = False  # a Biscuit that is connected is heard by nobody
     assert conn.health_snapshot()["reachability"] == "connectable"
 
 
@@ -576,7 +578,6 @@ async def test_a_dropped_link_is_noticed_and_the_next_command_reconnects(hass, l
 
     link.drop()
     assert conn.connected is False
-    assert conn.is_available() is False
     assert (conn.scan.key, conn.scan.known) == ("idle", False)
     assert updates == [False]
 
@@ -666,81 +667,119 @@ async def test_sending_without_a_reachable_device_fails_cleanly(hass, link):
 # -- health -------------------------------------------------------------------
 
 
-async def test_staleness_follows_the_monotonic_clock_not_the_wall_clock(hass, link, clock):
+async def test_how_long_ago_follows_the_monotonic_clock_not_the_wall_clock(hass, link, clock):
     conn = await connected(hass, link)
     link.client.send(BT_LINE)
     clock.wall += 86_400  # wall clock stepped forward a day
     assert conn.seconds_since_seen() == 0.0
-    assert conn.is_available() is True
     clock.wall -= 2 * 86_400  # and back
     assert conn.seconds_since_seen() == 0.0
-
-    clock.mono += STALE_AFTER_SECONDS - 1
-    assert conn.is_available() is True
-    clock.mono += 1
-    assert conn.is_available() is False
-    link.client.send(BT_LINE)
-    assert conn.is_available() is True
+    clock.mono += 90
+    assert conn.seconds_since_seen() == 90.0
 
 
-@pytest.mark.parametrize("answers", [True, False])
-async def test_a_silent_biscuit_is_available_while_it_may_still_answer(hass, link, clock, answers):
-    """A scan that finds nothing says nothing, and the next scan comes after that."""
+async def test_a_biscuit_that_says_nothing_is_there_for_as_long_as_the_link_is(hass, link, clock):
+    """A scan that finds nothing says nothing. The radio knows by itself when a link has gone."""
     conn = await connected(hass, link)
-    clock.mono += STALE_AFTER_SECONDS
-    assert conn.is_available() is False
-    await conn.async_send("CMD:scanap:")
-    assert conn.is_available() is True
-    if answers:
-        link.client.send(b"RSP:scanap:OK\n")
-    clock.mono += ANSWER_WITHIN_SECONDS
-    assert conn.is_available() is answers
-
-
-async def test_that_a_command_was_not_answered_is_told_when_it_is_known(hass, link, clock):
-    """Nothing else happens then: a Biscuit that is silent sends no notification."""
-    conn = await connected(hass, link)
-    clock.mono += STALE_AFTER_SECONDS
     told: list[bool] = []
     conn.add_listener(lambda: told.append(conn.is_available()))
     await conn.async_send("CMD:scanap:")
-    await conn.async_send("CMD:scanap:")  # the time counts from the last one
-    clock.mono += ANSWER_WITHIN_SECONDS
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=ANSWER_WITHIN_SECONDS + 1))
-    assert told == [False]
-
-
-async def test_a_biscuit_that_falls_silent_while_it_is_heard_is_given_up_on_later(
-    hass, link, clock
-):
-    conn = await connected(hass, link)
-    clock.mono += 30
-    told: list[bool] = []
-    conn.add_listener(lambda: told.append(conn.is_available()))
+    clock.advance(86_400)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(days=1))
+    assert conn.is_available() is True
     await conn.async_send("CMD:scanap:")
-    clock.mono += ANSWER_WITHIN_SECONDS
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=ANSWER_WITHIN_SECONDS + 1))
-    assert told == [True]
-    clock.mono += STALE_AFTER_SECONDS - 30 - ANSWER_WITHIN_SECONDS
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=STALE_AFTER_SECONDS))
-    assert told == [True, False]
-    assert conn._unanswered is None  # and that is the end of it
-    # One that answers is not watched.
-    await conn.async_send("CMD:scanap:")
-    clock.mono += 1
-    link.client.send(b"RSP:scanap:OK\n")
-    clock.mono += ANSWER_WITHIN_SECONDS
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=ANSWER_WITHIN_SECONDS + 1))
-    assert conn._unanswered is None
+    assert (conn.is_available(), told) == (True, [])
 
 
-async def test_a_command_that_was_not_written_makes_nothing_available(hass, link, clock):
+async def test_a_command_that_cannot_be_written_does_not_make_a_biscuit_unavailable(hass, link):
     conn = await connected(hass, link)
-    clock.mono += STALE_AFTER_SECONDS
-    link.write_error = OSError("gone")
-    with pytest.raises(OSError):
+    link.write_error = OSError("busy")
+    with pytest.raises(OSError, match="busy"):
         await conn.async_send("CMD:scanap:")
+    assert conn.is_available() is True
+
+
+def after(hass, seconds: float) -> None:
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+
+
+async def test_a_lost_link_makes_a_biscuit_unavailable_within_a_minute(hass, link):
+    conn = await connected(hass, link)
+    told: list[tuple[bool, bool]] = []
+    conn.add_listener(lambda: told.append((conn.connected, conn.is_available())))
+    link.drop()
+    assert told == [(False, True)]
+    after(hass, AVAILABLE_AFTER_LOSS_SECONDS - 1)
+    assert told == [(False, True)]
+    after(hass, AVAILABLE_AFTER_LOSS_SECONDS + 1)
+    assert told == [(False, True), (False, False)]
+    # Shorter, and an automation would report a Biscuit whose link is being restored.
+    assert 30 <= AVAILABLE_AFTER_LOSS_SECONDS < 60
+
+
+async def test_a_link_that_is_back_in_time_was_never_away(hass, link):
+    conn = await connected(hass, link)
+    told: list[bool] = []
+    conn.add_listener(lambda: told.append(conn.is_available()))
+    link.drop()
+    await conn.async_connect()
+    after(hass, AVAILABLE_AFTER_LOSS_SECONDS + 1)
+    assert set(told) == {True}
+    link.drop()  # the time counts from the last loss
+    after(hass, AVAILABLE_AFTER_LOSS_SECONDS + 1)
+    assert told[-1] is False
+
+
+async def test_each_loss_has_the_whole_time(hass, link):
+    conn = await connected(hass, link)
+    link.drop()
+    await conn.async_connect()
+    with patch.object(coordinator, "AVAILABLE_AFTER_LOSS_SECONDS", 100):
+        link.drop()  # before the time of the first one is over
+    after(hass, AVAILABLE_AFTER_LOSS_SECONDS + 1)
+    assert conn.is_available() is True
+    after(hass, 101)
     assert conn.is_available() is False
+
+
+async def test_a_link_that_was_ended_on_purpose_is_gone_at_once(hass, link):
+    conn = await connected(hass, link)
+    link.drop()
+    assert conn.is_available() is True
+    await conn.async_disconnect()
+    assert conn.is_available() is False
+
+
+async def test_a_link_that_never_stood_is_not_one_that_was_lost(hass, link):
+    conn = make(hass)
+    link.drop_while_subscribing = True
+    with pytest.raises(RuntimeError, match="disconnected while subscribing"):
+        await conn.async_connect()
+    assert conn.is_available() is False
+
+
+async def test_a_command_that_is_no_longer_wanted_is_not_written(hass, link):
+    """Connecting can take a minute, and it is asked for after that."""
+    conn = make(hass)
+    link.hold = asyncio.Event()
+    wanted = True
+    sending = asyncio.create_task(conn.async_send("CMD:attack:", wanted=lambda: wanted))
+    await asyncio.sleep(0)
+    wanted = False
+    link.hold.set()
+    with pytest.raises(CalledOffError):
+        await sending
+    assert (conn.connected, link.client.writes) == (True, [])
+
+
+async def test_an_attempt_that_is_called_off_leaves_nothing_connected(hass, link):
+    conn = make(hass)
+    with (
+        patch.object(FakeClient, "start_notify", side_effect=asyncio.CancelledError),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await conn.async_connect()
+    assert (link.client.closed, conn.connected, conn.connect_failures) == (True, False, 0)
 
 
 async def test_a_rejection_can_be_quicker_than_the_write(hass, link):

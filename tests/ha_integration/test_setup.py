@@ -24,11 +24,12 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_get_all_descriptions
 from homeassistant.util import dt as dt_util
-from on_record import on_record
+from on_record import async_written, on_record
 
 import custom_components.the_cookie_jar as integration
 from custom_components.the_cookie_jar.const import (
     AUDIT_LOG_FILENAME,
+    AVAILABLE_AFTER_LOSS_SECONDS,
     CONF_ADDRESS,
     CONF_MAC_HASH_KEY,
     DOMAIN,
@@ -185,6 +186,7 @@ async def test_the_entities_of_a_biscuit_and_their_ids(hass, entry):
         "btn_scan_bt": "button.biscuit_start_bluetooth_scan",
         "btn_scan_wifi": "button.biscuit_start_wi_fi_scan",
         "btn_stop_scan": "button.biscuit_stop_scan",
+        "btn_release": "button.biscuit_release_for_10_minutes",
     }
     assert hass.states.get("sensor.biscuit_scan_state").name == "Biscuit Scan state"
 
@@ -208,9 +210,16 @@ async def test_a_scan_writes_entity_state_at_a_bounded_rate(hass, link, entry):
 async def test_a_dropped_link_is_shown_by_the_entities(hass, link, entry):
     assert state_of(hass, "sensor", "link").state == "connected"
     assert state_of(hass, "binary_sensor", "connectivity").state == "on"
+    link.reachable = False
     link.drop()
     await hass.async_block_till_done()
     assert state_of(hass, "sensor", "link").state == "disconnected"
+    # The two that say whether it is there wait: it is usually back in a moment.
+    assert state_of(hass, "binary_sensor", "connectivity").state == "on"
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + timedelta(seconds=AVAILABLE_AFTER_LOSS_SECONDS + 1)
+    )
+    await hass.async_block_till_done()
     assert state_of(hass, "binary_sensor", "connectivity").state == "off"
     assert state_of(hass, "sensor", "scan").state == "unavailable"
 
@@ -344,7 +353,7 @@ async def test_a_refused_attack_is_audited_off_the_event_loop(hass, link, entry,
             blocking=True,
         )
 
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await async_written(hass)
     assert writer_threads and loop_thread not in writer_threads
     [record] = on_record(hass)
     assert (record["event"], record["command"]) == ("refused", "atk_deauth_basic")
@@ -365,7 +374,7 @@ async def test_an_audit_write_failure_is_reported_not_raised(hass, link, entry, 
             blocking=True,
         )
     with caplog.at_level(logging.ERROR, logger=integration.__name__):
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await async_written(hass)
     assert any("audit write failed" in r.message for r in caplog.records)
 
 

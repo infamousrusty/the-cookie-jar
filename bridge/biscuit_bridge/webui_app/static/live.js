@@ -313,20 +313,25 @@ export async function liveView(main, params) {
     refresh();
     return r.ok;
   }
-  const listen = (ids, seconds, tell) => ask("/scan", { listen: ids, seconds }, tell);
   const pressed = (work) => (event) => once(event.currentTarget, work);
+  const halt = button("Stop", pressed(stop), "secondary");
+  function listen(ids, seconds, tell) {
+    release(halt); // what is asked for after a Stop can be stopped, whatever became of that one
+    return ask("/scan", { listen: ids, seconds }, tell);
+  }
   function stop() {
     const turning = Boolean(heard) && roundSeconds(heard.rota) > 0;
     return ask("/command", { ...(target === "local" ? { command: "run" } : {}), key: STOP, args: "", confirm: "" }, say, (r, biscuit) => {
       // The turns end in the app, whether or not the Biscuit can be told.
       const over = turning && Boolean(r.data) && r.data.rota === null;
+      if (r.code === "outcome_unknown") return (over ? "No more scans are started. " : "") + whyNot(r, biscuit);
       return (over ? "No more scans are started, but the Biscuit could not be told to stop the one it runs. "
         : "The Biscuit could not be told to stop. ") + whyNot(r, biscuit);
     });
   }
   const scans = h("div", { class: "actions" }, [
     ...EVERYDAY.map(([text, ids]) => button(text, pressed(() => listen(ids, TURN_SECONDS)), "secondary")),
-    button("Stop", pressed(stop), "secondary"),
+    halt,
   ]);
   const turns = h("p", { class: "live-turns", attrs: { hidden: true } });
   const missing = announced();

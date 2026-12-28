@@ -55,8 +55,9 @@ with and without the app, and what to change in automations.
 - **Discovery:** a Biscuit in range of an adapter or an **active** proxy appears
   under Settings → Devices & Services → Discovered. Add it; it becomes a device with
   Link and Scan state sensors, a **Last seen** and **Connection path** diagnostic, a
-  **Connectivity** binary sensor, and buttons to start a Bluetooth or Wi-Fi scan and
-  to stop one. Two more sensors are [off by default](#what-was-heard-last).
+  **Connectivity** binary sensor, buttons to start a Bluetooth or Wi-Fi scan and to
+  stop one, and one to [release the Biscuit](#staying-connected). Two more sensors
+  are [off by default](#what-was-heard-last).
 - **Commands:** call the `the_cookie_jar.run_command` action with the target
   device and a catalogue `key` (e.g. `scan_all`, `sniffbt`), with optional
   `args` such as `type=airtag` or `channels=1,6,11`. For Bluetooth scans the
@@ -71,7 +72,8 @@ with and without the app, and what to change in automations.
   one; a script runs as the person who started it
   ([who may use a command](../../docs/command-catalogue.md#who-may-use-a-command)).
 - **Options:** per device — `attacks_enabled` (default off), **region** (terms
-  of use), MAC handling (data minimisation), RSSI floor.
+  of use), MAC handling (data minimisation), RSSI floor, and whether to
+  [stay connected](#staying-connected) (default on).
 - **In The Cookie Jar app:** every Biscuit set up here also shows under
   **Control, Devices** in the app's interface, with its link, scan state and
   counts, and can be driven as fully as through this integration — the whole
@@ -100,11 +102,12 @@ with the same floor.
 
 ## After adding a Biscuit
 
-A claimed Biscuit is connected and **idle**, and it reports nothing until it
-is told to scan. So right after set-up *Scan state* is `idle` and the diagnostics
-download has empty `counts`. That is the expected state, not a fault.
+A claimed Biscuit is connected within seconds, and it reports nothing until it is told
+to scan. So right after set-up the diagnostics download has empty `counts`. That is the
+expected state, not a fault. *Scan state* is `unknown` then: a Biscuit does not say what
+it is doing, so this shows what it was last told over the present connection.
 
-The device page has three buttons:
+The device page has three buttons for scans:
 
 | Button | Sends | Effect |
 | --- | --- | --- |
@@ -112,8 +115,11 @@ The device page has three buttons:
 | **Start Wi-Fi scan** | `scan_all` | *Scan state* becomes `scan_all` and its counts of access points and clients rise |
 | **Stop scan** | stop | *Scan state* returns to `idle` |
 
-The counts are attributes of *Scan state*. A press on a Biscuit whose link has
-dropped reconnects first; one that cannot be reached fails and says why.
+*Scan state* is `unknown` again when the connection was lost, since the Biscuit may
+well be scanning on, and when the Biscuit refused a scan. `idle` means that it was told
+to stop. The counts are attributes of *Scan state*. A press on a Biscuit that is not connected
+connects first; one that cannot be reached fails and says why. A fourth button,
+**Release for 10 minutes**, is for [the phone app](#staying-connected).
 
 What the scans hear is in The Cookie Jar app, under **Live results**.
 
@@ -169,24 +175,49 @@ What a scan finds beyond access points, clients and Bluetooth devices (probe
 requests, disconnect frames, Flock cameras and the like) is listed in the app's
 **Live results** and creates no entity.
 
+## Staying connected
+
+The integration connects to a Biscuit by itself: when Home Assistant has started, when
+the Biscuit comes back into range or is switched on, and when the link was lost. That
+takes a few seconds from the moment that an adapter or an active proxy hears it. Home
+Assistant does not wait for it when it starts. Only the link comes back by itself. No
+scan is started; one that the Biscuit was still running goes on being heard.
+
+A Biscuit accepts **one connection at a time**. While Home Assistant has it, the phone
+app cannot connect, and whoever has it keeps it: Home Assistant takes it from nobody.
+Only The Cookie Jar app on the same Bluetooth adapter shares the connection with Home
+Assistant. Whichever of the two lets go first then ends it for both.
+
+- **To use the phone app now and then**, press **Release for 10 minutes** on the device
+  page. Home Assistant lets go, and leaves the Biscuit alone for that time. If the phone
+  is still connected after that, Home Assistant waits until it is not. A command that is
+  sent to the Biscuit meanwhile takes it back. A restart of Home Assistant and a change
+  of the Biscuit's options end the ten minutes too.
+- **To use it most of the time**, switch off **Stay connected to the Biscuit** in the
+  Biscuit's options. Home Assistant then connects to send a command, and does not
+  connect again when that link ends.
+
+When it cannot connect, it waits longer after each failure, from a few seconds up to
+about a minute, for as long as the Biscuit is heard. The log says so once, and again only when
+the reason changes ([ADR-0038](../../docs/architecture/decisions/0038-the-integration-keeps-the-link.md)).
+
 ## Device health & diagnostics
 
 Per-node health is surfaced through Home Assistant's own mechanisms, which
 matters for proxy-only deployments that need to see when a Biscuit drops:
 
-- a **Connectivity** binary sensor (`device_class: connectivity`) — on when
-  connected and recently seen, off when the node drops, or when it leaves a command
-  unanswered for ten seconds and has not been heard for two minutes;
+- a **Connectivity** binary sensor (`device_class: connectivity`): on while the
+  Biscuit is connected, off when it is not. A link that was lost has 45 seconds to come
+  back first, so that an automation does not fire for one that does. A Biscuit that says
+  nothing is still connected: an idle one has nothing to say;
+- **Link**, which shows every loss at once: `connected` or `disconnected`;
 - **Last seen** (timestamp) and **Connection path** (proxy vs local adapter, and
-  which scanner) diagnostic sensors; observation sensors go `unavailable` on a
-  drop;
+  which scanner) diagnostic sensors. *Scan state* and the observation sensors become
+  `unavailable` when *Connectivity* goes off;
 - a redacted **diagnostics** download from the device page. Device identifiers
   and the names observed devices and networks give themselves are personal
   data and are redacted, in every MAC mode, and any hardware address left
   inside another value (the proxy's own, in the scanner name) is removed.
-
-A dropped link is noticed when it happens and shown at once; the next command
-reconnects. The integration does not yet reconnect by itself.
 
 Everything a Biscuit sends is treated as untrusted. A line longer than 2,048
 bytes is dropped whole, entity state is written at most once a second while a
@@ -216,8 +247,25 @@ three cases apart:
   the proxy has a free connection slot; the log has the reason.
 
 After set-up the same classification is the `reachability` attribute of the
-**Connectivity** binary sensor (`connectable`, `passive_only`, `not_seen`), as
-of the last connection attempt.
+**Connectivity** binary sensor (`connectable`, `passive_only`, `not_seen`). It says how
+the Biscuit is heard now; one that is connected is `connectable`. While it is released,
+or **Stay connected to the Biscuit** is off, it is from the last change of the link.
+
+## Remove
+
+1. Under **Settings → Devices & services → The Cookie Jar**, delete each Biscuit (the
+   three-dot menu beside it). Home Assistant lets go of it, and its device, entities and
+   key go with it. The Biscuit itself is not changed.
+2. If the app installed this integration, set its option `integration` to `remove` and
+   restart the app. If you did, uninstall it in the Marketplace, or delete the folder
+   `custom_components/the_cookie_jar`.
+3. Restart Home Assistant.
+
+Two files stay in the configuration folder, because they are records: `biscuit-audit.log`
+and `biscuit-acceptance.jsonl`. Delete them yourself if nothing obliges you to keep
+them. If somebody had changed the integration's files, the app has kept up to three
+changed copies in the folder `.the_cookie_jar`. Delete that folder too. What else is
+kept, and for how long, is in [the table of what is stored](../../docs/legal-compliance.md#what-is-stored-where-and-for-how-long).
 
 ## Attacks (three-interlock gated)
 

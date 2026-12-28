@@ -38,6 +38,7 @@ from .const import (
     DEFAULT_MIN_RSSI,
     DOMAIN,
     OPT_ATTACKS_ENABLED,
+    OPT_KEEP_CONNECTED,
     OPT_MAC_MODE,
     OPT_MIN_RSSI,
     OPT_REGION,
@@ -357,6 +358,7 @@ class BiscuitOptionsFlow(OptionsFlow):
                 vol.Optional(
                     OPT_MIN_RSSI, default=opts.get(OPT_MIN_RSSI, DEFAULT_MIN_RSSI)
                 ): vol.All(int, vol.Range(min=-120, max=0)),
+                vol.Optional(OPT_KEEP_CONNECTED, default=opts.get(OPT_KEEP_CONNECTED, True)): bool,
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)
