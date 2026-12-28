@@ -240,7 +240,7 @@ were met then or later, and which are still open.
 | HACS listing prerequisites | Met |
 | Data-protection impact assessment and privacy notice, signed off | **Open** |
 | Legal review of the terms of use in `legal/terms/` | **Open** |
-| Notice to the device's vendor about the published firmware analysis | **Open** |
+| Notice to the device's vendor about the published firmware analysis | Sent on 28 December 2026; no response yet |
 | Provenance confirmed for the imported receiver modules and the bundled registry data | **Open** |
 
 **The accepted risk.** Anyone can install a pre-release that handles personal

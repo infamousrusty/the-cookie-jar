@@ -4,9 +4,9 @@ The broker is the trust boundary between Home Assistant and the field nodes.
 Nodes are unattended and may sit on untrusted network segments, so the design
 is **TLS-only, no anonymous access, least-privilege ACLs, mutual TLS preferred**.
 
-Do **not** rely on the Biscuit ESP-NOW mesh's hard-coded key (`BiscuitNode2026`,
-inferred) as a trust boundary — it is shared across the whole ecosystem. All
-node↔HA traffic uses this broker instead.
+Do **not** rely on the Biscuit ESP-NOW mesh's hard-coded key (a fixed
+key in the firmware, inferred) as a trust boundary — it is shared across the
+whole ecosystem. All node↔HA traffic uses this broker instead.
 
 ## 1. Generate a private CA and certificates
 

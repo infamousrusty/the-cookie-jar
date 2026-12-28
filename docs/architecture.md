@@ -160,9 +160,9 @@ Design decisions trace back to the firmware analysis in
 
 **Inferred / to confirm on hardware:**
 
-- ESP-NOW mesh keyed by a single hard-coded PSK (`BiscuitNode2026`) — strong
-  string adjacency, not disassembly-confirmed. **Treated as untrusted either
-  way** (see `security.md`).
+- ESP-NOW mesh keyed by a single hard-coded PSK (a fixed key in the firmware):
+  strong string adjacency, not disassembly-confirmed. **Treated as untrusted
+  either way** (see `security.md`).
 - The layout of the Find My, Meta, nyanBOX, Biscuit and iBeacon records, and the
   `sniffbt` types that ask for them: read from the published firmware v1.7.52,
   not seen from a device yet.
