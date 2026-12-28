@@ -212,7 +212,7 @@ def stop_serial(device: Device, system: Path = SYSTEM) -> None:
     port = device.fields.get("via-port", "").strip('"')
     if not SERIAL.is_file() or not re.fullmatch(r"\d+-\d+(?:\.\d+)*", port):
         return
-    for interface in system.glob(f"{port}:*"):
+    for interface in sorted(system.glob(f"{port}:*")):
         for tty in (*interface.glob("ttyUSB*"), *interface.glob("tty/ttyACM*")):
             # What it has to say is for the person who asked. It is blocked either way.
             subprocess.run(  # nosec B603
