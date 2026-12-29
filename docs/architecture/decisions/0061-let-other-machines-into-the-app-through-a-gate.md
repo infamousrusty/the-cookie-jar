@@ -53,8 +53,8 @@ be told where each one is.
 - Neither of the two reads what it passes on. The controller checks it, as before.
 - **Serial devices of a gateway** have a path of their own, `/node/serial`, and a socket of their
   own at `uplink`, which admits the user of the gateway's guard alone. Whoever works with the
-  radios there cannot reach it, and the other way round. Until the app works with such devices,
-  it refuses this connection, so the gateway knows that nobody listens.
+  radios there cannot reach it, and the other way round. What becomes of it in the app is in
+  [0083](0083-work-with-the-boards-of-a-gateway-in-the-bridge.md).
 
 ### Consequences
 

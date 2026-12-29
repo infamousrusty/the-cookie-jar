@@ -173,7 +173,7 @@ class Feeds:
         self._feeds: dict[int, Feed] = {}
         self._last_number = 0
         self._links: dict[str, MediaLink] = {}
-        registry.node_cut_off = self._node_cut_off
+        registry.when_cut_off.append(self._node_cut_off)
 
     # --- those who look ---
 

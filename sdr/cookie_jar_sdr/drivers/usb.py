@@ -98,6 +98,10 @@ class Usb:
         found = []
         for name in names:
             folder = self._folder / name
+            # Where every device is blocked until somebody admits it, as on a gateway, it is
+            # no radio before that. Without such a guard this is always 1.
+            if _word(folder, "authorized") == "0":
+                continue
             product = f"{_word(folder, 'idVendor')}:{_word(folder, 'idProduct')}".lower()
             bus, address = _word(folder, "busnum"), _word(folder, "devnum")
             # One that is being pulled out has only a part of its files.

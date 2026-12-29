@@ -131,8 +131,9 @@ also take `device_id`.
 Four connections are not in the table, because they are WebSockets. `GET /stream` is for
 pages and programs, and has [a section of its own](#6-the-stream). `GET /node`,
 `GET /node/media` and `GET /node/serial` are for another machine, and open with the key of that
-machine only. The last one is for a gateway with serial devices and is refused with
-`not_offered` until something here works with them.
+machine only. The last one is for a [gateway with serial devices](../gateway/serial-messages.md).
+Inside the app of Home Assistant it goes on to the app, which works with these devices. A
+platform that runs by itself refuses it with `not_offered`.
 
 ## 4. Using a radio
 

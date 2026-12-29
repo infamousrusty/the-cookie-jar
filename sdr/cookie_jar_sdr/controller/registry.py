@@ -146,7 +146,9 @@ class Registry:
         self.local_id = ""
         self._links: dict[str, NodeLink] = {}
         #: Called with a node that is shut out, for its other connections.
-        self.node_cut_off: Callable[[str], None] = lambda _: None
+        self.when_cut_off: list[Callable[[str], None]] = []
+        #: Whether the serial devices of a node are connected. It may bring nothing else.
+        self.has_serial: Callable[[str], bool] = lambda _: False
         #: Called with a radio as soon as its frequencies can be corrected differently.
         self.corrected: Callable[[str], None] = lambda _: None
         #: For each node, whose list of radios is being taken in.
@@ -183,10 +185,12 @@ class Registry:
 
     def node_record(self, row: NodeRow) -> SDRNode:
         link = self._links.get(row.node_id)
+        here = link is not None or self.has_serial(row.node_id)
+        seen_at = now() if here else as_time_or_none(row.seen_us)
         state = {
             Admission.PENDING: NodeState.PENDING,
             Admission.REVOKED: NodeState.REVOKED,
-            Admission.ADMITTED: NodeState.OFFLINE if link is None else NodeState.ONLINE,
+            Admission.ADMITTED: NodeState.ONLINE if here else NodeState.OFFLINE,
         }[row.admission]
         return SDRNode(
             node_id=row.node_id,
@@ -196,7 +200,7 @@ class Registry:
             software=row.software,
             machine=row.machine,
             created_at=as_time(row.created_us),
-            last_seen_at=as_time_or_none(row.seen_us) if link is None else link.heard_at,
+            last_seen_at=seen_at if link is None else link.heard_at,
         )
 
     def drivers(self, *, with_detail: bool) -> tuple[InstalledDriver, ...]:
@@ -809,6 +813,19 @@ class Registry:
             error="node_offline" if link is None else "no_answer",
         )
 
+    async def seen(self, node_id: str) -> None:
+        """Store that a node is there, where it is the serial devices that say so."""
+        node, at_us = self.nodes.get(node_id), now_us()
+        if node is None:
+            return
+        self.nodes[node_id] = node._replace(seen_us=at_us)
+        try:
+            await self._database.run(
+                lambda c: nodes.seen(c, node_id, node.software, node.machine, at_us)
+            )
+        except StoreError as exc:
+            log.warning("the time of this connection could not be stored: %s", exc)
+
     async def still_here(self) -> None:
         """Store that the connected radios are there, now and then."""
         ids = [radio.row.device_id for radio in self.radios.values() if radio.connected]
@@ -858,7 +875,8 @@ class Registry:
         link = self._links.get(node_id)
         if link is not None:
             link.end()
-        self.node_cut_off(node_id)
+        for told in self.when_cut_off:
+            told(node_id)
 
 
 def _spare(known: Iterable[LiveRadio], here: Container[str]) -> list[str]:

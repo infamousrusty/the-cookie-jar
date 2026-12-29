@@ -20,7 +20,8 @@ known whether it did.
 
 Every command that attacks, transmits, captures handshakes or packets, or manages
 the Biscuit, whether it was sent or refused; what is done with a
-[capture window](unified-ui.md); and the acceptance of the terms. A scan that only
+[capture window](unified-ui.md); who switches the app's debug log on or off or saves it;
+and the acceptance of the terms. A scan that only
 listens is not, and neither is stopping one, nor the stop that the app or the integration
 sends by itself before it closes a connection
 ([ADR-0047](architecture/decisions/0047-stop-what-was-started-before-letting-go.md)).
@@ -62,8 +63,8 @@ moment.
 | `event` | What became of it, below |
 | `node` | The app's node id. Empty when the Biscuit is one that Home Assistant is connected to |
 | `device` | The Bluetooth address of the Biscuit. For a command that did not reach Home Assistant, the id that the device has there. For another board, and for `board.open` and `board.send`, its address or serial port |
-| `command` | The key in the [command catalogue](command-catalogue.md), or `capture.start`, `capture.read`, `capture.stop`, `capture.clear`, `board.open`, `board.send`. For another board the name of what it was asked for, such as `net.port.scan` |
-| `class` | `active`, `managing`, `attack`, `passive` (a scan that captures) or `capture` |
+| `command` | The key in the [command catalogue](command-catalogue.md), or `capture.start`, `capture.read`, `capture.stop`, `capture.clear`, `board.open`, `board.send`, `debug_log.on`, `debug_log.off`, `debug_log.download`. For another board the name of what it was asked for, such as `net.port.scan` |
+| `class` | `active`, `managing`, `attack`, `passive` (a scan that captures), `capture` or `debug` |
 | `source` | Who asked, below |
 | `user` | The id that Home Assistant gives the user, or `null` |
 | `frame` | What the Biscuit was sent. For another board what it was asked for, with the settings: each firmware has its own words |
@@ -81,7 +82,7 @@ The acceptance of the terms adds what the [ledger](legal-interlock.md) holds:
 | `attempt` | It is sent next |
 | `sent` | The Biscuit was given it. Whether it did it is not known here |
 | `failed` | It was not sent after all, or it is not known whether it arrived |
-| `done` | The integration did something itself: a capture window |
+| `done` | The app or the integration did something itself: a debug log, a capture window |
 | `terms_accepted` | Somebody accepted the terms |
 
 ## Why it was not sent

@@ -79,6 +79,8 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
   # Where the radio's pages get their data. The other sockets there are the
   # radio's own.
   /srv/radio/run/api/web.sock rw,
+  # And where the bridge waits for the serial devices of other machines.
+  /srv/radio/run/serial/bridge.sock rw,
   # Python would like to keep compiled copies beside its files. It works
   # without; refused here in silence, or the host's log fills with it.
   deny /{app,usr}/**/__pycache__/{,**} w,

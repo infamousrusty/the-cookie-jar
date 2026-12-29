@@ -83,6 +83,9 @@ class BoardsConfig:
     registry: str = ""
     # The serial ports that a board may be on. Any other is left alone.
     ports: tuple[str, ...] = ()
+    # The socket at which gateways bring the serial devices of other machines
+    # (gateways.py, ADR-0083). Empty: none.
+    gateways: str = ""
 
 
 @dataclass
@@ -337,7 +340,10 @@ def load(path: str | None = None) -> BridgeConfig:
         raise ValueError("boards.registry must be an absolute path")
     if not isinstance(ports, list) or not all(isinstance(port, str) and port for port in ports):
         raise ValueError("boards.ports must be a list of device paths")
-    cfg.boards = BoardsConfig(registry=registry, ports=tuple(ports))
+    gateways = listed.get("gateways", "")
+    if not isinstance(gateways, str) or (gateways and not Path(gateways).is_absolute()):
+        raise ValueError("boards.gateways must be an absolute path")
+    cfg.boards = BoardsConfig(registry=registry, ports=tuple(ports), gateways=gateways)
 
     r = data.get("receiver", {})
     admin_socket = r.get("admin_socket")

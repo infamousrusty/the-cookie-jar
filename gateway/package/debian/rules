@@ -1,0 +1,39 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@ --with installsysusers
+
+radio := debian/radio
+
+# librtlsdr is built from its source, and the USB library below it is Debian's own, which
+# gets its updates. The rule for the sticks is the radio platform's, for another group.
+override_dh_auto_build:
+	mkdir -p $(radio)/source
+	tar --extract --gzip --strip-components=1 --directory=$(radio)/source --file=$(wildcard native/rtl-sdr-*.tar.gz)
+	cmake -S $(radio)/source -B $(radio)/build -DCMAKE_BUILD_TYPE=None \
+	  -DCMAKE_C_FLAGS="$(shell dpkg-buildflags --get CFLAGS) $(shell dpkg-buildflags --get CPPFLAGS)" \
+	  -DCMAKE_SHARED_LINKER_FLAGS="$(shell dpkg-buildflags --get LDFLAGS) -Wl,-z,now" \
+	  -DDETACH_KERNEL_DRIVER=ON -DINSTALL_UDEV_RULES=OFF
+	cmake --build $(radio)/build --target rtlsdr
+	sed -e 's/"sdr-usb"/"cookie-jar-radio"/' -e '/^#/d' sdr/host/70-cookie-jar-sdr.rules >$(radio)/70-cookie-jar-radio.rules
+	! grep --quiet sdr-usb $(radio)/70-cookie-jar-radio.rules
+
+override_dh_auto_install:
+	install -D --mode=0644 --target-directory=debian/cookie-jar-gateway-radio/usr/lib/cookie-jar-radio $(radio)/build/src/librtlsdr.so.0
+	install -D --mode=0644 --target-directory=debian/cookie-jar-gateway-radio/usr/lib/udev/rules.d $(radio)/70-cookie-jar-radio.rules
+	install -D --mode=0644 --target-directory=debian/cookie-jar-gateway-radio/usr/share/cookie-jar-gateway/sources native/rtl-sdr-*.tar.gz
+
+# What runs is said in the preset (see postinst). Nothing is ever stopped or started
+# here, above all not the firewall: every update is followed by a restart anyway.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
+
+# The image takes every package that is built.
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym
+
+# usbguard refuses to start if others can read its rules.
+execute_after_dh_fixperms:
+	chmod 0700 debian/cookie-jar-gateway-os/etc/cookie-jar-gateway/usb.d
+	chmod 0600 debian/cookie-jar-gateway-os/etc/cookie-jar-gateway/usb.d/00-base.conf \
+	  debian/cookie-jar-gateway-os/etc/cookie-jar-gateway/usbguard-daemon.conf

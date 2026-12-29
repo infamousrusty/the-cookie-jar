@@ -71,6 +71,12 @@ class Paths(NamedTuple):
         """Where ``gate`` reaches the controller."""
         return self.run / "gate" / "controller.sock"
 
+    @property
+    def serial_socket(self) -> Path:
+        """Where the controller reaches the bridge of the app, which works with the serial
+        devices of gateways."""
+        return self.run / "serial" / "bridge.sock"
+
     def agent_socket(self, agent: str) -> Path:
         """Where ``dsp`` reaches an agent."""
         return self.run / agent / "dsp.sock"

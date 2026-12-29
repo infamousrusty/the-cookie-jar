@@ -42,6 +42,7 @@ from .attempts import Attempts
 from .catalogue import HANDLERS as CATALOGUE
 from .desk import Desk
 from .feeds import Feeds
+from .gateways import Gateways
 from .house import HANDLERS as HOUSE
 from .joining import Joining
 from .links import NodeLink
@@ -83,6 +84,12 @@ class Controller:
         self._passwords = Passwords()
         self.registry = Registry(self._database, time.monotonic, serve_own=in_house)
         self.feeds = Feeds(self.registry, time.monotonic)
+        #: The serial devices of other machines, where there is an app that works with them.
+        self._gateways = Gateways(
+            paths.serial_socket, lambda node: self.registry.nodes.get(node), self.registry.seen
+        )
+        self.registry.has_serial = self._gateways.connected
+        self.registry.when_cut_off.append(self._gateways.end)
         self._history = History(paths.state)
         self.signals = Signals(self._history, time.monotonic)
         self.scans = Scans(self._database, self.registry, self.feeds, self.signals, time.monotonic)
@@ -151,6 +158,7 @@ class Controller:
         self.registry.disconnect_all()
         self.streams.disconnect_all()
         self.feeds.disconnect_all()
+        self._gateways.end_all()
         for runner in self._runners:
             await runner.cleanup()
         self._runners.clear()
@@ -220,8 +228,13 @@ class Controller:
         if row.admission is not nodes.Admission.ADMITTED:
             return _refused("node_not_admitted")
         if request.path == SERIAL_PATH:
-            # Nothing here works with serial devices yet, and saying so is better than silence.
-            return _refused("not_offered")
+            if not self._in_house:
+                # Only the app works with serial devices. Saying so is better than silence.
+                return _refused("not_offered")
+            try:
+                return await self._gateways.serve(request, row.node_id)
+            except ContractError as exc:
+                return _refused(exc.code)
         return await self._node(request, row.node_id)
 
     async def _page(self, request: web.Request) -> web.StreamResponse:

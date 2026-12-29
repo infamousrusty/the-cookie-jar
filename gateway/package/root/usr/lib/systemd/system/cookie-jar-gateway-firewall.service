@@ -1,0 +1,51 @@
+[Unit]
+Description=Firewall of the Cookie Jar gateway
+Documentation=https://github.com/infamousrusty/the-cookie-jar/tree/main/gateway
+DefaultDependencies=no
+After=local-fs.target systemd-sysusers.service systemd-modules-load.service cookie-jar-gateway-setup.service
+Before=boot-complete.target network-pre.target systemd-networkd.service shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+# Without the firewall there is no network, so nobody could repair it. The machine
+# starts again two minutes later (emergency.service.d) and, if a new kernel was the
+# reason, ends up with the one before it.
+OnFailure=emergency.target
+OnFailureJobMode=replace-irreversibly
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft --file /usr/share/cookie-jar-gateway/firewall.nft
+ExecReload=/usr/sbin/nft --file /usr/share/cookie-jar-gateway/firewall.nft
+# No ExecStop: stopping this unit leaves the rules in place.
+
+AmbientCapabilities=
+CapabilityBoundingSet=CAP_NET_ADMIN
+IPAddressDeny=any
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=sysinit.target
+# A start counts as good, and a new kernel stays the first choice, only if the
+# firewall is up. See boot-complete.target in systemd.special(7).
+RequiredBy=boot-complete.target

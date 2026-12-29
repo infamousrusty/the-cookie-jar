@@ -37,6 +37,11 @@ _KNOWN_USB: dict[tuple[str, str], str] = {
 }
 
 
+def usb_hint(vendor: str, product: str) -> str:
+    """What usually has these USB numbers (four capital hexadecimal digits each), or nothing."""
+    return _KNOWN_USB.get((vendor, product), "")
+
+
 class Route(StrEnum):
     CABLE = "cable"
     NETWORK = "network"  # an ESPHome serial proxy
@@ -116,7 +121,7 @@ def _port(raw: object, allowed: frozenset[str], ours: frozenset[str], app: str) 
         route=route,
         use=use,
         title=_text(raw.get("description")) or _text(raw.get("manufacturer")),
-        hint=_KNOWN_USB.get((vid, pid), ""),
+        hint=usb_hint(vid, pid),
         used_by=users or (),
         looks_like=tuple(filter(None, map(_text, looks_like[:8])))
         if isinstance(looks_like, list)

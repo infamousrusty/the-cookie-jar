@@ -1,0 +1,5 @@
+#!/bin/bash
+# Before the build, which has no network.
+set -euo pipefail
+
+"$SRCDIR/gateway/native/fetch.sh"

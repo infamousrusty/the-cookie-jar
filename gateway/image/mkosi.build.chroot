@@ -1,0 +1,14 @@
+#!/bin/bash
+# Build the packages that hold every setting and program of the machine. mkosi installs them
+# into the image from $PACKAGEDIR, and the same files are an output of the build.
+set -euo pipefail
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cp -a "$SRCDIR/package" "$work/package"
+cp -a "$SRCDIR/sdr" "$SRCDIR/gateway/native" "$work/package/"
+cd "$work/package"
+# The checkout's rights depend on the umask of whoever cloned it.
+chmod -R u=rwX,go=rX .
+dpkg-buildpackage --build=binary --unsigned-source --unsigned-changes --no-check-builddeps
+cp "$work"/*.deb "$PACKAGEDIR/"

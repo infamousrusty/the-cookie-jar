@@ -95,6 +95,8 @@ def test_and_so_may_what_it_sends_step_by_step(adapter, board: Board, capability
         " stop",
         "STOP",
         "detail_ssid 1000",
+        # A digit of another alphabet is no digit to a board.
+        "detail_ssid \u0661",
         "wdstream start -ble -wifi",
         "version" + " " * 300,
     ],

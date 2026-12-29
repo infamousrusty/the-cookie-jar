@@ -1,0 +1,54 @@
+[Unit]
+Description=Way to The Cookie Jar
+Documentation=https://github.com/infamousrusty/the-cookie-jar/tree/main/gateway
+Wants=network-online.target
+After=network-online.target systemd-tmpfiles-setup.service
+# Written by "cookie-jar-link join".
+ConditionPathExists=/var/lib/cookie-jar-link/node.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -P -m cookie_jar_sdr.uplink
+Environment=PYTHONPATH=/usr/lib/cookie-jar-link PYTHONDONTWRITEBYTECODE=1
+Environment=SDR_NODE_FILE=/var/lib/cookie-jar-link/node.json
+Environment=SDR_STATE_DIR=/var/lib/cookie-jar-link SDR_RUN_DIR=/run/cookie-jar-uplink
+Environment=SDR_SERIAL_SOCKET=/run/cookie-jar-uplink/serial.sock
+Restart=always
+RestartSec=5s
+TimeoutStopSec=15s
+
+User=cookie-jar-link
+# It reads its key and cannot change it. Joining is done by another program.
+ReadOnlyPaths=/var/lib/cookie-jar-link
+ReadWritePaths=/run/cookie-jar-uplink
+CapabilityBoundingSet=
+DevicePolicy=closed
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=256M
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+TasksMax=32
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

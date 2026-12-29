@@ -78,6 +78,9 @@ nav:
       - Device lines, JSON by schema version (design): ingest/device-lines.md
       - Signed files and duplicates (design): ingest/signed-files.md
       - Software radio (design): ingest/sdr.md
+  - Gateway for remote devices:
+      - Set up and use: gateway/README.md
+      - Messages for serial devices: gateway/serial-messages.md
   - Software radio platform:
       - Overview: sdr/README.md
       - In the app: sdr/IN_THE_APP.md
@@ -151,4 +154,9 @@ nav:
       - 0060 The radio in the app, with one stick: architecture/decisions/0060-put-the-radio-into-the-app-with-one-usb-stick.md
       - 0061 Other machines through a gate: architecture/decisions/0061-let-other-machines-into-the-app-through-a-gate.md
       - 0070 Boards say who they are: architecture/decisions/0070-boards-that-say-who-they-are-and-what-they-hear.md
+      - 0081 Separate Debian gateway: architecture/decisions/0081-a-separate-debian-gateway-for-remote-devices.md
+      - 0082 What a serial device is sent: architecture/decisions/0082-let-the-gateway-decide-what-a-serial-device-is-sent.md
+      - 0083 The boards of a gateway: architecture/decisions/0083-work-with-the-boards-of-a-gateway-in-the-bridge.md
+      - 0084 A debug log: architecture/decisions/0084-a-debug-log-for-a-limited-time.md
+      - 0085 Radio samples on the gateway: architecture/decisions/0085-work-out-radio-samples-on-the-gateway.md
       - 0090 A small app that Flock You feeds: architecture/decisions/0090-a-small-app-that-flock-you-feeds.md

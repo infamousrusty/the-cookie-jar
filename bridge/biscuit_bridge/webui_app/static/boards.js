@@ -50,6 +50,8 @@ const CAUSES = {
   in_use: "Something else is using the port.",
   not_there: "There is nothing on that port now. Is it plugged in?",
   no_permission: "The app may not use that port. Add it to board_ports in the app's Configuration tab, then restart the app.",
+  gateway_away: "Its gateway is not connected to the app. Is it switched on, and admitted under Radio?",
+  gateway_busy: "Its gateway cannot give it to the app at the moment. The app tries again.",
 };
 const own = (words, key) => (Object.hasOwn(words, key) ? words[key] : "");
 
@@ -130,6 +132,7 @@ const ROUTES = {
   serial: "USB or serial port",
   ha_serial: "Serial port of an ESPHome device",
   ha_bluetooth: "Bluetooth, through Home Assistant",
+  gateway: "USB port of a gateway",
   tcp: "Network",
 };
 
@@ -282,11 +285,13 @@ export function addBoard(reload) {
       setText(say, r.error);
       return;
     }
-    const { places, ports_error: ports, bluetooth_error: bluetooth } = r.data;
+    const { places, ports_error: ports, bluetooth_error: bluetooth, gateways } = r.data;
     render(list, places.map(row));
     setText(say, [
       places.length ? "Found " + places.length + (places.length === 1 ? " place" : " places") + " where a board could be."
-        : "Nothing found. For a board on a cable, add its port to board_ports in the app's Configuration tab. For one over Bluetooth, switch its Bluetooth console on.",
+        : "Nothing found. For a board on a cable of this machine, add its port to board_ports in the app's Configuration tab. For one over Bluetooth, switch its Bluetooth console on.",
+      ...gateways.map((one) => "The gateway " + one.name + " is connected"
+        + (one.devices ? "." : ", and offers no device: admit one there with cookie-jar-usb admit.")),
       ports ? "Home Assistant's list of ports is not available: " + (own(ERRORS, ports) || ports) : "",
       bluetooth ? "What its Bluetooth hears is not available: " + (own(ERRORS, bluetooth) || bluetooth) : "",
     ].filter(Boolean).join(" "));
@@ -294,7 +299,7 @@ export function addBoard(reload) {
   return {
     el: h("div", { class: "card" }, [
       h("h2", { class: "card-title", text: "Add a board" }),
-      h("p", { text: "The app looks at the serial ports it was given and at what Home Assistant's Bluetooth hears. Looking opens nothing. Asking sends the question that each known firmware answers, and nothing else." }),
+      h("p", { text: "The app looks at the serial ports it was given, at those of its gateways, and at what Home Assistant's Bluetooth hears. Looking opens nothing. Asking sends the question that each known firmware answers, and nothing else." }),
       h("div", { class: "row" }, [look]),
       say,
       list,

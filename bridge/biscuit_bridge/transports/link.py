@@ -29,11 +29,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import itertools
 import logging
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Protocol
 
+from ..debug_log import Said
 from ..preflight import LOCAL_NETWORK, THIS_HOST, resolve_within
 from .base import TransportHealth
 
@@ -67,7 +69,8 @@ class HungUp(LinkLost):
 
 
 # Why a link cannot be opened, in words that name no device and no place. The first ones
-# are what the integration answers (``ha_boards``), the last ones this machine's.
+# are what the integration answers (``ha_boards``), then come this machine's, and the last
+# ones are about a gateway (``gateways``).
 CAUSES = frozenset(
     {
         "not_seen",
@@ -80,6 +83,8 @@ CAUSES = frozenset(
         "in_use",
         "not_there",
         "no_permission",
+        "gateway_away",
+        "gateway_busy",
     }
 )
 _BY_NUMBER = {
@@ -115,6 +120,7 @@ class ByteLink(Protocol):
 
 
 LinkOpener = Callable[[], Awaitable[ByteLink]]
+_NUMBERS = itertools.count(1)
 
 
 class KeptLink:
@@ -130,9 +136,11 @@ class KeptLink:
         "_opener",
         "_opening",
         "_retry",
+        "_route",
         "_why",
         "_write_lock",
         "name",
+        "number",
     )
 
     def __init__(
@@ -141,6 +149,9 @@ class KeptLink:
         if max_backoff < INITIAL_BACKOFF_S:
             raise ValueError("max_backoff must be at least the initial back-off")
         self.name = name
+        #: For the debug log, which has the lines of several links in it.
+        self.number = next(_NUMBERS)
+        self._route = Said(name)
         self._opener = opener
         self._max_backoff = max_backoff
         self._link: ByteLink | None = None
@@ -236,6 +247,8 @@ class KeptLink:
                 # Once, not at every try.
                 level = logging.DEBUG if self._detail == DOWN_OPEN_FAILED else logging.WARNING
                 self._detail, self._why = DOWN_OPEN_FAILED, cause(exc)
+                why = Said(self._why or "not known")
+                log.debug("link %d (%s) cannot be opened (%s)", self.number, self._route, why)
                 log.log(level, "%s: open failed (%s)", self.name, type(exc).__name__)
                 raise
             if self._closed:  # closed while it was being opened
@@ -246,6 +259,9 @@ class KeptLink:
             self._link = link
             self._detail = self._why = ""
             self._links += 1
+            log.debug(
+                "link %d (%s) is open, for the time %d", self.number, self._route, self._links
+            )
             self._opened_at = asyncio.get_running_loop().time()
 
     async def _drop(self, detail: str) -> None:
@@ -253,6 +269,7 @@ class KeptLink:
         self._detail = detail
         if link is None:
             return
+        log.debug("link %d (%s) is closed (%s)", self.number, self._route, Said(detail))
         try:
             await link.close()
         except Exception as exc:  # the link is given up either way

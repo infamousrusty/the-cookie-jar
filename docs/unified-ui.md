@@ -431,6 +431,10 @@ Biscuit that Home Assistant is connected to.
 | `POST api/capture/stop`, `POST api/capture/clear` | The state afterwards |
 | `GET api/capture/lines` | The redacted lines, each with why it is marked |
 | `POST api/capture/download` | `{"include": [0, 2]}`, the numbers of the lines to save; a text attachment |
+| `GET api/debug-log` | Whether the [debug log](architecture/decisions/0084-a-debug-log-for-a-limited-time.md) is on, how long it still is, and how much it holds |
+| `POST api/debug-log/on` | `{"minutes": 30}`, 1 to 60; the state afterwards |
+| `POST api/debug-log/off` | The state afterwards |
+| `POST api/debug-log/download` | A text attachment; 409 `debug_log_empty` when there is nothing |
 
 All of them are for administrators only. Start, stop, discard and download are
 logged with the user's id and never with content. The app's server starts the

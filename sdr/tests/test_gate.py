@@ -14,6 +14,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
+from urllib.parse import quote
 
 import aiohttp
 import pytest
@@ -35,6 +36,7 @@ from cookie_jar_sdr.link.joining import NodeKey, from_text
 from cookie_jar_sdr.link.media import MEDIA_PATH
 from cookie_jar_sdr.link.nodes import NODE_PATH, SERIAL_PATH
 from cookie_jar_sdr.link.ways import API, Local, Remote, Unreachable
+from cookie_jar_sdr.uplink.service import relay as uplink
 
 PERSON = {PERSON_HEADER: ALEX[0], NAME_HEADER: "Alex%20Smith"}
 
@@ -183,17 +185,57 @@ def test_a_machine_elsewhere_brings_its_radio_into_the_app(tmp_path, certificate
     run(check())
 
 
-def test_a_gateway_with_serial_devices_is_refused_until_something_takes_them(
+class Bridge:
+    """A stand-in for the bridge of the app, which says back what it is told."""
+
+    def __init__(self, p: Platform) -> None:
+        self.path = p.paths.serial_socket
+        self.there: list[web.WebSocketResponse] = []
+        self.said: list[tuple[str | None, str | None]] = []
+        #: Called before a connection is taken.
+        self.before = lambda: asyncio.sleep(0)
+
+    async def _take(self, request: web.Request) -> web.WebSocketResponse:
+        self.said.append(
+            (request.headers.get("X-Gateway-Id"), request.headers.get("X-Gateway-Name"))
+        )
+        await self.before()
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        self.there.append(ws)
+        async for message in ws:
+            if message.type is aiohttp.WSMsgType.TEXT:
+                await ws.send_str(message.data)
+            else:
+                await ws.send_bytes(message.data)
+        self.there.remove(ws)
+        return ws
+
+    async def __aenter__(self) -> Bridge:
+        app = web.Application()
+        app.router.add_get(SERIAL_PATH, self._take)
+        self._runner = web.AppRunner(app, shutdown_timeout=1)
+        await self._runner.setup()
+        await web.UnixSite(self._runner, str(self.path)).start()
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self._runner.cleanup()
+        self.path.unlink(missing_ok=True)
+
+
+async def why(way: Local, path: str = SERIAL_PATH) -> str:
+    with pytest.raises((ContractError, Unreachable)) as refusal:
+        await way.connect(path=path)
+    return getattr(refusal.value, "code", None) or str(refusal.value)
+
+
+def test_a_gateway_is_let_in_like_any_machine_and_told_when_nobody_takes_its_devices(
     tmp_path, certificates
 ):
     """At a socket of its own, where the other connections are not to be had, nor this one at
     theirs. The key counts first."""
     ours, _ = certificates
-
-    async def why(way: Local, path: str) -> str:
-        with pytest.raises((ContractError, Unreachable)) as refusal:
-            await way.connect(path=path)
-        return getattr(refusal.value, "code", None) or str(refusal.value)
 
     async def check():
         async with house(ours) as (p, gate):
@@ -206,43 +248,29 @@ def test_a_gateway_with_serial_devices_is_refused_until_something_takes_them(
                     Local(paths.node_socket) as dsp,
                 ):
                     await until(serial.exists)
-                    assert await why(guard, SERIAL_PATH) == "not_offered"
+                    assert await why(guard) == "unavailable", "the bridge is not there yet"
                     for way, path in ((guard, NODE_PATH), (guard, MEDIA_PATH), (dsp, SERIAL_PATH)):
-                        assert await why(way, path) not in ("not_offered", "")
+                        assert await why(way, path) not in ("unavailable", "")
                     place = {"node_id": key.node_id}
                     await p.ask("nodes.change", {"admitted": False}, person=ALEX, places=place)
-                    assert await why(guard, SERIAL_PATH) == "not_signed_in", "its key is void"
+                    assert await why(guard) == "not_signed_in", "its key is void"
 
     run(check())
 
 
-def test_serial_messages_go_through_unchanged_and_both_ends_go_together(
-    tmp_path, certificates, monkeypatch
-):
-    """With a stand-in for what the app will have at its end."""
+def test_serial_messages_go_through_unchanged_and_both_ends_go_together(tmp_path, certificates):
     ours, _ = certificates
-    there: list[web.WebSocketResponse] = []
-
-    async def echo(self, request):
-        if request.path != SERIAL_PATH:
-            return await as_it_is(self, request)
-        socket = web.WebSocketResponse()
-        await socket.prepare(request)
-        there.append(socket)
-        async for message in socket:
-            if message.type is aiohttp.WSMsgType.TEXT:
-                await socket.send_str(message.data)
-            else:
-                await socket.send_bytes(message.data)
-        there.remove(socket)
-        return socket
-
-    as_it_is = controller_service.Controller._remote_node
-    monkeypatch.setattr(controller_service.Controller, "_remote_node", echo)
 
     async def check():
-        async with house(ours) as (p, gate):
+        async with house(ours) as (p, gate), Bridge(p) as bridge:
             key = await let_in(p, gate, tmp_path)
+            renamed = await p.ask(
+                "nodes.change",
+                {"name": "Größe: 1\u20442"},
+                person=ALEX,
+                places={"node_id": key.node_id},
+            )
+            assert renamed.status == 200, renamed.data
             serial = tmp_path / "serial.sock"
             with another_machine(tmp_path) as paths:
                 async with Machine(paths, key, serial), Local(serial) as guard:
@@ -250,6 +278,7 @@ def test_serial_messages_go_through_unchanged_and_both_ends_go_together(
                     # As the guard does it: the largest that it sends, and the largest that it
                     # takes, with every value that a byte can have.
                     socket = await guard.connect(path=SERIAL_PATH)
+                    assert bridge.said == [(key.node_id, quote("Größe: 1\u20442"))]
                     for size in (0, 1, 4108, 8192):
                         data = bytes(at % 256 for at in range(size))
                         await socket.send_bytes(data)
@@ -259,19 +288,96 @@ def test_serial_messages_go_through_unchanged_and_both_ends_go_together(
                     assert await socket.receive_str(timeout=5) == words
                     # The guard goes, and the app hears of it.
                     await socket.close()
-                    await until(lambda: not there)
+                    await until(lambda: not bridge.there)
+                    # A second connection takes the place of the first.
+                    first = await guard.connect(path=SERIAL_PATH)
+                    await until(lambda: len(bridge.there) == 1)
+                    socket = await guard.connect(path=SERIAL_PATH)
+                    assert await over(first)
+                    await socket.send_str("still here")
+                    assert await socket.receive_str(timeout=5) == "still here"
+                    assert len(bridge.there) == 1
                     # The way is lost, and the guard hears of it: only then does its half minute
                     # begin, after which it lets go of the devices.
-                    socket = await guard.connect(path=SERIAL_PATH)
                     await gate.stop()
-                    ended = await socket.receive(timeout=5)
-                    assert ended.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
-                    assert await why_not(guard) == "unavailable"
+                    assert await over(socket)
+                    assert await why(guard) == "unavailable"
 
-    async def why_not(guard: Local) -> str:
-        with pytest.raises(ContractError) as refusal:
-            await guard.connect(path=SERIAL_PATH)
-        return str(refusal.value.code)
+    run(check())
+
+
+def test_a_gateway_that_brings_serial_devices_only_is_shown_as_connected(tmp_path, certificates):
+    ours, _ = certificates
+
+    async def check():
+        async with house(ours) as (p, gate), Bridge(p):
+            key = await let_in(p, gate, tmp_path)
+
+            async def shown():
+                listed = (await p.ask("nodes.list", person=ALEX)).data["nodes"]
+                (one,) = (node for node in listed if node["node_id"] == key.node_id)
+                return one["state"], one["last_seen_at"]
+
+            assert await shown() == ("offline", None)
+            serial = tmp_path / "serial.sock"
+            with another_machine(tmp_path) as paths:
+                # Nothing for radios runs there, only the way to the platform.
+                way = asyncio.create_task(uplink(paths, key, serial))
+                async with Local(serial) as guard:
+                    await until(serial.exists)
+                    first = await guard.connect(path=SERIAL_PATH)
+                    await until(lambda: p.controller.registry.has_serial(key.node_id))
+                    state, before = await shown()
+                    assert state == "online" and before
+                    # The first one goes only after the second one is there.
+                    second = await guard.connect(path=SERIAL_PATH)
+                    assert await over(first)
+                    assert (await shown())[0] == "online"
+                    await second.close()
+                    await until(lambda: not p.controller.registry.has_serial(key.node_id))
+                    state, after = await shown()
+                    assert state == "offline" and after >= before
+                way.cancel()
+                await asyncio.gather(way, return_exceptions=True)
+
+    run(check())
+
+
+async def over(socket: aiohttp.ClientWebSocketResponse) -> bool:
+    ended = await socket.receive(timeout=5)
+    return ended.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
+
+
+@pytest.mark.parametrize("operation", ("nodes.change", "nodes.remove"))
+@pytest.mark.parametrize("meanwhile", (False, True))
+def test_a_gateway_that_is_shut_out_is_cut_off_at_once(
+    tmp_path, certificates, operation, meanwhile
+):
+    """Also when it happens while it is still connecting."""
+    ours, _ = certificates
+
+    async def check():
+        async with house(ours) as (p, gate), Bridge(p) as bridge:
+            key = await let_in(p, gate, tmp_path)
+
+            async def shut_out():
+                body = {"admitted": False} if operation == "nodes.change" else None
+                place = {"node_id": key.node_id}
+                done = await p.ask(operation, body, person=ALEX, places=place)
+                assert done.status in (200, 204), done.data
+
+            async with Remote(key.url, key.authority, pinned=True) as way:
+                if meanwhile:
+                    bridge.before = shut_out
+                    with pytest.raises(ContractError) as refused:
+                        await way.connect(key.key, path=SERIAL_PATH)
+                    assert refused.value.code == "node_not_admitted"
+                else:
+                    socket = await way.connect(key.key, path=SERIAL_PATH)
+                    await until(lambda: bridge.there)
+                    await shut_out()
+                    assert await over(socket)
+                await until(lambda: not bridge.there and not p.controller._gateways._ends)
 
     run(check())
 

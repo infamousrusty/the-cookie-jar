@@ -27,7 +27,7 @@ import asyncio
 import logging
 import secrets
 import unicodedata
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
@@ -36,6 +36,8 @@ from typing import Any, Protocol
 from .adapters import MANAGED, RECOGNISED
 from .board_player import AGAIN_S, BoardPlayer
 from .board_sightings import observation
+from .debug_log import Said, shape, version
+from .gateways import STOPS, Machine, SerialDevice, locator
 from .groups import ALL_TOPICS, MENUS, Group, Plan, share
 from .ha_devices import HaDevicesError
 from .heard import EXPIRE_EVERY_SECONDS, HeardTable
@@ -48,7 +50,7 @@ from .platform.errors import CommandError
 from .platform.finder import Finding, Outcome, find, text_adapters
 from .platform.registry import LABEL_MAX_CHARS, Device, Endpoint, Registry
 from .platform.session import Phase, Session, SessionHealth
-from .ports import Port, Route, Use, read_ports
+from .ports import Port, Route, Use, read_ports, usb_hint
 from .routes import BEHIND_HA, RouteKind
 from .scans import Scan, turns
 from .sighting import Policy, sighting
@@ -109,7 +111,16 @@ class HomeAssistant(Protocol):
     async def load_for_boards(self) -> None: ...
 
 
-TransportFor = Callable[[Endpoint], LineTransport]
+class Remote(Protocol):
+    """The serial devices of other machines (``gateways.Gateways``)."""
+
+    def machines(self) -> list[Machine]: ...
+
+
+class TransportFor(Protocol):
+    """``stops`` are the lines that end what the board is told to do."""
+
+    def __call__(self, endpoint: Endpoint, *, stops: Sequence[str] = ...) -> LineTransport: ...
 
 
 @dataclass(slots=True)
@@ -164,6 +175,7 @@ class BoardService:
         allowed_ports: Collection[str] = (),
         ha: HomeAssistant | None = None,
         radios: Radios | None = None,
+        gateways: Remote | None = None,
         app: str = "",
         put_on_record: PutOnRecord | None = None,
         pace: Mapping[str, Any] = MappingProxyType({}),
@@ -176,6 +188,7 @@ class BoardService:
         self._allowed = tuple(allowed_ports)
         self._ha = ha
         self._radios = radios
+        self._gateways = gateways
         self._app = app  # this app's name with the Supervisor
         # Shorter times for a test: of a session, and of asking a place who it is.
         self._pace = dict(pace)
@@ -250,7 +263,10 @@ class BoardService:
         while True:
             transport = None
             try:
-                transport = self._transport(board.device.endpoint)
+                stops = STOPS.get(board.device.adapter, ())
+                transport = self._transport(board.device.endpoint, stops=stops)
+                name, route = Said(board.device.adapter), Said(board.device.endpoint.transport)
+                log.debug("%s (%s, %s) uses link %d", board.id, name, route, transport.number)
                 session = Session(
                     device_id=board.id,
                     adapter=MANAGED[board.device.adapter](),
@@ -289,6 +305,9 @@ class BoardService:
                     table.note(seen)
         elif event.type == "error":
             board.problem = str(event.payload.get("error", ""))
+            log.debug("%s reports a problem: %s", board.id, shape(board.problem))
+        elif event.type == "status" and (state := event.payload.get("session")):
+            log.debug("%s: the session is %s", board.id, Said(state))
 
     # -- finding and adding ----------------------------------------------------------
 
@@ -300,14 +319,24 @@ class BoardService:
         """
         listed, nearby = await asyncio.gather(self._list_ports(), self._listen_nearby())
         places: dict[str, _Place] = {}
-        for place in (*listed[0], *nearby[0]):
+        machines = self._gateways.machines() if self._gateways is not None else []
+        ours = self._ours()
+        remote = (_remote_place(one, device, ours) for one in machines for device in one.devices)
+        for place in (*listed[0], *remote, *nearby[0]):
             if len(places) < MAX_PLACES:
                 places[secrets.token_hex(8)] = place
         self._places = places
+        for place in places.values():
+            can, why = Said(place.shown["can_ask"]), Said(place.shown["why_not"] or "-")
+            hint = Said(place.shown["hint"] or "-")
+            route = Said(place.endpoint.transport)
+            log.debug("a place on the route %s: %s, can be asked: %s, %s", route, hint, can, why)
         return {
             "places": [{"place": word, **place.shown} for word, place in places.items()],
             "ports_error": listed[1],
             "bluetooth_error": nearby[1],
+            # Also those without a device: they are connected, and need an "allow" there.
+            "gateways": [{"name": one.name, "devices": len(one.devices)} for one in machines],
         }
 
     async def _list_ports(self) -> tuple[list[_Place], str]:
@@ -379,6 +408,10 @@ class BoardService:
                 lambda: self._transport(place.endpoint), adapters, **self._asking_for
             )
         place.finding = finding
+        who = Said(finding.info.adapter) if finding.info else Said("nobody")
+        number = version(finding.info.version if finding.info else "")
+        why = Said(finding.why or "-")
+        log.debug("asked who is there: %s, %s %s (%s)", Said(finding.outcome), who, number, why)
         info = finding.info
         return {
             "outcome": str(finding.outcome),
@@ -628,6 +661,18 @@ class BoardService:
             "heard": len(board.heard),
         }
 
+    def facts(self) -> Iterable[str]:
+        """How things stand, for the debug log: ids and fixed words only."""
+        for one in self._gateways.machines() if self._gateways is not None else ():
+            has = ", ".join(f"{d.id} ({d.vendor}:{d.product})" for d in one.devices)
+            yield f"gateway {one.id} is connected, devices: {has or 'none'}"
+        for one_id in self.ids():
+            board = self.describe(one_id)
+            words = [f"version {version(board['version'])}", f"problem {shape(board['problem'])}"]
+            words += [f"{key} {board[key] or '-'}" for key in ("adapter", "route", "state", "why")]
+            words += [f"scanning {board['scanning']}", f"heard {board['heard']}"]
+            yield f"board {one_id}: " + ", ".join(words)
+
     def overview(self) -> dict[str, Any]:
         """Every board, and what can be listened for with them."""
         return {
@@ -774,6 +819,25 @@ def _port_place(port: Port) -> _Place:
             "why_not": why_not,
             # Who has it, or, when nobody has, whose stick it looks like.
             "used_by": [one for one in (port.used_by or port.looks_like) if one],
+        },
+    )
+
+
+def _remote_place(machine: Machine, device: SerialDevice, ours: Collection[str]) -> _Place:
+    endpoint = Endpoint(RouteKind.GATEWAY, locator(machine, device))
+    taken = endpoint.locator in ours
+    hint = usb_hint(device.vendor, device.product)
+    return _Place(
+        endpoint,
+        {
+            "route": str(RouteKind.GATEWAY),
+            "title": device.name or hint or "Serial device",
+            "address": machine.name,
+            "hint": hint,
+            "rssi": None,
+            "can_ask": not taken,
+            "why_not": "ours" if taken else "",
+            "used_by": [],
         },
     )
 

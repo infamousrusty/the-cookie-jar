@@ -960,6 +960,11 @@ class Runner:
         asyncio.get_running_loop().run_in_executor(None, self._audit.drain)
         return written
 
+    def note(self, key: str, kind: str, caller: Caller, detail: str = "") -> None:
+        """Something that the app did itself, and that is no command to a device."""
+        node = self.cfg.node.node_id
+        self.put_on_record(audit.record(audit.DONE, key, kind, caller, node=node, detail=detail))
+
     def _on_record(self, event: str, key: str, caller: Caller, **about: str) -> None:
         about = {**self._here(), **about}
         self.put_on_record(audit.of_command(event, INDEX[key], caller, **about))

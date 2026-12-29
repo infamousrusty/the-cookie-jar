@@ -40,6 +40,9 @@ NODE_PATH: Final = "/node"
 SERIAL_PATH: Final = "/node/serial"
 #: By this ``api`` tells the controller which remote node it speaks for.
 KEY_HEADER: Final = "X-Sdr-Node-Key"
+#: And by these the controller tells the bridge of the app whose serial devices are coming.
+GATEWAY_HEADER: Final = "X-Gateway-Id"
+GATEWAY_NAME_HEADER: Final = "X-Gateway-Name"
 PROTOCOL: Final = 1
 LARGEST_MESSAGE: Final = 256 * 1024
 MOST_DRIVERS: Final = 16

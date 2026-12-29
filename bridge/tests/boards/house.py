@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -53,7 +53,7 @@ class House:
         self.listed.append({"device": port, "description": "A stick", "present": True})
         return board
 
-    def _transport(self, endpoint: Endpoint) -> SerialTransport:
+    def _transport(self, endpoint: Endpoint, *, stops: Sequence[str] = ()) -> SerialTransport:
         where = endpoint.locator
         if where not in self.ports:
             raise ValueError("no such place")

@@ -8,9 +8,11 @@ adapters get the same thing for every route, so a new one is added here and nowh
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from enum import StrEnum
 
 from .board_links import CONSOLES
+from .gateways import Gateways, is_locator
 from .ha_boards import HaBoards
 from .platform.registry import Endpoint
 from .transports.lines import LineTransport
@@ -30,14 +32,24 @@ class RouteKind(StrEnum):
     TCP = "tcp"  # host:port, on the local network
     HA_BLUETOOTH = "ha_bluetooth"  # console@AA:BB:CC:DD:EE:FF
     HA_SERIAL = "ha_serial"  # esphome-hass://esphome/…
+    GATEWAY = "gateway"  # the id of the machine/the id of its device
 
 
 #: Those that need the integration to be loaded.
 BEHIND_HA = frozenset({RouteKind.HA_BLUETOOTH, RouteKind.HA_SERIAL})
 
 
-def link_opener(endpoint: Endpoint, home_assistant: HaBoards | None = None) -> LinkOpener:
-    """How to open a link to ``endpoint``. Raises ``ValueError`` when it makes no sense."""
+def link_opener(
+    endpoint: Endpoint,
+    home_assistant: HaBoards | None = None,
+    gateways: Gateways | None = None,
+    stops: Sequence[str] = (),
+) -> LinkOpener:
+    """How to open a link to ``endpoint``. Raises ``ValueError`` when it makes no sense.
+
+    ``stops`` are the lines that end a scan of the board. A gateway sends them when this app
+    is gone; on the other routes there is nobody who could.
+    """
     where = endpoint.locator
     if home_assistant is None and endpoint.transport in BEHIND_HA:
         raise ValueError("this route goes through Home Assistant")
@@ -51,10 +63,18 @@ def link_opener(endpoint: Endpoint, home_assistant: HaBoards | None = None) -> L
                 return home_assistant.bluetooth(at[2], at[1])
         case RouteKind.HA_SERIAL if home_assistant and _ESPHOME.fullmatch(where):
             return home_assistant.serial(where)
+        case RouteKind.GATEWAY if gateways is not None and is_locator(where):
+            return gateways.opener(where, stops)
     # Not what it was: a locator is sensitive.
     raise ValueError(f"no such place on the route {endpoint.transport!r}")
 
 
-def line_transport(endpoint: Endpoint, home_assistant: HaBoards | None = None) -> LineTransport:
+def line_transport(
+    endpoint: Endpoint,
+    home_assistant: HaBoards | None = None,
+    gateways: Gateways | None = None,
+    stops: Sequence[str] = (),
+) -> LineTransport:
     """Lines of text to and from ``endpoint``, for the boards with a console."""
-    return LineTransport(link_opener(endpoint, home_assistant), name=endpoint.transport)
+    opener = link_opener(endpoint, home_assistant, gateways, stops)
+    return LineTransport(opener, name=endpoint.transport)

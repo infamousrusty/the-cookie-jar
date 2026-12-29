@@ -102,13 +102,20 @@ async def _amain(cfg) -> int:
         from .routes import line_transport
 
         relay = HaBoards(access) if ha_devices is not None else None
+        gateways = None
+        if cfg.boards.gateways:
+            from .gateways import Gateways
+
+            gateways = Gateways(Path(cfg.boards.gateways))
+            runner.look_after("letting gateways in", gateways.run)
         boards = BoardService(
             Registry.load(Path(cfg.boards.registry)),
             runner.policy,
-            lambda endpoint: line_transport(endpoint, relay),
+            partial(line_transport, home_assistant=relay, gateways=gateways),
             allowed_ports=cfg.boards.ports,
             ha=ha_devices,
             radios=relay,
+            gateways=gateways,
             # A container's host name is its app's name, with other dashes.
             app=os.environ.get("HOSTNAME", "").replace("-", "_"),
             put_on_record=runner.put_on_record,
@@ -125,6 +132,16 @@ async def _amain(cfg) -> int:
         radio = Radio(cfg.radio.socket, cfg.radio.pages, sticks, machines=cfg.radio.machines)
         if cfg.radio.socket and await asyncio.to_thread(sticks.begin):
             threading.Thread(target=sticks.restart, daemon=True).start()
+
+    from .debug_log import DebugLog
+
+    def facts():
+        yield f"transport {cfg.transport}, radio {'on' if cfg.radio.socket else 'off'}"
+        yield f"other machines may {'' if cfg.boards.gateways else 'not '}join"
+        if boards is not None:
+            yield from boards.facts()
+
+    debug = DebugLog(facts)
 
     # Optional web UI (add-on device management view).
     aiorunner = None
@@ -148,6 +165,7 @@ async def _amain(cfg) -> int:
                 access=access,
                 boards=boards,
                 radio=radio,
+                debug=debug,
             )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)
@@ -218,8 +236,13 @@ def main(argv=None) -> int:
     ap.add_argument("--version", action="version", version=__version__)
     args = ap.parse_args(argv)
 
+    level = getattr(logging, args.log_level.upper(), logging.INFO)
+    # Set at the output as well, or what the debug log asks for would come out here too.
+    output = logging.StreamHandler()
+    output.setLevel(level)
     logging.basicConfig(
-        level=getattr(logging, args.log_level.upper(), logging.INFO),
+        level=level,
+        handlers=[output],
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     # At DEBUG it writes every command out, and there can be a password in one.

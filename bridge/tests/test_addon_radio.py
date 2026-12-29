@@ -527,6 +527,8 @@ def test_the_meeting_places_are_those_of_the_platform():
     assert found.pop("api") == ("7101", "0")
     # The platform by itself has no gate: machines come in where people do.
     assert found.pop("gate") == ("7102", "7107")
+    # Nor has it a bridge, which listens there as root for the controller.
+    assert found.pop("serial") == ("0", "7102")
     volumes = {}
     for name, volume in PLATFORM["volumes"].items():
         options = dict(
@@ -546,6 +548,17 @@ def test_the_launchers_agree_on_where_the_radio_answers():
     assert 'radio_socket="/srv/radio/run/api/web.sock"' in text
     assert "meeting_place=/srv/radio/run\n" in RADIO_SH.read_text(encoding="utf-8")
     assert "  /srv/radio/run/api/web.sock rw,\n" in (ADDON / "apparmor.txt").read_text("utf-8")
+
+
+def test_the_bridge_waits_for_gateways_where_the_controller_calls():
+    """It listens, and only the controller's user may come near."""
+    runtime = (REPO / "sdr" / "cookie_jar_sdr" / "runtime.py").read_text(encoding="utf-8")
+    assert 'return self.run / "serial" / "bridge.sock"' in runtime
+    text = (ADDON / "run.sh").read_text(encoding="utf-8")
+    assert 'gateway_socket="/srv/radio/run/serial/bridge.sock"\n' in text
+    profile = (ADDON / "apparmor.txt").read_text(encoding="utf-8")
+    assert "  /srv/radio/run/serial/bridge.sock rw,\n" in profile
+    assert " serial:0:7102;" in DOCKERFILE
 
 
 def test_the_libraries_are_the_commits_of_the_platform():

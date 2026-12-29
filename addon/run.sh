@@ -63,6 +63,9 @@ receiver_socket="/run/wardrive-receiver/admin.sock"
 # a test compares with radio.sh, and the files of its pages in the image.
 radio_socket="/srv/radio/run/api/web.sock"
 radio_pages="/app/radio_console"
+# Where the bridge waits for the serial devices of other machines (ADR-0083). The
+# radio's controller calls there, at the same path in its own settings.
+gateway_socket="/srv/radio/run/serial/bridge.sock"
 
 # -- non-secret configuration -------------------------------------------------
 # @json yields a double-quoted, escaped string, which is also a valid TOML basic
@@ -73,7 +76,8 @@ trap 'rm -f "${tmp}"' EXIT
 jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   --arg receiver_socket "${receiver_socket}" \
   --arg integration_status "${integration_status}" \
-  --arg radio_socket "${radio_socket}" --arg radio_pages "${radio_pages}" '
+  --arg radio_socket "${radio_socket}" --arg radio_pages "${radio_pages}" \
+  --arg gateway_socket "${gateway_socket}" '
   def str: if type == "string" then @json | gsub("\u007f"; "\\u007f")
            else error("expected a string, got \(type)") end;
   def opt: if . == null or . == "" then empty else str end;
@@ -127,6 +131,9 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "registry = \("\($data_dir)/devices.json" | str)",
   # Absent in options saved before the option existed: none.
   "ports = \(.board_ports // [] | list(str))",
+  # Other machines come in through the gate of the radio, so both options count.
+  (if .radio_enabled == true and .radio_machines == true
+    then "gateways = \($gateway_socket | str)" else empty end),
   "",
   "[homeassistant]",
   "devices = true",

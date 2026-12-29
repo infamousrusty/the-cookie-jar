@@ -95,7 +95,8 @@ COPY --from=radio /out/sources/ /usr/share/the-cookie-jar/sources/
 COPY s6-overlay/ /etc/s6-overlay/
 # The radio's processes meet at Unix sockets in /srv/radio/run. Each folder
 # belongs to the user that listens in it, and the group is the one that may come
-# near; "local" is for sdrctl. sdr/compose.yaml has the same ones as volumes.
+# near; "local" is for sdrctl. sdr/compose.yaml has the same ones as volumes, but
+# for "serial": the bridge listens there, for what other machines bring.
 RUN for name in api gate scanner dsp agent sdrctl; do \
       cp /usr/local/bin/radio-controller "/usr/local/bin/radio-${name}" || exit 1; \
     done \
@@ -104,7 +105,7 @@ RUN for name in api gate scanner dsp agent sdrctl; do \
     /usr/local/bin/wardrive-receiver /usr/local/bin/radio-* \
     /etc/s6-overlay/s6-rc.d/*/run /etc/s6-overlay/s6-rc.d/*/finish \
   && for place in controller:7102:7101 node:7102:7103 scanner:7102:7106 \
-      gate:7102:7107 api:7101:0 agent:7104:7103 local:7102:7102; do \
+      gate:7102:7107 api:7101:0 agent:7104:7103 local:7102:7102 serial:0:7102; do \
       folder="/srv/radio/run/${place%%:*}" \
       && mkdir -p "${folder}" && chown "${place#*:}" "${folder}" && chmod 2750 "${folder}" \
       || exit 1; \

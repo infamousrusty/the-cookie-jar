@@ -313,6 +313,7 @@ def test_the_app_cannot_change_what_the_installer_installs():
         "@{PROC}/@{pid}/{fd,task}/**",
         "@{PROC}/@{pid}/oom_score_adj",
         "/srv/radio/run/api/web.sock",
+        "/srv/radio/run/serial/bridge.sock",
     }
 
 

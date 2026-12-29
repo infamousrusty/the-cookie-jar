@@ -49,7 +49,7 @@ _LISTENING = (
     r"scanall|sniffbeacon|sniffprobe|remoteid scan|gpsdata|stopscan",
     r"sniffbt(?: -t (?:airtag|ibeacon|flipper|flock|meta))?",
 )
-_ALLOWED = re.compile("|".join(f"(?:{line})" for line in _LISTENING))
+_ALLOWED = re.compile("|".join(f"(?:{line})" for line in _LISTENING), re.ASCII)
 
 
 def may_send(line: str) -> bool:

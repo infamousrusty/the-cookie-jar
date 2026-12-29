@@ -1,0 +1,51 @@
+[Unit]
+Description=Take over the settings from the start partition
+Documentation=https://github.com/infamousrusty/the-cookie-jar/tree/main/gateway
+DefaultDependencies=no
+RequiresMountsFor=/efi /etc
+After=local-fs.target systemd-sysusers.service systemd-tmpfiles-setup.service
+Before=sysinit.target cookie-jar-gateway-firewall.service network-pre.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/efi/cookie-jar/setup.toml
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/cookie-jar-gateway/set_up.py
+# The name was read before this ran, so it is set once more, outside the sandbox.
+ExecStartPost=+/usr/bin/hostname --file /etc/hostname
+TimeoutStartSec=60
+# A mistake in the file must not stop the start: the settings from before stay.
+SuccessExitStatus=3
+# Whoever cannot get in for that reason sees it on the screen.
+StandardOutput=journal+console
+
+CapabilityBoundingSet=
+IPAddressDeny=any
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+# /etc as a whole: hostname, localtime and the key file are replaced, not changed.
+ReadWritePaths=/etc /efi/cookie-jar
+RestrictAddressFamilies=none
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0022
+
+[Install]
+WantedBy=sysinit.target

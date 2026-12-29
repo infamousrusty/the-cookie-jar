@@ -148,6 +148,7 @@ export const ERRORS = {
   capture_disabled: "Capturing is turned off in this app's configuration.",
   capture_busy: "Home Assistant is already capturing from that Biscuit. That window closes by itself within five minutes.",
   already_running: "A capture is already running.",
+  debug_log_empty: "The debug log is empty. It may have expired, or the app has restarted.",
   not_ready: "There is no finished capture. It may have been discarded or have expired.",
   nothing_selected: "Choose at least one line.",
   bad_selection: "That choice of lines was not understood.",

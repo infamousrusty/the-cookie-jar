@@ -104,7 +104,7 @@ class Platform:
         self.in_house = in_house
         self.console = console
         self.paths = Paths(state=folder / "state", run=folder / "run")
-        for name in ("controller", "local", "api", "node", "agent", "scanner", "gate"):
+        for name in ("controller", "local", "api", "node", "agent", "scanner", "gate", "serial"):
             (self.paths.run / name).mkdir(parents=True, exist_ok=True)
         self.controller = Controller(self.paths, authority, in_house=in_house)
         self.pace = Pace(burst=100_000)

@@ -64,4 +64,9 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0060 | [Put the radio into the app, with one USB stick](0060-put-the-radio-into-the-app-with-one-usb-stick.md) | accepted | 2026-12-27 |
 | 0061 | [Let other machines into the app through a gate of its own](0061-let-other-machines-into-the-app-through-a-gate.md) | accepted | 2026-12-28 |
 | 0070 | [Boards say who they are, and each kind of radio has its own record](0070-boards-that-say-who-they-are-and-what-they-hear.md) | proposed | 2026-12-27 |
+| 0081 | [A separate Debian gateway for remote devices](0081-a-separate-debian-gateway-for-remote-devices.md) | proposed | 2026-12-28 |
+| 0082 | [Let the gateway decide what a serial device is sent](0082-let-the-gateway-decide-what-a-serial-device-is-sent.md) | proposed | 2026-12-28 |
+| 0083 | [Work with the boards of a gateway in the bridge](0083-work-with-the-boards-of-a-gateway-in-the-bridge.md) | proposed | 2026-12-28 |
+| 0084 | [A debug log for a limited time, without personal data](0084-a-debug-log-for-a-limited-time.md) | proposed | 2026-12-28 |
+| 0085 | [Work out a radio's samples on the gateway](0085-work-out-radio-samples-on-the-gateway.md) | proposed | 2026-12-28 |
 | 0090 | [A small app that Flock You feeds, and findings of others as weak evidence](0090-a-small-app-that-flock-you-feeds.md) | proposed | 2026-12-28 |

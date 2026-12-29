@@ -32,7 +32,7 @@ firmware is one new adapter, and works by every way that its radio offers.
 | The radio's own network | `host:port`, local network only | A radio with Wi-Fi: MeshCore and Meshtastic | Written |
 | Bluetooth, by proxy or the host's adapter | Kind of console and Bluetooth address | An ESPHome proxy with active connections, or a Bluetooth adapter in Home Assistant | Written |
 | Serial over Wi-Fi | `esphome-hass://...` | An ESP32 with ESPHome's `serial_proxy` wired to the board, and Home Assistant 2026.5 | Written. ESPHome calls it experimental |
-| A gateway machine | A port on the gateway | The project's gateway with the boards plugged into it | Its link becomes one more opener. Not written |
+| A gateway machine | The id of the gateway and of its device | The project's [gateway](../gateway/README.md) with the boards plugged into it, and the radio platform switched on, which lets it in | Written. Tested with the gateway's own program and simulated boards |
 | The project's own Bluetooth gateway | A second ESP32 wired to the board | Firmware of our own, with a sealed link ([ADR-0030](../architecture/decisions/0030-reach-boards-through-a-bluetooth-gateway-firmware-of-our-own.md)) | Design approved, not written |
 
 ## What each firmware offers, from its source
@@ -102,7 +102,7 @@ What protects it:
 What it cannot protect: the consoles of Bruce and `blebridge` ask for no pairing and are not
 encrypted. **Whoever is within Bluetooth range can send them any command, attacks included,
 and can read what they print.** That is how these firmwares are made. Use this way to try a
-board; for a permanent place prefer a cable, or the project's own gateway once there is one.
+board; for a permanent place prefer a cable, or the project's own gateway.
 
 ## Finding boards nearby
 

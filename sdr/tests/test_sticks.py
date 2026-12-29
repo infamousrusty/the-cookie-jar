@@ -104,6 +104,15 @@ def test_the_agent_for_the_network_finds_no_sticks(name, sockets):
 
 
 @pytest.mark.parametrize("name", LOCAL)
+def test_a_stick_that_the_system_blocks_is_found_once_it_is_let_in(name, sockets):
+    stick = sockets.plug("1-1", authorized="0")
+    driver = load(name, sockets.environment)
+    assert driver.find() == []
+    (stick / "authorized").write_text("1\n", encoding="utf-8")
+    assert [radio.place for radio in driver.find()] == ["1-1"]
+
+
+@pytest.mark.parametrize("name", LOCAL)
 def test_an_agent_that_is_given_one_socket_finds_the_stick_in_it_only(name, sockets):
     """A container may be allowed one stick, and it sees them all."""
     for place in ("1-1", "1-1.4", "2-1"):

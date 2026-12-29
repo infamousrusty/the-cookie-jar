@@ -986,6 +986,20 @@ def test_the_radio_is_offered_and_answers_only_when_it_is_on(launch, monkeypatch
         assert radio.remembered == str(launch.data / "radio-stick")
 
 
+def test_the_bridge_waits_for_gateways_only_when_the_radio_lets_machines_in(launch, monkeypatch):
+    for radio, machines, socket in (
+        (None, None, ""),
+        (False, True, ""),
+        (True, False, ""),
+        (True, "true", ""),
+        (True, True, "/srv/radio/run/serial/bridge.sock"),
+    ):
+        options = _options(radio_enabled=radio, radio_machines=machines)
+        proc, started = launch(options)
+        assert proc.returncode == 0, proc.stderr
+        assert _load(launch, started, monkeypatch).boards.gateways == socket
+
+
 def test_the_app_shows_the_biscuits_home_assistant_reaches(launch, monkeypatch):
     """ADR-0016: the launcher turns it on, the manifest grants the Core API."""
     proc, started = launch(_options())

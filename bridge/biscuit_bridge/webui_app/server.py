@@ -89,6 +89,7 @@ from ..receiver_admin import (
 )
 from ..scan_rota import HomeAssistantLine, Line, LocalLine, ScanError, ScanRota
 from ..scans import TOPIC_IDS, TOPICS, turns
+from . import debug as debug_routes
 from .boards import BoardRoutes
 from .changes import Changelog
 
@@ -96,6 +97,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
 
     from ..boards import BoardService
+    from ..debug_log import DebugLog
     from ..ha_setup import HaSetup
     from ..runner import Runner
     from ..supervisor import Access
@@ -1479,6 +1481,7 @@ def build_shell_app(
     access: Access | None = None,
     boards: BoardService | None = None,
     radio: Radio | None = None,
+    debug: DebugLog | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -1501,6 +1504,7 @@ def build_shell_app(
     ``boards`` are the boards other than a Biscuit, or ``None`` where there is no
     place to keep their list (ADR-0070). ``radio`` is the way to the software radio
     beside the bridge, or ``None`` where there is none to be had (ADR-0060).
+    ``debug`` is the debug log with its switch (ADR-0084).
     """
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
@@ -1554,6 +1558,13 @@ def build_shell_app(
             *BoardRoutes(boards, not_admin=_not_admin, json_object=_json_object).routes(),
             *_data_routes(receiver_admin),
             *_capture_routes(capture, ha_devices, rota),
+            *debug_routes.routes(
+                debug,
+                lambda *about: runner.note(*about),
+                not_admin=_not_admin,
+                json_object=_json_object,
+                download_policy=_DOWNLOAD_CSP,
+            ),
             *([] if radio is None else radio.routes(_not_admin)),
             # Static assets under a dedicated, non-root prefix so they never
             # shadow the explicit routes above. index.html references them as
