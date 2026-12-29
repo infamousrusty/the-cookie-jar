@@ -1,0 +1,71 @@
+# The result of the list in docs/testing-hardware.md, also when everything passed.
+name: The result of a test with a real Biscuit
+description: You went through the list for a real Biscuit, whether or not everything passed.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. The steps are on the page [Testing with a real Biscuit](https://github.com/infamousrusty/the-cookie-jar/blob/main/docs/testing-hardware.md#the-list).
+
+        **A weakness is not reported here**, but [privately](https://github.com/infamousrusty/the-cookie-jar/security/advisories/new). **This page is public:** write no addresses of devices, names of networks, positions, tokens or passwords, and attach no recording.
+  - type: input
+    id: version
+    attributes:
+      label: Version of The Cookie Jar
+      description: On the app's page in Home Assistant, or under System, What's new in the app.
+      placeholder: 1.0.0-beta.1
+    validations:
+      required: true
+  - type: input
+    id: homeassistant
+    attributes:
+      label: Home Assistant
+      description: Version and kind of installation, from Settings, About.
+      placeholder: Core 2026.12.3, Home Assistant OS 17.0, Raspberry Pi 5
+  - type: dropdown
+    id: route
+    attributes:
+      label: How does the Biscuit reach Home Assistant?
+      options:
+        - A Bluetooth proxy (ESPHome)
+        - Home Assistant, with the host's own Bluetooth
+        - The app, with the host's own Bluetooth
+    validations:
+      required: true
+  - type: input
+    id: board
+    attributes:
+      label: Board and firmware of the Biscuit
+      placeholder: XIAO ESP32-C5, v1.7.52
+  - type: textarea
+    id: steps
+    attributes:
+      label: The steps
+      description: After each one write passed, failed, or not tested. Where one failed, what the page said.
+      value: |
+        1 Claim:
+        2 Connect:
+        3 Wi-Fi scan:
+        4 Bluetooth scan:
+        5 Stop:
+        6 Lost link (seconds until shown, and until back):
+        7 Phone app:
+        8 Attacks stay locked:
+        9 Two hours:
+        10 Letting go:
+    validations:
+      required: true
+  - type: textarea
+    id: rest
+    attributes:
+      label: Anything else?
+      description: Did the installation work without help? Did you update, or restore a backup, and was anything lost?
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Before you send it
+      options:
+        - label: There are no addresses, network names, positions, tokens or passwords in it.
+          required: true
+        - label: This is not a weakness that somebody could use against others.
+          required: true

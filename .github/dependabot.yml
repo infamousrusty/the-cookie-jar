@@ -17,9 +17,9 @@
 version: 2
 updates:
   # Root Python tooling: requirements-dev.txt, requirements-docs.txt,
-  # requirements-lock-tool.txt, and the current Home Assistant for the
-  # integration's tests (requirements-ha-test.txt). The oldest one that is
-  # supported (requirements-ha-test-min.txt) is chosen by hand.
+  # requirements-lock-tool.txt, requirements-esphome.txt, and the current Home
+  # Assistant for the integration's tests (requirements-ha-test.txt). The oldest one
+  # that is supported (requirements-ha-test-min.txt) is chosen by hand.
   - package-ecosystem: pip
     directory: "/"
     target-branch: dev
@@ -30,11 +30,26 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
     groups:
+      # First, and by itself: a new release can rename what the examples use.
+      esphome:
+        patterns: ["esphome"]
       python-tooling:
         patterns: ["*"]
     ignore:
       - dependency-name: pytest-homeassistant-custom-component
     labels: ["dependencies", "python"]
+
+  # What builds and tests the phone app. The app itself has no library but Kotlin's.
+  - package-ecosystem: gradle
+    directory: "/phone"
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels: ["dependencies"]
 
   # Bridge runtime dependencies.
   - package-ecosystem: pip
@@ -52,6 +67,18 @@ updates:
   # requirement (see receiver/requirements.txt); updates only ever raise it.
   - package-ecosystem: pip
     directory: "/receiver"
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "python"]
+
+  # SDR platform runtime dependencies.
+  - package-ecosystem: pip
+    directory: "/sdr"
     target-branch: dev
     schedule:
       interval: weekly
@@ -81,6 +108,37 @@ updates:
         patterns: ["*"]
     labels: ["dependencies", "python"]
 
+  # The same for the images of the SDR platform. By hand:
+  # scripts/lock_sdr.sh --upgrade.
+  - package-ecosystem: pip
+    directory: "/sdr/docker"
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      sdr-image-locks:
+        patterns: ["*"]
+    labels: ["dependencies", "python"]
+
+  # The web server in front of the SDR platform, which is built from its sources.
+  - package-ecosystem: gomod
+    directory: "/sdr/web"
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      sdr-web:
+        patterns: ["*"]
+    labels: ["dependencies"]
+
   # GitHub Actions — keep pinned SHAs current (§7.2). "/" covers
   # .github/workflows; a local composite action is only scanned when its own
   # directory is listed.
@@ -88,6 +146,7 @@ updates:
     directories:
       - "/"
       - "/.github/actions/addon-image"
+      - "/.github/actions/sdr-images"
     target-branch: dev
     schedule:
       interval: weekly
@@ -105,6 +164,7 @@ updates:
     directories:
       - "/bridge"
       - "/addon"
+      - "/sdr/docker"
     target-branch: dev
     schedule:
       interval: weekly

@@ -37,7 +37,11 @@ from wardrive_receiver.service import cli  # noqa: E402
 from wardrive_receiver.service import receiver as receiver_module  # noqa: E402
 from wardrive_receiver.service import server as server_module  # noqa: E402
 from wardrive_receiver.service.admin import build_admin_app  # noqa: E402
-from wardrive_receiver.service.archive import ArchiveStore, inspect_upload  # noqa: E402
+from wardrive_receiver.service.archive import (  # noqa: E402
+    _MAX_METADATA_BYTES,
+    ArchiveStore,
+    inspect_upload,
+)
 from wardrive_receiver.service.receiver import IngestRejected, Receiver  # noqa: E402
 from wardrive_receiver.service.server import Service  # noqa: E402
 from wardrive_receiver.service.settings import (  # noqa: E402
@@ -147,6 +151,13 @@ def _write(archive, upload_id="a" * 32, payload=b"MAC,SSID\n", when=NOW):
     return archive.write_sync(upload_id, when, "csv", payload, {"submission_id": upload_id})
 
 
+def _set_aside(archive):
+    found = archive.invalid_sync()
+    for entry, reason in found:
+        archive.quarantine_sync(entry, reason, NOW)
+    return [reason for _, reason in found]
+
+
 def test_removal_reports_what_it_freed_and_tolerates_absence(tmp_path):
     archive = _store(tmp_path)
     relative, written = _write(archive)
@@ -186,7 +197,7 @@ def _damage(tmp_path, kind):
     elif kind == "metadata_huge":
         # Well-formed and carrying the right id: only its size is wrong.
         (upload / "metadata.json").write_text(
-            json.dumps({"submission_id": "a" * 32, "padding": "x" * (1024 * 1024)})
+            json.dumps({"submission_id": "a" * 32, "padding": "x" * _MAX_METADATA_BYTES})
         )
     elif kind == "metadata_is_a_link":
         (upload / "metadata.json").unlink()
@@ -237,8 +248,7 @@ def test_every_kind_of_damage_is_recognised_and_set_aside(tmp_path, kind, reason
     intact_relative, _ = _write(archive, "d" * 32)
     assert inspect_upload(tmp_path / "archive" / intact_relative) is None
 
-    counts = archive.quarantine_invalid_sync(NOW)
-    assert counts == {reason: 1}
+    assert _set_aside(archive) == [reason]
     assert not os.path.lexists(target)
     # Set aside, not deleted: the entry is in quarantine with the reason.
     (name,) = _quarantined(tmp_path / "archive")
@@ -247,7 +257,7 @@ def test_every_kind_of_damage_is_recognised_and_set_aside(tmp_path, kind, reason
     assert os.path.lexists(tmp_path / "archive" / "quarantine" / name / "entry")
     # The intact upload is untouched, and a second pass finds nothing to do.
     assert (tmp_path / "archive" / intact_relative / "payload.csv").exists()
-    assert archive.quarantine_invalid_sync(NOW) == {}
+    assert _set_aside(archive) == []
     # Nothing recovery globs for is left that it could not index.
     assert all(
         inspect_upload(path.parent) is None
@@ -257,7 +267,7 @@ def test_every_kind_of_damage_is_recognised_and_set_aside(tmp_path, kind, reason
 
 def test_a_planted_link_is_moved_as_a_link_and_its_target_left_alone(tmp_path):
     archive, _ = _damage(tmp_path, "link")
-    archive.quarantine_invalid_sync(NOW)
+    assert _set_aside(archive) == ["unexpected_entry"]
     assert (tmp_path / "outside" / "precious.txt").read_text() == "not ours"
     (name,) = _quarantined(tmp_path / "archive")
     assert (tmp_path / "archive" / "quarantine" / name / "entry").is_symlink()
@@ -729,7 +739,7 @@ def test_an_unreadable_index_stops_the_run_without_deleting_anything(tmp_path, m
             expired = await _upload(receiver, node)
             _set_received(receiver, expired, NOW - timedelta(days=30))
 
-            def broken(self, cutoff, limit=100):
+            def broken(self, cutoff, limit=100, held=()):
                 raise sqlite3.DatabaseError("database disk image is malformed")
 
             monkeypatch.setattr(WardriveDatabase, "uploads_received_before_sync", broken)

@@ -108,6 +108,8 @@ async def test_the_list_describes_each_loaded_biscuit(hass, hass_ws_client, link
         "reachability": device["reachability"],
         "seconds_since_seen": device["seconds_since_seen"],
         "released_for": 0,
+        "pending": False,
+        "health": {},
         "scan_state": "idle",
         "scan_known": False,  # nobody has told it anything yet
         "scan_told": "",

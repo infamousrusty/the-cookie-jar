@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from wardrive_receiver import files as files_module
 from wardrive_receiver.database import WardriveDatabase, normalise_record
 from wardrive_receiver.enrichment import OfflineRegistry
 from wardrive_receiver.parser import (
@@ -26,7 +27,6 @@ from wardrive_receiver.security import (
     token_is_strong,
     valid_token,
 )
-from wardrive_receiver.service import state as state_module
 from wardrive_receiver.service.archive import ArchiveStore
 from wardrive_receiver.service.limits import FailureThrottle, WindowLimiter, peer_key
 from wardrive_receiver.service.settings import MIB, ConfigError, from_mapping, load
@@ -44,7 +44,8 @@ def test_defaults_are_the_safe_ones():
     assert config.ingest.trusted_proxies == ()
     assert config.ingest.max_payload_bytes == 10 * MIB
     assert config.ingest.max_concurrent == 2
-    assert config.storage.max_archive_bytes == 2048 * MIB
+    assert config.storage.max_archive_bytes == 8192 * MIB
+    assert config.storage.min_free_bytes == 2048 * MIB
     assert str(config.admin.socket) == "/run/wardrive-receiver/admin.sock"
 
 
@@ -190,7 +191,7 @@ def test_a_failed_write_keeps_the_previous_state_and_leaves_no_debris(tmp_path, 
     def fail(source, destination):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(state_module.os, "replace", fail)
+    monkeypatch.setattr(files_module.os, "replace", fail)
     with pytest.raises(StateError, match="No space left"):
         write_json_atomic(path, {"generation": 2})
     assert read_json(path) == {"generation": 1}
@@ -202,9 +203,10 @@ def test_unreadable_state_is_an_error_not_an_empty_state(tmp_path):
     path.write_bytes(b"\xff\xfe{")
     with pytest.raises(StateError, match="not valid JSON"):
         read_json(path)
-    path.write_text('{"half":')
-    with pytest.raises(StateError, match="not valid JSON"):
-        read_json(path)
+    for text in ('{"half":', "9" * 5000, "[" * 100_000):
+        path.write_text(text)
+        with pytest.raises(StateError, match="not valid JSON"):
+            read_json(path)
     with pytest.raises(StateError, match="cannot read"):
         read_json(tmp_path)  # a directory
 
@@ -357,15 +359,16 @@ ENVELOPE = json.dumps(
         (b"DATA:AP:MyNet,aa:bb:cc:dd:ee:ff,36,-40,[WPA2-PSK]\n", None),
     ],
 )
-def test_single_parse_agrees_with_the_separate_parsers(payload, content_type):
+def test_a_checked_upload_agrees_with_the_separate_parsers(payload, content_type):
     parsed = parse_upload(payload, content_type)
     fmt, count = parse_payload(payload, content_type)
-    assert parsed.format == fmt and len(parsed.records) == count
-    assert parsed.records == extract_records(payload, fmt)
+    assert parsed.format == fmt and parsed.count == count
+    for _ in range(2):  # they can be gone through again
+        assert list(parsed.records) == extract_records(payload, fmt)
     assert parsed.source_metadata == extract_source_metadata(payload, fmt)
 
 
-def test_single_parse_enforces_the_same_limits():
+def test_a_checked_upload_is_under_the_same_limits():
     limits = ParserLimits(max_records=1, max_line_bytes=65_536, max_json_depth=4)
     with pytest.raises(PayloadError, match="too_many_records"):
         parse_upload(b'[{"a": 1}, {"a": 2}]', "application/json", limits)

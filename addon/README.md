@@ -49,6 +49,10 @@ The update dialog shows the whole changelog, newest release first (see
 [ADR-0017](../docs/architecture/decisions/0017-show-one-changelog-on-the-update-screens-and-in-the-app.md)).
 This is an alpha series: read the notes before each update.
 
+What the app does not do, or not yet, is on the page of
+[known limitations](../docs/known-limitations.md). Something else is wrong?
+[Say so](https://github.com/infamousrusty/the-cookie-jar/issues/new/choose).
+
 ### Build from source instead
 
 Each release also carries a bundle whose manifest names no registry image, so
@@ -85,7 +89,7 @@ line from its `config.yaml`.
 Neither is needed for a Biscuit that Home Assistant reaches through a Bluetooth
 proxy.
 
-- A **Bluetooth adapter** (BLE), for `transport: ble`. The app reaches
+- A **Bluetooth adapter** (BLE), for the app's own Bluetooth. The app reaches
   BlueZ over the host D-Bus (`host_dbus: true`). A host without one (often a
   virtual machine) shows the `BLE-01` set-up finding and keeps running;
   Biscuits reached through ESPHome Bluetooth proxies still show under
@@ -98,6 +102,9 @@ proxy.
 - An **MQTT broker**: the Mosquitto broker app on the same host, with no
   certificates to make, or any broker reached over verified TLS. Which one is
   the first thing the app asks; see the next section.
+
+- An **RTL-SDR stick**, for the software radio. It is off by default; see
+  [The radio](#the-radio).
 
 ## The Home Assistant integration
 
@@ -154,6 +161,10 @@ kernel:
   came of it.
 - Of the host's system bus, which the app has for the host's Bluetooth adapter,
   the profile allows Bluetooth and no other service.
+- The radio, once you switch it on, has three profiles of its own. None of its programs
+  reaches the app's options, keys or token, this folder, or a program other than itself. Only
+  the one that opens the stick reaches USB, and only the one at the port for other machines
+  the network.
 - The upload receiver, once you switch it on, has rules of its own. Of the app's
   files it reaches its own settings and archive: not the options, not the key for
   hashed addresses and not the token for Home Assistant. Once it runs it can open no
@@ -298,7 +309,6 @@ update moves an install to plain MQTT.
 
 | Option | Meaning |
 | --- | --- |
-| `transport` | `ble` (default) or `uart` (optional passive tap) |
 | `node_id` / `name` | Node identity: topic root and Home Assistant device name |
 | `mqtt_connection` | How to reach the broker: `ask` (default; nothing is connected until you choose), `homeassistant` or `tls`. See above |
 | `mqtt_service_provider` | Optional, `homeassistant` only. The slug of the broker app to accept in place of the official Mosquitto app, as the `MQTT-11` finding names it |
@@ -317,11 +327,18 @@ update moves an install to plain MQTT.
 | `legal_region` | Terms variant for this node: `uk_eu`, `us` or `international` (default). A country code or locale is accepted |
 | `attacks_enabled` | Master switch for offensive commands on this app's own Bluetooth. Off by default. **It has no effect yet**: the app cannot record the acceptance of the terms, so these commands stay refused (`terms_not_accepted`). For a Biscuit the integration reaches, the integration's own options apply |
 | `capture_enabled` | Off by default. When on, an administrator can record up to 2 minutes of what a Biscuit sends, under **Capture** in the app, to share for decoder development. Names, addresses and positions are replaced before anything is shown; nothing is written to disk |
+| `board_ports` | The USB ports of boards other than a Biscuit that are plugged into this machine. The app can use these and no other. Add the board under **Devices** afterwards. Empty by default. **Home Assistant does not start the app while a port on this list is missing**, so take a board off it before you unplug it for good. Boards reached over Bluetooth do not go here |
 | `receiver_enabled` | Run the upload receiver. Off by default. See below |
-| `receiver_tls_cert` / `receiver_tls_key` | The certificate (full chain) and key the upload port serves, under `/ssl`. Defaults `/ssl/fullchain.pem` and `/ssl/privkey.pem`, where the Let's Encrypt app writes them |
+| `receiver_certificate` | `auto` (default), `own` for a certificate that the app makes, or `ssl` for the two files in the next row. See [the upload receiver](#the-upload-receiver) |
+| `receiver_tls_cert` / `receiver_tls_key` | Your own certificate (full chain) and key for the upload port, if you have one, under `/ssl`. Defaults `/ssl/fullchain.pem` and `/ssl/privkey.pem`, where the Let's Encrypt app writes them |
 | `receiver_retention_days` | Uploads and what was indexed from them are deleted after this many days (1 to 365, default 14) |
+| `receiver_remember_devices_days` | 0 by default: a device is forgotten with the last upload that heard it. With a higher number (up to 3650) the app remembers it for that many days after it was last heard, also when the uploads are deleted: its address, name and vendor, what it is taken for, and when, how often and how strongly it was heard, but never where. Not remembered beyond their uploads are Bluetooth addresses that are not known to be fixed, nameless Wi-Fi addresses that a device made up, and networks whose name asks to be left alone (`_nomap`, `_optout`). An upload that you delete yourself is forgotten at once |
 | `receiver_trusted_proxies` | Addresses or CIDR ranges of reverse proxies in front of the upload port. Only their `X-Forwarded-For` is believed. Empty by default |
 | `receiver_first_seen_events` | Off by default. When on, each upload's devices the receiver has not seen before become events of a "New device seen" entity in Home Assistant, at most 20 per upload. An event carries a pseudonymous device key (an HMAC under a key kept in the app's data), the radio, detection category, vendor, signal and time: never the address, network name, position or uploading node. A network whose name asks not to be mapped (`_nomap`, `_optout`) makes no event. **Home Assistant's recorder keeps these events for its own history period, outside the receiver's retention**: the receiver deleting an upload does not delete the events it caused |
+| `receiver_home_assistant_details` | Off by default. When on, each sender of the receiver becomes a device in Home Assistant, with whether it is connected, when its last data came, its open findings, and how many trackers, cameras, networks and so on it heard within the last hour; and each new finding becomes an event of a "New finding" entity, with its rule and how it is rated. The names that you gave the senders are published; an address, a network name or a position never is. **Home Assistant's recorder keeps this for its own history period, outside the receiver's retention**. See [`../docs/mqtt-topics.md`](../docs/mqtt-topics.md#senders-and-new-findings-opt-in) |
+| `radio_enabled` / `radio_stick` | The software radio, off by default, and the one USB device that the app may open for it. Choose the stick in the app under **Radio → Set up**, which sets both. If the app does not start because this device is missing, plug it in or clear `radio_stick`. See below |
+| `radio_machines` | Off by default. Lets radios on other machines into the app, at the port `8444/tcp` under Network. Open and close it in the app under **Radio → Set up**, which sets the option and the port together |
+| `radio_decoders` | On by default, and used only while the radio is on. The programs that make sense of what the radio picks up: weather sensors, aircraft, ships, amateur positions and LoRa. Each waits until you set it up in the app under **Radio → Decoders**. Switched off, they save about 130 MB of memory |
 | `map_tile_url` | The map's tile server, as a template with `{z}`, `{x}` and `{y}`, and optionally `{r}` where the server's name for a tile of twice the detail has `@2x` (`{y}{r}.png`): the map asks for those on a high-density screen. Unset by default: the map draws its points on a plain grid and fetches nothing, because every tile request tells the tile server which area you are looking at. `https`, or `http` to a private or loopback IP address only. A template the app does not accept is not used, and the map says why |
 | `map_tile_attribution` | The credit line the tile provider asks for, shown on the map |
 
@@ -351,9 +368,13 @@ connects when the cause is gone.
 | `MQTT-10` | The broker's registration could not be read from the Supervisor: it refused, did not answer, or returned something unusable | Checked again by itself. If it stays, restart the app, or use `tls`. On the standalone bridge, which has no Supervisor, `homeassistant` cannot work: use `tls` |
 | `MQTT-11` | The broker on this host was registered by an app other than the one accepted, and the finding names it | If that app is this host's broker, set `mqtt_service_provider` to the name shown. Otherwise use `tls` |
 | `MQTT-12` | `mqtt_connection` is `homeassistant` and `mqtt_plain_text` is on: the announced broker and your own cannot both be used | For your own broker without TLS, set `mqtt_connection` to `tls`. For the announced one, switch `mqtt_plain_text` off |
-| `BLE-01` | `transport` is `ble`, and the host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine), or use `uart`. A Biscuit reached through Bluetooth proxies needs no adapter: add it under **Devices**. Checked again by itself |
+| `BLE-01` | The host has no Bluetooth adapter, or Bluetooth (BlueZ) is not running or switched off. Discovery is retried less often, up to every 15 minutes, and logged again only if the cause changes | Give the host a working adapter (pass a USB adapter through to a virtual machine). A Biscuit reached through Bluetooth proxies needs no adapter: add it under **Devices**. Checked again by itself |
+| `STO-04` | The upload receiver refuses uploads because there is no room for them: less than 2 GiB of the disk are free, which Home Assistant needs for its backups and updates, or the uploads and their index take all of the 8 GiB that they may. The finding says which. Nodes are asked to send again later, retention goes on, and what is stored can be looked at. If the app was started without a free byte on the disk, only retention goes on | For the disk, make room, for example by deleting old backups. For the 8 GiB, delete uploads on the **Uploads** page or set `receiver_retention_days` to fewer days. Checked again by itself; for the disk, the finding goes when about 256 MiB more than the 2 GiB are free |
+| `STO-05` | The upload receiver found data that a newer release of the app wrote: its index, its upload nodes, its saved searches or its lookup lists. This happens when an older release is put back. The finding names the part and both versions. The receiver leaves that part as it is and refuses what would change it; with the index or the nodes that is every upload, and with the index no upload is deleted after its period either | Update the app to that release or a later one, or restore a backup of the app from before it, which also removes every upload received since that backup ([what still works meanwhile](../receiver/README.md#data-from-a-newer-release)) |
+| `STO-06` | The index of the uploads is damaged, for example by a memory card that wears out or a power cut. Every upload is refused, and none can be looked at. The uploads themselves are kept apart from the index and are still there | Open the app's **Dashboard** page and choose **Make the index anew**. Reviews and notes are kept beside the uploads too and come back with them; those of an index that was damaged before 1.0.0-alpha.11 first ran are taken from it as far as they can be read. The audit trail is only in the index and is taken over as far as it can be read; the page says how much was not. If this comes back, replace the disk or card ([details](../receiver/README.md#making-the-index-anew)) |
 | `HOST-01` | This system does not hold the app to its AppArmor profile. Everything works, and nothing but the app's own code keeps it away from Home Assistant's passwords and sign-in tokens (see "What the app can reach in Home Assistant's configuration") | Run the app on Home Assistant OS, or on a system that has AppArmor switched on |
 | `HOST-02` | Home Assistant's Supervisor does not say whether the person who opened the page is an administrator, or could not be asked for its version. Everything but the Overview and What's new is for administrators, so it stays closed. The app goes on working | Update the Supervisor to 2026.10.4 or later, then load the page again |
+| `HOST-03` | Home Assistant's Supervisor gave the app no way to reach it. Biscuits in Home Assistant, the broker on this host and every page for administrators need that | Update the app. If there is no update, report it with the version of your Supervisor (**Settings → About**) |
 | `APP-01` | A fault in the app ended a part of it, which the finding names, and the app started that part again | Nothing, if it goes away by itself within 15 minutes. If it stays or comes back, restart the app and report it with the log, which has the cause |
 
 The part that carries out commands is started again once. If it ends a second
@@ -393,15 +414,15 @@ restart of the app.
   lost until you connect again.
 
 An automation can follow the **Biscuit link** entity: `connected`,
-`reconnecting`, `released` or `disconnected`.
+`reconnecting`, `pending` (released, and not back yet) or `disconnected`.
 
 ### If the app stops straight after starting
 
 A setting the app cannot run with at all stops it, and the Log tab says
 which on one line. A line that begins `run.sh: error:` names an option of the
 wrong type or a missing options file. A line with `configuration error:` comes
-from the bridge and names its own setting, for example a `transport` that is
-neither `ble` nor `uart`. Correct the option and start the app again. A line that
+from the bridge and names its own setting, for example a `node_id` with a character that
+it cannot have. Correct the option and start the app again. A line that
 says that a part the app cannot do without ended again is a fault in the app and
 not a setting: see `APP-01` above.
 
@@ -413,17 +434,28 @@ its own listener: it is not part of the web UI and does not go through ingress.
 [`../receiver/README.md`](../receiver/README.md) describes what it checks and
 stores.
 
-It is off until you do three things:
+It is off until you do two things, both under **Upload nodes** in the app's interface:
 
-1. **Give it a certificate.** It serves HTTPS only; there is no option for
-   plain HTTP. Put a certificate and key under `/ssl` and point the two options
-   at them. Without them the receiver says so in the log and stays stopped,
-   and the rest of the app runs as before.
-2. **Set `receiver_enabled`** and, under **Network**, give port `8443/tcp` a
-   host port. Until you do, nothing outside the host can reach it.
-3. **Register each node** under **Upload nodes** in the app's interface. The
-   token is shown once: store it on the node. A lost token is replaced by
-   rotating it there.
+1. **Switch it on** there. That sets `receiver_enabled`, gives port `8443/tcp` a port of
+   the host, and starts the app again. The same two settings are on the app's
+   Configuration page in Home Assistant.
+2. **Register each node.** The page shows the token, once, with the address to send to and
+   what the node needs to check the certificate. A lost token is replaced by rotating it
+   there.
+
+**You need no certificate, and Home Assistant itself may be without HTTPS.** The receiver
+serves HTTPS only, and makes a certificate of its own for that. It is on no public list, so a
+node has to be told which one it is: the page has it as a file and as a fingerprint. If you
+have a certificate for the host's name, put it under `/ssl`: `receiver_certificate` set to
+`auto` takes it if both files are there at the first start of the receiver. After that it stays
+with the one it began with, because the nodes know that one. `own` and `ssl` choose by hand.
+The app's own certificate is in the app's data, so it is in your backups and comes back with them.
+
+**For a program that cannot be told to trust that certificate** there is **Add a file** under
+**Uploads**: save the drive there, and choose the file in the browser. That needs no port, no
+token and no certificate, only a receiver that is on.
+
+If the receiver does not run, **Upload nodes** says why.
 
 A node then uploads to
 `https://<host>:<port>/api/biscuit_wardrive/v1/ingest` with
@@ -431,11 +463,16 @@ A node then uploads to
 
 Once it is on, Home Assistant gains a second device, "<node name> upload
 receiver", with the receiver's counters: uploads and observations held, nodes
-registered, archive size and share of its limit, and whether it is running.
-They are counts only: no node name, token, address or position is published.
+registered, the size of the archive, how much of the storage limit is used, and whether it
+is running.
+How many findings are open is among them. They are counts only: no node name, token,
+address or position is published, unless you switch on
+`receiver_home_assistant_details`, which adds the senders by name.
 One of them, **Retention problem**, turns on if a retention run could not
-delete something that was due; build an alert on it. Switching the receiver
-off again removes the device's entities.
+delete something that was due; build an alert on it. Let the alert cover
+"unavailable" too: the entities are unavailable while the receiver has no index to count
+in (`STO-05`, `STO-06`, and `STO-04` if the app was started on a full disk), and while `STO-05` names the index nothing is deleted. Switching
+the receiver off again removes the device's entities.
 [`../docs/mqtt-topics.md`](../docs/mqtt-topics.md) lists them.
 
 The receiver runs under the app's supervisor beside the bridge. If it crashes
@@ -444,6 +481,21 @@ the log says so, and the bridge keeps running either way. A change to its
 options takes effect when the app restarts. Its archive, index and node
 credentials (stored as digests) are in `/data/receiver`, so they are part of
 Home Assistant backups.
+
+**What your own devices hear** can be kept as well: this app's Biscuit, those in Home
+Assistant, the boards and the decoders of the radio. Each has a switch under **Upload nodes**,
+and all are off. It lies in the same archive and is deleted at the same age. Wi-Fi clients,
+key fobs and tyre sensors are never kept.
+
+**While a backup copies the app's files, uploads are refused** (`503 backup_running`), so that
+what is in the backup belongs together. Nodes send again a minute later. That takes as long as
+copying the files does. After a restore, the uploads received since the backup are gone, and
+so are the tokens of nodes that were added since.
+
+**The archive and its index may take 8 GiB together**, and 2 GiB of the disk are always left
+free. The index is by far the larger part, about twelve times the size of the uploads, so
+8 GiB are enough for some 600 MiB of them. If that is not enough, set
+`receiver_retention_days` to fewer days or delete uploads by hand.
 
 For a bug report, **Download support diagnostics** on the same page gives a
 small JSON file with the receiver's settings, versions, counts and sizes. It
@@ -457,6 +509,26 @@ rates, but it has no limit on the number of simultaneous connections: for an
 internet-facing port, put a reverse proxy in front and list it in
 `receiver_trusted_proxies`.
 
+### The radio
+
+With an RTL-SDR stick in the machine that runs Home Assistant, the app shows the spectrum
+and a waterfall, scans, and plays FM radio. It only receives. Choose the stick under
+**Radio → Set up** in the app; everything else is described in
+[the radio in the app](../docs/sdr/IN_THE_APP.md). No real stick has been tried yet.
+
+- The app may open that one USB device and no other. It has no `usb` in its manifest.
+- A small computer near the antenna can
+  [bring its radios](../docs/sdr/IN_THE_APP.md#3-radios-on-other-machines) into the app. The
+  port for that is closed until you open it. Nobody gets in without a text that works
+  once, and your yes.
+- The radio is six programs beside the bridge. Each has a user of its own, no
+  token, and a security profile that keeps it away from the app's files and from Home
+  Assistant's. The one with that port runs only while it is open, and the others have no network.
+- If the stick is missing when the app is started, Home Assistant does not start the app.
+  The app therefore takes a missing stick out of the option when it stops.
+- Its settings are in `/data/radio` and in backups, and so is the key of its certificate for
+  other machines (`/data/radio-gate`). What scans have heard is left out.
+
 ### Secrets and state
 
 - The Supervisor stores options, including the two masked ones, in
@@ -465,14 +537,18 @@ internet-facing port, put a reverse proxy in front and list it in
   never written into the rendered `/data/bridge.toml` and never logged.
 - With `homeassistant`, the bridge reads the broker's registration, including
   the service account's password, from the Supervisor before each connection
-  attempt, using the token every app is started with. It keeps the password in
-  memory only. The one other thing it asks of the Supervisor itself, once, is to
-  show this app in the sidebar. The app holds no Supervisor API role.
-- With the same token it talks to Home Assistant's own API
-  (`homeassistant_api: true`), where the token has an administrator's rights. It
-  uses it for the Biscuits in Home Assistant, to ask which version of its
-  integration is loaded, to put up the notification about a restart, and to
-  restart Home Assistant when an administrator presses the button.
+  attempt. It keeps the password in memory only. It asks two other things of the
+  Supervisor itself: its version, on which it rests whether the app knows who is an
+  administrator, and, once, to show this app in the sidebar. The app holds no
+  Supervisor API role.
+- Through the Supervisor it also talks to Home Assistant's own API
+  (`homeassistant_api: true`), with an administrator's rights. It uses it for
+  the Biscuits in Home Assistant, to ask which version of its integration is
+  loaded, to put up the notification about a restart, and to restart Home
+  Assistant when an administrator presses the button.
+- It reaches the Supervisor through a socket that a Supervisor of November 2026 or
+  later puts into the container of every app. With an older one it uses the host's
+  internal network and the token every app is started with.
 - **MAC hash key.** In `hashed` mode the bridge replaces each MAC address with a
   keyed hash. Leave `mac_hash_key` empty and the app generates a random 256-bit
   key on first start and keeps it in `/data/mac_hash.key` (mode 600). Pseudonyms
@@ -497,8 +573,10 @@ internet-facing port, put a reverse proxy in front and list it in
 Every pull request builds the image for `amd64` and `aarch64`, runs the bridge
 and receiver test suites on the image's own interpreter, starts the app against
 a real mutual-TLS broker, switches the receiver on and uploads to it with a
-token issued through the UI, starts it as a first install and as a stock
+token issued through the UI, switches the radio on without a stick and looks at the user,
+the profile and the environment of each of its programs, lets another machine join it, starts it as a first install and as a stock
 install (the `homeassistant` profile against a plain broker announced by a
-stand-in Supervisor), has it install and remove the integration in a
-stand-in configuration folder under its AppArmor profile, and scans the image for vulnerabilities. See
+stand-in Supervisor, over the network with a token and over a socket without
+one), has it install and remove the integration in a stand-in configuration
+folder under its AppArmor profile, and scans the image for vulnerabilities. See
 [testing](../docs/testing.md).

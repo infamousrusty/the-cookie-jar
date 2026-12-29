@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://the-cookie-jar/contracts/sdr/decoder-kind.v1.schema.json",
+  "$ref": "#/$defs/DecoderKind",
+  "$defs": {
+    "DecoderKind": {
+      "title": "DecoderKind",
+      "description": "A decoder that this platform has.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "about": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "program": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "licence": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "content": {
+          "$ref": "#/$defs/ContentClass"
+        },
+        "places": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecoderPlace"
+          },
+          "maxItems": 32,
+          "minItems": 1
+        },
+        "subjects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecoderSubject"
+          }
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 500,
+              "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "v",
+        "kind",
+        "title",
+        "about",
+        "program",
+        "licence",
+        "content",
+        "places",
+        "subjects"
+      ],
+      "additionalProperties": false
+    },
+    "ContentClass": {
+      "title": "ContentClass",
+      "description": "How far something heard reaches into what somebody said or owns.\n\nThe switches for storing, showing and passing on work by this class and not\nby decoder, so a new decoder cannot widen what is kept.",
+      "enum": [
+        "beacon",
+        "identifier",
+        "message",
+        "signal",
+        "speech"
+      ]
+    },
+    "DecoderPlace": {
+      "title": "DecoderPlace",
+      "description": "Where a decoder can listen, and how much of the band it needs there.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "frequency_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "bandwidth_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "sample_rate_sps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        }
+      },
+      "required": [
+        "name",
+        "frequency_hz",
+        "bandwidth_hz",
+        "sample_rate_sps"
+      ],
+      "additionalProperties": false
+    },
+    "DecoderSubject": {
+      "title": "DecoderSubject",
+      "description": "What a decoder can tell of one sort of thing. Nothing else is kept.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+        },
+        "id_mode": {
+          "$ref": "#/$defs/IdMode"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?:[a-z][a-z0-9_]{0,47})$(?!\\n)"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "id_mode",
+        "fields"
+      ],
+      "additionalProperties": false
+    },
+    "IdMode": {
+      "title": "IdMode",
+      "description": "What ``subject`` is.",
+      "enum": [
+        "hashed",
+        "none",
+        "plain"
+      ]
+    }
+  }
+}

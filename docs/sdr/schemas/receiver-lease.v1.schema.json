@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://the-cookie-jar/contracts/sdr/receiver-lease.v1.schema.json",
+  "$ref": "#/$defs/ReceiverLease",
+  "$defs": {
+    "ReceiverLease": {
+      "title": "ReceiverLease",
+      "description": "The right to control one radio, for a short time and renewed.\n\n``term`` rises with every start of the controller, ``fence`` with every lease\nof a device. A command carries both, and the agent compares them at the moment\nit applies the command. One that was on its way when the lease changed hands\ndoes nothing. The times are for people: a lease runs out by a clock that does\nnot jump.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "lease_id": {
+          "type": "string",
+          "pattern": "^(?:l_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "purpose": {
+          "$ref": "#/$defs/LeasePurpose"
+        },
+        "holder_id": {
+          "type": "string",
+          "pattern": "^(?:(u_|j_|dc_)[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "holder_name": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "term": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "fence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "acquired_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "v",
+        "lease_id",
+        "device_id",
+        "purpose",
+        "holder_id",
+        "holder_name",
+        "term",
+        "fence",
+        "acquired_at",
+        "expires_at"
+      ],
+      "additionalProperties": false
+    },
+    "LeasePurpose": {
+      "title": "LeasePurpose",
+      "description": "Why a radio is held. The order is the order of rights: see ``PRIORITY``.",
+      "enum": [
+        "decoder",
+        "manual",
+        "scan"
+      ]
+    }
+  }
+}

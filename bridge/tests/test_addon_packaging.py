@@ -49,8 +49,10 @@ S6 = ADDON / "s6-overlay"
 SERVICE = S6 / "s6-rc.d" / "receiver"
 
 # The receiver's own loader, to check what receiver.sh renders. It is a
-# separate package with no dependency beyond the standard library here.
+# separate package.
 sys.path.insert(0, str(REPO / "receiver"))
+from wardrive_receiver.service import certificate as receiver_certificate  # noqa: E402
+from wardrive_receiver.service import server as receiver_server  # noqa: E402
 from wardrive_receiver.service import settings as receiver_settings  # noqa: E402
 
 MANIFEST = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
@@ -64,8 +66,9 @@ PUBLISHED_IMAGE = "ghcr.io/infamousrusty/the-cookie-jar-addon"
 
 
 def test_base_image_is_named_and_pinned_by_digest():
-    froms = re.findall(r"^FROM\s+(\S+)", DOCKERFILE, flags=re.MULTILINE)
-    assert len(froms) == 1
+    # The stage that compiles the radio's libraries has the same one, on the machine that builds.
+    froms = re.findall(r"^FROM (?:--platform=\S+ )?(\S+)", DOCKERFILE, flags=re.MULTILINE)
+    assert len(froms) == 2 and len(set(froms)) == 1
     assert re.fullmatch(
         r"ghcr\.io/home-assistant/base-python:[\w.\-]+@sha256:[0-9a-f]{64}", froms[0]
     ), froms[0]
@@ -97,7 +100,7 @@ def test_dependencies_install_from_wheels_only_and_pip_is_removed():
 # -- the dependency lock ---------------------------------------------------------
 
 LOCK = ADDON / "requirements.txt"
-RANGE_FILES = (REPO / "bridge" / "requirements.txt", REPO / "receiver" / "requirements.txt")
+RANGE_FILES = tuple(REPO / part / "requirements.txt" for part in ("bridge", "receiver", "sdr"))
 
 
 def _logical_lines(text: str) -> list[str]:
@@ -133,9 +136,16 @@ def _ranges() -> list[Requirement]:
 
 
 def test_the_image_installs_the_lock_and_nothing_else():
-    # One pip run, from one file: both programs share one interpreter, and a
-    # second run could leave one program's floor unmet.
-    installs = re.findall(r"pip3 install[^&]*", DOCKERFILE)
+    # One pip run, from one file: all programs share one interpreter, and a
+    # second run could leave one program's floor unmet. What compiles the radio's
+    # libraries is another stage, of which only their folder is taken over.
+    _, app = DOCKERFILE.split("\nFROM ghcr.io/")
+    assert re.findall(r"COPY --from=radio (\S+)", app) == [
+        "/out/lib/",
+        "/out/bin/",
+        "/out/sources/",
+    ]
+    installs = re.findall(r"pip3 install[^&]*", app)
     assert len(installs) == 1
     install = " ".join(installs[0].replace("\\", " ").split())
     assert re.findall(r"-r (\S+)", install) == ["requirements.txt"]
@@ -174,7 +184,7 @@ def test_the_lock_names_no_index_no_path_and_no_url():
         assert "://" not in line and " @ " not in line, line
 
 
-def test_the_lock_satisfies_both_programs_version_ranges():
+def test_the_lock_satisfies_every_programs_version_ranges():
     """A range raised in either requirements file must be followed by the lock.
 
     This is what fails when a floor moves (for instance the receiver's aiohttp
@@ -182,7 +192,13 @@ def test_the_lock_satisfies_both_programs_version_ranges():
     """
     pins = _locked()
     ranges = _ranges()
-    assert {canonicalize_name(r.name) for r in ranges} >= {"aiohttp", "bleak", "paho-mqtt"}
+    assert {canonicalize_name(r.name) for r in ranges} >= {
+        "aiohttp",
+        "bleak",
+        "msgspec",
+        "numpy",
+        "paho-mqtt",
+    }
     for requirement in ranges:
         key = canonicalize_name(requirement.name)
         assert key in pins, f"{requirement.name} is required but not locked"
@@ -191,9 +207,9 @@ def test_the_lock_satisfies_both_programs_version_ranges():
             f"the lock has {requirement.name} {version}, outside {requirement.specifier}: "
             "run scripts/lock_addon.sh"
         )
-    # Both floors for the one package the two programs share are met at once.
+    # All floors for the one package that the programs share are met at once.
     shared = [r for r in ranges if canonicalize_name(r.name) == "aiohttp"]
-    assert len(shared) == 2 and all(r.specifier.contains(pins["aiohttp"][0]) for r in shared)
+    assert len(shared) == 3 and all(r.specifier.contains(pins["aiohttp"][0]) for r in shared)
 
 
 def test_the_lock_was_compiled_for_the_images_python():
@@ -206,9 +222,9 @@ def test_the_lock_was_compiled_for_the_images_python():
     assert header.group(1) == base.group(1), "recompile the lock: scripts/lock_addon.sh"
 
 
-def test_the_lock_is_compiled_from_the_two_range_files_and_nothing_else():
+def test_the_lock_is_compiled_from_the_range_files_and_nothing_else():
     source = _logical_lines((ADDON / "requirements.in").read_text(encoding="utf-8"))
-    assert source == ["-r ../bridge/requirements.txt", "-r ../receiver/requirements.txt"]
+    assert source == [f"-r ../{path.relative_to(REPO)}" for path in RANGE_FILES]
 
 
 def test_the_lock_script_keeps_to_pypi_a_cooldown_and_the_pinned_tool():
@@ -251,7 +267,7 @@ def test_the_bridge_stays_the_main_program_and_the_receiver_is_a_service():
     assert re.search(r'^CMD \["/run\.sh"\]$', DOCKERFILE, flags=re.MULTILINE)
     assert "ENTRYPOINT" not in DOCKERFILE  # the base image's s6 init
     assert "COPY rootfs/wardrive_receiver/ ./wardrive_receiver/" in DOCKERFILE
-    assert "COPY run.sh receiver.sh /" in DOCKERFILE
+    assert "COPY run.sh receiver.sh radio.sh backup.sh this-copy.sh /" in DOCKERFILE
     assert "COPY start_receiver.py /usr/local/bin/wardrive-receiver\n" in DOCKERFILE
     assert "COPY s6-overlay/ /etc/s6-overlay/" in DOCKERFILE
 
@@ -270,7 +286,9 @@ def test_the_service_definition_is_complete():
     # under s6-rc.d still works but is deprecated and warns on every start.
     assert (S6 / "user-bundles.d" / "user" / "contents.d" / "receiver").exists()
     assert not (S6 / "s6-rc.d" / "user").exists()
-    everything = sorted(str(p.relative_to(S6)) for p in S6.rglob("*") if p.is_file())
+    # The radio's services are test_addon_radio.py's.
+    files = sorted(str(p.relative_to(S6)) for p in S6.rglob("*") if p.is_file())
+    everything = [name for name in files if "/radio-" not in name]
     assert everything == [
         "s6-rc.d/receiver/dependencies.d/base",
         "s6-rc.d/receiver/finish",
@@ -329,10 +347,15 @@ def test_manifest_identity_and_init():
 
 
 def test_the_store_shows_a_pre_release_as_experimental():
-    # And a stable release not: the key goes with the first one.
-    assert Version(MANIFEST["version"]).is_prerelease == (
-        MANIFEST.get("stage", "stable") == "experimental"
-    )
+    """And a stable release not: the key goes with the first one.
+
+    The pull request that ends the pre-releases changes the settings one release before the
+    version follows. In between either is right (docs/security/governance.md, section 4a).
+    """
+    settings = json.loads((REPO / "release-please-config.json").read_text(encoding="utf-8"))
+    now = Version(MANIFEST["version"]).is_prerelease
+    if settings["packages"]["."]["prerelease"] is now:
+        assert (MANIFEST.get("stage", "stable") == "experimental") is now
 
 
 def test_breaking_versions_are_written_as_this_project_writes_versions():
@@ -439,10 +462,6 @@ def test_breaking_releases_are_found_as_release_please_writes_them():
     assert _breaking_releases(notes) == {"1.0.0-alpha.10", "0.9.0"}
 
 
-def test_the_store_says_what_stage_the_app_is_at():
-    assert (MANIFEST["stage"] == "experimental") == ("-" in MANIFEST["version"])
-
-
 def test_the_app_and_the_integration_ask_for_the_same_home_assistant():
     # The app installs the integration, so it must not go where that cannot run.
     hacs = json.loads((REPO / "hacs.json").read_text(encoding="utf-8"))
@@ -457,35 +476,44 @@ def test_the_image_carries_the_integration_and_its_installer():
     assert "/usr/local/bin/install-integration" in RUN_SH.read_text(encoding="utf-8")
 
 
-def test_the_only_port_is_the_upload_receiver_and_it_is_not_published():
-    # The UI is ingress only. The receiver's port exists so an operator can
-    # give it a host port; until they do, nothing outside the host reaches it.
-    assert MANIFEST["ports"] == {"8443/tcp": None}
+def test_the_ports_are_for_uploads_and_radios_and_none_is_published():
+    # The UI is ingress only. These two exist so that somebody can give them a
+    # host port; until they do, nothing outside the host reaches them.
+    assert MANIFEST["ports"] == {"8443/tcp": None, "8444/tcp": None}
     assert set(MANIFEST["ports_description"]) == set(MANIFEST["ports"])
 
 
 def test_the_receiver_is_off_by_default_and_has_no_plain_http_option():
     assert MANIFEST["options"]["receiver_enabled"] is False
     assert MANIFEST["schema"]["receiver_enabled"] == "bool"
+    # Nobody has to have a certificate: the app makes one.
+    assert MANIFEST["schema"]["receiver_certificate"] == "list(auto|own|ssl)"
+    assert MANIFEST["options"]["receiver_certificate"] == "auto"
     for name in ("receiver_tls_cert", "receiver_tls_key"):
         # Under the read-only /ssl share, like every other certificate.
         assert MANIFEST["schema"][name] == "match(^/ssl/.+$)"
         assert MANIFEST["options"][name].startswith("/ssl/")
     assert MANIFEST["schema"]["receiver_retention_days"] == "int(1,365)"
+    assert MANIFEST["schema"]["receiver_remember_devices_days"] == "int(0,3650)"
+    assert MANIFEST["options"]["receiver_remember_devices_days"] == 0
     assert MANIFEST["options"]["receiver_trusted_proxies"] == []
     receiver_options = {name for name in MANIFEST["schema"] if name.startswith("receiver_")}
     assert receiver_options == {
         "receiver_enabled",
+        "receiver_certificate",
         "receiver_tls_cert",
         "receiver_tls_key",
         "receiver_retention_days",
+        "receiver_remember_devices_days",
         "receiver_trusted_proxies",
         "receiver_first_seen_events",
+        "receiver_home_assistant_details",
     }
     # Opt-in: once published, events sit in Home Assistant's recorder,
     # outside the receiver's retention (decided 2026-12-15).
-    assert MANIFEST["options"]["receiver_first_seen_events"] is False
-    assert MANIFEST["schema"]["receiver_first_seen_events"] == "bool"
+    for option in ("receiver_first_seen_events", "receiver_home_assistant_details"):
+        assert MANIFEST["options"][option] is False
+        assert MANIFEST["schema"][option] == "bool"
     translated = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
     assert set(MANIFEST["schema"]) <= set(translated["configuration"])
 
@@ -675,6 +703,24 @@ def test_capturing_is_off_unless_switched_on(launch, monkeypatch):
         proc, started = launch(options)
         assert proc.returncode == 0, proc.stderr
         assert _load(launch, started, monkeypatch).capture.enabled is expected
+
+
+def test_the_app_is_given_the_ports_of_the_boards_and_no_other(launch, monkeypatch):
+    assert MANIFEST["options"]["board_ports"] == []
+    assert MANIFEST["schema"]["board_ports"] == ["device(subsystem=tty)"]
+    # Each of these would open every device of its kind.
+    assert not {"uart", "usb", "devices", "full_access", "privileged"} & set(MANIFEST)
+    before = _options()
+    del before["board_ports"]
+    port = "/dev/serial/by-id/usb-Example_0001-if00"
+    for options, expected in ((before, ()), (_options(board_ports=[port]), (port,))):
+        proc, started = launch(options)
+        assert proc.returncode == 0, proc.stderr
+        boards = _load(launch, started, monkeypatch).boards
+        assert boards.ports == expected
+        assert boards.registry == str(launch.data / "devices.json")
+    for wrong in ("/dev/ttyACM0", [1], {"a": 1}):
+        assert launch(_options(board_ports=wrong))[0].returncode != 0
 
 
 def test_the_ui_accepts_the_ingress_gateway_and_nobody_else(launch, monkeypatch):
@@ -928,11 +974,51 @@ def test_missing_options_file_is_an_error(launch):
 def test_the_admin_ui_is_told_where_the_receiver_is_only_when_it_runs(launch, monkeypatch):
     proc, started = launch(_options())
     assert proc.returncode == 0, proc.stderr
-    assert _load(launch, started, monkeypatch).receiver.admin_socket is None
+    receiver = _load(launch, started, monkeypatch).receiver
+    assert receiver.admin_socket is None
+    # What it had announced to Home Assistant is taken back while it is off.
+    assert receiver.announced.endswith("/senders-announced.json")
 
     proc, started = launch(_options(receiver_enabled=True))
     assert proc.returncode == 0, proc.stderr
-    assert _load(launch, started, monkeypatch).receiver.admin_socket == RECEIVER_SOCKET
+    receiver = _load(launch, started, monkeypatch).receiver
+    assert receiver.admin_socket == RECEIVER_SOCKET
+    assert receiver.keeping.endswith("/keeping.json")
+    assert receiver.announced.endswith("/senders-announced.json")
+
+
+def test_the_radio_is_offered_and_answers_only_when_it_is_on(launch, monkeypatch):
+    stick = "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1.4"
+    before = {k: v for k, v in _options().items() if not k.startswith("radio_")}
+    for options, socket, chosen in (
+        (before, "", ""),
+        (_options(), "", ""),
+        (_options(radio_stick=stick), "", stick),
+        (_options(radio_enabled=True), "/srv/radio/run/api/web.sock", ""),
+        (_options(radio_enabled=True, radio_stick=stick), "/srv/radio/run/api/web.sock", stick),
+        (_options(radio_enabled="true"), "", ""),
+    ):
+        proc, started = launch(options)
+        assert proc.returncode == 0, proc.stderr
+        radio = _load(launch, started, monkeypatch).radio
+        assert radio.offered is True
+        assert (radio.socket, radio.stick) == (socket, chosen)
+        assert radio.pages == "/app/radio_console"
+        assert radio.remembered == str(launch.data / "radio-stick")
+
+
+def test_the_bridge_waits_for_gateways_only_when_the_radio_lets_machines_in(launch, monkeypatch):
+    for radio, machines, socket in (
+        (None, None, ""),
+        (False, True, ""),
+        (True, False, ""),
+        (True, "true", ""),
+        (True, True, "/srv/radio/run/serial/bridge.sock"),
+    ):
+        options = _options(radio_enabled=radio, radio_machines=machines)
+        proc, started = launch(options)
+        assert proc.returncode == 0, proc.stderr
+        assert _load(launch, started, monkeypatch).boards.gateways == socket
 
 
 def test_the_app_shows_the_biscuits_home_assistant_reaches(launch, monkeypatch):
@@ -942,6 +1028,10 @@ def test_the_app_shows_the_biscuits_home_assistant_reaches(launch, monkeypatch):
     assert _load(launch, started, monkeypatch).homeassistant.devices is True
     manifest = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
     assert manifest["homeassistant_api"] is True
+    # Neither way to the Supervisor and to Home Assistant is switched off. The app
+    # linter allows no default to be repeated, so what is not there counts as on.
+    assert manifest.get("supervisor_api_tcp", True) is True
+    assert manifest.get("homeassistant_api_proxy", True) is True
     # Core API access only: no Supervisor API role is asked for.
     assert "hassio_api" not in manifest
     assert "hassio_role" not in manifest
@@ -1000,7 +1090,7 @@ def receiver(tmp_path):
     the receiver would get.
     ``run.cert`` and ``run.key`` are files that exist, for the TLS options.
     """
-    for tool in ("bash", "jq"):
+    for tool in ("bash", "jq", "openssl"):
         assert shutil.which(tool), f"{tool} is required to test addon/receiver.sh"
 
     data = tmp_path / "data"
@@ -1022,6 +1112,7 @@ def receiver(tmp_path):
         "PATH": os.environ["PATH"],
         "COOKIE_JAR_DATA_DIR": str(data),
         "COOKIE_JAR_RECEIVER": str(stub),
+        "COOKIE_JAR_RECEIVER_STOPPED": str(tmp_path / "run" / "stopped"),
         "TZ": "Europe/London",
         # What the container has and the receiver must not get.
         "SUPERVISOR_TOKEN": "supervisor-token",
@@ -1045,6 +1136,7 @@ def receiver(tmp_path):
         return proc, started
 
     run.data, run.cert, run.key = data, cert, key
+    run.stopped = tmp_path / "run" / "stopped"
     return run
 
 
@@ -1078,6 +1170,7 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
         _receiver_options(
             receiver,
             receiver_retention_days=30,
+            receiver_remember_devices_days=400,
             receiver_trusted_proxies=["192.0.2.10", "10.0.0.0/8"],
         )
     )
@@ -1090,7 +1183,7 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
 
     cfg = receiver_settings.load(rendered)
     assert str(cfg.ingest.host) == "0.0.0.0"
-    assert [f"{cfg.ingest.port}/tcp"] == list(MANIFEST["ports"])
+    assert f"{cfg.ingest.port}/tcp" == next(iter(MANIFEST["ports"]))
     assert (cfg.ingest.tls_cert, cfg.ingest.tls_key) == (receiver.cert, receiver.key)
     assert cfg.ingest.require_https is True
     assert [str(network) for network in cfg.ingest.trusted_proxies] == [
@@ -1100,6 +1193,7 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
     # State on the persistent volume, in its own directory.
     assert cfg.storage.data_dir == receiver.data / "receiver"
     assert cfg.storage.retention_days == 30
+    assert cfg.storage.remember_devices_days == 400
     # Where run.sh tells the admin UI to look.
     assert str(cfg.admin.socket) == RECEIVER_SOCKET
 
@@ -1136,24 +1230,34 @@ def test_the_receivers_program_is_the_package_and_nothing_the_caller_names(tmp_p
     assert asked.stderr == f"error: configuration file not found: {missing}\n"
 
 
+#: The options that publish something of single things, and the settings that they become.
+_EVENTS = {
+    "first_seen_events": "first_seen",
+    "home_assistant_details": "home_assistant_details",
+}
+
+
 @pytest.mark.parametrize(
     ("options", "expected"),
-    [({}, False), ({"receiver_first_seen_events": True}, True)],
+    [({}, set()), *(({f"receiver_{one}": True}, {one}) for one in _EVENTS)],
 )
-def test_first_seen_events_are_rendered_off_unless_switched_on(receiver, options, expected):
+def test_events_are_rendered_off_unless_switched_on(receiver, options, expected):
     proc, started = receiver(_receiver_options(receiver, **options))
     assert proc.returncode == 0 and started is not None, proc.stderr
     cfg = receiver_settings.load(receiver.data / "receiver.toml")
-    assert cfg.events.first_seen is expected
+    is_on = {one for one, name in _EVENTS.items() if getattr(cfg.events, name)}
+    assert is_on == expected
     assert cfg.events.max_per_upload == 20
 
 
-def test_an_options_file_from_before_first_seen_events_renders_them_off(receiver):
+def test_an_options_file_from_before_the_events_renders_them_off(receiver):
     options = _receiver_options(receiver)
-    del options["receiver_first_seen_events"]
+    for one in _EVENTS:
+        del options[f"receiver_{one}"]
     proc, started = receiver(options)
     assert proc.returncode == 0 and started is not None, proc.stderr
-    assert receiver_settings.load(receiver.data / "receiver.toml").events.first_seen is False
+    events = receiver_settings.load(receiver.data / "receiver.toml").events
+    assert not any(getattr(events, name) for name in _EVENTS.values())
 
 
 def test_the_two_launchers_agree_on_the_admin_socket():
@@ -1172,13 +1276,100 @@ def test_tls_cannot_be_turned_off_from_the_options(receiver):
     assert ingest["tls_cert"] and ingest["tls_key"]
 
 
+def _ingest(receiver) -> dict:
+    return tomllib.loads((receiver.data / "receiver.toml").read_text(encoding="utf-8"))["ingest"]
+
+
+NOT_THERE = {"receiver_tls_cert": "/ssl/not-there.pem", "receiver_tls_key": "/ssl/nor-this.pem"}
+
+
+@pytest.mark.parametrize("missing", [["receiver_tls_cert"], ["receiver_tls_key"], list(NOT_THERE)])
+def test_without_a_certificate_the_app_makes_its_own_and_keeps_it(receiver, missing):
+    proc, started = receiver(_receiver_options(receiver, **{n: NOT_THERE[n] for n in missing}))
+    assert proc.returncode == 0 and started is not None, proc.stderr
+    own = receiver.data / "receiver" / "tls"
+    ingest = _ingest(receiver)
+    assert (ingest["tls_cert"], ingest["tls_key"]) == (
+        str(own / "certificate.pem"),
+        str(own / "key.pem"),
+    )
+    assert (ingest["certificate"], ingest["require_https"]) == ("own", True)
+    assert stat.S_IMODE((own / "key.pem").stat().st_mode) == 0o400
+    assert stat.S_IMODE(own.stat().st_mode) == 0o700
+    assert not receiver.stopped.exists()
+    # The receiver can load it, and what a sender is told is the same by openssl's reckoning.
+    receiver_server.build_tls_context(own / "certificate.pem", own / "key.pem")
+    shown = receiver_certificate.describe(own / "certificate.pem", "own")
+    look = "openssl x509 -noout -fingerprint -sha256 -ext subjectAltName -in certificate.pem"
+    text = subprocess.run(
+        look.split(),
+        cwd=own,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert shown["sha256"].upper() in text.replace(":", "")
+    assert "DNS:the-cookie-jar.internal" in text and "DNS:homeassistant.local" in text
+
+    # Senders know this one, so it stays, also when files appear under /ssl later on.
+    before = (own / "certificate.pem").read_bytes()
+    proc, _ = receiver(_receiver_options(receiver))
+    assert proc.returncode == 0, proc.stderr
+    assert (own / "certificate.pem").read_bytes() == before
+    assert _ingest(receiver)["certificate"] == "own"
+
+
+def test_a_certificate_that_is_there_at_the_first_start_is_the_one_from_then_on(receiver):
+    options = _receiver_options(receiver)
+    del options["receiver_certificate"]  # as an older release left them
+    proc, _ = receiver(options)
+    assert proc.returncode == 0, proc.stderr
+    assert _ingest(receiver)["certificate"] == "ssl"
+    assert not (receiver.data / "receiver" / "tls").exists()
+
+    # It goes away: the app's pages stay, and the page can say which one is used meanwhile.
+    receiver.key.unlink()
+    proc, started = receiver(options)
+    assert proc.returncode == 0 and started is not None
+    assert _ingest(receiver)["certificate"] == "ssl_missing"
+    assert "warning" in proc.stderr and str(receiver.key) in proc.stderr
+
+    receiver.key.write_text("key\n", encoding="utf-8")
+    proc, _ = receiver(options)
+    ingest = _ingest(receiver)
+    assert (ingest["certificate"], ingest["tls_cert"]) == ("ssl", str(receiver.cert))
+
+
+def test_the_operators_choice_of_a_certificate_goes_before_what_was_settled(receiver):
+    receiver(_receiver_options(receiver))
+    proc, _ = receiver(_receiver_options(receiver, receiver_certificate="own"))
+    assert proc.returncode == 0 and _ingest(receiver)["certificate"] == "own"
+    proc, _ = receiver(_receiver_options(receiver, receiver_certificate="ssl"))
+    assert proc.returncode == 0 and _ingest(receiver)["certificate"] == "ssl"
+
+
 @pytest.mark.parametrize("missing", ["receiver_tls_cert", "receiver_tls_key"])
-def test_a_missing_certificate_is_refused_in_words(receiver, missing):
-    proc, started = receiver(_receiver_options(receiver, **{missing: "/ssl/not-there.pem"}))
-    assert proc.returncode == 2  # refused: the finish script does not restart
-    assert started is None
-    assert missing in proc.stderr and "/ssl/not-there.pem" in proc.stderr
-    assert "HTTPS only" in proc.stderr
+def test_who_insists_on_a_file_that_is_not_there_is_told_which(receiver, missing):
+    proc, started = receiver(
+        _receiver_options(receiver, receiver_certificate="ssl", **{missing: NOT_THERE[missing]})
+    )
+    assert proc.returncode == 2 and started is None  # the finish script does not restart
+    assert NOT_THERE[missing] in proc.stderr
+    code, text = receiver.stopped.read_text(encoding="utf-8").splitlines()
+    assert code == "certificate_missing" and NOT_THERE[missing] in text
+    # And it is no longer so once it is put right.
+    proc, _ = receiver(_receiver_options(receiver))
+    assert proc.returncode == 0 and not receiver.stopped.exists()
+
+
+def test_a_certificate_that_was_made_by_half_is_made_again(receiver):
+    options = _receiver_options(receiver, **NOT_THERE)
+    receiver(options)
+    own = receiver.data / "receiver" / "tls"
+    (own / "certificate.pem").write_bytes(b"")
+    proc, _ = receiver(options)
+    assert proc.returncode == 0, proc.stderr
+    receiver_server.build_tls_context(own / "certificate.pem", own / "key.pem")
 
 
 @pytest.mark.parametrize(
@@ -1187,6 +1378,7 @@ def test_a_missing_certificate_is_refused_in_words(receiver, missing):
         ("receiver_retention_days", "14"),
         ("receiver_retention_days", 14.5),
         ("receiver_retention_days", None),
+        ("receiver_remember_devices_days", "90"),
         ("receiver_trusted_proxies", "192.0.2.10"),
         ("receiver_trusted_proxies", [1]),
         ("receiver_tls_cert", 5),
@@ -1195,6 +1387,7 @@ def test_a_missing_certificate_is_refused_in_words(receiver, missing):
         ("receiver_first_seen_events", "true"),
         ("receiver_first_seen_events", 1),
         ("receiver_first_seen_events", None),
+        ("receiver_home_assistant_details", "true"),
     ],
 )
 def test_a_receiver_option_of_the_wrong_type_stops_the_start(receiver, option, value):
@@ -1207,7 +1400,11 @@ def test_a_receiver_option_of_the_wrong_type_stops_the_start(receiver, option, v
     assert started is None
     # A bad option never replaces a good configuration, and leaves no debris.
     assert (receiver.data / "receiver.toml").read_bytes() == good
-    assert sorted(p.name for p in receiver.data.iterdir()) == ["options.json", "receiver.toml"]
+    assert sorted(p.name for p in receiver.data.iterdir()) == [
+        "options.json",
+        "receiver",
+        "receiver.toml",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1219,10 +1416,12 @@ def test_a_receiver_option_of_the_wrong_type_stops_the_start(receiver, option, v
     ],
 )
 def test_a_receiver_option_value_cannot_break_out_of_its_key(receiver, hostile):
-    proc, started = receiver(_receiver_options(receiver, receiver_tls_cert=hostile))
+    proc, started = receiver(
+        _receiver_options(receiver, receiver_tls_cert=hostile, receiver_certificate="ssl")
+    )
     # The file named does not exist, so the start is refused; what matters is
     # that the value stayed a value in what was rendered.
-    assert proc.returncode == 2 and started is None
+    assert proc.returncode == 2 and started is None, proc.stderr
     rendered = tomllib.loads((receiver.data / "receiver.toml").read_text(encoding="utf-8"))
     assert rendered["ingest"]["tls_cert"] == hostile
     assert rendered["ingest"]["require_https"] is True
@@ -1345,6 +1544,19 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "s6-overlay/s6-rc.d/receiver/type",
         "s6-overlay/s6-rc.d/receiver/dependencies.d/base",
         "s6-overlay/user-bundles.d/user/contents.d/receiver",
+        "radio.sh",
+        "backup.sh",
+        "this-copy.sh",
+        "start_radio.py",
+        "radio/build.sh",
+        "radio/build-decoders.sh",
+        "radio/compiler.txt",
+        "rootfs/radio_decoders.txt",
+        "rootfs/cookie_jar_sdr/controller/__main__.py",
+        "rootfs/radio_console/desk.js",
+        "s6-overlay/s6-rc.d/radio-agent/type",
+        "s6-overlay/s6-rc.d/radio-agent/dependencies.d/base",
+        "s6-overlay/user-bundles.d/user/contents.d/radio-agent",
     ):
         assert f"{slug}/{needed}" in names, needed
     # The changelog travels as a file, never as the repository's link: outside
@@ -1368,6 +1580,13 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "receiver.sh",
         "s6-overlay/s6-rc.d/receiver/run",
         "s6-overlay/s6-rc.d/receiver/finish",
+        "radio.sh",
+        "backup.sh",
+        "this-copy.sh",
+        "radio/build.sh",
+        "radio/build-decoders.sh",
+        "s6-overlay/s6-rc.d/radio-agent/run",
+        "s6-overlay/s6-rc.d/radio-agent/finish",
     ):
         assert modes[f"{slug}/{script}"] & 0o111, script
     assert not any("__pycache__" in n or n.endswith((".pyc", ".pyo")) for n in names)

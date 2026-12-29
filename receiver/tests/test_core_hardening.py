@@ -52,8 +52,10 @@ def test_detect_format_rejections():
         detect_format(b"x", "multipart/form-data")
     with pytest.raises(PayloadError, match="invalid_text_encoding"):
         detect_format(b"\xff\xfe\x00bad", "text/plain")
+    with pytest.raises(PayloadError, match="unable_to_detect_payload_format"):
+        detect_format(b"RSP:OK,1\nhello\n", None)
     with pytest.raises(PayloadError, match="no_supported_records"):
-        detect_format(b"STATUS:ok\nRSP:done", "text/plain")
+        parse_payload(b"STATUS:ok\nRSP:done", "text/plain")
 
 
 # --- parser: WiFi/AP frames -----------------------------------------------
@@ -71,18 +73,17 @@ def test_ap_and_nodeap_frames():
 @pytest.mark.parametrize(
     "line,err",
     [
-        (b"DATA:AP:N,not-a-mac,6,-50,[WPA2]", "invalid_bssid"),
+        (b"DATA:AP:N,not-a-mac,6,-50,[WPA2]", "invalid_address"),
         (b"DATA:AP:N,aa:bb:cc:dd:ee:ff,6,-200,[WPA2]", "invalid_rssi"),
-        (b"DATA:AP:N,aa:bb:cc:dd:ee:ff,200,-50,[WPA2]", "invalid_wifi_channel"),
-        (b"DATA:AP:N,aa:bb:cc:dd:ee:ff,x,-50,[WPA2]", "invalid_ap_numeric_field"),
-        (b"DATA:AP:N,aa:bb:cc:dd:ee:ff,6,-50,WPA2", "invalid_wifi_security"),
-        (b"DATA:AP:too,few,fields", "invalid_ap_field_count"),
-        (b"DATA:NODEAP:N,aa:bb:cc:dd:ee:ff,6,-50,[WPA2],bad", "invalid_node_mac"),
+        (b"DATA:AP:N,aa:bb:cc:dd:ee:ff,256,-50,[WPA2]", "invalid_channel"),
+        (b"DATA:AP:N,aa:bb:cc:dd:ee:ff,x,-50,[WPA2]", "invalid_channel"),
+        (b"DATA:AP:too,few,fields", "invalid_field_count"),
+        (b"DATA:NODEAP:N,aa:bb:cc:dd:ee:ff,6,-50,[WPA2],bad", "invalid_address"),
     ],
 )
 def test_ap_frame_rejections(line, err):
-    with pytest.raises(PayloadError, match=err):
-        extract_records(line, "biscuit_stream")
+    with pytest.raises(PayloadError, match=f"^{err}$"):
+        parse_payload(line, "text/plain")
 
 
 # --- parser: Bluetooth frames ---------------------------------------------
@@ -95,20 +96,22 @@ def test_bt_and_nodebt_frames():
         b"DATA:NODEBT:Tag,aa:bb:cc:dd:ee:ff,-55,BLE,11:22:33:44:55:66", "biscuit_stream"
     )
     assert nodebt[0]["NodeMAC"] == "11:22:33:44:55:66"
+    (untyped,) = extract_records(b"DATA:BT:N,aa:bb:cc:dd:ee:ff,-55,,SF=0a", "biscuit_stream")
+    assert (untyped["MAC"], untyped["Type"], untyped["SF"]) == ("aa:bb:cc:dd:ee:ff", "", "0a")
 
 
 @pytest.mark.parametrize(
     "line,err",
     [
-        (b"DATA:BT:N,bad-mac,-55,BLE", "invalid_bluetooth_mac"),
-        (b"DATA:BT:N,aa:bb:cc:dd:ee:ff,x,BLE", "invalid_bluetooth_rssi"),
-        (b"DATA:BT:N,aa:bb:cc:dd:ee:ff,-55,BLE,SF=zz", "invalid_sf_flags"),
-        (b"DATA:NODEBT:N,aa:bb:cc:dd:ee:ff,-55,BLE", "invalid_nodebt_field_count"),
+        (b"DATA:BT:N,bad-mac,-55,BLE", "invalid_address"),
+        (b"DATA:BT:N,aa:bb:cc:dd:ee:ff,x,BLE", "invalid_rssi"),
+        (b"DATA:BT:N,aa:bb:cc:dd:ee:ff,-55", "invalid_field_count"),
+        (b"DATA:NODEBT:N,aa:bb:cc:dd:ee:ff,-55,BLE", "invalid_address"),
     ],
 )
 def test_bt_frame_rejections(line, err):
-    with pytest.raises(PayloadError, match=err):
-        extract_records(line, "biscuit_stream")
+    with pytest.raises(PayloadError, match=f"^{err}$"):
+        parse_payload(line, "text/plain")
 
 
 # --- parser: Flock frames --------------------------------------------------
@@ -126,12 +129,12 @@ def test_flock_and_flocksig_frames():
 
 
 def test_flock_rejections():
-    with pytest.raises(PayloadError, match="invalid_flocksig_field_count"):
-        extract_records(b"DATA:FLOCKSIG:aa:bb:cc:dd:ee:ff,-60,6", "biscuit_stream")
-    with pytest.raises(PayloadError, match="unsupported_biscuit_frame"):
-        extract_records(b"DATA:MYSTERY:a,b,c", "biscuit_stream")
-    with pytest.raises(PayloadError, match="invalid_stream_line"):
-        extract_records(b"not a data line", "biscuit_stream")
+    with pytest.raises(PayloadError, match=r"^invalid_field_count$"):
+        parse_payload(b"DATA:FLOCKSIG:aa:bb:cc:dd:ee:ff,-60,6", "text/plain")
+    with pytest.raises(PayloadError, match=r"^unsupported_biscuit_frame$"):
+        parse_payload(b"DATA:MYSTERY:a,b,c", "text/plain")
+    with pytest.raises(PayloadError, match=r"^invalid_stream_line$"):
+        parse_payload(b"not a data line\nDATA:AP:x", "text/plain")
 
 
 # --- parser: CSV + JSON shapes --------------------------------------------

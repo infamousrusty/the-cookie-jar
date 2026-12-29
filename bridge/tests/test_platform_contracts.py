@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from biscuit_bridge.platform import (
@@ -20,8 +22,11 @@ from biscuit_bridge.platform import (
     new_device_id,
     new_ulid,
 )
-from biscuit_bridge.platform.capabilities import CAPABILITY_ID_RE
+from biscuit_bridge.platform.capabilities import CAPABILITY_ID_RE, _cap
+from biscuit_bridge.platform.details import DETAILS
+from biscuit_bridge.platform.details.ieee802154 import Ieee802154Detail
 from biscuit_bridge.platform.errors import ERROR_CODES
+from biscuit_bridge.platform.observation import KINDS
 
 # --- ids ---------------------------------------------------------------------
 
@@ -40,6 +45,15 @@ def test_device_id_format_and_entropy() -> None:
 )
 def test_bad_device_ids_rejected(value: str) -> None:
     assert not is_device_id(value)
+
+
+@pytest.mark.parametrize("more", ["\n", " ", "\r\n", "\x00", "A"])
+def test_a_name_with_something_behind_it_is_another(more: str) -> None:
+    assert not is_device_id(new_device_id() + more)
+    assert not is_ulid(new_ulid() + more)
+    assert not is_error_code("bad_value" + more)
+    with pytest.raises(ValueError):
+        _cap("wifi.scan" + more, CapabilityClass.PASSIVE, "")
 
 
 def test_ulid_is_monotonic_and_sortable() -> None:
@@ -82,7 +96,7 @@ def test_capability_ids_well_formed_and_unique() -> None:
     ids_seen = [c.id for c in CAPABILITIES]
     assert len(ids_seen) == len(set(ids_seen))
     for cid in ids_seen:
-        assert CAPABILITY_ID_RE.match(cid), cid
+        assert CAPABILITY_ID_RE.fullmatch(cid), cid
         assert is_capability_id(cid)
 
 
@@ -220,3 +234,60 @@ def test_raw_must_not_leak_pseudonymised_id() -> None:
         _obs(id="AABBCC", id_mode="hashed", raw="device AABBCC seen")
     # raw mode may legitimately contain the raw id
     assert _obs(id="AABBCC", id_mode="raw", raw="device AABBCC seen").raw
+
+
+# --- what only one kind has --------------------------------------------------
+
+
+def _frame(**overrides) -> Ieee802154Detail:
+    base = {"scope": "global", "frame_type": "data", "pan_id": "1A62", "link_quality": 200}
+    return Ieee802154Detail(**{**base, **overrides})
+
+
+def test_a_kind_with_a_record_of_its_own_always_has_it() -> None:
+    seen = _obs(kind="ieee802154", id="1A62/0001", detail=_frame()).to_dict()
+    assert seen["detail"] == {
+        "scope": "global",
+        "frame_type": "data",
+        "pan_id": "1A62",
+        "link_quality": 200,
+        "secured": False,
+    }
+    assert _obs().to_dict()["detail"] is None
+    with pytest.raises(CommandError):
+        _obs(kind="ieee802154")
+    with pytest.raises(CommandError):
+        _obs(kind="wifi_ap", detail=_frame())
+    with pytest.raises(CommandError):
+        _obs(kind="ieee802154", detail=_frame().to_dict())
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"scope": "local"},
+        {"frame_type": "multipurpose"},
+        {"pan_id": "1a62"},
+        {"pan_id": "1A62\n"},
+        {"pan_id": 0x1A62},
+        {"scope": "network", "pan_id": None},
+        {"link_quality": 256},
+        {"link_quality": -1},
+        {"link_quality": True},
+        {"secured": 1},
+    ],
+)
+def test_bad_802154_records_rejected(overrides: dict) -> None:
+    with pytest.raises(CommandError):
+        _frame(**overrides)
+
+
+@pytest.mark.parametrize("kind", sorted(DETAILS))
+def test_the_published_schema_of_a_record_has_its_fields(kind: str) -> None:
+    record = DETAILS[kind]
+    schema = record.schema()
+    names = [field.name for field in dataclasses.fields(record)]
+    assert record.kind == kind
+    assert kind in KINDS
+    assert list(schema["properties"]) == schema["required"] == names
+    assert schema["additionalProperties"] is False

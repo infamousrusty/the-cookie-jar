@@ -1,6 +1,6 @@
 # The audit log
 
-What was asked of a Biscuit, by whom, and what came of it. The app and the Home
+What was asked of a Biscuit or another board, by whom, and what came of it. The app and the Home
 Assistant integration each keep one, in the same format, one JSON object a line.
 
 | Which | Where |
@@ -20,7 +20,8 @@ known whether it did.
 
 Every command that attacks, transmits, captures handshakes or packets, or manages
 the Biscuit, whether it was sent or refused; what is done with a
-[capture window](unified-ui.md); and the acceptance of the terms. A scan that only
+[capture window](unified-ui.md); who switches the app's debug log on or off or saves it;
+and the acceptance of the terms. A scan that only
 listens is not, and neither is stopping one, nor the stop that the app or the integration
 sends by itself before it closes a connection
 ([ADR-0047](architecture/decisions/0047-stop-what-was-started-before-letting-go.md)).
@@ -33,6 +34,9 @@ sends by itself before it closes a connection
   otherwise: the disk may be full. Nothing else waits for the disk, a stop least of
   all. When one of those records cannot be written, that is in the log of the app or
   of Home Assistant, and so is the record.
+- **Another board** follows the same rules. All that the app asks of one today only
+  listens, so nothing of it is here. Without a log to write to, the app would send a
+  board nothing else.
 - **No password.** The Wi-Fi password that two of the portal commands take is
   `(hidden)` here, in a capture window, and in what the app and the integration log
   and answer. It goes to the Biscuit only. Home Assistant itself, though, may keep
@@ -58,12 +62,12 @@ moment.
 | `ts` | When, in UTC |
 | `event` | What became of it, below |
 | `node` | The app's node id. Empty when the Biscuit is one that Home Assistant is connected to |
-| `device` | The Bluetooth address of the Biscuit. For a command that did not reach Home Assistant, the id that the device has there |
-| `command` | The key in the [command catalogue](command-catalogue.md), or `capture.start`, `capture.read`, `capture.stop`, `capture.clear` |
-| `class` | `active`, `managing`, `attack`, `passive` (a scan that captures) or `capture` |
+| `device` | The Bluetooth address of the Biscuit. For a command that did not reach Home Assistant, the id that the device has there. For another board, and for `board.open` and `board.send`, its address or serial port |
+| `command` | The key in the [command catalogue](command-catalogue.md), or `capture.start`, `capture.read`, `capture.stop`, `capture.clear`, `board.open`, `board.send`, `debug_log.on`, `debug_log.off`, `debug_log.download`, `keep.on`, `keep.off`. For another board the name of what it was asked for, such as `net.port.scan` |
+| `class` | `active`, `managing`, `attack`, `passive` (a scan that captures), `capture`, `debug` or `receiver` |
 | `source` | Who asked, below |
 | `user` | The id that Home Assistant gives the user, or `null` |
-| `frame` | What the Biscuit was sent |
+| `frame` | What the Biscuit was sent. For another board what it was asked for, with the settings: each firmware has its own words |
 | `detail` | Why it was refused or failed, or more about a capture window |
 | `repeats` | How many like this one came before it and were not written. Only when there were any |
 
@@ -78,7 +82,7 @@ The acceptance of the terms adds what the [ledger](legal-interlock.md) holds:
 | `attempt` | It is sent next |
 | `sent` | The Biscuit was given it. Whether it did it is not known here |
 | `failed` | It was not sent after all, or it is not known whether it arrived |
-| `done` | The integration did something itself: a capture window |
+| `done` | The app or the integration did something itself: a debug log, a capture window |
 | `terms_accepted` | Somebody accepted the terms |
 
 ## Why it was not sent
@@ -97,6 +101,11 @@ Most of what stands in `detail` is the error that the command was answered with
 | `other_biscuit` | It was meant for a Biscuit that the app's own Bluetooth was no longer connected to |
 | `admin_required` | The action was called by somebody who is not an administrator |
 | `send_failed` | The Biscuit could not be reached, or the link failed |
+| `not_allowed` | The app wanted to send a board a line that is not on the [list of what receives](devices/transit.md#the-relay-in-home-assistant). That should never happen: please report it |
+| `not_seen` | No link to a board: no Bluetooth adapter or proxy hears it |
+| `passive_only` | The same: only proxies that make no connections hear it |
+| `connect_failed` | The same: it did not answer |
+| `home_assistant_too_old` | The same: serial ports of ESPHome devices need Home Assistant 2026.5 |
 
 ## Who asked
 

@@ -1,0 +1,6 @@
+# What the image of mqtt installs. Regenerate mqtt.txt with scripts/lock_sdr.sh, never by
+# hand.
+-c ../requirements.txt
+aiohttp
+msgspec
+paho-mqtt

@@ -12,7 +12,9 @@ rules leave them room:
   has been heard since the last one, and is still heard ``SETTLE_SECONDS`` later.
   Whoever else wants it back has it by then.
 * An attempt that fails is followed by a pause, doubled each time.
-* ``hold_off`` leaves it alone for a while, unless a command is sent to it.
+* ``hold_off`` leaves it alone for a while, unless a command is sent to it. It is taken
+  back sooner if it was silent, so that somebody has had it, and is then heard again.
+  Until there is a link it is ``pending``.
 
 Home Assistant can call an integration when a device is heard. In the oldest release
 that is supported it does not when the device says the same as before, and a Biscuit
@@ -46,6 +48,10 @@ _SILENCE = 10.0
 # How long a Biscuit has to be out of reach before the log says so: after a start,
 # the adapters and proxies need a while to hear it.
 SAY_AFTER = 30.0
+# A released Biscuit that is silent for this long has been taken, and one that is then
+# heard for this long is back. An adapter that misses it for a moment tells neither.
+TAKEN_AFTER = 30.0
+BACK_AFTER = 10.0
 
 type StartTask = Callable[[Coroutine[Any, Any, None]], asyncio.Task[None]]
 
@@ -86,6 +92,10 @@ class LinkKeeper:
         self._not_before = 0.0
         self._attempts = 0  # since the link was last sound
         self._held_off_until = 0.0
+        self._held_off_at = 0.0
+        self._taken = False  # since then somebody has had it
+        self._back_since: float | None = None
+        self._pending = False
         self._failing = ""  # the cause last logged
         self._away: tuple[str, float] | None = None  # why it cannot be tried, and since when
 
@@ -93,6 +103,11 @@ class LinkKeeper:
     def held_off_for(self) -> float:
         """How many seconds the Biscuit is still left to somebody else."""
         return max(0.0, self._held_off_until - time.monotonic()) if self._task else 0.0
+
+    @property
+    def pending(self) -> bool:
+        """Whether it was left to somebody else and is not back yet."""
+        return self._pending and self._task is not None
 
     # -- on and off --------------------------------------------------------------
 
@@ -114,7 +129,10 @@ class LinkKeeper:
         An attempt that is going on is called off. It lets go a moment later.
         """
         self._attempts = 0
-        self._held_off_until = time.monotonic() + seconds
+        self._held_off_at = time.monotonic()
+        self._held_off_until = self._held_off_at + seconds
+        self._taken, self._back_since = False, None
+        self._pending = True
         if self._attempt is not None:
             self._attempt.cancel()
 
@@ -125,6 +143,7 @@ class LinkKeeper:
         """There is a link, whoever asked for it."""
         self._up_at = time.monotonic()
         self._held_off_until = 0.0
+        self._pending = False
         self._failing, self._away = "", None
         self._down.clear()
 
@@ -160,9 +179,14 @@ class LinkKeeper:
 
     def _is_due(self) -> bool:
         now = time.monotonic()
-        if now < max(self._not_before, self._held_off_until):
-            return False
         heard = bluetooth.async_last_service_info(self._hass, self._address, connectable=True)
+        if now < self._held_off_until:
+            if not self._is_back(now, heard.time if heard else 0.0):
+                return False
+            self._held_off_until = now
+            _LOGGER.info("the released Biscuit %s is back", self._address)
+        if now < self._not_before:
+            return False
         if heard is None:
             self._again = self._listed = None
             self._say_unreachable(now)
@@ -182,6 +206,18 @@ class LinkKeeper:
         # advertisement that says nothing new, so it is tried, but seldom. One that
         # is really silent leaves the list within a few minutes.
         return now - self._listed >= LONGEST_PAUSE
+
+    def _is_back(self, now: float, heard_at: float) -> bool:
+        """Whether whoever took the released Biscuit has let go of it."""
+        if not self._taken:
+            self._taken = now - max(heard_at, self._held_off_at) >= TAKEN_AFTER
+            return False
+        if now - heard_at > _SILENCE:
+            self._back_since = None
+            return False
+        if self._back_since is None:
+            self._back_since = heard_at
+        return heard_at - self._back_since >= BACK_AFTER
 
     async def _try(self, start_task: StartTask) -> None:
         # A task of its own, so that calling the attempt off does not end this one.

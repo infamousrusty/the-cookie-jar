@@ -1,0 +1,100 @@
+{
+  "v": 1,
+  "device_id": "d_00000000000000000000000000",
+  "reported_at": "2026-12-27T00:00:00Z",
+  "transport": "usb",
+  "chip": "RTL2832U with R820T",
+  "firmware": "",
+  "operations": [
+    "capture",
+    "set_frequency",
+    "set_sample_rate",
+    "set_gain",
+    "set_correction"
+  ],
+  "modes": [
+    {
+      "delivery": "stream",
+      "sample_rate": [
+        {
+          "low_sps": 225001,
+          "high_sps": 300000,
+          "reliable": true
+        },
+        {
+          "low_sps": 900001,
+          "high_sps": 2400000,
+          "reliable": true
+        },
+        {
+          "low_sps": 2400001,
+          "high_sps": 3200000,
+          "reliable": false
+        }
+      ],
+      "widest_span_hz": 3200000,
+      "sample_format": "cu8",
+      "continuous_capture": true,
+      "complete": true,
+      "longest_burst": null,
+      "spectrum_sizes": [],
+      "experimental": false,
+      "full_scale": null
+    }
+  ],
+  "frequency": [
+    {
+      "low_hz": 25000000,
+      "high_hz": 1750000000,
+      "verified": true
+    }
+  ],
+  "tuning_step_hz": 1,
+  "gain": {
+    "unit": "db",
+    "values": [
+      0.0,
+      0.9,
+      1.4,
+      2.7,
+      3.7,
+      7.7,
+      8.7,
+      12.5,
+      14.4,
+      15.7,
+      16.6,
+      19.7,
+      20.7,
+      22.9,
+      25.4,
+      28.0,
+      29.7,
+      32.8,
+      33.8,
+      36.4,
+      37.2,
+      38.6,
+      40.2,
+      42.1,
+      43.4,
+      43.9,
+      44.5,
+      48.0,
+      49.6
+    ],
+    "automatic": true
+  },
+  "correction": {
+    "low_ppm": -200,
+    "high_ppm": 200,
+    "step_ppm": 1
+  },
+  "lock_report": "reported",
+  "retune_boundary": "guard_time",
+  "retune_guard_s": 0.06,
+  "simulated": false,
+  "limitations": [
+    "Hears 2.4 MHz at once. Up to 3.2 MHz is possible, and samples may be lost."
+  ]
+}

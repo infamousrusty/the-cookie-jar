@@ -1,0 +1,77 @@
+# Build the gateway's disk image, prove in a virtual machine that it works, and pack what
+# somebody needs to set a gateway up into one file.
+#
+# One definition, two callers:
+#
+#   gateway.yml          every change of the gateway, and every day: build and test.
+#   release-please.yml   on a release: the same steps, and the file goes into the release.
+#
+# The caller checks out the commit to build. Nothing here gets a secret.
+name: Gateway image
+description: Build the gateway image, test it in a virtual machine with Secure Boot, and pack it.
+
+inputs:
+  version:
+    description: The version that the image has to have. Empty takes what the commit says.
+    required: false
+    default: ""
+
+outputs:
+  bundle:
+    description: Path of the packed file.
+    value: ${{ steps.pack.outputs.bundle }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the version
+      shell: bash
+      env:
+        WANTED: ${{ inputs.version }}
+      run: |
+        stamped="$(sed -n 's/^ImageVersion=//p' gateway/image/mkosi.conf)"
+        if [ -n "${WANTED}" ] && [ "${stamped}" != "${WANTED}" ]; then
+          echo "::error::gateway/image/mkosi.conf says version '${stamped}', but '${WANTED}' is built."
+          exit 1
+        fi
+
+    - name: Install the tools
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends \
+          debian-archive-keyring dnsmasq-base gpg iproute2 iputils-ping mtools nmap \
+          openssh-client openssl ovmf python3-pytest qemu-system-x86 \
+          qemu-utils zstd
+
+    # mkosi is not on PyPI. The commit is the one of the tag v27.1.
+    - name: Fetch mkosi
+      shell: bash
+      env:
+        MKOSI_COMMIT: ecf7f5702bb2052b7a69cab3fe7d37bc3b9ad77b
+      run: |
+        git init --quiet "${RUNNER_TEMP}/mkosi"
+        cd "${RUNNER_TEMP}/mkosi"
+        git fetch --quiet --depth 1 https://github.com/systemd/mkosi.git "${MKOSI_COMMIT}"
+        git checkout --quiet --detach "${MKOSI_COMMIT}"
+
+    - name: Build
+      shell: bash
+      working-directory: gateway/image
+      run: sudo "${RUNNER_TEMP}/mkosi/bin/mkosi" build
+
+    # After a failure the caller finds the logs of the machine in this folder.
+    - name: Test
+      shell: bash
+      run: |
+        [ -e /dev/kvm ] || echo "::warning::no /dev/kvm on this runner, so this takes long"
+        sudo CI=true KEEP_LOGS="${RUNNER_TEMP}/gateway-logs" gateway/tests/image/run.sh \
+          gateway/image/mkosi.output/cookie-jar-gateway_*.raw.zst -v
+
+    - name: Pack
+      id: pack
+      shell: bash
+      run: |
+        bundle="$(gateway/pack.sh "${RUNNER_TEMP}")"
+        echo "bundle=${bundle}" >> "$GITHUB_OUTPUT"
+        ls -l "${bundle}"

@@ -8,6 +8,7 @@ import os
 import signal
 import ssl
 import stat
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,11 +16,17 @@ from aiohttp import web
 
 from .admin import build_admin_app
 from .confine import network_sockets_only
-from .ingest import build_ingest_app
+from .errors import Unavailable
+from .live_port import build_port_app
 from .receiver import Receiver
-from .settings import ConfigError, ServiceConfig
+from .settings import CertificateError, ConfigError, ServiceConfig
 
 _LOGGER = logging.getLogger(__name__)
+
+# Seconds after which a thread that computes lets another one run. A question about the
+# index gives way many times, and each time it wants to go on it waits this long for the
+# thread that stores an upload. With Python's own 5 ms it took three times as long.
+THREAD_TURN = 0.0005
 
 # Seconds between checks for a renewed TLS certificate.
 CERTIFICATE_CHECK_INTERVAL = 300.0
@@ -44,7 +51,7 @@ def build_tls_context(certificate: Path, key: Path) -> ssl.SSLContext:
     try:
         context.load_cert_chain(certificate, key)
     except (OSError, ssl.SSLError) as err:
-        raise ConfigError(f"cannot load the TLS certificate or key: {err}") from err
+        raise CertificateError(f"cannot load the TLS certificate or key: {err}") from err
     return context
 
 
@@ -123,7 +130,7 @@ class Service:
                 )
 
         self._ingest_runner = web.AppRunner(
-            build_ingest_app(self.receiver, ingest),
+            build_port_app(self.receiver, ingest),
             # No access log: it would record every client address. The service
             # logs what it accepts and what it locks out.
             access_log=None,
@@ -219,6 +226,8 @@ class Service:
             delay = MAINTENANCE_INTERVAL
             try:
                 await self.receiver.purge_expired()
+            except Unavailable as err:
+                _LOGGER.error("retention did not run, and is tried again: %s", err.code)
             except Exception:
                 # Deliberately broad: retention is a standing obligation, and
                 # one failed run must not be the last run.
@@ -229,6 +238,8 @@ class Service:
             self._certificate_task.cancel()
             await asyncio.gather(self._certificate_task, return_exceptions=True)
             self._certificate_task = None
+        # Nothing is to wait for a backup any more.
+        self.receiver.end_backup()
         # Stop taking uploads, let the ones in flight finish, then close the
         # admin socket and the worker pool.
         for runner in (self._ingest_runner, self._admin_runner):
@@ -248,6 +259,7 @@ class Service:
 
 async def run(config: ServiceConfig) -> None:
     """Serve until SIGTERM or SIGINT."""
+    sys.setswitchinterval(THREAD_TURN)
     service = Service(config, confine=network_sockets_only)
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()

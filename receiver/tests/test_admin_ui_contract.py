@@ -10,11 +10,19 @@ time (they ship as separate programs).
 
 from __future__ import annotations
 
+import asyncio
 import re
+import shutil
+import sqlite3
+import ssl
+import subprocess
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import aiohttp
+import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from service_helpers import (
     CSV_UPLOAD,
@@ -24,9 +32,10 @@ from service_helpers import (
     make_config,
     run,
     short_directory,
+    with_ingest,
 )
 
-from biscuit_bridge import receiver_admin
+from biscuit_bridge import receiver_admin, receiver_diagnostics, receiver_errors
 from biscuit_bridge.access import WRITE_HEADER
 from biscuit_bridge.receiver_admin import ReceiverAdmin
 from biscuit_bridge.receiver_entities import (
@@ -35,9 +44,12 @@ from biscuit_bridge.receiver_entities import (
     SENSORS,
     ReceiverMonitor,
 )
+from biscuit_bridge.receiver_errors import DATA_FROM_NEWER_RELEASE, ReceiverError
 from biscuit_bridge.webui import build_app
 from wardrive_receiver import security
+from wardrive_receiver.schema import DB_SCHEMA_VERSION
 from wardrive_receiver.service import admin as receiver_api
+from wardrive_receiver.service import certificate, errors, state
 from wardrive_receiver.service.server import Service
 from wardrive_receiver.service.settings import AdminConfig, EventsConfig
 
@@ -321,6 +333,8 @@ def test_the_mqtt_entities_follow_the_real_receiver(tmp_path):
         "quarantined": 0,
         "integrity_warnings": 0,
         "accepted_since_start": 0,
+        "open_findings": 0,
+        "open_findings_high": 0,
         # No retention run yet in this process: unknown, not "no problem".
         PROBLEM_KEY: None,
     }
@@ -357,6 +371,70 @@ def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
     assert receiver_admin.MAX_NAME_LENGTH * 4 + 256 < receiver_api._MAX_BODY_BYTES
 
 
+def test_an_index_of_a_newer_release_is_explained_on_the_page(tmp_path):
+    """From the real receiver to what the interface shows, for a file it left alone."""
+    root = short_directory()
+    config = replace(make_config(tmp_path), admin=AdminConfig(socket=root / "run" / "admin.sock"))
+
+    async def once(body):
+        service = Service(config)
+        await service.start()
+        try:
+            return await body(ReceiverAdmin(str(config.admin.socket)))
+        finally:
+            await service.stop()
+
+    async def register(admin):
+        await admin.add("North gate")
+
+    async def ask(admin):
+        monitor = ReceiverMonitor(admin, Published())
+        await monitor.poll_once()
+        (finding,) = monitor.findings
+        assert f"version 99, and this release knows {DB_SCHEMA_VERSION}" in finding.problem
+        assert monitor.available is False
+        ui = TestClient(TestServer(build_app(StubRunner(), (), admin)))
+        await ui.start_server()
+        try:
+            async with ui.get("/app/api/receiver") as resp:
+                status, page = await _json(resp)
+            assert status == 200 and page["reachable"] is True
+            assert page["status"]["index_version"] == 99 and "uploads" not in page["status"]
+            assert [node["name"] for node in page["sources"]] == ["North gate"]
+            async with ui.get("/app/api/data/uploads") as resp:
+                assert await _json(resp) == (502, {"error": DATA_FROM_NEWER_RELEASE})
+            new = {"name": "two"}
+            async with ui.post("/app/api/receiver/nodes", json=new, headers=WRITE) as resp:
+                assert await _json(resp) == (502, {"error": DATA_FROM_NEWER_RELEASE})
+        finally:
+            await ui.close()
+
+    try:
+        run(once(register))
+        with sqlite3.connect(config.storage.data_dir / "wardrive.sqlite3") as db:
+            db.execute("UPDATE meta SET value='99' WHERE key='schema_version'")
+        db.close()
+        run(once(ask))
+    finally:
+        cleanup(root)
+
+
+def test_both_programs_have_the_same_words_for_what_stops_an_upload():
+    assert errors.NEWER_DATA.code == DATA_FROM_NEWER_RELEASE
+    assert receiver_admin.STORED_PARTS == (state.INDEX, state.NODES, state.SEARCHES, state.LOOKUPS)
+    refusals = {item.code for item in vars(errors).values() if isinstance(item, errors.Refusal)}
+    assert refusals | {"no"} == receiver_diagnostics.REFUSALS
+    # One goes to a node only, for an upload.
+    assert refusals - {errors.ARCHIVE_QUOTA_EXCEEDED.code} <= receiver_admin._KNOWN_ERRORS
+    for name in (
+        "INDEX_DAMAGED",
+        "INDEX_BEING_REBUILT",
+        "NOT_ENOUGH_DISK_SPACE",
+        "ARCHIVE_QUOTA_EXCEEDED",
+    ):
+        assert getattr(receiver_errors, name) == getattr(errors, name).code
+
+
 def test_the_ui_knows_every_refusal_the_receiver_can_send_it():
     """A new error code in the receiver must be added to the UI's list.
 
@@ -374,3 +452,179 @@ def test_the_ui_knows_every_refusal_the_receiver_can_send_it():
     assert sent - unreachable <= receiver_admin._KNOWN_ERRORS
     # Refusals raised by the credential registry rather than the API layer.
     assert {"maximum_sources"} <= receiver_admin._KNOWN_ERRORS
+
+
+def test_a_file_added_on_the_page_is_an_upload_like_any_other(tmp_path):
+    async def body(ui, _upload):
+        async def add(payload, content_type="application/octet-stream", headers=WRITE):
+            async with ui.post(
+                "/app/api/data/uploads",
+                data=payload,
+                headers={**headers, "Content-Type": content_type},
+            ) as resp:
+                return await _json(resp)
+
+        status, added = await add(CSV_UPLOAD)
+        assert (status, added["status"], added["records"]) == (201, "accepted", 2)
+        # The same file again is no second drive.
+        status, again = await add(CSV_UPLOAD)
+        assert (status, again["status"], again["upload_id"]) == (
+            200,
+            "duplicate",
+            added["upload_id"],
+        )
+        async with ui.get("/app/api/data/uploads") as resp:
+            _, page = await _json(resp)
+        assert [item["source_name"] for item in page["items"]] == ["Added in the app"]
+        async with ui.get("/app/api/data/audit") as resp:
+            _, trail = await _json(resp)
+        assert "upload_added" in [entry["action"] for entry in trail["items"]]
+        # It is nobody that could sign in, and is not listed as a node.
+        async with ui.get("/app/api/receiver") as resp:
+            assert (await resp.json())["sources"] == []
+
+        # What is wrong with a file is said, and what is not a file is not taken.
+        assert await add(b"hello\n") == (
+            400,
+            {"error": "file_refused", "reason": "unable_to_detect_payload_format"},
+        )
+        assert await add(b"") == (400, {"error": "empty_payload"})
+        assert await add(b"x" * 5000) == (400, {"error": "payload_too_large"})
+        assert (await add(CSV_UPLOAD, "text/csv"))[1] == {"error": "file_required"}
+        assert (await add(CSV_UPLOAD, headers={}))[0] == 403
+
+    _with_ui(tmp_path, body, max_payload_bytes=4096)
+
+
+def test_the_page_can_tell_a_sender_which_certificate_is_this_receivers(tmp_path):
+    make = (
+        "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2"
+        " -subj /CN=x -keyout key.pem -out cert.pem"
+    )
+    subprocess.run(
+        make.split(),
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+
+    async def body(ui, _upload):
+        async with ui.get("/app/api/receiver") as resp:
+            told = (await resp.json())["certificate"]
+        assert told["kind"] == "own"
+        assert told["pem"] == (tmp_path / "cert.pem").read_text(encoding="ascii")
+        key = subprocess.run(
+            "openssl x509 -pubkey -noout | openssl pkey -pubin -outform der"
+            " | openssl dgst -sha256 -binary | base64",
+            shell=True,
+            input=told["pem"],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        assert told["key_sha256"] == key.stdout.strip()
+
+    _with_ui(
+        tmp_path,
+        body,
+        tls_cert=tmp_path / "cert.pem",
+        tls_key=tmp_path / "key.pem",
+        certificate="own",
+    )
+
+
+def test_the_ways_to_check_the_certificate_are_as_documented(tmp_path):
+    """docs/receiver-upload.md has these two for a node that is given the certificate."""
+    for name in ("right", "wrong"):
+        make = (
+            "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2"
+            f" -subj /CN=x -addext basicConstraints=critical,CA:FALSE"
+            f" -keyout {name}.key -out {name}.pem"
+        )
+        subprocess.run(make.split(), cwd=tmp_path, check=True, capture_output=True)
+    config = make_config(
+        tmp_path, tls_cert=tmp_path / "right.pem", tls_key=tmp_path / "right.key", certificate="own"
+    )
+    root = short_directory()
+    config = replace(config, admin=AdminConfig(socket=root / "run" / "admin.sock"))
+
+    async def scenario():
+        service = Service(config)
+        await service.start()
+        url = f"https://127.0.0.1:{service.ingest_port}{INGEST_PATH}"
+        try:
+            for name, answer in (("right", 401), ("wrong", None)):
+                context = ssl.create_default_context(cafile=tmp_path / f"{name}.pem")
+                context.check_hostname = False
+                async with aiohttp.ClientSession() as session:
+                    try:
+                        async with session.get(url, ssl=context) as response:
+                            assert response.status == answer
+                    except aiohttp.ClientConnectorCertificateError:
+                        assert answer is None
+                if shutil.which("curl"):
+                    pin = certificate.describe(tmp_path / f"{name}.pem", "own")["key_sha256"]
+                    process = await asyncio.create_subprocess_exec(
+                        *("curl", "--silent", "--noproxy", "127.0.0.1", "--output", "/dev/null"),
+                        *("--write-out", "%{http_code}", "--insecure"),
+                        *("--pinnedpubkey", f"sha256//{pin}", url),
+                        stdout=subprocess.PIPE,
+                    )
+                    code, _ = await process.communicate()
+                    # 90 is curl's word for another key than the pinned one.
+                    assert (process.returncode, code) == ((0, b"401") if answer else (90, b"000"))
+        finally:
+            await service.stop()
+
+    try:
+        run(scenario())
+    finally:
+        cleanup(root)
+
+
+def test_what_the_bridge_keeps_is_an_upload_like_any_other(tmp_path):
+    """Its client against the real receiver: stored once, and refused with a reason."""
+
+    async def body(client, receiver):
+        socket = str(receiver.config.admin.socket)
+        runner = web.AppRunner(receiver_api.build_admin_app(receiver))
+        await runner.setup()
+        await web.UnixSite(runner, socket).start()
+        keep = partial(ReceiverAdmin(socket).keep, kind="board", one="d_1", session="s" * 32)
+        line = {"t": "wifi", "mac": "02:00:00:00:00:01", "rssi": -50}
+        try:
+            assert await keep(name="Garage\n", number=0, lines=[line, line]) == 1
+            assert await keep(name="Garage", number=0, lines=[line, line]) == 0
+            with pytest.raises(ReceiverError) as refused:
+                await keep(name="Garage", number=7, lines=[line])
+            assert refused.value.status == 409
+            with pytest.raises(ReceiverError) as refused:
+                await keep(name="Garage", number=1, lines=[line] * 501)
+            assert (refused.value.status, refused.value.code) == (400, "invalid_batch")
+            await receiver.begin_backup()
+            with pytest.raises(ReceiverError) as refused:
+                await keep(name="Garage", number=1, lines=[line])
+            assert refused.value.status >= 500
+            receiver.end_backup()
+            await receiver.live.tidy(everything=True)
+            (upload,) = receiver.database.list_uploads_sync()["items"]
+            assert (upload["source_name"], upload["record_count"]) == ("Garage", 1)
+        finally:
+            await runner.cleanup()
+
+    root = short_directory()
+    config = replace(make_config(tmp_path), admin=AdminConfig(socket=root / "admin.sock"))
+    try:
+        run(with_ingest(config, body))
+    finally:
+        cleanup(root)
+
+
+@pytest.mark.parametrize("cut", [0, 1, 40, 200])
+def test_half_a_certificate_says_nothing(tmp_path, cut):
+    der = bytes.fromhex("3082") + bytes(cut)
+    with pytest.raises(ValueError):
+        certificate.public_key(der)
+    (tmp_path / "x.pem").write_text("no certificate", encoding="ascii")
+    assert certificate.describe(tmp_path / "x.pem", "own") is None
+    assert certificate.describe(tmp_path / "missing.pem", "own") is None

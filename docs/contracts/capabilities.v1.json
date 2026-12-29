@@ -29,6 +29,14 @@
       "params": []
     },
     {
+      "class": "passive",
+      "description": "Listen for Zigbee and Thread devices",
+      "id": "ieee802154.scan",
+      "params": [
+        "channel"
+      ]
+    },
+    {
       "class": "active",
       "description": "Scan ports on a declared-owned host",
       "id": "net.port.scan",
@@ -36,6 +44,12 @@
         "target",
         "ports"
       ]
+    },
+    {
+      "class": "passive",
+      "description": "Listen on Wi-Fi, Bluetooth Low Energy and 802.15.4 at once",
+      "id": "radio.scan.all",
+      "params": []
     },
     {
       "class": "passive",
@@ -50,6 +64,12 @@
       "params": [
         "target"
       ]
+    },
+    {
+      "class": "passive",
+      "description": "Listen on Wi-Fi and Bluetooth Low Energy at once",
+      "id": "wifi.ble.scan",
+      "params": []
     },
     {
       "class": "passive",

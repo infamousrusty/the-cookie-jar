@@ -5,11 +5,13 @@ its only network face is the upload listener. The bridge already owns the
 broker session and already talks to the receiver's admin socket for the admin
 UI, so the bridge reads the receiver's counters there and publishes them.
 
-What is published is counts, sizes and one yes/no (whether the last retention
-run finished). Node names, tokens, addresses, network names and positions
-never leave the receiver through this path: the status call used here returns
-none of them, and the state is rebuilt field by field from whole numbers, so
-nothing the receiver might add later is passed on unseen. Home Assistant's
+What is published here is counts, sizes and one yes/no (whether the last
+retention run finished). A device for each sender and events for new findings
+are opt-in, and in ``receiver_senders.py``. Node names, tokens, addresses,
+network names and positions never leave the receiver through this path: the
+status call used here returns none of them, and the state is rebuilt field by
+field from whole numbers, so nothing the receiver might add later is passed on
+unseen. Home Assistant's
 recorder keeps entity history, which is why the list is kept to values that
 say nothing about a person.
 
@@ -48,7 +50,17 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from . import __version__
-from .receiver_errors import ReceiverError, ReceiverUnavailable
+from .preflight import Finding
+from .receiver_errors import (
+    DATA_FROM_NEWER_RELEASE,
+    INDEX_BEING_REBUILT,
+    INDEX_DAMAGED,
+    NOT_ENOUGH_DISK_SPACE,
+    ReceiverError,
+    ReceiverUnavailable,
+)
+from .receiver_senders import Senders
+from .receiver_senders import project as project_details
 
 log = logging.getLogger("biscuit_bridge.receiver_entities")
 
@@ -64,6 +76,36 @@ RETRY_SECONDS = 10.0
 # "not yet" for this many polls (about a minute), and as a warning after that.
 STARTUP_GRACE_POLLS = 6
 
+# Set-up findings: there is no room for uploads; a newer release of the app wrote what
+# the receiver keeps; the index is damaged.
+NO_ROOM = "STO-04"
+NEWER_DATA = "STO-05"
+DAMAGED_INDEX = "STO-06"
+# Each part (``receiver_admin.STORED_PARTS``) in words, and what does not work
+# while the receiver leaves it as it is.
+_NEWER_PARTS = {
+    "index": (
+        "The index of the uploads",
+        "every upload is refused, none can be looked at, and none past its period is deleted",
+    ),
+    "nodes": (
+        "The file with the upload nodes",
+        "the nodes are shown and cannot be changed, and every upload is refused, because "
+        "the uploads of each node are counted there",
+    ),
+    "searches": ("The file with the saved searches", "they are shown and cannot be changed"),
+    "lookups": ("The file with the lookup lists", "they are used and cannot be changed"),
+}
+
+# Why there can be no numbers in an answer: the receiver has no index to count in.
+_WITHOUT_INDEX = (
+    ("index_being_rebuilt", INDEX_BEING_REBUILT),
+    ("index_damaged", INDEX_DAMAGED),
+    ("index_version", DATA_FROM_NEWER_RELEASE),
+    ("disk_full", NOT_ENOUGH_DISK_SPACE),
+)
+_GIB = 1024**3
+
 ONLINE = "online"
 OFFLINE = "offline"
 
@@ -74,6 +116,7 @@ _REQUIRED = (
     "observations",
     "sources",
     "archive_bytes",
+    "index_bytes",
     "max_archive_bytes",
     "quarantined",
     "integrity_warnings",
@@ -98,9 +141,13 @@ SENSORS: tuple[SensorSpec, ...] = (
     SensorSpec("observations", "Stored observations"),
     SensorSpec("nodes", "Upload nodes"),
     SensorSpec("archive_bytes", "Archive size", device_class="data_size", unit="B"),
-    SensorSpec("archive_used_percent", "Archive used", unit="%"),
+    # Of what the archive and the index may take together.
+    SensorSpec("archive_used_percent", "Storage used", unit="%"),
     SensorSpec("quarantined", "Quarantined uploads", diagnostic=True),
     SensorSpec("integrity_warnings", "Integrity warnings", diagnostic=True),
+    # What the detection modules made of it, as far as nobody has settled it yet.
+    SensorSpec("open_findings", "Open findings"),
+    SensorSpec("open_findings_high", "Open findings of high severity"),
     # Counts from zero at every receiver start, which is what this state class
     # is for: Home Assistant treats a drop as a new cycle, not a negative.
     SensorSpec(
@@ -237,17 +284,19 @@ def state_from_status(status: Mapping[str, int]) -> dict[str, int | float | None
     limit = status["max_archive_bytes"]
     if limit <= 0:
         return None
-    used = status["archive_bytes"]
+    used = status["archive_bytes"] + status["index_bytes"]
     return {
         "uploads": status["uploads"],
         "observations": status["observations"],
         "nodes": status["sources"],
-        "archive_bytes": used,
+        "archive_bytes": status["archive_bytes"],
         # One decimal: enough to see it move, and stable between polls.
         "archive_used_percent": round(min(used, limit) * 100 / limit, 1),
         "quarantined": status["quarantined"],
         "integrity_warnings": status["integrity_warnings"],
         "accepted_since_start": status["accepted_since_start"],
+        "open_findings": status.get("open_findings"),
+        "open_findings_high": status.get("open_findings_high"),
         # 1, 0, or null until the receiver has run retention once (Home
         # Assistant shows null as "unknown", which is what it is).
         PROBLEM_KEY: (
@@ -256,6 +305,80 @@ def state_from_status(status: Mapping[str, int]) -> dict[str, int | float | None
             else int(status["retention_incomplete"] != 0)
         ),
     }
+
+
+def newer_data_findings(status: Mapping[str, int]) -> tuple[Finding, ...]:
+    """What a newer release of the app wrote, one finding for each part."""
+    return tuple(
+        Finding(
+            NEWER_DATA,
+            f"{name} was written by a newer release of this app (version "
+            f"{status[f'{part}_version']}, and this release knows "
+            f"{status[f'{part}_version_known']}). It is left as it is: {effect}",
+            "Update the app to that release or a later one, or restore a backup of the app "
+            "from before it, which also removes every upload received since that backup",
+            rechecked=True,
+        )
+        for part, (name, effect) in _NEWER_PARTS.items()
+        if f"{part}_version" in status
+    )
+
+
+def storage_findings(status: Mapping[str, int]) -> tuple[Finding, ...]:
+    """What stops uploads and an administrator can do something about.
+
+    The texts hold no figure that changes from one answer to the next: a finding that
+    differs from the last one is written to the log.
+    """
+    findings = []
+    if status.get("disk_full"):
+        floor = status.get("min_free_bytes", 0) / _GIB
+        findings.append(
+            Finding(
+                NO_ROOM,
+                "There is too little room on the disk, so the upload receiver refuses uploads. "
+                + (
+                    f"It leaves {floor:g} GiB free, which Home Assistant needs for its backups "
+                    "and updates, and an upload needs room of its own"
+                    if floor
+                    else "An upload and its index would not fit any more"
+                ),
+                "Make room on the disk, for example by deleting old backups. Uploads are taken "
+                "again by themselves then",
+                rechecked=True,
+            )
+        )
+    if status.get("quota_reached"):
+        limit = status.get("max_archive_bytes", 0) / _GIB
+        findings.append(
+            Finding(
+                NO_ROOM,
+                f"The uploads and their index take all of the {limit:g} GiB that they may, so "
+                "the upload receiver refuses uploads",
+                "Delete uploads on this app's Uploads page, or set receiver_retention_days to "
+                "fewer days",
+                rechecked=True,
+            )
+        )
+    if status.get("index_damaged"):
+        findings.append(
+            Finding(
+                DAMAGED_INDEX,
+                "The index of the uploads is damaged, so every upload is refused and none can "
+                "be looked at. The uploads themselves are kept apart from it",
+                "Open this app's Dashboard page and choose Make the index anew. The page says "
+                "what may be lost",
+                rechecked=True,
+            )
+        )
+    return tuple(findings)
+
+
+def _why_no_numbers(status: Mapping[str, int]) -> str:
+    for field, reason in _WITHOUT_INDEX:
+        if status.get(field):
+            return reason
+    return "receiver_bad_response"
 
 
 def config_topics(discovery_prefix: str, node_slug: str) -> list[str]:
@@ -280,9 +403,9 @@ def discovery(
     bridge_status_topic: str,
 ) -> dict[str, dict[str, Any]]:
     """Discovery topic -> configuration, for the receiver's entities."""
-    device = _device(node_slug, node_name)
+    its_device = device(node_slug, node_name)
     topics = config_topics(discovery_prefix, node_slug)
-    both = _both(base, bridge_status_topic)
+    while_both = both(base, bridge_status_topic)
     configs: dict[str, dict[str, Any]] = {
         topics[0]: {
             # No name: Home Assistant then names it after its device class
@@ -294,7 +417,7 @@ def discovery(
             "device_class": "running",
             # Known only while the bridge is there to ask.
             "availability_topic": bridge_status_topic,
-            "device": device,
+            "device": its_device,
         },
         topics[1]: {
             "name": "Retention problem",
@@ -305,9 +428,9 @@ def discovery(
             "payload_off": "0",
             "device_class": "problem",
             "entity_category": "diagnostic",
-            "availability": both,
+            "availability": while_both,
             "availability_mode": "all",
-            "device": device,
+            "device": its_device,
         },
     }
     for topic, spec in zip(topics[2:], SENSORS, strict=True):
@@ -317,9 +440,9 @@ def discovery(
             "state_topic": state_topic(base),
             "value_template": f"{{{{ value_json.{spec.key} }}}}",
             "state_class": spec.state_class,
-            "availability": both,
+            "availability": while_both,
             "availability_mode": "all",
-            "device": device,
+            "device": its_device,
         }
         if spec.device_class is not None:
             config["device_class"] = spec.device_class
@@ -341,13 +464,13 @@ def event_discovery(
         "state_topic": event_topic(base),
         "event_types": list(EVENT_TYPES),
         "icon": "mdi:radar",
-        "availability": _both(base, bridge_status_topic),
+        "availability": both(base, bridge_status_topic),
         "availability_mode": "all",
-        "device": _device(node_slug, node_name),
+        "device": device(node_slug, node_name),
     }
 
 
-def _device(node_slug: str, node_name: str) -> dict[str, Any]:
+def device(node_slug: str, node_name: str) -> dict[str, Any]:
     return {
         "identifiers": [f"biscuit_{node_slug}_receiver"],
         "name": f"{node_name} upload receiver",
@@ -358,7 +481,7 @@ def _device(node_slug: str, node_name: str) -> dict[str, Any]:
     }
 
 
-def _both(base: str, bridge_status_topic: str) -> list[dict[str, str]]:
+def both(base: str, bridge_status_topic: str) -> list[dict[str, str]]:
     """Available only while the bridge is there to ask and the receiver answers."""
     return [{"topic": bridge_status_topic}, {"topic": status_topic(base)}]
 
@@ -367,6 +490,8 @@ class StatusSource(Protocol):
     async def status(self) -> dict[str, int]: ...
 
     async def take_first_seen(self) -> dict[str, Any]: ...
+
+    async def take_for_home_assistant(self) -> dict[str, Any]: ...
 
 
 class StatePublisher(Protocol):
@@ -380,6 +505,8 @@ class StatePublisher(Protocol):
     def publish_receiver_events_entity(self, enabled: bool) -> None: ...
 
     def publish_receiver_event(self, event: Mapping[str, Any]) -> bool: ...
+
+    def publish_finding(self, event: Mapping[str, Any]) -> bool: ...
 
 
 def _hint(reason: str) -> str:
@@ -396,10 +523,12 @@ def _hint(reason: str) -> str:
 class ReceiverMonitor:
     """Poll the receiver's status and publish it when it changes.
 
-    Runs on the bridge's event loop. A receiver that does not answer, or
+    Runs on the bridge's event loop. A receiver that is not there, or
     answers with something this module does not recognise, is published as
     ``offline``: the last numbers stay retained on the broker but the entities
-    show unavailable, so a stale figure is never presented as current.
+    show unavailable, so a stale figure is never presented as current. One
+    answer that is late says nothing yet, and the numbers stand until the
+    receiver is asked again, a few seconds later.
     """
 
     def __init__(
@@ -409,18 +538,23 @@ class ReceiverMonitor:
         *,
         interval: float = POLL_SECONDS,
         retry_interval: float = RETRY_SECONDS,
+        senders: Senders | None = None,
     ) -> None:
         self._source = source
         self._publisher = publisher
         self._interval = interval
         self._retry_interval = retry_interval
+        self._senders = senders
         self._available: bool | None = None  # None until the first poll
         self._state: dict[str, int | float | None] | None = None
         self._reason = ""
         self._misses = 0  # failed polls in the current outage
         self._from_start = False  # the current outage began with the process
+        self._answered = False  # the last poll
         # Whether the receiver produces first-seen events; None until it says.
         self._events: bool | None = None
+        # What the receiver says is wrong with its data, as of the last answer.
+        self.findings: tuple[Finding, ...] = ()
 
     @property
     def available(self) -> bool | None:
@@ -430,17 +564,29 @@ class ReceiverMonitor:
         """Poll until cancelled."""
         while True:
             await self.poll_once()
-            await asyncio.sleep(self._interval if self._available else self._retry_interval)
+            settled = self._available and self._answered
+            await asyncio.sleep(self._interval if settled else self._retry_interval)
 
     async def poll_once(self) -> None:
         try:
             status = await self._source.status()
+            findings = newer_data_findings(status) + storage_findings(status)
             state = state_from_status(status)
             status_events = status.get("first_seen_events")
+            details = status.get("home_assistant_details")
         except ReceiverUnavailable as exc:
+            answered, self._answered = self._answered, False
+            if answered and exc.cause.endswith("TimeoutError"):
+                # It is there and does not get round to answering, as on a small machine
+                # that stores a large upload. One such poll says nothing yet.
+                log.info("the upload receiver did not answer in time; it is asked again soon")
+                return
+            self.findings = ()
             self._went_offline(f"{exc.code}: {exc.cause}" if exc.cause else exc.code)
             return
         except ReceiverError as exc:
+            self._answered = False
+            self.findings = ()
             self._went_offline(exc.code)
             return
         except Exception:
@@ -450,10 +596,17 @@ class ReceiverMonitor:
             # traceback is logged when the defect first shows, not per poll.
             if self._available is not False or self._reason != "internal_error":
                 log.exception("could not read the upload receiver's status")
+            self._answered = False
+            self.findings = ()
             self._went_offline("internal_error")
             return
+        self._answered = True
+        for finding in findings:
+            if finding not in self.findings:
+                log.warning("set-up needed %s", finding.line())
+        self.findings = findings
         if state is None:
-            self._went_offline("receiver_bad_response")
+            self._went_offline(_why_no_numbers(status))
             return
         if self._available is not True:
             log.info("the upload receiver is answering; publishing its status to MQTT")
@@ -468,6 +621,32 @@ class ReceiverMonitor:
         # leaves whatever was announced as it was.
         if status_events in (0, 1):
             await self._first_seen(status_events == 1)
+        if details in (0, 1) and self._senders is not None:
+            await self._tell_details(self._senders, details == 1)
+
+    async def _tell_details(self, senders: Senders, enabled: bool) -> None:
+        """Each sender as a device, and the new findings (``receiver_senders.py``)."""
+        if not enabled:
+            senders.show_none()
+            return
+        for _ in range(MAX_TAKES_PER_POLL):
+            # As with the events above: nothing is taken that cannot be handed on.
+            if not self._publisher.is_connected:
+                return
+            try:
+                taken = project_details(await self._source.take_for_home_assistant())
+            except ReceiverError as exc:
+                log.warning("the senders and new findings could not be read (%s)", exc.code)
+                return
+            except Exception:
+                log.exception("could not read the senders and new findings")
+                return
+            senders.show(taken)
+            lost = sum(not self._publisher.publish_finding(one) for one in taken.events)
+            if lost:
+                log.warning("%d message(s) about new findings lost: the broker went away", lost)
+            if not taken.pending:
+                return
 
     async def _first_seen(self, enabled: bool) -> None:
         """Offer or withdraw the event entity, then pass waiting events on."""
@@ -515,6 +694,8 @@ class ReceiverMonitor:
             self._publisher.publish_receiver_state(self._state)
         if self._events is not None:
             self._publisher.publish_receiver_events_entity(self._events)
+        if self._senders is not None:
+            self._senders.restate()
 
     def _went_offline(self, reason: str) -> None:
         """Record a failed poll: publish on the change, log when it is news.
@@ -525,8 +706,11 @@ class ReceiverMonitor:
         """
         new_outage = self._available is not False
         if new_outage:
-            self._from_start = self._available is None
+            # One that says what is wrong has answered: there is nothing to wait for.
+            says_why = reason in {code for _field, code in _WITHOUT_INDEX}
+            self._from_start = self._available is None and not says_why
             self._misses = 0
+            self._late = False
             self._available = False
             self._publisher.publish_receiver_available(False)
         self._misses += 1

@@ -258,6 +258,11 @@ After set-up the same classification is the `reachability` attribute of the
 the Biscuit is heard now; one that is connected is `connectable`. While it is released,
 or **Stay connected to the Biscuit** is off, it is from the last change of the link.
 
+The **Link** sensor is `connected`, `disconnected`, or `pending` after **Release for 10
+minutes**: the Biscuit has been left to its phone app or another program and is not back
+yet. It is connected again as soon as whoever took it has let go of it, and after the ten
+minutes at the latest.
+
 ## Remove
 
 1. Under **Settings → Devices & services → The Cookie Jar**, delete each Biscuit (the

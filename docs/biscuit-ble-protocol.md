@@ -109,9 +109,15 @@ for in turns
 
 ## Records
 
-Band labelling: channels in 32–177 are treated as 5 GHz, otherwise 2.4 GHz
-(matches the reference client). A line of more than 512 characters, or a signal
-outside −120 to 20 dBm, is not accepted.
+Band labelling: channels in 32–196 are treated as 5 GHz, otherwise 2.4 GHz. The reference
+client ends at 177, before the channels at 5.9 GHz. A line of more than 512 characters, or
+a signal outside −120 to 20 dBm, is not accepted.
+
+The upload receiver reads a recording of these lines, and keeps those of its records that
+are about networks, beacons and cameras
+([which these are](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/README.md#what-a-file-may-be)).
+A table of lines, `tests/fixtures/device_lines.v1.json`, says what each of the two makes
+of them.
 
 ### Documented by the vendor
 
@@ -159,8 +165,10 @@ records. A device may print something else.
 | `DATA:META:MAC,Name,RSSI,CompanyId,Method` | `Detection` |
 | `DATA:NYANBOX:MAC,Name,RSSI,Level,Version,Rank,Match,Unlocked` | `Detection` |
 | `DATA:BISCUIT:MAC,Name,RSSI,Method,Board` | `Detection` |
+| `DATA:NODEAP:SSID,BSSID,Channel,RSSI,Security,NodeMAC` | Not by the app; the upload receiver keeps it like `AP`, with the node's address |
+| `DATA:NODEBT:Name,MAC,RSSI,Type,NodeMAC[,SF=XX]` | Not by the app; the upload receiver keeps it like `BT`, with the node's address |
 
-`Kind` is `AIRTAG`, `FMNA` (another device on Apple's network) or `DULT` (the
+The last two are what a node of the Biscuit's mesh heard and the hub passed on. `Kind` is `AIRTAG`, `FMNA` (another device on Apple's network) or `DULT` (the
 standard for trackers of several makers). All but the first three fields of
 `NYANBOX` are empty or `-1` when only a part of its announcement was heard. `Method`
 in `BISCUIT` is `MODEL` when it announced which board it is. `NAME`, `SNAME` and

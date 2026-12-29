@@ -1,0 +1,6 @@
+cookie-jar-gateway (0~unreleased) trixie; urgency=medium
+
+  * The gateway has the version of The Cookie Jar that it belongs to. The build of the image
+    puts it in here. What changed is in the project's CHANGELOG.md.
+
+ -- The Cookie Jar <infamousrusty@users.noreply.github.com>  Tue, 29 Dec 2026 09:00:00 +0000

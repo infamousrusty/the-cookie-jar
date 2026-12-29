@@ -39,11 +39,46 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0029 | [Show everything recorded on the map, one area at a time](0029-show-everything-recorded-on-the-map.md) | accepted | 2026-12-25 |
 | 0030 | [Reach boards through a Bluetooth gateway firmware of our own](0030-reach-boards-through-a-bluetooth-gateway-firmware-of-our-own.md) | proposed | 2026-12-25 |
 | 0031 | [Sign exported data, and recognise duplicates by a keyed record identifier](0031-sign-exported-data-and-recognise-duplicates-by-a-keyed-record-identifier.md) | proposed | 2026-12-25 |
-| 0032 | [Keep software radio in a separate app and read its output](0032-keep-software-radio-in-a-separate-app-and-read-its-output.md) | proposed | 2026-12-25 |
+| 0032 | [Keep software radio in a separate app and read its output](0032-keep-software-radio-in-a-separate-app-and-read-its-output.md) | superseded | 2026-12-25 |
 | 0033 | [One interface that fits every screen, asked by each part of the page](0033-one-layout-for-every-screen.md) | accepted | 2026-12-25 |
 | 0034 | [One product: the app installs its Home Assistant integration](0034-one-product-the-app-installs-its-integration.md) | accepted | 2026-12-25 |
 | 0035 | [Listen for several things in turns, run by the app](0035-listen-for-several-things-in-turns.md) | accepted | 2026-12-25 |
 | 0036 | [Decide by class who may use a command](0036-decide-by-class-who-may-use-a-command.md) | accepted | 2026-12-26 |
 | 0037 | [Restore the link the operator wanted, and nothing else](0037-restore-the-link-the-operator-wanted-and-nothing-else.md) | accepted | 2026-12-26 |
 | 0038 | [The integration keeps the link to a Biscuit](0038-the-integration-keeps-the-link.md) | accepted | 2026-12-26 |
+| 0040 | [Reading the upload index takes no lock, and one file may cost only so much](0040-reading-the-index-takes-no-lock.md) | accepted | 2026-12-27 |
+| 0041 | [The upload receiver keeps running with a full disk or a damaged index, and holds still for a backup](0041-a-full-disk-a-damaged-index-and-a-backup.md) | accepted | 2026-12-27 |
+| 0043 | [What people wrote lies beside the upload, and the index can be made from the archive alone](0043-what-people-wrote-lies-beside-the-upload.md) | accepted | 2026-12-27 |
+| 0044 | [An export says what it is and can be read again, and each column has a rule for sharing](0044-an-export-says-what-it-is-and-can-be-read-again.md) | accepted | 2026-12-27 |
 | 0047 | [Stop what was started before letting go of a Biscuit](0047-stop-what-was-started-before-letting-go.md) | accepted | 2026-12-28 |
+| 0050 | [Build the software radio platform beside the app](0050-build-the-software-radio-platform-beside-the-app.md) | accepted | 2026-12-27 |
+| 0051 | [Split the software radio platform into processes that meet at Unix sockets](0051-split-the-software-radio-platform-into-processes.md) | accepted | 2026-12-27 |
+| 0052 | [Define the records of the radio platform once, as classes](0052-define-the-records-of-the-radio-platform-once.md) | accepted | 2026-12-27 |
+| 0053 | [Make the radio platform receive-only by construction](0053-receive-only-by-construction.md) | accepted | 2026-12-27 |
+| 0054 | [Lease a radio to one holder at a time, and let a person come first](0054-lease-a-radio-to-one-holder-at-a-time.md) | accepted | 2026-12-27 |
+| 0055 | [Stream spectrum and audio as binary frames over WebSocket](0055-stream-spectrum-and-audio-as-binary-frames.md) | accepted | 2026-12-27 |
+| 0056 | [Keep the state of the radio platform in SQLite, opened by one process](0056-keep-the-state-of-the-radio-platform-in-sqlite.md) | accepted | 2026-12-27 |
+| 0057 | [Build the radio libraries from fixed commits and keep each in a process of its own](0057-build-the-radio-libraries-and-keep-them-apart.md) | accepted | 2026-12-27 |
+| 0058 | [Let people hear and keep only what is meant for everyone](0058-let-people-hear-and-keep-only-what-is-meant-for-everyone.md) | accepted | 2026-12-27 |
+| 0059 | [Give the radio platform accounts and roles of its own](0059-give-the-radio-platform-accounts-and-roles-of-its-own.md) | accepted | 2026-12-27 |
+| 0060 | [Put the radio into the app, with one USB stick](0060-put-the-radio-into-the-app-with-one-usb-stick.md) | accepted | 2026-12-27 |
+| 0061 | [Let other machines into the app through a gate of its own](0061-let-other-machines-into-the-app-through-a-gate.md) | accepted | 2026-12-28 |
+| 0062 | [Hold each decoder as a program that may be taken over](0062-hold-the-decoders-as-programs-that-may-be-taken-over.md) | accepted | 2026-12-28 |
+| 0063 | [Speak to ESP32 boards by their published protocol, and to the streaming S31 through SoapySDR](0063-speak-to-esp32-boards-by-their-published-protocol.md) | accepted | 2026-12-28 |
+| 0064 | [Keep recordings as files with an end, and tell other programs only facts](0064-keep-recordings-as-files-and-tell-others-only-facts.md) | accepted | 2026-12-28 |
+| 0065 | [Deliver the platform as signed images, with HTTPS and backups that need nobody else](0065-deliver-the-platform-as-signed-images-with-https-of-its-own.md) | accepted | 2026-12-28 |
+| 0070 | [Boards say who they are, and each kind of radio has its own record](0070-boards-that-say-who-they-are-and-what-they-hear.md) | accepted | 2026-12-27 |
+| 0081 | [A separate Debian gateway for remote devices](0081-a-separate-debian-gateway-for-remote-devices.md) | accepted | 2026-12-28 |
+| 0082 | [Let the gateway decide what a serial device is sent](0082-let-the-gateway-decide-what-a-serial-device-is-sent.md) | accepted | 2026-12-28 |
+| 0083 | [Work with the boards of a gateway in the bridge](0083-work-with-the-boards-of-a-gateway-in-the-bridge.md) | accepted | 2026-12-28 |
+| 0084 | [A debug log for a limited time, without personal data](0084-a-debug-log-for-a-limited-time.md) | accepted | 2026-12-28 |
+| 0085 | [Work out a radio's samples on the gateway](0085-work-out-radio-samples-on-the-gateway.md) | accepted | 2026-12-28 |
+| 0086 | [Release the gateway with the app](0086-release-the-gateway-with-the-app.md) | accepted | 2026-12-29 |
+| 0087 | [A firmware of our own that only listens, for the ESP32-C5, C6 and S3](0087-a-firmware-of-our-own-that-only-listens.md) | accepted | 2026-12-29 |
+| 0090 | [A small app that Flock You feeds, and findings of others as weak evidence](0090-a-small-app-that-flock-you-feeds.md) | accepted | 2026-12-28 |
+| 0091 | [The receiver makes its own certificate, and nobody has to have one](0091-the-receiver-makes-its-own-certificate.md) | accepted | 2026-12-29 |
+| 0092 | [Live data arrives in confirmed batches and is stored as files](0092-live-data-in-confirmed-batches.md) | accepted | 2026-12-29 |
+| 0093 | [What the app's own devices hear can be kept, in one archive with everything else](0093-what-the-apps-own-devices-hear-can-be-kept.md) | accepted | 2026-12-29 |
+| 0094 | [The index has one record for each device, and sorts everything into ten kinds](0094-one-record-for-each-device-and-ten-kinds.md) | accepted | 2026-12-29 |
+| 0095 | [Findings come from modules that look at each upload, and say why](0095-findings-come-from-modules-that-look-at-uploads.md) | accepted | 2026-12-29 |
+| 0096 | [Each sender is a device in Home Assistant, if somebody wants that](0096-each-sender-is-a-device-in-home-assistant.md) | accepted | 2026-12-29 |

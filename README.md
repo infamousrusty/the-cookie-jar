@@ -20,11 +20,13 @@ own estate, a documented security engagement, or permitted research. Read
 addon/                the app: image, options, security profile, and the installer of the integration
 bridge/               the app's main program: interface, Bluetooth, MQTT bridge (Python, tested)
 receiver/             the app's upload receiver for wardrives
+sdr/                  the software radio: in the app, or with Docker Compose on a machine of its own
 custom_components/    the integration, which the app installs into Home Assistant
 docs/                 architecture, BLE protocol ref, command catalogue, MQTT schema, provisioning/OTA, security, compliance
 homeassistant/        Mosquitto and EMQX (TLS) setup + ACLs, HA config/package, dashboard
 esphome/              Bluetooth proxy and scanner node configs
-firmware/             (existing) static firmware analysis this design is grounded in
+firmware/             the project's listener and 802.15.4 sniffer for ESP32 boards, and the static firmware
+                      analysis this design is grounded in
 ```
 
 ## Quick start
@@ -54,6 +56,10 @@ Home Assistant without apps (Container).
 it is the only way back. Then update the app, restart Home Assistant when it asks,
 and press **Take over your Biscuit**. Entity ids, history and options stay.
 
+**Something does not work?** Look at the [known limitations](docs/known-limitations.md)
+first, then [say so](https://github.com/infamousrusty/the-cookie-jar/issues/new/choose).
+The [first beta](docs/beta.md) is being prepared; the page says what it will cover.
+
 ### Which Home Assistant
 
 The current release and the nine before it are supported: 2026.3 or later, today.
@@ -61,6 +67,9 @@ Every change is tested on the oldest of them and on the current one, and the bet
 of the next one is tried before it is released. **Use 2026.12.2 or later**: it is
 [a critical security update](https://www.home-assistant.io/blog/2026/12/11/critical-security-update-in-home-assistant-2026-12-2/)
 of Home Assistant itself.
+
+Use a host with 2 GB of memory or more. The app takes about 100 MiB of it, and up to
+170 MiB more while it stores a file that was uploaded.
 
 ## One product, two halves
 

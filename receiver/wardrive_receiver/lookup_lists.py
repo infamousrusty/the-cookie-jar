@@ -193,7 +193,18 @@ def _normalise_rule(item: Any) -> dict[str, Any] | None:
         "technology": technology,
         "category": category.upper(),
         "confidence": max(0.0, min(1.0, confidence)),
+        **product_of(item),
         "match": clean_matches,
+    }
+
+
+def product_of(rule: dict[str, Any]) -> dict[str, str]:
+    """The brand and the model that a rule says a device is of, if it does."""
+    said = {name: rule.get(name) for name in ("brand", "model")}
+    return {
+        name: value.strip()[:80]
+        for name, value in said.items()
+        if isinstance(value, str) and value.strip() and value.isprintable()
     }
 
 

@@ -301,6 +301,49 @@ def test_an_unexpected_discovery_fault_backs_off_without_a_finding(tmp_path, mon
     assert runner.state_snapshot()["setup"] == []
 
 
+def _reset_by_another_program() -> BluetoothError:
+    return BluetoothError(BLUETOOTH_FAILED, "[org.bluez.Error.Failed] No discovery started")
+
+
+def test_one_interrupted_search_is_repeated_soon_and_shown_nowhere(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.runner")
+    runner, _ = _runner(tmp_path)
+    off = BluetoothError(BLUETOOTH_UNAVAILABLE, "No powered Bluetooth adapters found.")
+    outcomes: list = []
+    for index in range(20):
+        outcomes += [[], _reset_by_another_program() if index % 5 else off]
+    sleeps = _discovery_rounds(monkeypatch, runner, [*outcomes, []])
+    assert sleeps == [30.0, 10.0] * 20 + [30.0]
+    assert [r.levelno for r in caplog.records] == [logging.INFO]
+    assert "was interrupted (bluetooth_unavailable" in caplog.records[0].getMessage()
+    assert runner.state_snapshot()["setup"] == []
+    assert runner.last_error == ""
+
+
+def test_interruptions_are_logged_once_a_day_with_their_number(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.runner")
+    now = [1000.0]
+    monkeypatch.setattr(runner_module.time, "monotonic", lambda: now[0])
+    interrupted = runner_module._Interruptions()
+    for _ in range(4):
+        interrupted.add("bluetooth_failed", "")
+    now[0] += runner_module.INTERRUPTIONS_LOGGED_EVERY
+    interrupted.add("bluetooth_failed", "")
+    assert ["; 1 since" in r.getMessage() for r in caplog.records] == [True, False]
+    assert "; 4 since" in caplog.records[1].getMessage()
+
+
+def test_a_second_failure_in_a_row_is_shown(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING, logger="biscuit_bridge.runner")
+    runner, _ = _runner(tmp_path)
+    off = BluetoothError(BLUETOOTH_UNAVAILABLE, "No powered Bluetooth adapters found.")
+    sleeps = _discovery_rounds(monkeypatch, runner, [[], off, off, off])
+    assert sleeps == [30.0, 10.0, 60.0, 120.0]
+    assert [f["code"] for f in runner.state_snapshot()["setup"]] == ["BLE-01"]
+    assert runner.last_error == "discover: bluetooth_unavailable"
+    assert sum("discovery failed" in r.getMessage() for r in caplog.records) == 1
+
+
 def _run_command(runner: Runner, payload: dict) -> None:
     async def go():
         task = asyncio.create_task(runner._command_loop())

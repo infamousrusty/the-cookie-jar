@@ -83,8 +83,9 @@ class _Supervisor:
             {"result": "ok" if status == 200 else "error", "data": data}
         ).encode()
 
-    def read(self, token: str | None = TOKEN) -> supervisor.MqttService:
-        return supervisor.mqtt_service(token, host="127.0.0.1", port=self.port, timeout=5)
+    def read(self) -> supervisor.MqttService:
+        here = supervisor.Way(token=TOKEN, host="127.0.0.1", port=self.port)
+        return supervisor.mqtt_service(supervisor.Access(here), timeout=5)
 
     def close(self) -> None:
         self._server.shutdown()
@@ -113,14 +114,6 @@ def test_the_provider_is_read_under_either_name_the_supervisor_uses(hassio):
     renamed = {key: value for key, value in ENTRY.items() if key != "addon"}
     hassio.answer({**renamed, "app": "a0d7b954_emqx"})
     assert hassio.read().provider == "a0d7b954_emqx"
-
-
-def test_without_a_token_the_supervisor_is_not_even_contacted(hassio):
-    for token in (None, ""):
-        with pytest.raises(supervisor.ServiceUnavailable) as refusal:
-            hassio.read(token)
-        assert refusal.value.reason == supervisor.NO_SUPERVISOR
-    assert hassio.requests == []
 
 
 @pytest.mark.parametrize(
@@ -183,7 +176,8 @@ def test_a_supervisor_that_does_not_answer_is_unreachable_not_a_crash():
         closed.bind(("127.0.0.1", 0))
         port = closed.getsockname()[1]
     with pytest.raises(supervisor.ServiceUnavailable) as refusal:
-        supervisor.mqtt_service(TOKEN, host="127.0.0.1", port=port, timeout=2)
+        nobody = supervisor.Way(token=TOKEN, host="127.0.0.1", port=port)
+        supervisor.mqtt_service(supervisor.Access(nobody), timeout=2)
     assert refusal.value.reason == supervisor.UNREACHABLE
     assert TOKEN not in str(refusal.value)
 
@@ -471,6 +465,20 @@ def test_the_profile_outside_home_assistant_says_so():
     assert finding.code == preflight.SERVICE_UNREADABLE == "MQTT-10"
     assert "only works in the Home Assistant app" in finding.problem
     assert finding.fix.startswith("Set mqtt.connection to tls") and finding.rechecked is False
+
+
+def test_an_app_that_the_supervisor_gave_no_way_is_to_be_updated():
+    """Not to set up TLS: that would not bring its Biscuits back."""
+    cfg = _cfg(addon=True, connection="homeassistant")
+    finding = _finding(
+        lambda: _announced(cfg, supervisor.ServiceUnavailable(supervisor.NO_SUPERVISOR))
+    )
+    assert finding.code == "MQTT-10" and finding.fix.startswith("Update the app: ")
+    assert "gave this app no way to reach it" in finding.problem
+    (host,) = preflight.cut_off(cfg, ())
+    assert (host.code, host.fix) == ("HOST-03", finding.fix)
+    assert preflight.cut_off(cfg, (supervisor.Way(socket="/run/s"),)) == ()
+    assert preflight.cut_off(_cfg(addon=False), ()) == ()
 
 
 @pytest.mark.parametrize(

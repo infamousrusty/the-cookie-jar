@@ -46,7 +46,7 @@ def test_bluetooth_company_and_service_uuid_enrichment():
     }
     canonical = normalise_record(row, "b" * 32, 1)
     assert canonical["bluetooth_company_id"] == "004C"
-    assert canonical["bluetooth_company_name"] == "Apple Inc."
+    assert canonical["bluetooth_company_name"] == "Apple, Inc."
     names = json.loads(canonical["service_uuid_names"])
     assert names[0]["name"] == "Battery Service"
     assert names[1]["name"] == "Device Information"
@@ -82,7 +82,7 @@ def test_cellular_fields_are_preserved_as_strings_and_numeric_metrics():
 
 
 def test_custom_rule_loader_classifies_and_reports_rule_id(tmp_path: Path):
-    from wardrive_receiver.classification import classify, load_rules
+    from wardrive_receiver.classification import classify, load_rules, normalise_rules
 
     rule_path = tmp_path / "classification_rules.json"
     rule_path.write_text(
@@ -103,13 +103,26 @@ def test_custom_rule_loader_classifies_and_reports_rule_id(tmp_path: Path):
         encoding="utf-8",
     )
     rules = load_rules(rule_path)
+    for text in ("9" * 5000, "[" * 100_000):
+        rule_path.write_text(text, encoding="utf-8")
+        assert load_rules(rule_path) == []
     result = classify({"Name": "field-watch"}, "BLUETOOTH", "UNCLASSIFIED", rules)
     assert result.category == "CUSTOM_BEACON"
+    # A category is stored in the form in which a filter can ask for it.
+    for written, stored in (
+        ("My beacon, v2", "MY_BEACON__V2"),
+        ("  \u76d1 ", "UNCLASSIFIED"),
+        ("Überwachung", "UBERWACHUNG"),
+    ):
+        named = normalise_rules({"schema_version": 1, "rules": [{**rules[0], "category": written}]})
+        assert named[0]["category"] == stored
+        found = classify({"Name": "field-watch"}, "BLUETOOTH", "UNCLASSIFIED", named)
+        assert found.category == stored
     assert result.confidence == 0.83
     assert result.rule_id == "custom.watch-beacon"
 
 
-def test_profiles_sessions_and_enrichment_backfill_preserve_annotations(tmp_path: Path):
+def test_profiles_and_sessions_leave_out_what_was_taken_off_the_map(tmp_path: Path):
     db = WardriveDatabase(tmp_path / "profiles.sqlite")
     db.initialize_sync()
     upload_id = "d" * 32
@@ -156,50 +169,12 @@ def test_profiles_sessions_and_enrichment_backfill_preserve_annotations(tmp_path
     assert rows[0]["classification_rule_id"] == "wifi-ap-ssid"
     assert rows[0]["classification_confidence"] == 0.72
     db.update_observation_sync(
-        rows[0]["id"], note="preserve this", review_status="interesting", map_excluded=True
+        rows[0]["id"],
+        note="preserve this",
+        review_status="interesting",
+        map_excluded=True,
+        folder_of=lambda _place: None,
     )
-    # Simulate the v7 database layout: remove only Sprint 3 columns, leaving
-    # source records and analyst annotations untouched, then run the real v8 upgrade.
-    sprint3_columns = (
-        "technology",
-        "classification_confidence",
-        "classification_rule_id",
-        "classification_evidence",
-        "vendor_name",
-        "vendor_prefix",
-        "vendor_registry",
-        "address_flags",
-        "bluetooth_company_id",
-        "bluetooth_company_name",
-        "service_uuid_names",
-        "mcc",
-        "mnc",
-        "lac",
-        "tac",
-        "cell_id",
-        "enodeb_id",
-        "nci",
-        "pci",
-        "band",
-        "network_generation",
-        "rsrp",
-        "rsrq",
-        "sinr",
-    )
-    with db._connect() as connection:
-        connection.execute("DROP INDEX IF EXISTS idx_obs_device")
-        connection.execute("DROP INDEX IF EXISTS idx_obs_address")
-        connection.execute("DROP INDEX IF EXISTS idx_obs_opted_out")
-        connection.execute("DROP INDEX IF EXISTS idx_obs_vendor")
-        connection.execute("DROP INDEX IF EXISTS idx_obs_cell")
-        for column in sprint3_columns:
-            connection.execute(f"ALTER TABLE observations DROP COLUMN {column}")
-        connection.execute("UPDATE meta SET value='7' WHERE key='schema_version'")
-    db.initialize_sync()
-    result = db.backfill_sprint3_batch_sync(1)
-    assert result["updated"] == 1 and not result["done"]
-    result = db.backfill_sprint3_batch_sync(10)
-    assert result["updated"] == 1 and result["done"]
     profile_list = db.device_profiles_sync(page=1, page_size=20)
     assert profile_list["total"] == 1
     profile = db.device_profile_sync("64:fa:2b:00:00:01", "WIFI")

@@ -5,11 +5,16 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .lookup_lists import product_of
+from .models import as_label
+
 _LOGGER = logging.getLogger(__name__)
 MAX_RULE_FILE_BYTES = 1024 * 1024
+SHIPPED_RULES = Path(__file__).parent / "data" / "classification_rules.json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +46,7 @@ def load_rules(path: Path | None = None) -> list[dict[str, Any]]:
             _LOGGER.warning("Skipping oversized classification rules file: %s", rules_path.name)
             return []
         payload = json.loads(rules_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as err:
+    except (OSError, ValueError, RecursionError) as err:
         _LOGGER.warning("Unable to load classification rules file %s: %s", rules_path.name, err)
         return []
     return normalise_rules(payload)
@@ -71,8 +76,26 @@ def normalise_rules(payload: Any) -> list[dict[str, Any]]:
             for match in matches
         )
         if valid:
-            rules.append(item)
+            # As it is stored and asked for, so that the list of rules shows no other name.
+            its = {name: value for name, value in item.items() if name not in ("brand", "model")}
+            rules.append(
+                {**its, **product_of(item), "category": as_label(category, "UNCLASSIFIED")}
+            )
     return rules
+
+
+@lru_cache(maxsize=1)
+def _shipped() -> frozenset[tuple[str, str]]:
+    return frozenset((rule["id"], rule["category"]) for rule in load_rules(SHIPPED_RULES))
+
+
+def is_shipped(rule_id: Any, category: Any) -> bool:
+    """Whether this package itself says so, and no list of somebody's own.
+
+    Such a list can have a rule for one device, and the name of whose it is.
+    """
+    rule = str(rule_id or "")
+    return not rule or rule.startswith("builtin.") or (rule, category) in _shipped()
 
 
 def _matches(row: dict[str, Any], conditions: list[dict[str, Any]]) -> tuple[bool, list[str]]:
@@ -124,7 +147,7 @@ def classify(
             except (TypeError, ValueError):
                 confidence = 0.5
             return Classification(
-                tech, str(rule["category"]).upper(), confidence, str(rule["id"]), tuple(evidence)
+                tech, rule["category"], confidence, str(rule["id"]), tuple(evidence)
             )
     # Conservative technology-level fallback. It categorises the observation type,
     # not a physical make/model or threat identity.
@@ -137,6 +160,9 @@ def classify(
         "THREAD": ("THREAD_DEVICE", 0.40, "builtin.thread-transport"),
         "LORA": ("LORA_DEVICE", 0.40, "builtin.lora-transport"),
         "ADS_B": ("ADS_B_TRANSPONDER", 0.45, "builtin.adsb-transport"),
+        "ISM": ("ISM_SENSOR", 0.40, "builtin.ism-transport"),
+        "AIS": ("SHIP", 0.45, "builtin.ais-transport"),
+        "APRS": ("AMATEUR_STATION", 0.45, "builtin.aprs-transport"),
     }
     if tech in fallback:
         category, confidence, rule_id = fallback[tech]

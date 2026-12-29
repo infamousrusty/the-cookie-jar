@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A jar with an arrow out of it. One colour, for the notification and the icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7,9h2v2H8v8h8v-8h-1V9h2c0.6,0 1,0.4 1,1v10c0,0.6 -0.4,1 -1,1H7c-0.6,0 -1,-0.4 -1,-1V10C6,9.400 6.400,9 7,9z M12,2l4,4h-3v9h-2V6H8L12,2z" />
+</vector>

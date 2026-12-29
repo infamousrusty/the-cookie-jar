@@ -22,6 +22,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
+from pathlib import Path
 from typing import Any
 
 from . import audit
@@ -39,6 +40,7 @@ from .ble_transport import (
 from .catalogue import INDEX, STOP_COMMANDS
 from .commands import OTHER_BISCUIT, CommandError, catalogue_entry, normalised, plan
 from .config import BridgeConfig
+from .health import READ_SECONDS, read_health
 from .heard import EXPIRE_EVERY_SECONDS, HeardTable
 from .identity import device_words
 from .link import RELEASE_SECONDS, LinkKeeper, RememberedLink
@@ -58,6 +60,7 @@ from .parser import (
 )
 from .preflight import Finding
 from .receiver_entities import ReceiverMonitor, StatusSource
+from .receiver_senders import Senders
 from .scan_state import ELSEWHERE, ScanState
 from .sighting import OBSERVATIONS, Observation, Policy, sighting
 from .stops import MAY_STILL_RUN, STOP_LIMIT, STOP_NOT_CONFIRMED, OwedStops
@@ -88,6 +91,13 @@ BLUETOOTH_NOT_USABLE = "BLE-01"
 # Discovery that keeps failing is retried less and less often, up to this.
 DISCOVERY_BACKOFF_MAX = 900.0
 
+# A search that fails after one that worked is repeated after this long, and only a
+# second failure counts. Another program on the host (Home Assistant, for one) may
+# reset the adapter at any time, and a search under way then ends with an error.
+DISCOVERY_RETRY_SECONDS = 10.0
+# How often such interruptions are written to the log, as one line with their number.
+INTERRUPTIONS_LOGGED_EVERY = 86400.0
+
 # How long letting go of the Biscuit may take when the app stops, after the stop that
 # comes first (``stops.STOP_LIMIT``). A call to the host's Bluetooth service has no time
 # limit of its own, and BlueZ takes two seconds for an ordinary disconnection. The
@@ -101,20 +111,19 @@ def _bluetooth_finding(code: str) -> Finding:
     Checked again by itself: the next discovery that works clears it.
     """
     if code == NO_ADAPTER:
-        problem = "transport is ble, and this host has no Bluetooth adapter the app can use"
+        problem = "this host has no Bluetooth adapter the app can use"
     else:  # BLUETOOTH_UNAVAILABLE
         problem = (
-            "transport is ble, and Bluetooth on this host cannot be used: the Bluetooth "
-            "service (BlueZ) is not running, the adapter is switched off, or the system "
-            "D-Bus cannot be reached"
+            "Bluetooth on this host cannot be used: the Bluetooth service (BlueZ) is not "
+            "running, the adapter is switched off, or the system D-Bus cannot be reached"
         )
     return Finding(
         BLUETOOTH_NOT_USABLE,
         problem,
         "Give the host a working Bluetooth adapter (on a virtual machine, pass a USB "
-        "Bluetooth adapter through to it), or set transport to uart for a Biscuit on a "
-        "serial port. A Biscuit reached through ESPHome Bluetooth proxies is used "
-        "through Home Assistant, not this transport. This is checked again by itself",
+        "Bluetooth adapter through to it). A Biscuit in range of an ESPHome Bluetooth "
+        "proxy needs none: it is used through Home Assistant. This is checked again by "
+        "itself",
         rechecked=True,
     )
 
@@ -135,6 +144,30 @@ def _command_name(payload: object) -> str:
     return name if name.isidentifier() and len(name) <= 32 else "a"
 
 
+class _Interruptions:
+    """Searches that failed once between two that worked: counted, and logged once a day."""
+
+    def __init__(self) -> None:
+        self._count = 0
+        self._logged_at: float | None = None
+
+    def add(self, cause: str, detail: str) -> None:
+        self._count += 1
+        now = time.monotonic()
+        if self._logged_at is not None and now - self._logged_at < INTERRUPTIONS_LOGGED_EVERY:
+            log.debug("a Bluetooth search was interrupted (%s: %s)", cause, detail)
+            return
+        log.info(
+            "a Bluetooth search was interrupted (%s: %s) and is repeated at once; "
+            "%d since the last such line, and the next one is a day away at the earliest",
+            cause,
+            detail,
+            self._count,
+        )
+        self._count = 0
+        self._logged_at = now
+
+
 class Runner:
     def __init__(
         self,
@@ -150,8 +183,12 @@ class Runner:
         self._host_findings = host_findings
         # The upload receiver's counters as Home Assistant entities; only when
         # the receiver is switched on (see receiver_entities).
+        announced = cfg.receiver.announced
+        self._senders = Senders(Path(announced), pub) if announced else None
         self._receiver = (
-            ReceiverMonitor(receiver_status, pub) if receiver_status is not None else None
+            ReceiverMonitor(receiver_status, pub, senders=self._senders)
+            if receiver_status is not None
+            else None
         )
         # Each command with who it comes from, what may still stand against it
         # when its turn comes (``carry_out``) and, when somebody waits for its
@@ -177,11 +214,13 @@ class Runner:
         # live state (surfaced to the web UI and MQTT)
         self.devices: list[DiscoveredDevice] = []
         self.connected: str = ""
+        # What the connected Biscuit said about itself when it came back (health.py).
+        self.health: dict[str, str] = {}
         self.scan = ScanState()
         self.stops = OwedStops()  # for one Biscuit, also while it has no link
         self._stops_for = ""
         self.link = LinkKeeper(
-            self._open,
+            self._reopen,
             self._link_changed,
             remembered=RememberedLink(cfg.ble.link_state),
             restore=cfg.ble.auto_reconnect,
@@ -290,6 +329,7 @@ class Runner:
                 "released_for": round(self.link.released_for),
                 "restores": self.cfg.ble.auto_reconnect,
             },
+            "health": dict(self.health),
             "scan_state": self.scan.key,
             "min_rssi": self.min_rssi,
             "counts": dict(self.counts),
@@ -303,9 +343,9 @@ class Runner:
             },
             # What stops the broker connection (MQTT-*, preflight.py) or the
             # Bluetooth transport (BLE-01), what is wrong with the system
-            # itself (HOST-01, ha_setup.py), and that a part of the bridge had
-            # to be started again (APP-01), each with its fix; empty when all
-            # is well.
+            # itself (HOST-01, ha_setup.py), that a part of the bridge had to
+            # be started again (APP-01), and that the receiver's data is from a
+            # newer release (STO-05), each with its fix; empty when all is well.
             "setup": [finding.as_dict() for finding in self._findings()],
             "last_error": self.last_error,
             "attacks_enabled": self.cfg.attacks.enabled,
@@ -319,7 +359,8 @@ class Runner:
 
     def _findings(self) -> tuple[Finding, ...]:
         own = tuple(f for f in (self._bluetooth_finding, self._loops.finding()) if f is not None)
-        return self._host_findings + tuple(self.pub.findings) + own
+        receiver = self._receiver.findings if self._receiver is not None else ()
+        return self._host_findings + tuple(self.pub.findings) + own + receiver
 
     def _bluetooth_failed(self, exc: BluetoothError) -> None:
         """Record a Bluetooth failure that is about this host, once."""
@@ -415,6 +456,9 @@ class Runner:
         self.pub.publish_scan_state(self.scan.key)
         if self._receiver is not None:
             self._receiver.restate()
+        elif self._senders is not None:
+            # There is no receiver any more: what it had announced is taken back.
+            self._senders.show_none()
 
     async def _teardown(self) -> None:
         """Let go of the Biscuit, then of the broker. Neither may hold up the end."""
@@ -451,6 +495,7 @@ class Runner:
     async def _look(self) -> None:
         async with self._radio:
             self.devices = await discover(self.cfg.ble.discover_timeout)
+        self.link.searched([d.address for d in self.devices])
         self._search_worked()
         self.pub.publish_devices([d.as_dict() for d in self.devices])
 
@@ -473,22 +518,32 @@ class Runner:
     async def _discovery_loop(self) -> None:
         """Look for Biscuits in range, every ``discover_interval`` seconds.
 
-        A failure is logged when it starts and when its cause changes, not on
+        One failure after a search that worked is an interruption: it is counted
+        and the search repeated soon, and it changes nothing that is shown. Any
+        other failure is logged when it starts and when its cause changes, not on
         every round. While it lasts the interval doubles, up to
         ``DISCOVERY_BACKOFF_MAX``; the first round that works restores it.
         """
         interval = self.cfg.ble.discover_interval
         delay = interval
         failing = ""  # the cause last logged; "" while discovery works
+        worked = False  # the search before this one worked
+        interrupted = _Interruptions()
         while not self._stop.is_set():
             try:
                 await self._search()
             except Exception as exc:  # a BLE fault must not end the loop
-                if isinstance(exc, BluetoothError):
-                    cause, detail = exc.code, exc.detail
-                    self._bluetooth_failed(exc)
-                else:
-                    cause, detail = type(exc).__name__, str(exc)
+                known = exc if isinstance(exc, BluetoothError) else None
+                cause = known.code if known else type(exc).__name__
+                detail = known.detail if known else str(exc)
+                if worked and known:
+                    worked = False
+                    interrupted.add(cause, detail)
+                    await asyncio.sleep(min(interval, DISCOVERY_RETRY_SECONDS))
+                    continue
+                worked = False
+                if known:
+                    self._bluetooth_failed(known)
                 self.last_error = DISCOVER_FAILED + cause
                 delay = min(delay * 2, max(interval, DISCOVERY_BACKOFF_MAX))
                 if cause != failing:
@@ -503,6 +558,7 @@ class Runner:
                 else:
                     log.debug("Bluetooth discovery still failing (%s); next in %d s", cause, delay)
             else:
+                worked = True
                 if failing:
                     log.info("Bluetooth discovery works again")
                     failing = ""
@@ -668,9 +724,9 @@ class Runner:
             attempt = audit.of_command(
                 audit.ATTEMPT, INDEX[p.command], caller, **self._here(), frame=p.shown
             )
-            written = self._put_on_record(attempt)
+            written = self.put_on_record(attempt)
             if p.is_attack and not await audit.on_record(written):
-                self._put_on_record(audit.outcome(attempt, audit.FAILED, audit.AUDIT_UNAVAILABLE))
+                self.put_on_record(audit.outcome(attempt, audit.FAILED, audit.AUDIT_UNAVAILABLE))
                 self.last_error = audit.AUDIT_UNAVAILABLE
                 raise CommandError(audit.AUDIT_UNAVAILABLE)
         self.last_error = ""  # it was about an earlier command
@@ -682,12 +738,12 @@ class Runner:
         except (Exception, asyncio.CancelledError) as exc:
             if attempt is not None:
                 code = exc.code if isinstance(exc, BluetoothError) else INTERNAL_ERROR
-                self._put_on_record(audit.outcome(attempt, audit.FAILED, code))
+                self.put_on_record(audit.outcome(attempt, audit.FAILED, code))
             raise
         if ble is self._ble:  # else the link was lost while the command went out
             self._update_scan_state(p)
         if attempt is not None:
-            self._put_on_record(audit.outcome(attempt, audit.SENT))
+            self.put_on_record(audit.outcome(attempt, audit.SENT))
         self._reply({"command": p.command}, ok=True, extra={"sent": p.shown, "attack": p.is_attack})
 
     def _update_scan_state(self, p) -> None:
@@ -737,6 +793,7 @@ class Runner:
             self._list_for(address)
             self._on_line(line)
 
+        self.health = {}  # it was another link's, perhaps another Biscuit's
         client = BiscuitBleClient(address, on_line=on_line, on_lost=self._link_lost)
         async with self._radio:
             try:
@@ -761,6 +818,21 @@ class Runner:
         self.connected = address
         self.pub.publish_connected(address)
         self.link.up(address)
+
+    async def _reopen(self, address: str) -> None:
+        """Have a link back, and read what the Biscuit says about itself."""
+        await self._open(address)
+        client = self._ble
+        if client is None:  # it ended in the same moment
+            return
+        try:
+            async with asyncio.timeout(READ_SECONDS):
+                told = read_health(await client.read_status())
+        except (BluetoothError, TimeoutError) as exc:
+            log.debug("the Biscuit's status could not be read: %s", exc)
+            return
+        if client is self._ble:
+            self.health = told
 
     def _link_lost(self) -> None:
         """The connected Biscuit has gone, or has let go of the link."""
@@ -878,7 +950,7 @@ class Runner:
 
     def _note(self, obs: Observation) -> None:
         """An observation, to wherever it may go: what may be known of it decides ``sighting``."""
-        seen = sighting(obs, self._policy())
+        seen = sighting(obs, self.policy(self.heard))
         if seen is None:
             return
         if not seen.live_only:
@@ -891,14 +963,15 @@ class Runner:
 
     # -- helpers ---------------------------------------------------------
 
-    def _policy(self) -> Policy:
+    def policy(self, table: HeardTable) -> Policy:
+        """The operator's choices, for sightings that go into ``table``."""
         privacy = self.cfg.privacy
         return Policy(
             mac_mode=privacy.mac_mode,
             mac_hash_key=privacy.mac_hash_key,
             min_rssi=self.min_rssi,
             drop_randomised=privacy.drop_randomised,
-            ref_key=self.heard.ref_key,
+            ref_key=table.ref_key,
         )
 
     def _set_scan_state(self, state: str, kind: str = "") -> None:
@@ -911,15 +984,20 @@ class Runner:
         """What a record says about the Biscuit on this transport."""
         return {"node": self.cfg.node.node_id, "device": self.connected}
 
-    def _put_on_record(self, entry: dict[str, Any]) -> Future[bool]:
+    def put_on_record(self, entry: dict[str, Any]) -> Future[bool]:
         """Write it in another thread: a slow disk must not hold up the loop, or a Stop."""
         written = self._audit.put(entry)
         asyncio.get_running_loop().run_in_executor(None, self._audit.drain)
         return written
 
+    def note(self, key: str, kind: str, caller: Caller, detail: str = "") -> None:
+        """Something that the app did itself, and that is no command to a device."""
+        node = self.cfg.node.node_id
+        self.put_on_record(audit.record(audit.DONE, key, kind, caller, node=node, detail=detail))
+
     def _on_record(self, event: str, key: str, caller: Caller, **about: str) -> None:
         about = {**self._here(), **about}
-        self._put_on_record(audit.of_command(event, INDEX[key], caller, **about))
+        self.put_on_record(audit.of_command(event, INDEX[key], caller, **about))
 
     def _note_refused(self, payload: dict, caller: Caller, code: str) -> None:
         spec = catalogue_entry(payload)

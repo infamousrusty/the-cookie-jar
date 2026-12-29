@@ -1,0 +1,2634 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://the-cookie-jar/contracts/sdr/stream-messages.v1.schema.json",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/FromPage"
+    },
+    {
+      "$ref": "#/$defs/ToPage"
+    }
+  ],
+  "$defs": {
+    "AllTold": {
+      "title": "AllTold",
+      "description": "Every radio and every decoder that there is, and every scan and every recording that has\nnot ended, has been told of on this connection. What else a page remembers from before a\nbreak is gone. Sent at first, and every other second, so a page that hears nothing for longer\nis cut off.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "all_told"
+          ]
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "Area": {
+      "title": "Area",
+      "description": "A circle on the ground. Decoders leave out what is not in it.",
+      "type": "object",
+      "properties": {
+        "latitude": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "longitude": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "radius_km": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
+        }
+      },
+      "required": [
+        "latitude",
+        "longitude",
+        "radius_km"
+      ],
+      "additionalProperties": false
+    },
+    "AudioChannel": {
+      "title": "AudioChannel",
+      "description": "What one listener wants to hear. The frequency is that of the signal and not that of\nthe radio, so it stays the same when the radio is tuned to another place.",
+      "type": "object",
+      "properties": {
+        "frequency_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "mode": {
+          "$ref": "#/$defs/ReceiveMode"
+        },
+        "bandwidth_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "squelch_dbfs": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "frequency_hz",
+        "mode",
+        "bandwidth_hz"
+      ],
+      "additionalProperties": false
+    },
+    "ContentClass": {
+      "title": "ContentClass",
+      "description": "How far something heard reaches into what somebody said or owns.\n\nThe switches for storing, showing and passing on work by this class and not\nby decoder, so a new decoder cannot widen what is kept.",
+      "enum": [
+        "beacon",
+        "identifier",
+        "message",
+        "signal",
+        "speech"
+      ]
+    },
+    "CorrectionRange": {
+      "title": "CorrectionRange",
+      "description": "Frequency correction in parts per million.",
+      "type": "object",
+      "properties": {
+        "low_ppm": {
+          "type": "number",
+          "minimum": -1000,
+          "maximum": 0
+        },
+        "high_ppm": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "step_ppm": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "default": 1.0
+        }
+      },
+      "required": [
+        "low_ppm",
+        "high_ppm"
+      ],
+      "additionalProperties": false
+    },
+    "DecoderInstance": {
+      "title": "DecoderInstance",
+      "description": "One decoder at work on one radio.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "decoder_id": {
+          "type": "string",
+          "pattern": "^(?:dc_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "frequency_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "automatic_gain": {
+          "type": "boolean",
+          "default": false
+        },
+        "gain": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "correction_ppm": {
+          "type": "number",
+          "minimum": -1000,
+          "maximum": 1000,
+          "default": 0.0
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/DecoderState"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "program_version": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "limits": {
+          "$ref": "#/$defs/DecoderLimits",
+          "default": {
+            "memory_mib": 256,
+            "results_per_s": 50,
+            "restarts_per_hour": 6,
+            "silence_s": 60.0
+          }
+        },
+        "area": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Area"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "restarts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "results": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "refused": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "outside": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "reception": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceptionReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "lost_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "last_result_at": {
+          "anyOf": [
+            {
+              "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "changed_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "v",
+        "decoder_id",
+        "kind",
+        "name",
+        "device_id",
+        "frequency_hz",
+        "enabled",
+        "state",
+        "changed_at"
+      ],
+      "additionalProperties": false
+    },
+    "DecoderLimits": {
+      "title": "DecoderLimits",
+      "description": "What one decoder may use.",
+      "type": "object",
+      "properties": {
+        "memory_mib": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 4096,
+          "default": 256
+        },
+        "results_per_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 50
+        },
+        "restarts_per_hour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60,
+          "default": 6
+        },
+        "silence_s": {
+          "type": "number",
+          "minimum": 5,
+          "maximum": 3600,
+          "default": 60.0
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "DecoderNow": {
+      "title": "DecoderNow",
+      "description": "How a decoder is: at first of each one, whenever its state changes, and every other\nsecond if only its counts have changed.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "decoder"
+          ]
+        },
+        "decoder": {
+          "$ref": "#/$defs/DecoderInstance"
+        }
+      },
+      "required": [
+        "type",
+        "decoder"
+      ],
+      "additionalProperties": false
+    },
+    "DecoderRemoved": {
+      "title": "DecoderRemoved",
+      "description": "This decoder is not there any more.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "decoder_removed"
+          ]
+        },
+        "decoder_id": {
+          "type": "string",
+          "pattern": "^(?:dc_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        }
+      },
+      "required": [
+        "type",
+        "decoder_id"
+      ],
+      "additionalProperties": false
+    },
+    "DecoderResult": {
+      "title": "DecoderResult",
+      "description": "One thing that a decoder understood.\n\n``fields`` holds single values with a unit in the name, and words but no\nsentences. Text that somebody wrote goes to ``text`` alone, and only where the\nclass of the result may be kept; otherwise ``text_length`` says that there was\nsome. Whether a *number* in ``fields`` identifies somebody is for the part that\nreads the decoder's output to know; no form can tell.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "result_id": {
+          "type": "string",
+          "pattern": "^(?:dr_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "decoder_id": {
+          "type": "string",
+          "pattern": "^(?:dc_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "heard_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "subject_kind": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "id_mode": {
+          "$ref": "#/$defs/IdMode",
+          "default": "none"
+        },
+        "content": {
+          "$ref": "#/$defs/ContentClass"
+        },
+        "frequency_hz": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 300000000000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "level_dbfs": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "snr_db": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fields": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(?:[a-z][a-z0-9_]{0,47})$(?!\\n)"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40,
+                "pattern": "^(?:[A-Za-z0-9._+/:-]*)$(?!\\n)"
+              },
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "number",
+                "minimum": -1000000000000000.0,
+                "maximum": 1000000000000000.0
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "maxProperties": 64,
+          "default": {}
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 500,
+              "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text_length": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "simulated": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "v",
+        "result_id",
+        "decoder_id",
+        "device_id",
+        "heard_at",
+        "subject_kind",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "DecoderState": {
+      "title": "DecoderState",
+      "description": "The life of a decoder worker.",
+      "enum": [
+        "failed",
+        "paused",
+        "restarting",
+        "running",
+        "starting",
+        "stopped"
+      ]
+    },
+    "Delivery": {
+      "title": "Delivery",
+      "description": "What leaves the radio.\n\nThe three are different things to a person who looks at a screen, so nothing\nmay present one as another.",
+      "enum": [
+        "burst",
+        "spectrum",
+        "stream"
+      ]
+    },
+    "DeliveryMode": {
+      "title": "DeliveryMode",
+      "description": "One way in which the radio can deliver, with the rates it has in that way.\n\nTwo shares keep apart what is easily mixed up. A radio can listen without a\nbreak and still look at only a few percent of what it hears, as the ESP32 does\nwhen it computes the spectrum itself.",
+      "type": "object",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/Delivery"
+        },
+        "sample_rate": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RateRange"
+          },
+          "maxItems": 64,
+          "minItems": 1
+        },
+        "widest_span_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "sample_format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SampleFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "continuous_capture": {
+          "type": "boolean"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "longest_burst": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "spectrum_sizes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "maxItems": 16,
+          "default": []
+        },
+        "experimental": {
+          "type": "boolean",
+          "default": false
+        },
+        "full_scale": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483648
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "delivery",
+        "sample_rate",
+        "widest_span_hz",
+        "continuous_capture",
+        "complete"
+      ],
+      "additionalProperties": false
+    },
+    "DeviceCapabilities": {
+      "title": "DeviceCapabilities",
+      "description": "What one opened radio offers on the connection it has now.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "reported_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "transport": {
+          "$ref": "#/$defs/Transport"
+        },
+        "chip": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "firmware": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Operation"
+          },
+          "maxItems": 5,
+          "minItems": 1
+        },
+        "modes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeliveryMode"
+          },
+          "maxItems": 8,
+          "minItems": 1
+        },
+        "frequency": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FrequencyRange"
+          },
+          "maxItems": 32,
+          "minItems": 1
+        },
+        "tuning_step_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000,
+          "default": 1
+        },
+        "gain": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GainRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "correction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CorrectionRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "lock_report": {
+          "$ref": "#/$defs/LockReport"
+        },
+        "retune_boundary": {
+          "$ref": "#/$defs/RetuneBoundary"
+        },
+        "retune_guard_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60,
+          "default": 0.0
+        },
+        "simulated": {
+          "type": "boolean",
+          "default": false
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 500,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+          },
+          "maxItems": 16,
+          "default": []
+        }
+      },
+      "required": [
+        "v",
+        "device_id",
+        "reported_at",
+        "transport",
+        "operations",
+        "modes",
+        "frequency",
+        "lock_report",
+        "retune_boundary"
+      ],
+      "additionalProperties": false
+    },
+    "DeviceState": {
+      "title": "DeviceState",
+      "description": "What is known of a radio at the moment.",
+      "enum": [
+        "disabled",
+        "failed",
+        "found",
+        "in_use",
+        "lost",
+        "ready"
+      ]
+    },
+    "DeviceStatus": {
+      "title": "DeviceStatus",
+      "description": "How a radio is at this moment: the status message of a stream.\n\nIt is sent when something changes and at least every few seconds, so a console\nthat hears nothing knows that the connection is gone and not that all is well.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "state": {
+          "$ref": "#/$defs/DeviceState"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:s_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "configuration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiverConfiguration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "level_dbfs": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "overload": {
+          "type": "boolean",
+          "default": false
+        },
+        "dropped_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "missing_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "skipped_frames": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "load": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "v",
+        "device_id",
+        "at",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "Drawn": {
+      "title": "Drawn",
+      "description": "This frame is on the screen or on its way to the loudspeaker, and those before it are\ndone with. A page that does not say so gets no more frames after half a second of them,\nor after two.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "drawn"
+          ]
+        },
+        "subscription": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      },
+      "required": [
+        "type",
+        "subscription",
+        "sequence"
+      ],
+      "additionalProperties": false
+    },
+    "Ended": {
+      "title": "Ended",
+      "description": "The last message, with the reason. The connection is closed after it.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "ended"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+        },
+        "detail": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "type",
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "FrequencyRange": {
+      "title": "FrequencyRange",
+      "description": "A range that the radio accepts.",
+      "type": "object",
+      "properties": {
+        "low_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "high_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "verified": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "low_hz",
+        "high_hz"
+      ],
+      "additionalProperties": false
+    },
+    "FromPage": {
+      "description": "What a page may send",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Watch"
+        },
+        {
+          "$ref": "#/$defs/Listen"
+        },
+        {
+          "$ref": "#/$defs/Unwatch"
+        },
+        {
+          "$ref": "#/$defs/Drawn"
+        }
+      ]
+    },
+    "GainRange": {
+      "title": "GainRange",
+      "description": "The gain values that exist, in rising order.",
+      "type": "object",
+      "properties": {
+        "unit": {
+          "$ref": "#/$defs/GainUnit"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -200,
+            "maximum": 200
+          },
+          "maxItems": 256,
+          "minItems": 1
+        },
+        "automatic": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "unit",
+        "values",
+        "automatic"
+      ],
+      "additionalProperties": false
+    },
+    "GainUnit": {
+      "title": "GainUnit",
+      "description": "What a gain number means. An index is not a number of decibels.",
+      "enum": [
+        "db",
+        "index"
+      ]
+    },
+    "IdMode": {
+      "title": "IdMode",
+      "description": "What ``subject`` is.",
+      "enum": [
+        "hashed",
+        "none",
+        "plain"
+      ]
+    },
+    "LeasePurpose": {
+      "title": "LeasePurpose",
+      "description": "Why a radio is held. The order is the order of rights: see ``PRIORITY``.",
+      "enum": [
+        "decoder",
+        "manual",
+        "scan"
+      ]
+    },
+    "Listen": {
+      "title": "Listen",
+      "description": "Let me hear this channel, whenever the radio is open and receives it. It needs the\nrole operator, and changes nothing at the radio. With the number of a channel that is\nlistened to already, this one takes its place, and the sound goes on.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "listen"
+          ]
+        },
+        "subscription": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "channel": {
+          "$ref": "#/$defs/AudioChannel"
+        }
+      },
+      "required": [
+        "type",
+        "subscription",
+        "device_id",
+        "channel"
+      ],
+      "additionalProperties": false
+    },
+    "LockReport": {
+      "title": "LockReport",
+      "description": "Whether the radio says that its oscillator holds the wanted frequency.",
+      "enum": [
+        "reported",
+        "unknown"
+      ]
+    },
+    "Operation": {
+      "title": "Operation",
+      "description": "What can be asked of a radio beyond opening and closing it.",
+      "enum": [
+        "capture",
+        "set_correction",
+        "set_frequency",
+        "set_gain",
+        "set_sample_rate"
+      ]
+    },
+    "Peak": {
+      "title": "Peak",
+      "description": "A signal that stands out of the noise.",
+      "type": "object",
+      "properties": {
+        "frequency_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "level_dbfs": {
+          "type": "number",
+          "minimum": -200,
+          "maximum": 20
+        },
+        "above_noise_db": {
+          "type": "number",
+          "minimum": -200,
+          "maximum": 200
+        },
+        "width_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "at_centre": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "frequency_hz",
+        "level_dbfs",
+        "above_noise_db",
+        "width_hz"
+      ],
+      "additionalProperties": false
+    },
+    "Peaks": {
+      "title": "Peaks",
+      "description": "The strongest signals in one spectrum, the strongest first.",
+      "type": "object",
+      "properties": {
+        "noise_dbfs": {
+          "type": "number",
+          "minimum": -200,
+          "maximum": 20
+        },
+        "peaks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Peak"
+          },
+          "maxItems": 20,
+          "default": []
+        }
+      },
+      "required": [
+        "noise_dbfs"
+      ],
+      "additionalProperties": false
+    },
+    "Radio": {
+      "title": "Radio",
+      "description": "One radio with everything that is known about it now.",
+      "type": "object",
+      "properties": {
+        "device": {
+          "$ref": "#/$defs/SDRDevice"
+        },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "status": {
+          "$ref": "#/$defs/DeviceStatus"
+        },
+        "lease": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiverLease"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiverSession"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "device",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "RadioNow": {
+      "title": "RadioNow",
+      "description": "Everything about a radio: at first, and whenever more has changed than what is in\n:class:`RadioStatus`, such as its name or the state of its session.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "radio"
+          ]
+        },
+        "radio": {
+          "$ref": "#/$defs/Radio"
+        }
+      },
+      "required": [
+        "type",
+        "radio"
+      ],
+      "additionalProperties": false
+    },
+    "RadioRemoved": {
+      "title": "RadioRemoved",
+      "description": "The platform has forgotten this radio.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "removed"
+          ]
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        }
+      },
+      "required": [
+        "type",
+        "device_id"
+      ],
+      "additionalProperties": false
+    },
+    "RadioStatus": {
+      "title": "RadioStatus",
+      "description": "How a radio is now. Sent at every change, and every other second.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "status"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/DeviceStatus"
+        },
+        "lease": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiverLease"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "type",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "RateRange": {
+      "title": "RateRange",
+      "description": "Sample rates that can be set. A single rate has two equal ends.",
+      "type": "object",
+      "properties": {
+        "low_sps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "high_sps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "reliable": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "low_sps",
+        "high_sps"
+      ],
+      "additionalProperties": false
+    },
+    "ReceiveMode": {
+      "title": "ReceiveMode",
+      "description": "How a channel is made audible. Digital modes are decoders, not modes.",
+      "enum": [
+        "am",
+        "cw",
+        "lsb",
+        "nfm",
+        "usb",
+        "wfm"
+      ]
+    },
+    "ReceiverConfiguration": {
+      "title": "ReceiverConfiguration",
+      "description": "The settings of a radio.\n\nThe node, not the client, gives a change its revision, and only once nothing\nheard before the change is left. Every block of samples and every spectrum\ncarries the revision that was in force for all of it. That is how the scanner\nknows that what it measures was heard after its own tuning command.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "run": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "centre_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "sample_rate_sps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "delivery": {
+          "$ref": "#/$defs/Delivery",
+          "default": "stream"
+        },
+        "automatic_gain": {
+          "type": "boolean",
+          "default": false
+        },
+        "gain": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "correction_ppm": {
+          "type": "number",
+          "minimum": -1000,
+          "maximum": 1000,
+          "default": 0.0
+        },
+        "spectrum_size": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 16,
+              "maximum": 65536
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "v",
+        "device_id",
+        "run",
+        "revision",
+        "centre_hz",
+        "sample_rate_sps"
+      ],
+      "additionalProperties": false
+    },
+    "ReceiverLease": {
+      "title": "ReceiverLease",
+      "description": "The right to control one radio, for a short time and renewed.\n\n``term`` rises with every start of the controller, ``fence`` with every lease\nof a device. A command carries both, and the agent compares them at the moment\nit applies the command. One that was on its way when the lease changed hands\ndoes nothing. The times are for people: a lease runs out by a clock that does\nnot jump.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "lease_id": {
+          "type": "string",
+          "pattern": "^(?:l_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "purpose": {
+          "$ref": "#/$defs/LeasePurpose"
+        },
+        "holder_id": {
+          "type": "string",
+          "pattern": "^(?:(u_|j_|dc_)[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "holder_name": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "term": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "fence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "acquired_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "v",
+        "lease_id",
+        "device_id",
+        "purpose",
+        "holder_id",
+        "holder_name",
+        "term",
+        "fence",
+        "acquired_at",
+        "expires_at"
+      ],
+      "additionalProperties": false
+    },
+    "ReceiverSession": {
+      "title": "ReceiverSession",
+      "description": "One period of work of one radio, from open to close.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^(?:s_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState"
+        },
+        "configuration": {
+          "$ref": "#/$defs/ReceiverConfiguration"
+        },
+        "started_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "samples": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "dropped_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "missing_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "reconnects": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        }
+      },
+      "required": [
+        "v",
+        "session_id",
+        "device_id",
+        "state",
+        "configuration",
+        "started_at"
+      ],
+      "additionalProperties": false
+    },
+    "ReceptionReport": {
+      "title": "ReceptionReport",
+      "description": "How well a decoder receives, in the time that its program counts, up to now.\n\nThe levels are those of the program, about its own band. A program that keeps no count of\nthese things gives none of them.",
+      "type": "object",
+      "properties": {
+        "seconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3600
+        },
+        "messages": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "positions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "senders": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "signal_dbfs": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "noise_dbfs": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "too_strong": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        }
+      },
+      "required": [
+        "seconds",
+        "messages"
+      ],
+      "additionalProperties": false
+    },
+    "Recording": {
+      "title": "Recording",
+      "description": "A recording and where it came from. The file's name is its id.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "recording_id": {
+          "type": "string",
+          "pattern": "^(?:r_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "kind": {
+          "$ref": "#/$defs/RecordingKind"
+        },
+        "content": {
+          "$ref": "#/$defs/ContentClass"
+        },
+        "state": {
+          "$ref": "#/$defs/RecordingState"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "frequency_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "bandwidth_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiveMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sample_rate_sps": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "started_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "length_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 31536000,
+          "default": 0.0
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "lost_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "overload": {
+          "type": "boolean",
+          "default": false
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[0-9a-f]{64})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "started_by": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:j_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "event_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:e_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "delete_after": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "simulated": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "v",
+        "recording_id",
+        "kind",
+        "content",
+        "state",
+        "device_id",
+        "frequency_hz",
+        "bandwidth_hz",
+        "started_at",
+        "started_by",
+        "delete_after"
+      ],
+      "additionalProperties": false
+    },
+    "RecordingKind": {
+      "title": "RecordingKind",
+      "description": "What a recording holds.",
+      "enum": [
+        "audio",
+        "iq"
+      ]
+    },
+    "RecordingNow": {
+      "title": "RecordingNow",
+      "description": "How a recording is: at first of each one that is being made, whenever its state changes,\nalso when it is deleted, and every other second while its file grows.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "recording"
+          ]
+        },
+        "recording": {
+          "$ref": "#/$defs/Recording"
+        }
+      },
+      "required": [
+        "type",
+        "recording"
+      ],
+      "additionalProperties": false
+    },
+    "RecordingState": {
+      "title": "RecordingState",
+      "description": "The life of a recording.",
+      "enum": [
+        "complete",
+        "deleted",
+        "partial",
+        "writing"
+      ]
+    },
+    "ResultsHeard": {
+      "title": "ResultsHeard",
+      "description": "What the decoders have understood. Not all of it is stored.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "results"
+          ]
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecoderResult"
+          },
+          "maxItems": 200
+        },
+        "missed": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "type",
+        "results"
+      ],
+      "additionalProperties": false
+    },
+    "RetuneBoundary": {
+      "title": "RetuneBoundary",
+      "description": "How sure it is which sample is the first one after a change of frequency.",
+      "enum": [
+        "exact",
+        "guard_time",
+        "unknown"
+      ]
+    },
+    "SDRDevice": {
+      "title": "SDRDevice",
+      "description": "A radio on a node.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "node_id": {
+          "type": "string",
+          "pattern": "^(?:n_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "driver": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+        },
+        "drivers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+          },
+          "maxItems": 8,
+          "default": []
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "state": {
+          "$ref": "#/$defs/DeviceState"
+        },
+        "connected": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "chip": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "firmware": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "locator": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "antenna": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "simulated": {
+          "type": "boolean",
+          "default": false
+        },
+        "created_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "last_seen_at": {
+          "anyOf": [
+            {
+              "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "v",
+        "device_id",
+        "node_id",
+        "driver",
+        "name",
+        "state",
+        "connected",
+        "created_at"
+      ],
+      "additionalProperties": false
+    },
+    "SampleFormat": {
+      "title": "SampleFormat",
+      "description": "How one I/Q sample is laid out in what the driver hands on.",
+      "enum": [
+        "cf32",
+        "cs16",
+        "cs8",
+        "cu8"
+      ]
+    },
+    "ScanJob": {
+      "title": "ScanJob",
+      "description": "One run of a profile on one radio. It works with the profile as it was when the job\nbegan.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "job_id": {
+          "type": "string",
+          "pattern": "^(?:j_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "profile_id": {
+          "type": "string",
+          "pattern": "^(?:p_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "state": {
+          "$ref": "#/$defs/ScanState"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "position_hz": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 300000000000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "windows": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "heard_share": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "round_s": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 31536000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rounds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "signals": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "event_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:e_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "records": {
+          "type": "boolean",
+          "default": false
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioChannel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "started_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "changed_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "v",
+        "job_id",
+        "profile_id",
+        "name",
+        "device_id",
+        "state",
+        "started_at",
+        "changed_at"
+      ],
+      "additionalProperties": false
+    },
+    "ScanNow": {
+      "title": "ScanNow",
+      "description": "How a scan is: at first of each one that has not ended, and whenever it has changed.\nIts states follow each other faster than this is sent. After its end nothing more comes.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "scan"
+          ]
+        },
+        "job": {
+          "$ref": "#/$defs/ScanJob"
+        }
+      },
+      "required": [
+        "type",
+        "job"
+      ],
+      "additionalProperties": false
+    },
+    "ScanState": {
+      "title": "ScanState",
+      "description": "The states of a scan job. A pause is a hold with the reason ``paused``.",
+      "enum": [
+        "acquiring_receiver",
+        "completed",
+        "failed",
+        "holding",
+        "idle",
+        "loading_profile",
+        "measuring",
+        "resuming",
+        "settling",
+        "signal_detected",
+        "tuning"
+      ]
+    },
+    "SessionState": {
+      "title": "SessionState",
+      "description": "The life of a session.",
+      "enum": [
+        "closed",
+        "failed",
+        "opening",
+        "recovering",
+        "running"
+      ]
+    },
+    "SignalEvent": {
+      "title": "SignalEvent",
+      "description": "A signal, from the first to the last moment in which it was heard. It says nothing\nof its content.\n\nA scan comes and goes, so a signal can be older than its beginning here, and there\ncan be times between beginning and end in which nobody listened.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^(?:e_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "started_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_heard_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "heard_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 31536000
+        },
+        "cut_start": {
+          "type": "boolean",
+          "default": false
+        },
+        "cut_end": {
+          "type": "boolean",
+          "default": false
+        },
+        "frequency_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "bandwidth_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "peak_dbfs": {
+          "type": "number",
+          "minimum": -200,
+          "maximum": 20
+        },
+        "mean_dbfs": {
+          "type": "number",
+          "minimum": -200,
+          "maximum": 20
+        },
+        "noise_dbfs": {
+          "type": "number",
+          "minimum": -200,
+          "maximum": 20
+        },
+        "overload": {
+          "type": "boolean",
+          "default": false
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:j_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "recording_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:r_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "simulated": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "v",
+        "event_id",
+        "device_id",
+        "started_at",
+        "last_heard_at",
+        "heard_s",
+        "frequency_hz",
+        "bandwidth_hz",
+        "peak_dbfs",
+        "mean_dbfs",
+        "noise_dbfs"
+      ],
+      "additionalProperties": false
+    },
+    "SignalsHeard": {
+      "title": "SignalsHeard",
+      "description": "Signals that have begun, that go on, or that are over. The same one comes again with\nthe same id.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "signals"
+          ]
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SignalEvent"
+          },
+          "maxItems": 200
+        },
+        "missed": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "type",
+        "events"
+      ],
+      "additionalProperties": false
+    },
+    "Silent": {
+      "title": "Silent",
+      "description": "Why there is no sound of what is listened to, although the radio is open: it is tuned\nto another place, or it is too slow for this channel. Without a code there is sound\nagain. The first of these messages comes before any sound does.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "silent"
+          ]
+        },
+        "subscription": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "detail": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "type",
+        "subscription"
+      ],
+      "additionalProperties": false
+    },
+    "SpectrumView": {
+      "title": "SpectrumView",
+      "description": "How one watcher wants to see the spectrum. It changes nothing for another one,\nand nothing at the radio.",
+      "type": "object",
+      "properties": {
+        "size": {
+          "enum": [
+            256,
+            512,
+            1024,
+            2048,
+            4096,
+            8192,
+            16384,
+            32768,
+            65536
+          ],
+          "default": 4096
+        },
+        "window": {
+          "$ref": "#/$defs/Window",
+          "default": "blackman_harris"
+        },
+        "averaging_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 30,
+          "default": 0.0
+        },
+        "settle_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 5,
+          "default": 0.0
+        },
+        "frames_per_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 25
+        },
+        "peaks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 0
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "StrongestSignals": {
+      "title": "StrongestSignals",
+      "description": "The strongest signals of what is watched, once a second if the view asks for them.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "peaks"
+          ]
+        },
+        "subscription": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "found": {
+          "$ref": "#/$defs/Peaks"
+        }
+      },
+      "required": [
+        "type",
+        "subscription",
+        "found"
+      ],
+      "additionalProperties": false
+    },
+    "ToPage": {
+      "description": "What a page gets, besides the frames",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RadioNow"
+        },
+        {
+          "$ref": "#/$defs/RadioStatus"
+        },
+        {
+          "$ref": "#/$defs/RadioRemoved"
+        },
+        {
+          "$ref": "#/$defs/ScanNow"
+        },
+        {
+          "$ref": "#/$defs/SignalsHeard"
+        },
+        {
+          "$ref": "#/$defs/DecoderNow"
+        },
+        {
+          "$ref": "#/$defs/DecoderRemoved"
+        },
+        {
+          "$ref": "#/$defs/ResultsHeard"
+        },
+        {
+          "$ref": "#/$defs/RecordingNow"
+        },
+        {
+          "$ref": "#/$defs/AllTold"
+        },
+        {
+          "$ref": "#/$defs/StrongestSignals"
+        },
+        {
+          "$ref": "#/$defs/Silent"
+        },
+        {
+          "$ref": "#/$defs/WatchRefused"
+        },
+        {
+          "$ref": "#/$defs/Ended"
+        }
+      ]
+    },
+    "Transport": {
+      "title": "Transport",
+      "description": "How the radio is connected. What it can do may depend on it.",
+      "enum": [
+        "network",
+        "none",
+        "serial",
+        "usb"
+      ]
+    },
+    "Unwatch": {
+      "title": "Unwatch",
+      "description": "I do not want to see or hear it any more.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "unwatch"
+          ]
+        },
+        "subscription": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        }
+      },
+      "required": [
+        "type",
+        "subscription"
+      ],
+      "additionalProperties": false
+    },
+    "Watch": {
+      "title": "Watch",
+      "description": "Show me the spectrum of this radio, whenever it is open. With a number that is in\nuse already, this takes the place of what it stood for. Frames of the view before can\nstill be on their way with that number, so a new number for each view is better.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "watch"
+          ]
+        },
+        "subscription": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "view": {
+          "$ref": "#/$defs/SpectrumView",
+          "default": {
+            "size": 4096,
+            "window": "blackman_harris",
+            "averaging_s": 0.0,
+            "settle_s": 0.0,
+            "frames_per_s": 25,
+            "peaks": 0
+          }
+        }
+      },
+      "required": [
+        "type",
+        "subscription",
+        "device_id"
+      ],
+      "additionalProperties": false
+    },
+    "WatchRefused": {
+      "title": "WatchRefused",
+      "description": "This cannot be watched or listened to, or not any more.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "refused"
+          ]
+        },
+        "subscription": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+        },
+        "detail": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "type",
+        "subscription",
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "Window": {
+      "title": "Window",
+      "description": "How the samples of a transform are weighted.\n\nWhat helps to see a weak signal beside a strong one makes every signal wider.\n``docs/sdr/DSP_PIPELINE.md`` has the figures of each.",
+      "enum": [
+        "blackman_harris",
+        "flat_top",
+        "hamming",
+        "hann",
+        "rectangular"
+      ]
+    }
+  }
+}

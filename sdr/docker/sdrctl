@@ -1,0 +1,3 @@
+#!/bin/sh
+# docker compose exec controller sdrctl status
+exec python -m cookie_jar_sdr.sdrctl "$@"

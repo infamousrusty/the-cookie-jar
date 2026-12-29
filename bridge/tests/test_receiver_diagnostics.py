@@ -29,6 +29,7 @@ from biscuit_bridge import receiver_diagnostics  # noqa: E402
 from biscuit_bridge.access import WRITE_HEADER  # noqa: E402
 from biscuit_bridge.receiver_admin import ReceiverAdmin  # noqa: E402
 from biscuit_bridge.receiver_diagnostics import project  # noqa: E402
+from biscuit_bridge.supervisor import Access, Way  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
 from biscuit_bridge.webui_app import server as ui_server  # noqa: E402
 
@@ -57,15 +58,24 @@ DOCUMENT = {
         "aggregate_per_minute": 120,
         "body_timeout_seconds": 120.0,
     },
-    "storage": {"max_archive_bytes": 2147483648, "retention_days": 14, "quarantine_days": 14},
-    "events": {"first_seen": False, "max_per_upload": 20},
+    "storage": {
+        "max_archive_bytes": 8589934592,
+        "min_free_bytes": 2147483648,
+        "retention_days": 14,
+        "remember_devices_days": 90,
+        "quarantine_days": 14,
+    },
+    "events": {"first_seen": False, "max_per_upload": 20, "home_assistant_details": False},
     "process": {
         "uptime_seconds": 3600,
         "accepted_since_start": 7,
         "replayed_since_start": 1,
         "archive_bytes": 524288000,
+        "free_bytes": 17179869184,
+        "refusing_uploads": "no",
     },
     "nodes": {"registered": 2, "enabled": 1},
+    "newer_data": {"index": 0, "nodes": 0, "searches": 2, "lookups": 0},
     "retention": {
         "ran_at": "2026-12-15T16:00:00+00:00",
         "cutoff": "2026-12-01T16:00:00+00:00",
@@ -138,7 +148,9 @@ def _serve(body, receiver: Receiver | None = None, *, enabled: bool = True, runn
         if running:
             await web.UnixSite(backend, socket_path).start()
         admin = ReceiverAdmin(socket_path) if enabled else None
-        ui = TestClient(TestServer(build_app(StubRunner(), (), admin)))
+        access = Access(Way(socket="/run/made-up.sock"), Way(token="made-up"))
+        access.took(access.ways[1])
+        ui = TestClient(TestServer(build_app(StubRunner(), (), admin, access=access)))
         await ui.start_server()
         try:
             return await body(ui, admin, receiver)
@@ -203,6 +215,7 @@ def test_anything_the_receiver_adds_is_dropped():
         ("listener", "trusted_proxies", ["192.0.2.7"]),
         ("nodes", "registered", -1),
         ("nodes", "enabled", 1.5),
+        ("newer_data", "index", "99 in /data/receiver"),
         ("index", "uploads", {"North gate": 1}),
         ("process", "archive_bytes", None),
         ("listener", "body_timeout_seconds", float("inf")),
@@ -312,10 +325,11 @@ def test_the_download_is_a_file_holding_the_projected_document(caplog):
         "kind": "cookie-jar-receiver-support-diagnostics",
         "app_version": biscuit_bridge.__version__,
         "connection": {"profile": "plain", "tier": "plain", "shared_account": False},
+        "supervisor": "tcp",
         "receiver": expected,
     }
     assert "North gate" not in text and "/data/receiver" not in text
-    assert "broker.lan" not in text and "hunter2" not in text
+    assert "broker.lan" not in text and "hunter2" not in text and "made-up" not in text
     # One request to the receiver, and the one that is meant.
     assert receiver.calls == [("GET", "/v1/diagnostics")]
     assert "receiver support diagnostics made for the admin UI" in caplog.text

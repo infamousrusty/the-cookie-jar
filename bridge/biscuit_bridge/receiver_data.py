@@ -18,13 +18,14 @@ The limits mirror the receiver's. A contract test
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
-from .receiver_errors import ReceiverError, ReceiverUnavailable
+from .receiver_errors import NOT_ENOUGH_DISK_SPACE, ReceiverError, ReceiverUnavailable
 
 MAX_QUERY_LENGTH = 100
 MAX_NOTE_LENGTH = 2000
@@ -43,10 +44,28 @@ MIN_ZOOM = 1
 MAX_ZOOM = 19
 MAX_SAVED_SEARCHES = 50
 MAX_SEARCH_NAME = 64
-PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
+PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100, "findings": 100}
+# What everything heard is sorted into (the receiver's ``categories.py``).
+GROUPS = (
+    "trackers",
+    "cameras",
+    "tools",
+    "trouble",
+    "air_and_sea",
+    "mesh",
+    "home",
+    "personal",
+    "networks",
+    "unknown",
+)
 REVIEW_STATES = frozenset({"new", "reviewed", "interesting", "ignored"})
 # The payload formats the receiver archives, and the extension each is saved as.
-PAYLOAD_EXTENSIONS = {"json": "json", "csv": "csv", "biscuit_stream": "txt"}
+PAYLOAD_EXTENSIONS = {
+    "json": "json",
+    "csv": "csv",
+    "biscuit_stream": "txt",
+    "cookie_jar_lines": "jsonl",
+}
 
 # Longest text value passed to a browser from one field. Advertising and
 # manufacturer data are hex and can be long; nothing legitimate is longer.
@@ -56,23 +75,29 @@ _MAX_RAW_FIELDS = 200
 _MAX_RAW_KEY = 128
 
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
-_LABEL = re.compile(r"[A-Z0-9_]{1,40}")
+# As ``wardrive_receiver/models.py`` has it.
+_LABEL = re.compile(r"[A-Z0-9_+-]{1,40}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ACTOR = re.compile(r"[0-9a-f]{32}")
 _SEARCH_ID = re.compile(r"[0-9a-f]{32}")
 _LOOKUP_ID = re.compile(r"[0-9a-f]{32}")
+_FINDING = re.compile(r"[0-9a-f]{32}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 # Export: formats, profiles, and the decimal places a share-safe export may
 # keep (two is about 1.1 km of latitude). The receiver enforces the same.
-EXPORT_FORMATS = ("csv", "json", "kml")
+EXPORT_FORMATS = ("csv", "json", "kml", "geojson", "wigle")
 EXPORT_PROFILES = ("share_safe", "evidence")
 SHARE_SAFE_DECIMALS = (0, 1, 2)
 MAX_EXPORT_ROWS = 10_000
+# WiGLE's format is made of addresses and exact positions.
+EVIDENCE_ONLY_FORMATS = frozenset({"wigle"})
 EXPORT_TYPES = {
     "csv": "text/csv; charset=utf-8",
     "json": "application/json",
     "kml": "application/vnd.google-earth.kml+xml",
+    "geojson": "application/geo+json",
+    "wigle": "text/csv; charset=utf-8",
 }
 
 # Lookup lists: what the receiver accepts, mirrored so a bad value is refused
@@ -164,11 +189,24 @@ OBSERVATION_FIELDS = (
     "map_excluded",
 )
 
+# The orders of the list of devices, as the receiver knows them.
+DEVICE_ORDERS = (
+    *("last", "first", "name", "address", "maker", "product"),
+    *("kind", "technology", "often", "signal"),
+)
+MAX_MAKER_LENGTH = 200
+
 DEVICE_FIELDS = (
     "technology",
     "mac",
+    "name",
     "vendor_name",
+    "brand",
+    "model",
+    "detection_category",
     "detection_categories",
+    "group",
+    "level",
     "observations",
     "first_seen",
     "last_seen",
@@ -179,7 +217,10 @@ DEVICE_FIELDS = (
     "latest_rssi",
     "rssi_trend",
     "sessions",
+    "is_lasting",
 )
+
+DEVICE_SOURCE_FIELDS = ("name", "observations", "first_seen", "last_seen")
 
 DEVICE_HISTORY_FIELDS = (
     "id",
@@ -194,6 +235,44 @@ DEVICE_HISTORY_FIELDS = (
     "vendor_name",
     "review_status",
 )
+
+# Who sends live data now, and what was heard last (``GET /v1/live``).
+LIVE_SENDER_FIELDS = (
+    "source_id",
+    "name",
+    "is_connected",
+    "since_age",
+    "last_age",
+    "kept",
+    "thinned",
+    "skipped",
+)
+LIVE_ITEM_FIELDS = (
+    "ref",
+    "from",
+    "source_id",
+    "kind",
+    "group",
+    "what",
+    "id",
+    "name",
+    "detail",
+    "channel",
+    "rssi",
+    "best",
+    "seen",
+    "first_age",
+    "last_age",
+    "radio",
+    "maker",
+    "product",
+    "latitude",
+    "longitude",
+)
+MAX_LIVE_SENDERS = 200
+MAX_LIVE_ITEMS = 1000
+# The line of one sender, as the receiver limits it.
+MAX_LIVE_PLACES = 1000
 
 SESSION_FIELDS = (
     "upload_id",
@@ -219,18 +298,46 @@ MAP_FIELDS = (
     "review_status",
 )
 
+# What the receiver's detection modules find (its ``detection`` package).
+FINDING_STATUSES = frozenset(
+    {"new", "acknowledged", "escalated", "dismissed", "false_positive", "trusted"}
+)
+FINDING_MODULES = frozenset({"wifi", "bluetooth", "reports"})
+GRADES = frozenset({"low", "medium", "high"})
+#: Severity, impact, quality, confidence, how often and by how many stay values of their own.
+FINDING_FIELDS = (
+    *("key", "rule", "title", "module", "technology", "verdict", "severity", "impact"),
+    *("quality", "confidence", "first_at", "last_at", "times", "uploads", "senders", "said"),
+    "status",
+)
+FINDING_SAID_FIELDS = (
+    *("upload_id", "source_id", "source_name", "received_at", "first_at", "last_at"),
+    *("times", "begins", "confidence", "said"),
+)
+MODULE_FIELDS = (*("name", "title", "needs", "state", "uploads", "found", "failed", "error"),)
+RULE_FIELDS = ("id", "title", "verdict", "severity", "impact", "quality", "sure")
+
 AUDIT_FIELDS = ("id", "created_at", "action", "target_type", "target_id")
 
-MIGRATION_FIELDS = (
-    "migration_key",
-    "state",
-    "rows_processed",
-    "started_at",
-    "updated_at",
-    "completed_at",
-)
-
 REINDEX_FIELDS = ("indexed", "missing", "quarantined", "deferred")
+# An index that is made anew: the counts that each state has.
+_REBUILD_ROOM = ("needed_bytes", "free_bytes")
+REBUILD_FIELDS: dict[str, tuple[str, ...]] = {
+    "none": (),
+    "running": ("uploads", "done"),
+    "done": (
+        "uploads",
+        "failed",
+        "unreadable",
+        "annotations",
+        "audit_rows",
+        "not_taken_over",
+        "observations_unread",
+        "parts_unread",
+        "uploads_lost",
+    ),
+    "failed": (),
+}
 
 LOOKUP_FIELDS = (
     "id",
@@ -336,9 +443,9 @@ def _area(params: dict[str, str]) -> dict[str, str]:
     return area
 
 
-def _text(params: dict[str, str], key: str) -> str | None:
+def _text(params: dict[str, str], key: str, limit: int = MAX_QUERY_LENGTH) -> str | None:
     value = params.get(key, "")
-    if len(value) > MAX_QUERY_LENGTH or not value.isprintable():
+    if len(value) > limit or not value.isprintable():
         raise _refuse(f"invalid_{key}")
     return value.strip() or None
 
@@ -395,6 +502,7 @@ _SHARED_FILTERS = frozenset(
         "query",
         "radio_type",
         "detection_category",
+        "group",
         "upload_id",
         "min_rssi",
         "max_rssi",
@@ -422,6 +530,7 @@ def _shared(checked: dict[str, str]) -> dict[str, str | None]:
         "query": _text(checked, "query"),
         "radio_type": _label(checked, "radio_type"),
         "detection_category": _label(checked, "detection_category"),
+        "group": _group(checked),
         "upload_id": upload or None,
         "min_rssi": low,
         "max_rssi": high,
@@ -429,6 +538,13 @@ def _shared(checked: dict[str, str]) -> dict[str, str | None]:
         "since": _when(checked, "since"),
         "until": _when(checked, "until"),
     }
+
+
+def _group(checked: dict[str, str]) -> str | None:
+    group = checked.get("group", "")
+    if group and group not in GROUPS:
+        raise _refuse("invalid_group")
+    return group or None
 
 
 def _gps(checked: dict[str, str]) -> str | None:
@@ -513,15 +629,32 @@ def device_filters(params: Mapping[str, str]) -> dict[str, str]:
     checked = _single(
         params,
         frozenset(
-            {"page", "page_size", "query", "technology", "detection_category", "since", "until"}
+            {
+                "page",
+                "page_size",
+                "query",
+                "technology",
+                "detection_category",
+                "group",
+                "maker",
+                "since",
+                "until",
+                "order",
+            }
         ),
     )
+    order = checked.get("order", "")
+    if order and order not in DEVICE_ORDERS:
+        raise _refuse("invalid_order")
     return _keep(
+        order=order or None,
+        maker=_text(checked, "maker", MAX_MAKER_LENGTH),
         page=_int(checked, "page", 1, MAX_PAGE),
         page_size=_int(checked, "page_size", 1, PAGE_SIZE["devices"]),
         query=_text(checked, "query"),
         technology=_label(checked, "technology"),
         detection_category=_label(checked, "detection_category", extra=frozenset({"FLOCK_FAMILY"})),
+        group=_group(checked),
         since=_when(checked, "since"),
         until=_when(checked, "until"),
     )
@@ -543,24 +676,78 @@ def session_filters(params: Mapping[str, str]) -> dict[str, str]:
     return _keep(limit=_int(checked, "limit", 1, MAX_SESSIONS))
 
 
-def clean_annotation(body: Mapping[str, Any]) -> dict[str, Any]:
-    """An annotation as the receiver takes it: all three fields, checked."""
-    if set(body) != {"note", "review_status", "map_excluded"}:
-        raise _refuse("missing_field")
-    note = body["note"]
+def _one_of(params: dict[str, str], key: str, those: frozenset[str]) -> str | None:
+    value = params.get(key) or None
+    if value is not None and value not in those:
+        raise _refuse(f"invalid_{key}")
+    return value
+
+
+def finding_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(params, frozenset({"page", "page_size", "status", "module", "severity"}))
+    return _keep(
+        page=_int(checked, "page", 1, MAX_PAGE),
+        page_size=_int(checked, "page_size", 1, PAGE_SIZE["findings"]),
+        status=_one_of(checked, "status", FINDING_STATUSES | {"open", "all"}),
+        module=_one_of(checked, "module", FINDING_MODULES),
+        severity=_one_of(checked, "severity", GRADES),
+    )
+
+
+def valid_finding_key(value: object) -> str:
+    if not isinstance(value, str) or not _FINDING.fullmatch(value):
+        raise _refuse("finding_not_found")
+    return value
+
+
+def _checked_note(note: object) -> str:
     if (
         not isinstance(note, str)
         or len(note) > MAX_NOTE_LENGTH
         or not all(char.isprintable() or char in "\n\t" for char in note)
     ):
         raise _refuse("invalid_note")
+    return note
+
+
+def clean_decision(body: Mapping[str, Any]) -> dict[str, Any]:
+    """What somebody says of a finding: a status, a note, or both."""
+    if not body or not set(body) <= {"status", "note"}:
+        raise _refuse("missing_field")
+    if "status" in body and body["status"] not in list(FINDING_STATUSES):
+        raise _refuse("invalid_status")
+    if "note" in body:
+        _checked_note(body["note"])
+    return dict(body)
+
+
+def clean_annotation(body: Mapping[str, Any]) -> dict[str, Any]:
+    """An annotation as the receiver takes it: all fields, checked.
+
+    ``upload_id`` and ``source_row`` say which observation the page shows. When the index is
+    made anew, its number becomes that of another one.
+    """
+    if set(body) != {"note", "review_status", "map_excluded", "upload_id", "source_row"}:
+        raise _refuse("missing_field")
+    upload_id, row = body["upload_id"], body["source_row"]
+    if not isinstance(upload_id, str) or not _UPLOAD_ID.fullmatch(upload_id):
+        raise _refuse("invalid_upload_id")
+    if type(row) is not int or not 0 < row < 2**63:
+        raise _refuse("invalid_source_row")
+    note = _checked_note(body["note"])
     review = body["review_status"]
     if not isinstance(review, str) or review not in REVIEW_STATES:
         raise _refuse("invalid_review_status")
     excluded = body["map_excluded"]
     if not isinstance(excluded, bool):
         raise _refuse("invalid_map_excluded")
-    return {"note": note, "review_status": review, "map_excluded": excluded}
+    return {
+        "note": note,
+        "review_status": review,
+        "map_excluded": excluded,
+        "upload_id": upload_id,
+        "source_row": row,
+    }
 
 
 # -- projecting answers --------------------------------------------------------
@@ -590,7 +777,11 @@ def project_row(raw: object, fields: tuple[str, ...]) -> dict[str, Any]:
 
 
 def project_mapping(raw: object, *, keys: int = _MAX_RAW_FIELDS) -> dict[str, Any]:
-    """A flat mapping of text keys to scalars: original row fields, metadata."""
+    """A flat mapping of text keys to scalars: original row fields, metadata.
+
+    A list or an object in it, such as the drive that an upload says it is of, is passed on
+    as the text that it has as JSON.
+    """
     if not isinstance(raw, Mapping):
         return {}
     projected: dict[str, Any] = {}
@@ -601,6 +792,8 @@ def project_mapping(raw: object, *, keys: int = _MAX_RAW_FIELDS) -> dict[str, An
             continue
         if not key.isprintable():
             continue
+        if isinstance(value, (list, dict)):
+            value = json.dumps(value, ensure_ascii=False)
         projected[key] = scalar(value)
     return projected
 
@@ -626,12 +819,12 @@ def project_page(
     }
 
 
-def _counts(raw: object) -> dict[str, int]:
+def _counts(raw: object, longest: int = 40) -> dict[str, int]:
     """A label -> count mapping (technologies, categories)."""
     if not isinstance(raw, Mapping):
         return {}
     return {
-        str(key)[:40]: value
+        str(key)[:longest]: value
         for key, value in list(raw.items())[:100]
         if isinstance(value, int) and not isinstance(value, bool)
     }
@@ -647,9 +840,12 @@ def project_stats(raw: Mapping[str, Any]) -> dict[str, Any]:
                 "observations",
                 "mapped_observations",
                 "archive_bytes",
+                "index_bytes",
                 "max_archive_bytes",
                 "integrity_warnings",
                 "retention_days",
+                "remember_devices_days",
+                "devices",
             )
         },
         "latest_upload": (
@@ -659,6 +855,27 @@ def project_stats(raw: Mapping[str, Any]) -> dict[str, Any]:
         ),
         "radio_types": _counts(raw.get("radio_types")),
         "detection_categories": _counts(raw.get("detection_categories")),
+        "groups": _counts(raw.get("groups")),
+        "makers": _counts(raw.get("makers"), MAX_MAKER_LENGTH),
+        "open_findings": _counts(raw.get("open_findings")),
+    }
+
+
+def project_added(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """What came of a file that was added in the interface."""
+    upload_id, status = raw.get("upload_id"), raw.get("status")
+    records, skipped = raw.get("records"), raw.get("skipped")
+    if (
+        status not in ("accepted", "duplicate")
+        or type(records) is not int
+        or type(skipped) is not int
+    ):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "upload_id": valid_upload_id(upload_id),
+        "status": status,
+        "records": records,
+        "skipped": skipped,
     }
 
 
@@ -674,13 +891,49 @@ def project_observation(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def project_device(raw: Mapping[str, Any]) -> dict[str, Any]:
-    history = raw.get("history")
-    if not isinstance(history, list):
+    history, sources = raw.get("history"), raw.get("sources")
+    if not isinstance(history, list) or not isinstance(sources, list):
         raise ReceiverUnavailable("receiver_bad_response")
     return {
         "summary": project_row(raw.get("summary"), DEVICE_FIELDS),
+        "sources": [project_row(entry, DEVICE_SOURCE_FIELDS) for entry in sources[:50]],
         "history": [project_row(entry, DEVICE_HISTORY_FIELDS) for entry in history[:250]],
     }
+
+
+def live_since(params: Mapping[str, str]) -> dict[str, str]:
+    """Up to where a page knows what has arrived."""
+    run, number = params.get("run", ""), params.get("number", "0")
+    if not (re.fullmatch(r"[0-9a-f]{0,64}", run) and re.fullmatch(r"[0-9]{1,15}", number)):
+        raise ReceiverError(400, "invalid_filter")
+    return {"run": run, "number": number}
+
+
+def project_live(raw: Mapping[str, Any]) -> dict[str, Any]:
+    senders, items, ways = raw.get("sessions"), raw.get("items"), raw.get("ways")
+    if not (isinstance(senders, list) and isinstance(items, list) and isinstance(ways, list)):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        **project_row(raw, ("run", "number", "more")),
+        "ways": [_project_way(one) for one in ways[:MAX_LIVE_SENDERS]],
+        "senders": [project_row(one, LIVE_SENDER_FIELDS) for one in senders[:MAX_LIVE_SENDERS]],
+        "items": [project_row(one, LIVE_ITEM_FIELDS) for one in items[:MAX_LIVE_ITEMS]],
+        "keep_seconds": _whole(raw.get("keep_seconds")),
+        "waiting_parts": _whole(raw.get("waiting_parts")),
+    }
+
+
+def _project_way(raw: object) -> dict[str, Any]:
+    """Where a sender went, with nothing in it but places."""
+    if not isinstance(raw, Mapping) or not _position(raw):
+        raise ReceiverUnavailable("receiver_bad_response")
+    lines = raw.get("segments")
+    if not isinstance(lines, list) or len(lines) > MAX_LIVE_PLACES:
+        raise ReceiverUnavailable("receiver_bad_response")
+    segments = [_segment(line) for line in lines]
+    if sum(map(len, segments)) > MAX_LIVE_PLACES:
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {**project_row(raw, ("source_id", "latitude", "longitude")), "segments": segments}
 
 
 def project_sessions(raw: Mapping[str, Any]) -> dict[str, Any]:
@@ -842,10 +1095,81 @@ def project_audit_entry(raw: object) -> dict[str, Any]:
     return row
 
 
+def _items(raw: object, item: Callable[[object], Any], most: int) -> list[Any]:
+    return [item(entry) for entry in raw[:most]] if isinstance(raw, list) else []
+
+
+def _line(value: object) -> str:
+    return value[:_MAX_TEXT] if isinstance(value, str) else ""
+
+
+def _facts(raw: object) -> dict[str, Any]:
+    """The figures of a finding. A list of names becomes one text."""
+    if not isinstance(raw, Mapping):
+        return {}
+    joined = {
+        key: ", ".join(_line(one) for one in value) if isinstance(value, list) else value
+        for key, value in raw.items()
+    }
+    return project_mapping(joined, keys=20)
+
+
+def _said_by(raw: object) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        **project_row(raw, FINDING_SAID_FIELDS),
+        "reasons": _items(raw.get("reasons"), lambda one: project_row(one, ("text", "effect")), 20),
+        "facts": _facts(raw.get("facts")),
+        "observations": [
+            one for one in _items(raw.get("observations"), scalar, 40) if type(one) is int
+        ],
+    }
+
+
+def project_findings(raw: Mapping[str, Any]) -> dict[str, Any]:
+    counts = raw.get("counts")
+    counts = counts if isinstance(counts, Mapping) else {}
+    return {
+        **project_page(raw, lambda row: project_row(row, FINDING_FIELDS)),
+        "counts": {
+            **{name: _counts(counts.get(name)) for name in ("statuses", "severities", "modules")},
+            "waiting": _whole(counts.get("waiting", 0)),
+        },
+    }
+
+
+def project_finding(raw: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        **project_row(raw, (*FINDING_FIELDS, "decided_at", "uploads_held")),
+        "could_be": _items(raw.get("could_be"), _line, 20),
+        "missing": _items(raw.get("missing"), _line, 20),
+        "said_by": _items(raw.get("said_by"), _said_by, 200),
+        "notes": _items(
+            raw.get("notes"), lambda one: project_row(one, ("at", "actor", "text")), 200
+        ),
+    }
+
+
+def _module(raw: object) -> dict[str, Any]:
+    row = project_row(raw, MODULE_FIELDS)
+    rules = raw.get("rules") if isinstance(raw, Mapping) else None
+    return {**row, "rules": _items(rules, lambda one: project_row(one, RULE_FIELDS), 100)}
+
+
+def project_detection(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The detection modules, and how each does."""
+    return {
+        "modules": _items(raw.get("modules"), _module, 50),
+        "last_run": scalar(raw.get("last_run"), 40),
+        "waiting": _whole(raw.get("waiting", 0)),
+        "decisions_readable": raw.get("decisions_readable") is True,
+    }
+
+
 def project_health(raw: Mapping[str, Any]) -> dict[str, Any]:
     integrity = raw.get("integrity")
-    migrations = raw.get("migrations")
-    if not isinstance(integrity, Mapping) or not isinstance(migrations, list):
+    if not isinstance(integrity, Mapping):
         raise ReceiverUnavailable("receiver_bad_response")
     results = integrity.get("results")
     return {
@@ -858,12 +1182,29 @@ def project_health(raw: Mapping[str, Any]) -> dict[str, Any]:
             "foreign_key_violations": scalar(integrity.get("foreign_key_violations")),
             "schema_version": scalar(integrity.get("schema_version")),
         },
-        "migrations": [project_row(entry, MIGRATION_FIELDS) for entry in migrations[:50]],
     }
 
 
 def project_reindex(raw: Mapping[str, Any]) -> dict[str, int]:
     return {key: _whole(raw.get(key)) for key in REINDEX_FIELDS}
+
+
+def project_rebuild(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """An index that is being made anew: the state, and the counts or the error of it."""
+    state = raw.get("state")
+    if not isinstance(state, str) or state not in REBUILD_FIELDS:
+        raise ReceiverUnavailable("receiver_bad_response")
+    projected: dict[str, Any] = {"state": state}
+    if state == "failed":
+        is_known = raw.get("error") == NOT_ENOUGH_DISK_SPACE
+        projected["error"] = NOT_ENOUGH_DISK_SPACE if is_known else "rebuild_failed"
+    # Without the old index there is nothing to say of what was taken over.
+    if state in ("done", "failed"):
+        projected["finished_at"] = scalar(raw.get("finished_at"), 40)
+    # What the answer to the start of one leaves out is not made up here.
+    fields = (*REBUILD_FIELDS[state], *(key for key in _REBUILD_ROOM if key in raw))
+    projected.update((key, _whole(raw.get(key, 0))) for key in fields)
+    return projected
 
 
 def download_name(upload_id: str, payload_format: str) -> str:
@@ -891,6 +1232,8 @@ def clean_export(body: Mapping[str, Any]) -> dict[str, Any]:
         raise _refuse("invalid_format")
     if profile not in EXPORT_PROFILES:
         raise _refuse("invalid_profile")
+    if fmt in EVIDENCE_ONLY_FORMATS and profile != "evidence":
+        raise _refuse("evidence_only")
     clean: dict[str, Any] = {
         "format": fmt,
         "profile": profile,
@@ -917,7 +1260,10 @@ def export_name(fmt: str, profile: str, when: datetime) -> str:
     if fmt not in EXPORT_FORMATS or profile not in EXPORT_PROFILES:
         raise ReceiverUnavailable("receiver_bad_response")
     label = "evidence" if profile == "evidence" else "share-safe"
-    return f"cookie-jar-{label}-{when.strftime('%Y%m%dT%H%M%SZ')}.{fmt}"
+    ending = fmt
+    if fmt == "wigle":
+        label, ending = "evidence-wigle", "csv"
+    return f"cookie-jar-{label}-{when.strftime('%Y%m%dT%H%M%SZ')}.{ending}"
 
 
 # -- lookup lists and detection signatures -----------------------------------------

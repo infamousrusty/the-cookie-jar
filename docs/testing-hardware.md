@@ -40,7 +40,7 @@ would look like a pass.
 | 4. Bluetooth scan | Press **Scan Bluetooth** | A device of yours that announces itself appears, and its signal gets stronger when you bring it closer |
 | 5. Stop | Press **Stop**, wait ten seconds, then watch the list for a minute | No entry is added or renewed in that minute, and the page no longer says that it is scanning |
 | 6. Lost link | Start a scan. Take the Biscuit's power away for a minute, then give it back | The page stops saying that the Biscuit is connected, and step 3 works again afterwards. The Biscuit is connected again within a minute without a press, and no scan starts by itself. Note how long the page took to show the loss, and how long the link took to come back |
-| 7. Phone app | Only through Home Assistant: press **Release for 10 minutes** on the Biscuit's device page, and connect the phone app at once. Disconnect it after a minute | The phone app connects and stays connected. **Devices** shows the Biscuit as released, and as connected again within a minute after the ten |
+| 7. Phone app | Only through Home Assistant: press **Release for 10 minutes** on the Biscuit's device page, and connect the phone app at once. Disconnect it after a minute | The phone app connects and stays connected. **Devices** shows the Biscuit as pending, and as connected again within a minute after the phone app has let go of it, at the latest after the ten |
 | 8. Attacks stay locked | Only where `attacks_enabled` is off, which it is unless you changed it: open the Biscuit under **Devices** | The page offers no attack command. Do not switch it on for this step |
 | 9. Two hours | Press **Scan Wi-Fi** and leave it for two hours, then press **Stop** | Entries still arrive at the end, Stop works as in step 5, and **Overview** shows no new finding |
 | 10. Letting go | Start a scan. Through Home Assistant: change the Biscuit's options and save them. The app's adapter: press **Disconnect** under **Control → Devices**. Then look at the Biscuit's own screen or, once the connection is gone, at its phone app | The Biscuit is idle, and neither the page nor the log says that a scan may still be running |
@@ -66,14 +66,20 @@ everything else.
 | Release | Date | Route | Board, firmware | 1 Claim | 2 Connect | 3 Wi-Fi | 4 Bluetooth | 5 Stop | 6 Lost link | 7 Phone app | 8 Locked | 9 Two hours | 10 Letting go |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 1.0.0-alpha.2 | 2026-12-15 | Proxy | XIAO ESP32-C5, v1.7.52 | ✅ by address | ✅ held for five minutes | not tested | not tested | not tested | not tested | not in it yet | not tested | not tested | not in it yet |
-| 1.0.0-alpha.8 | 2026-12-25 | Home Assistant | not recorded | kept | ✅ | ❌ two faults | not tested | not tested | not tested | not in it yet | not tested | not tested | not in it yet |
+| 1.0.0-alpha.8 | 2026-12-25 | Home Assistant | XIAO ESP32-C5, v1.7.52 | kept | ✅ | ❌ two faults | not tested | not tested | not tested | not in it yet | not tested | not tested | not in it yet |
+| 1.0.0-alpha.9 | 2026-12-26 to 2026-12-28 | Home Assistant, and once a proxy | XIAO ESP32-C5, v1.7.52 | kept | ✅ in use for hours | lists fill, own network not compared | lists fill, signal not compared | idle after Stop, minute not timed | not tested | not in it yet | not tested | about five hours, **Overview** not noted | not in it yet |
+| 1.0.0-alpha.10 | 2026-12-28 | Proxy | XIAO ESP32-C5, firmware not recorded | kept | ✅ | lists fill, own network not compared | not tested | quiet for the 5 seconds that were recorded, minute not timed | not tested | not in it yet | not tested | not tested | not in it yet |
 
 - **1.0.0-alpha.8, step 3:** networks and clients arrived. A client had no channel
   and no network, and a signal above 0 dBm was taken for no signal. Both are
   corrected in 1.0.0-alpha.9.
+- **1.0.0-alpha.9 and 1.0.0-alpha.10:** everyday use and captures, not a run of this list from top to bottom.
+  A step that has words in place of ✅ was seen to work, but not everything that the list
+  asks for was written down. The length of the long run is worked out from the counters.
 
-To report a run without a pull request, copy this into a comment on the release's
-pull request or into an issue:
+To report a run without a pull request, use
+[the form for it](https://github.com/infamousrusty/the-cookie-jar/issues/new?template=test-run.yml),
+or copy this into a comment on the release's pull request:
 
 ```text
 Release:            Home Assistant:

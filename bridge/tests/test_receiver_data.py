@@ -41,11 +41,14 @@ from biscuit_bridge.webui_app import build_shell_app  # noqa: E402
 
 WRITE = {WRITE_HEADER: "1"}
 UPLOAD = "0123456789abcdef0123456789abcdef"
+# Which observation a page means when it writes on one.
+PLACE = {"upload_id": UPLOAD, "source_row": 3}
 ACTOR = "a" * 32
 SHA = "ab" * 32
 PAYLOAD = b"MAC,SSID\nAA:BB:CC:DD:EE:FF,net\n"
 SEARCH = "c" * 32
 LOOKUP = "d" * 32
+FINDING = "e" * 32
 EXPORT_BODY = b"id,mac\r\n7,REDACTED\r\n"
 
 
@@ -70,6 +73,7 @@ class FakeData:
             "Content-Type": "application/octet-stream",
         }
         self.original_body = PAYLOAD
+        self.rebuild: dict = {"state": "running", "uploads": 9, "done": 2, "path": "/data"}
         # When set, the original is sent in these chunks with no declared length.
         self.stream_chunks: list[bytes] | None = None
         self.search = {
@@ -172,9 +176,13 @@ class FakeData:
                     "observations": 2,
                     "mapped_observations": 1,
                     "archive_bytes": 100,
+                    "index_bytes": 200,
                     "max_archive_bytes": 1000,
                     "integrity_warnings": 0,
                     "retention_days": 14,
+                    "remember_devices_days": 0,
+                    "devices": 2,
+                    "groups": {"networks": 1, "personal": 1},
                     "latest_upload": {
                         "upload_id": UPLOAD,
                         "received_at": "t",
@@ -195,16 +203,19 @@ class FakeData:
                         "check": "quick_check",
                         "results": ["ok"],
                         "foreign_key_violations": 0,
-                        "schema_version": 9,
+                        "schema_version": 10,
                         "path": "/data",
                     },
-                    "migrations": [{"migration_key": "m", "state": "completed", "cursor": 5}],
                 }
             )
         if (method, path) == ("POST", "/v1/data/reindex"):
             return web.json_response(
                 {"indexed": 1, "missing": 0, "quarantined": 0, "deferred": 0, "paths": ["/x"]}
             )
+        if (method, path) == ("POST", "/v1/data/rebuild"):
+            return web.json_response(self.rebuild, status=202)
+        if (method, path) == ("GET", "/v1/data/rebuild"):
+            return web.json_response(self.rebuild)
         if (method, path) == ("GET", "/v1/data/uploads"):
             return web.json_response(
                 _page(
@@ -257,9 +268,53 @@ class FakeData:
                         "observations": 1,
                         "raw_json": "{}",
                     },
+                    "sources": [{"name": "Van", "observations": 1, "upload_id": UPLOAD}],
                     "history": [{"id": 7, "rssi": -50.0, "note": "private"}],
                 }
             )
+        finding = {
+            **dict.fromkeys(receiver_data.FINDING_FIELDS, "x"),
+            "key": FINDING,
+            "confidence": 0.6,
+            "subject": "private",
+        }
+        if (method, path) == ("GET", "/v1/data/findings"):
+            counts = {
+                "statuses": {"new": 1},
+                "severities": {"high": 1},
+                "modules": {"wifi": 1},
+                "waiting": 0,
+                "sql": "SELECT",
+            }
+            return web.json_response({**_page([finding]), "counts": counts})
+        if (method, path) == ("GET", f"/v1/data/findings/{FINDING}"):
+            said = {
+                **dict.fromkeys(receiver_data.FINDING_SAID_FIELDS, "x"),
+                "reasons": [{"text": "It is stronger", "effect": 0.1, "secret": 1}],
+                "facts": {"protected": ["one", "two"], "count": 2, "deep": {"a": 1}},
+                "observations": [7, True, "8"],
+                "finding_id": "private",
+            }
+            return web.json_response(
+                {
+                    **finding,
+                    "could_be": ["A guest network", 3],
+                    "missing": [],
+                    "said_by": [said],
+                    "notes": [{"at": "x", "actor": ACTOR, "text": "Go.", "path": "/data"}],
+                    "uploads_held": 1,
+                }
+            )
+        if (method, path) == ("PATCH", f"/v1/data/findings/{FINDING}"):
+            return web.json_response({"key": FINDING, "updated": True})
+        if (method, path) == ("GET", "/v1/data/detection"):
+            module = {
+                **dict.fromkeys(receiver_data.MODULE_FIELDS, "x"),
+                "rules": [{**dict.fromkeys(receiver_data.RULE_FIELDS, "x"), "sql": "SELECT"}],
+                "path": "/data",
+            }
+            about = {"modules": [module], "last_run": "now", "waiting": 2}
+            return web.json_response({**about, "decisions_readable": True, "dir": "/data"})
         if (method, path) == ("GET", "/v1/data/sessions"):
             return web.json_response(
                 {"items": [{"upload_id": UPLOAD, "mapped_observations": 1, "x": 1}], "total": 1}
@@ -384,9 +439,13 @@ async def _json(response) -> tuple[int, dict]:
 
 DATA_ROUTES = [
     ("GET", "/app/api/data/stats"),
+    ("GET", "/app/api/data/live"),
     ("GET", "/app/api/data/health"),
     ("POST", "/app/api/data/reindex"),
+    ("GET", "/app/api/data/rebuild"),
+    ("POST", "/app/api/data/rebuild"),
     ("GET", "/app/api/data/uploads"),
+    ("POST", "/app/api/data/uploads"),
     ("GET", f"/app/api/data/uploads/{UPLOAD}"),
     ("POST", f"/app/api/data/uploads/{UPLOAD}/original"),
     ("DELETE", f"/app/api/data/uploads/{UPLOAD}"),
@@ -395,6 +454,10 @@ DATA_ROUTES = [
     ("PATCH", "/app/api/data/observations/7"),
     ("GET", "/app/api/data/devices"),
     ("GET", "/app/api/data/devices/profile"),
+    ("GET", "/app/api/data/findings"),
+    ("GET", f"/app/api/data/findings/{FINDING}"),
+    ("PATCH", f"/app/api/data/findings/{FINDING}"),
+    ("GET", "/app/api/data/detection"),
     ("GET", "/app/api/data/sessions"),
     ("GET", "/app/api/data/audit"),
     ("GET", "/app/api/data/map/summary"),
@@ -414,12 +477,15 @@ DATA_ROUTES = [
 # Answered by the bridge alone: the map's tile settings.
 BRIDGE_DATA_ROUTES = [("GET", "/app/api/data/map/config")]
 RECEIVER_ROUTES = [
+    ("POST", "/app/api/receiver/switch"),
     ("GET", "/app/api/receiver"),
     ("POST", "/app/api/receiver/nodes"),
     ("POST", "/app/api/receiver/nodes/0123456789abcdef/rotate"),
     ("PATCH", "/app/api/receiver/nodes/0123456789abcdef"),
     ("DELETE", "/app/api/receiver/nodes/0123456789abcdef"),
     ("POST", "/app/api/receiver/diagnostics"),
+    ("GET", "/app/api/receiver/own"),
+    ("POST", "/app/api/receiver/own"),
 ]
 
 
@@ -455,6 +521,7 @@ def test_every_data_route_is_on_the_admin_check_list():
             path.removeprefix("/app")
             .replace(UPLOAD, "{upload_id}")
             .replace("/observations/7", "/observations/{observation_id}")
+            .replace(FINDING, "{key}")
             .replace(SEARCH, "{search_id}")
             .replace(LOOKUP, "{list_id}")
             .replace("0123456789abcdef", "{source_id}"),
@@ -546,6 +613,9 @@ def test_answers_are_allow_listed_projections():
             ("observation", "/app/api/data/observations/7"),
             ("devices", "/app/api/data/devices"),
             ("device", "/app/api/data/devices/profile?technology=WIFI&address=AA"),
+            ("findings", "/app/api/data/findings"),
+            ("finding", f"/app/api/data/findings/{FINDING}"),
+            ("detection", "/app/api/data/detection"),
             ("sessions", "/app/api/data/sessions"),
             ("audit", "/app/api/data/audit"),
         ):
@@ -568,9 +638,18 @@ def test_answers_are_allow_listed_projections():
         "cursor",
         "paths",
         "private",
+        "SELECT",
     ):
         assert leaked not in text, leaked
+    assert set(out["findings"]["items"][0]) == set(receiver_data.FINDING_FIELDS)
+    (said,) = out["finding"]["said_by"]
+    assert said["reasons"] == [{"text": "It is stronger", "effect": 0.1}]
+    assert said["facts"] == {"protected": "one, two", "count": 2, "deep": '{"a": 1}'}
+    assert said["observations"] == [7] and out["finding"]["could_be"] == ["A guest network", ""]
+    assert out["finding"]["notes"] == [{"at": "x", "actor": ACTOR, "text": "Go."}]
+    assert set(out["detection"]["modules"][0]) == {*receiver_data.MODULE_FIELDS, "rules"}
     assert out["stats"]["radio_types"] == {"WIFI": 1, "BLE": 1}
+    assert out["stats"]["groups"] == {"networks": 1, "personal": 1}
     assert set(out["stats"]["latest_upload"]) == {
         "upload_id",
         "received_at",
@@ -580,14 +659,23 @@ def test_answers_are_allow_listed_projections():
     observation = out["observation"]
     assert observation["longitude"] is None
     assert len(observation["advertising_data"]) == 4096
-    assert observation["raw"] == {"MAC": "AA:BB:CC:DD:EE:FF", "nested": None}
+    # A list or an object that a file had is passed on as text, and stays one line.
+    assert observation["raw"] == {"MAC": "AA:BB:CC:DD:EE:FF", "nested": '{"a": 1}'}
     assert set(out["observations"]["items"][0]) == set(receiver_data.OBSERVATION_FIELDS)
-    assert out["upload"]["source_metadata"] == {"device": "Biscuit", "list": None}
+    assert out["upload"]["source_metadata"] == {"device": "Biscuit", "list": "[1, 2]"}
     assert out["device"]["history"] == [
         {key: ({"id": 7, "rssi": -50.0}).get(key) for key in receiver_data.DEVICE_HISTORY_FIELDS}
     ]
-    assert out["audit"]["items"][0]["details"] == {"actor": ACTOR, "nested": None}
-    assert out["health"]["migrations"][0]["state"] == "completed"
+    assert out["audit"]["items"][0]["details"] == {"actor": ACTOR, "nested": '{"x": 1}'}
+    assert out["health"] == {
+        "integrity": {
+            "ok": True,
+            "check": "quick_check",
+            "results": ["ok"],
+            "foreign_key_violations": 0,
+            "schema_version": 10,
+        }
+    }
 
 
 def test_a_malformed_answer_is_not_passed_on():
@@ -602,7 +690,7 @@ def test_a_malformed_answer_is_not_passed_on():
             fake.override = lambda _request, payload=payload: web.json_response(payload)
             async with client.get("/app/api/data/uploads") as resp:
                 answers.append(await _json(resp))
-        fake.override = lambda _request: web.json_response({"integrity": "x", "migrations": []})
+        fake.override = lambda _request: web.json_response({"integrity": "x"})
         async with client.get("/app/api/data/health") as resp:
             answers.append(await _json(resp))
         fake.override = lambda _request: web.json_response({"summary": {}, "history": "x"})
@@ -677,8 +765,14 @@ def test_filters_are_checked_and_rebuilt_before_they_cross():
         ) as resp:
             assert resp.status == 200
         sent = fake.calls[before][2]
+        async with client.get("/app/api/data/devices?maker=Example%20Ltd&order=maker") as resp:
+            assert resp.status == 200
+        chosen = fake.calls[-1][2]
+        assert (chosen["maker"], chosen["order"]) == ("Example Ltd", "maker")
         for path in (
             "/app/api/data/devices?technology=bad%20label",
+            "/app/api/data/devices?order=address%20desc",
+            "/app/api/data/devices?maker=" + "m" * 201,
             "/app/api/data/devices/profile?address=A",
             "/app/api/data/devices/profile?technology=WIFI&address=" + "x" * 65,
             "/app/api/data/sessions?limit=501",
@@ -717,7 +811,7 @@ def test_ids_in_paths_must_match_before_they_cross():
             payload = (
                 {"confirm": "xyz"}
                 if method == "DELETE"
-                else {"note": "", "review_status": "new", "map_excluded": False}
+                else {"note": "", "review_status": "new", "map_excluded": False, **PLACE}
             )
             async with client.request(method, path, json=payload, headers=WRITE) as resp:
                 statuses.append(resp.status)
@@ -728,8 +822,42 @@ def test_ids_in_paths_must_match_before_they_cross():
     assert calls == []
 
 
+def test_a_decision_on_a_finding_is_checked_and_carries_the_actor():
+    good = {"status": "trusted", "note": "Mine.\nSince May."}
+    path = f"/app/api/data/findings/{FINDING}"
+
+    async def body(client, fake):
+        refused = []
+        for bad in (
+            {},
+            {"status": "guilty"},
+            {"status": ["new"]},
+            {"note": "\x00"},
+            {"note": "n" * 2001},
+            {"note": None},
+            {**good, "confidence": 1},
+        ):
+            async with client.patch(path, json=bad, headers=WRITE) as resp:
+                refused.append(resp.status)
+        for query in ("status=guilty", "module=x", "severity=9", "page_size=101", "order=1"):
+            async with client.get(f"/app/api/data/findings?{query}") as resp:
+                refused.append(resp.status)
+        async with client.get("/app/api/data/findings/..%2Faudit") as resp:
+            refused.append(resp.status)
+        assert fake.calls == []
+        headers = {**WRITE, REMOTE_USER_ID_HEADER: ACTOR}
+        async with client.patch(path, json=good, headers=headers) as resp:
+            return refused, await _json(resp), fake.calls
+
+    refused, answer, ((_method, asked, _query, sent, headers),) = _serve(body)
+    assert set(refused) == {400}
+    assert answer == (200, {"key": FINDING, "updated": True})
+    assert (asked, sent) == (f"/v1/data/findings/{FINDING}", good)
+    assert headers[receiver_admin.ACTOR_HEADER] == ACTOR
+
+
 def test_annotation_is_checked_rebuilt_and_carries_the_actor():
-    good = {"note": "a\nb", "review_status": "reviewed", "map_excluded": True}
+    good = {"note": "a\nb", "review_status": "reviewed", "map_excluded": True, **PLACE}
 
     async def body(client, fake):
         refused = []
@@ -740,6 +868,12 @@ def test_annotation_is_checked_rebuilt_and_carries_the_actor():
             {**good, "note": "\x00"},
             {**good, "note": "n" * 2001},
             {**good, "note": None},
+            {**good, "upload_id": "../x"},
+            {**good, "upload_id": 1},
+            {**good, "source_row": 0},
+            {**good, "source_row": True},
+            {**good, "source_row": 2**63},
+            {name: value for name, value in good.items() if name not in PLACE},
         ):
             async with client.patch(
                 "/app/api/data/observations/7", json=bad, headers=WRITE
@@ -806,6 +940,79 @@ def test_reindex_carries_the_actor_and_projects_its_summary():
     answer, calls = _serve(body)
     assert answer == (200, {"indexed": 1, "missing": 0, "quarantined": 0, "deferred": 0})
     assert calls[0][4][receiver_admin.ACTOR_HEADER] == ACTOR
+
+
+def test_an_index_is_made_anew_for_somebody_who_confirms_it():
+    async def body(client, fake):
+        url, headers = "/app/api/data/rebuild", {**WRITE, REMOTE_USER_ID_HEADER: ACTOR}
+        answers = []
+        for sent in ({}, {"confirm": True}, {"confirm": "yes"}):
+            async with client.post(url, json=sent, headers=headers) as resp:
+                answers.append(await _json(resp))
+        assert fake.calls == []
+        async with client.post(url, json={"confirm": "rebuild"}, headers=headers) as resp:
+            began = await _json(resp)
+        return answers, began, fake.calls
+
+    refused, began, calls = _serve(body)
+    assert refused == [(400, {"error": "confirmation_required"})] * 3
+    assert began == (202, {"state": "running", "uploads": 9, "done": 2})
+    ((method, path, _query, sent, headers),) = calls
+    assert (method, path, sent) == ("POST", "/v1/data/rebuild", {"confirm": "rebuild"})
+    assert headers[receiver_admin.ACTOR_HEADER] == ACTOR
+
+
+def test_what_came_of_an_index_made_anew_is_told_in_counts_and_known_words():
+    counts = {
+        "uploads": 9,
+        "failed": 1,
+        "unreadable": 4,
+        "annotations": 3,
+        "audit_rows": 40,
+        "not_taken_over": 2,
+        "observations_unread": 5,
+        "parts_unread": 1,
+        "uploads_lost": 0,
+    }
+    finished = {"finished_at": "2026-12-27T01:00:00+00:00"}
+    space = {"needed_bytes": 5, "free_bytes": 7}
+    cases = [
+        ({"state": "none", "uploads": 1, **finished}, (200, {"state": "none"})),
+        ({"state": "none", **space, "path": "/data"}, (200, {"state": "none", **space})),
+        (
+            {"state": "done", **finished, **counts, **space, "actor": "x"},
+            (200, {"state": "done", **finished, **counts, **space}),
+        ),
+        # There was no old index to take anything from.
+        (
+            {"state": "done", **finished, "uploads": 9, "failed": 0},
+            (200, {"state": "done", **finished, **dict.fromkeys(counts, 0), "uploads": 9}),
+        ),
+        *(
+            (
+                {"state": "failed", **finished, "error": told},
+                (200, {"state": "failed", **finished, "error": shown}),
+            )
+            for told, shown in (
+                ("rebuild_failed", "rebuild_failed"),
+                ("not_enough_disk_space", "not_enough_disk_space"),
+                ("<script>", "rebuild_failed"),
+            )
+        ),
+        ({"state": "lost"}, (503, {"error": "receiver_bad_response"})),
+        ({"state": ["done"]}, (503, {"error": "receiver_bad_response"})),
+        ({"state": "running", "done": -1}, (503, {"error": "receiver_bad_response"})),
+        ({"state": "none", "free_bytes": "7"}, (503, {"error": "receiver_bad_response"})),
+    ]
+
+    async def body(client, fake):
+        answers = []
+        for fake.rebuild, _expected in cases:
+            async with client.get("/app/api/data/rebuild") as resp:
+                answers.append(await _json(resp))
+        return answers
+
+    assert _serve(body) == [expected for _answer, expected in cases]
 
 
 # -- the original file ------------------------------------------------------------------
@@ -929,9 +1136,12 @@ def test_pure_checks():
                         "observations",
                         "mapped_observations",
                         "archive_bytes",
+                        "index_bytes",
                         "max_archive_bytes",
                         "integrity_warnings",
                         "retention_days",
+                        "remember_devices_days",
+                        "devices",
                     ),
                     0,
                 ),
@@ -1262,22 +1472,29 @@ def test_an_export_is_rebuilt_streamed_and_offered_as_a_file_that_cannot_render(
     assert sent_headers[receiver_admin.ACTOR_HEADER] == ACTOR
 
 
-def test_an_evidence_export_needs_its_confirmation_and_is_named_so():
+@pytest.mark.parametrize(
+    ("fmt", "content_type", "name"),
+    [
+        ("json", "application/json", r"cookie-jar-evidence-\d{8}T\d{6}Z\.json"),
+        ("geojson", "application/geo+json", r"cookie-jar-evidence-\d{8}T\d{6}Z\.geojson"),
+        # Two of them are tables, so the name says which.
+        ("wigle", "text/csv; charset=utf-8", r"cookie-jar-evidence-wigle-\d{8}T\d{6}Z\.csv"),
+    ],
+)
+def test_an_evidence_export_needs_its_confirmation_and_is_named_so(fmt, content_type, name):
+    request = {"format": fmt, "profile": "evidence", "confirm": "evidence"}
+
     async def body(client, fake):
-        fake.export_headers = {
-            **fake.export_headers,
-            "X-Export-Profile": "evidence",
-            "X-Export-Format": "json",
-        }
-        request = {"format": "json", "profile": "evidence", "confirm": "evidence"}
+        said = {"X-Export-Profile": "evidence", "X-Export-Format": fmt}
+        fake.export_headers = {**fake.export_headers, **said}
         async with client.post("/app/api/data/export", json=request, headers=WRITE) as resp:
             return resp.status, dict(resp.headers), fake.calls[0][3]
 
     status, headers, sent = _serve(body)
     assert status == 200
-    assert "cookie-jar-evidence-" in headers["Content-Disposition"]
-    assert headers["Content-Type"] == "application/json"
-    assert sent == {"format": "json", "profile": "evidence", "confirm": "evidence", "filters": {}}
+    assert re.fullmatch(f'attachment; filename="{name}"', headers["Content-Disposition"])
+    assert headers["Content-Type"] == content_type
+    assert sent == {**request, "filters": {}}
 
 
 @pytest.mark.parametrize(
@@ -1289,6 +1506,8 @@ def test_an_evidence_export_needs_its_confirmation_and_is_named_so():
         ({"format": "csv", "profile": "evidence", "confirm": True}, "confirmation_required"),
         ({**EVIDENCE, "coordinate_decimals": 2}, "invalid_coordinate_decimals"),
         ({**SHARE_SAFE, "confirm": "evidence"}, "unknown_field"),
+        ({**SHARE_SAFE, "format": "wigle"}, "evidence_only"),
+        ({**EVIDENCE, "format": "wigle", "confirm": ""}, "confirmation_required"),
         ({**SHARE_SAFE, "coordinate_decimals": 5}, "invalid_coordinate_decimals"),
         ({**SHARE_SAFE, "coordinate_decimals": False}, "invalid_coordinate_decimals"),
         ({"format": "csv", "profile": "share_safe", "filters": {"page": "1"}}, "invalid_filters"),

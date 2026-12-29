@@ -1,0 +1,334 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://the-cookie-jar/contracts/sdr/scan-profile.v1.schema.json",
+  "$ref": "#/$defs/ScanProfile",
+  "$defs": {
+    "ScanProfile": {
+      "title": "ScanProfile",
+      "description": "What to scan and how.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "profile_id": {
+          "type": "string",
+          "pattern": "^(?:p_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "mode": {
+          "$ref": "#/$defs/ScanMode"
+        },
+        "ranges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScanRange"
+          },
+          "maxItems": 64,
+          "default": []
+        },
+        "bookmarks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?:b_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+          },
+          "maxItems": 1000,
+          "default": []
+        },
+        "priority": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PriorityChannel"
+          },
+          "maxItems": 16,
+          "default": []
+        },
+        "lockouts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Lockout"
+          },
+          "maxItems": 500,
+          "default": []
+        },
+        "detection": {
+          "$ref": "#/$defs/Detection",
+          "default": {
+            "threshold": "above_noise",
+            "above_noise_db": 10.0,
+            "fixed_dbfs": null,
+            "hysteresis_db": 3.0,
+            "noise_time_s": 5.0,
+            "narrowest_hz": null
+          }
+        },
+        "timing": {
+          "$ref": "#/$defs/Timing",
+          "default": {
+            "settle_s": 0.02,
+            "measure_s": 0.1,
+            "hold_limit_s": 30.0,
+            "resume_after_s": 2.0,
+            "resume": "silence"
+          }
+        },
+        "repeat": {
+          "type": "boolean",
+          "default": true
+        },
+        "created_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "changed_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "v",
+        "profile_id",
+        "name",
+        "mode",
+        "created_at",
+        "changed_at"
+      ],
+      "additionalProperties": false
+    },
+    "ScanMode": {
+      "title": "ScanMode",
+      "description": "What a scan walks through.",
+      "enum": [
+        "activity",
+        "bookmarks",
+        "range"
+      ]
+    },
+    "ScanRange": {
+      "title": "ScanRange",
+      "description": "A range to scan.",
+      "type": "object",
+      "properties": {
+        "low_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "high_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "step_hz": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "mode": {
+          "$ref": "#/$defs/ReceiveMode",
+          "default": "nfm"
+        },
+        "bandwidth_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000,
+          "default": 12500
+        }
+      },
+      "required": [
+        "low_hz",
+        "high_hz"
+      ],
+      "additionalProperties": false
+    },
+    "ReceiveMode": {
+      "title": "ReceiveMode",
+      "description": "How a channel is made audible. Digital modes are decoders, not modes.",
+      "enum": [
+        "am",
+        "cw",
+        "lsb",
+        "nfm",
+        "usb",
+        "wfm"
+      ]
+    },
+    "PriorityChannel": {
+      "title": "PriorityChannel",
+      "description": "A channel that is looked at again and again between the others.",
+      "type": "object",
+      "properties": {
+        "bookmark_id": {
+          "type": "string",
+          "pattern": "^(?:b_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "every_s": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 3600
+        }
+      },
+      "required": [
+        "bookmark_id",
+        "every_s"
+      ],
+      "additionalProperties": false
+    },
+    "Lockout": {
+      "title": "Lockout",
+      "description": "A stretch that the scan passes over.",
+      "type": "object",
+      "properties": {
+        "low_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "high_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        }
+      },
+      "required": [
+        "low_hz",
+        "high_hz"
+      ],
+      "additionalProperties": false
+    },
+    "Detection": {
+      "title": "Detection",
+      "description": "When something counts as a signal.",
+      "type": "object",
+      "properties": {
+        "threshold": {
+          "$ref": "#/$defs/Threshold",
+          "default": "above_noise"
+        },
+        "above_noise_db": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 10.0
+        },
+        "fixed_dbfs": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "hysteresis_db": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 40,
+          "default": 3.0
+        },
+        "noise_time_s": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 600,
+          "default": 5.0
+        },
+        "narrowest_hz": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "Threshold": {
+      "title": "Threshold",
+      "description": "What a level is compared with.",
+      "enum": [
+        "above_noise",
+        "fixed"
+      ]
+    },
+    "Timing": {
+      "title": "Timing",
+      "description": "How long the scan spends on what.",
+      "type": "object",
+      "properties": {
+        "settle_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 5,
+          "default": 0.02
+        },
+        "measure_s": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 60,
+          "default": 0.1
+        },
+        "hold_limit_s": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 86400
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 30.0
+        },
+        "resume_after_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3600,
+          "default": 2.0
+        },
+        "resume": {
+          "$ref": "#/$defs/Resume",
+          "default": "silence"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "Resume": {
+      "title": "Resume",
+      "description": "What ends a hold on a signal.",
+      "enum": [
+        "person",
+        "silence",
+        "time"
+      ]
+    }
+  }
+}

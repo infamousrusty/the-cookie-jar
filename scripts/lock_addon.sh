@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Regenerate addon/requirements.txt, the hashed lock the app image installs.
 #
-# The image used to install the version ranges in bridge/requirements.txt and
-# receiver/requirements.txt, so two builds of the same commit could contain
+# The image used to install the version ranges in the requirements.txt of each
+# program (requirements.in names them), so two builds of the same commit could contain
 # different packages. The lock names one version of every package, direct or
 # not, and the SHA-256 of every file of that version, and the Dockerfile
 # installs with --require-hashes: a rebuild installs the same bytes or fails.

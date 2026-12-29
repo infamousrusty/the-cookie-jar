@@ -10,9 +10,14 @@ documented in the firmware source (``CommandLine.{h,cpp}`` at ``v1.22.0``), so
 hardware. The Marauder's **scan output is unstructured human-readable CLI
 text** with no stable machine grammar upstream, so a faithful observation
 ``decode`` requires a recorded real-hardware transcript corpus (the Marauder
-instance of spike S1). Until that exists this adapter decodes only the one
-stable, documented line — the boot banner, for identity — and **drops**
-everything else rather than fabricate observations from an unconfirmed format.
+instance of spike S1). Until that exists this adapter decodes only the boot
+banner and **drops** everything else rather than fabricate observations from an
+unconfirmed format.
+
+**Identity.** From v1.17.0 on the firmware answers ``protocolinfo --machine <word>``
+with one JSON record that repeats the word and names the version, and does nothing
+else. Older versions are known by the banner that they print when they start.
+
 The observation decoder lands with the capture corpus in a follow-up.
 
 Capabilities offered (WP-A, passive): ``wifi.scan.all``,
@@ -33,6 +38,7 @@ design doc:
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import ClassVar
@@ -41,6 +47,7 @@ from ..platform import ids
 from ..platform.adapter import DecodeContext, FirmwareInfo
 from ..platform.envelope import Envelope
 from ..platform.errors import CommandError
+from .console import plain
 
 ADAPTER_NAME = "marauder"
 
@@ -64,11 +71,33 @@ BT_SCAN_TYPES: frozenset[str] = frozenset({"airtag", "ibeacon", "flipper", "floc
 # verbatim, so the adapter supplies the terminator.
 _LINE_TERMINATOR = "\n"
 
-# Identity is read from the boot banner only (there is no side-effect-free
-# identity command). Match a line that names the firmware and, if present, a
-# semantic version; the version is left unset rather than guessed if absent.
-_BANNER_RE = re.compile(r"marauder", re.IGNORECASE)
-_VERSION_RE = re.compile(r"\bv(\d+\.\d+\.\d+)\b")
+# From v1.17.0 on there is one command for programs that only answers: it names the
+# version, and repeats the word that it was asked with. Older ones say who they are
+# when they start, in a banner with the name on one line and the version on a later one.
+# Both are matched as whole lines: a network can be called "marauder" too.
+_ASKED_WITH = "cookiejar"
+_ANSWER_RE = re.compile(r"(?:> )*@MARAUDER:(\{.{1,600}\})")
+_BANNER_RE = re.compile(r"ESP32 Marauder(?: v(\d+\.\d+\.\d+))?")
+_BANNER_LINES = 6
+_version = re.compile(r"v(\d+\.\d+\.\d+)(?:[-_.]\w{1,20})?").fullmatch
+
+
+def _identity(version: str | None) -> FirmwareInfo:
+    return FirmwareInfo(adapter=ADAPTER_NAME, firmware="ESP32 Marauder", version=version)
+
+
+def _answer(line: str) -> str | None:
+    """The version from the answer to ``protocolinfo``; ``None`` for any other line."""
+    if (match := _ANSWER_RE.fullmatch(line)) is None:
+        return None
+    try:
+        said = json.loads(match[1])
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(said, dict) or said.get("tx") != _ASKED_WITH:
+        return None
+    version = _version(str(said.get("firmware")))
+    return version[1] if version is not None and said.get("command") == "protocolinfo" else None
 
 
 class MarauderAdapter:
@@ -79,22 +108,21 @@ class MarauderAdapter:
     # -- identity and capabilities ------------------------------------------
 
     def identify_request(self) -> bytes | None:
-        # Every Marauder command produces side effects (a scan) or unstructured
-        # help text; there is no safe read-only identity query. Identity is read
-        # from the boot banner the device emits on reset (see parse_identity).
-        return None
+        # The empty line ends whatever half a command is waiting at the prompt.
+        return f"\nprotocolinfo --machine {_ASKED_WITH}\n".encode()
 
     def parse_identity(self, lines: Sequence[str]) -> FirmwareInfo | None:
-        for line in lines:
-            if _BANNER_RE.search(line) is None:
-                continue
-            match = _VERSION_RE.search(line)
-            version = match.group(1) if match else None
-            return FirmwareInfo(
-                adapter=ADAPTER_NAME,
-                firmware="ESP32 Marauder",
-                version=version,
-            )
+        said = [plain(line) for line in lines]
+        for i, line in enumerate(said):
+            if (answered := _answer(line)) is not None:
+                return _identity(answered)
+            if (banner := _BANNER_RE.fullmatch(line)) is not None:
+                rest = said[i + 1 : i + 1 + _BANNER_LINES]
+                found = banner if banner[1] else next(filter(None, map(_version, rest)), None)
+                if found is not None:
+                    return _identity(found[1])
+                if len(rest) == _BANNER_LINES:  # the version would have come by now
+                    return _identity(None)
         return None
 
     def declared_capabilities(self, fw: FirmwareInfo) -> frozenset[str]:
@@ -128,6 +156,9 @@ class MarauderAdapter:
             raise CommandError("bad_value", f"unknown ble.scan type {bt_type!r}")
         return f"sniffbt -t {bt_type}"
 
+    def encode_stop(self) -> bytes:
+        return f"stopscan{_LINE_TERMINATOR}".encode()
+
     @staticmethod
     def _reject_unexpected_args(args: Mapping[str, str], *, allowed: tuple[str, ...]) -> None:
         for name in args:
@@ -141,9 +172,8 @@ class MarauderAdapter:
         # (scan output) is human-readable CLI text with no confirmed grammar, so
         # it is dropped rather than decoded into fabricated observations; the
         # observation decoder lands with the real-hardware transcript corpus.
-        if _BANNER_RE.search(line) is not None:
-            match = _VERSION_RE.search(line)
-            payload = {"marauder": "banner", "version": match.group(1) if match else None}
+        if (banner := _BANNER_RE.fullmatch(plain(line))) is not None:
+            payload = {"marauder": "banner", "version": banner[1]}
             return [self._event(ctx, "status", payload)]
         return []
 

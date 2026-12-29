@@ -285,8 +285,9 @@ meet all three original requirements without qualification.
 
 Where the implementation is more specific than the text above:
 
-- **Rule 4.** The bridge reads the service entry itself, with the token the
-  Supervisor gives every app, before each connection attempt. The service
+- **Rule 4.** The bridge reads the service entry itself, before each connection
+  attempt: since alpha.11 over the socket that the Supervisor gives every app, and
+  with the app's token over the network where there is no socket. The service
   password is therefore held in the bridge's memory only: it is not placed in
   the environment either. The launcher takes no part.
 - **Rule 5.** `ask` with a usable CA certificate at `mqtt_ca_cert` is an

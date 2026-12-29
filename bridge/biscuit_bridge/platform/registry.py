@@ -210,6 +210,13 @@ class Registry:
         self.save()
         return updated
 
+    def rename(self, device_id: str, label: str) -> Device:
+        self._require_writable()
+        updated = replace(self._devices[device_id], label=label)
+        self._devices[device_id] = updated
+        self.save()
+        return updated
+
     def remove(self, device_id: str) -> None:
         self._require_writable()
         if self._devices.pop(device_id, None) is not None:

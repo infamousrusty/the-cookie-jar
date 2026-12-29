@@ -221,14 +221,18 @@ Home Assistant can reach a Biscuit, the card says what (see
   broker setting the bridge cannot use (`preflight.py`), for Bluetooth the host
   cannot offer (`BLE-01`), for a host that does not enforce the app's AppArmor
   profile (`HOST-01`, `ha_setup.py`), for a request whose user's role is not known
-  (`HOST-02`; it is about that request, so only its sender sees it), and for a part of the app that ended and
+  (`HOST-02`; it is about that request, so only its sender sees it), for an app that
+  the Supervisor gave no way to reach it (`HOST-03`), for uploads that have no room
+  (`STO-04`), data of the upload receiver that a newer release wrote (`STO-05`, one
+  finding for each part) and an index that is damaged (`STO-06`, all three in
+  `receiver_entities.py`), and for a part of the app that ended and
   was started again (`APP-01`, `loops.py`; it clears by itself 15 minutes after
   the last time). The Overview page
   shows them in a "Set-up needed" card between the Biscuits and the status
   tiles, announced to assistive technology (`role="alert"`, redrawn only when
   it changes), and the Broker tile reads "set-up needed". Each finding says
-  which part of the app it stops, publishing to MQTT or the app's own
-  Bluetooth, or names the part that was started again. A Biscuit that Home
+  which part of the app it stops, publishing to MQTT, the app's own
+  Bluetooth or the upload receiver, or names the part that was started again. A Biscuit that Home
   Assistant reaches needs none of these, and when there is one the card says so.
   The one about the profile stops nothing, and the card says that instead.
   `rechecked` is true for a condition the
@@ -427,12 +431,44 @@ Biscuit that Home Assistant is connected to.
 | `POST api/capture/stop`, `POST api/capture/clear` | The state afterwards |
 | `GET api/capture/lines` | The redacted lines, each with why it is marked |
 | `POST api/capture/download` | `{"include": [0, 2]}`, the numbers of the lines to save; a text attachment |
+| `GET api/debug-log` | Whether the [debug log](architecture/decisions/0084-a-debug-log-for-a-limited-time.md) is on, how long it still is, and how much it holds |
+| `POST api/debug-log/on` | `{"minutes": 30}`, 1 to 60; the state afterwards |
+| `POST api/debug-log/off` | The state afterwards |
+| `POST api/debug-log/download` | A text attachment; 409 `debug_log_empty` when there is nothing |
 
 All of them are for administrators only. Start, stop, discard and download are
 logged with the user's id and never with content. The app's server starts the
 scan and stops it when the capture ends, also when the page has been closed. The
 answer to `stop` comes when the capture can be reviewed: some seconds later when
 a scan was running. `ending` in the state is true meanwhile.
+
+### Arriving now
+
+**Wardrive data → Arriving now** (`#/data/live`) shows what
+[senders of live data](ingest/live-data.md) hear while they hear it.
+
+- **Who sends**, and when each was last heard from.
+- **A map** with the way of each sender as a line, its letter where it is now, and
+  a dot for each device where it was heard best. Aircraft and ships are where they
+  say they are, or not on the map. The map keeps everyone in view, follows one
+  sender, or stays where it was moved to. A network whose name ends in `_nomap` or
+  has `_optout` in it is in the list and never on the map.
+- **What was heard last**, by kind, by sender, by name or address, and in the order
+  of time, signal, number, name or address.
+
+The page asks every three seconds for what is new and can be paused. The receiver
+holds the last 5,000 devices for six hours in memory; every five minutes the same
+records become an upload and are then under Observations, Device profiles and on the
+other map. Deleting an upload clears this page of its sender at once.
+
+### Findings
+
+**Wardrive data → Findings** (`#/data/findings`) lists what stands out in the uploads, the
+latest first. [What the app looks for](findings.md) has the rules. The page of one finding has
+what was seen and by whom, why it counts, what else it could be and what the evidence cannot
+tell. Severity, confidence, evidence, possible harm, how often and heard by how many stay
+values of their own. An administrator gives it a status and writes notes; both are in the
+audit log, without the text of the note.
 
 ### Upload nodes
 
@@ -462,13 +498,18 @@ the receiver's command line.
   rotated it, with `Cache-Control: no-store`. It is held in one form field
   until the operator dismisses it, is never written to the log, and cannot be
   read back: a lost token is replaced by rotating it.
+- **This app's own devices** (`GET` and `POST api/receiver/own`, `{"key", "on"}`): which of
+  its Biscuits, boards and radios are kept in the archive, with a switch each
+  ([ADR-0093](architecture/decisions/0093-what-the-apps-own-devices-hear-can-be-kept.md)).
+  The body names one of the devices that the app has listed, and nothing else.
 - **Destructive actions ask twice.** Rotating (the old token stops working at
   once) and revoking need a second press.
 - **Support diagnostics.** A button downloads the receiver's support
   diagnostics (`receiver/README.md`) as `cookie-jar-receiver-diagnostics.json`:
-  settings, versions, counts and sizes, with the app's version and its broker
+  settings, versions, counts and sizes, with the app's version, its broker
   connection (`connection`: profile, tier, shared account; never the broker's
-  address or a credential) added, and nothing from an upload, a node or the
+  address or a credential) and how it reached the Supervisor last (`supervisor`:
+  `socket`, `tcp` or nothing) added, and nothing from an upload, a node or the
   host. The route is
   `POST api/receiver/diagnostics`, a POST on purpose: each document writes a
   row in the receiver's audit trail, so the write guard applies and another
@@ -544,8 +585,9 @@ takes.
   search and every catalogue `run` go through the runner's queue and planner,
   like every other command; the route runs only `run`, `connect`, `disconnect`,
   `release` and `discover`, and connects only to an address the bridge has found
-  or is going back to. While a lost link is being restored, or a Biscuit is
-  released for 10 minutes, the card says so and offers to stop that. The
+  or is going back to. While a lost link is being restored, or a released
+  Biscuit is pending, the card says so and offers to stop that. When a link comes back by
+  itself, the card shows what the Biscuit says about itself in its Status characteristic. The
   bridge searches by itself every `ble_discover_interval` seconds; **Search
   now** (`discover`, on a Bluetooth bridge only) asks for a search at once. A
   search runs beside the queue, one at a time and shared by whoever asks for
@@ -573,8 +615,9 @@ takes.
 - **Through Home Assistant.** The Biscuits the `the_cookie_jar` integration is
   connected to through Home Assistant's Bluetooth proxies. The bridge reaches
   them through WebSocket commands the integration registers, over the
-  Supervisor's proxy to Core, authenticated with the token the Supervisor
-  issues to the app's container (`homeassistant_api: true`). All of them
+  Supervisor's proxy to Core (`homeassistant_api: true`): through the socket the
+  Supervisor puts into the app's container, or over the host's internal network with
+  the token it issues to it ([security](security.md)). All of them
   require a Home Assistant administrator. Two serve this view, `the_cookie_jar/devices`
   and `the_cookie_jar/command`; those under `the_cookie_jar/observations` serve Live
   results and those under `the_cookie_jar/capture` the capture tool.
@@ -620,8 +663,29 @@ takes.
   commands to one Biscuit go one after another, except a Stop, which waits for nothing
   ([ADR-0038](architecture/decisions/0038-the-integration-keeps-the-link.md)). The view
   refreshes every five seconds while it is open, and stops when the operator leaves it.
-- **Outside Home Assistant** (no Supervisor token), the second path says so
+- **Outside Home Assistant** (no Supervisor), the second path says so
   and every command to it answers 404.
+
+### Other boards
+
+Boards with firmware of their own are on the same page, under **Other boards**
+([ADR-0070](architecture/decisions/0070-boards-that-say-who-they-are-and-what-they-hear.md)).
+The app only has them listen.
+
+- **Adding one.** **Look for boards** lists the serial ports that the app was given and what
+  Home Assistant's Bluetooth hears, and opens nothing. What cannot be used is listed with
+  the reason. **Ask who it is** sends one place the question that each known firmware
+  answers. Then the board gets a name. Renaming, switching off and removing are beside it.
+- **Listening.** Each board has a page of live results like a Biscuit's. **All boards
+  together** has one list for all, and a form that says which board would listen for what
+  before anything starts.
+- **Routes**, all under `/api/control/`: `boards` with `/look`, `/ask`, `/plan`, and for one
+  board `/name`, `/enabled` and `/remove`; `devices/board/<id>` and `devices/boards` with
+  `/heard`, `/heard/clear`, `/scan` and `/command`, whose only command is a stop. They are
+  for administrators only, and a request names what to listen for, never a command of the
+  firmware.
+- **Kept**: the list of boards with their names and places, in `/data/devices.json`. What
+  they heard is in memory only, like that of a Biscuit.
 
 ### Data views
 
@@ -636,9 +700,10 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
 
 | View | What it does |
 | --- | --- |
-| Dashboard (`#/data/dashboard`) | Totals, archive size, counts by radio, detection, upload format and review state, each linking into Observations; index health (`PRAGMA quick_check` and the schema migrations) and a confirmed Re-index |
+| Dashboard (`#/data/dashboard`) | Totals, how much of the storage limit is used, counts by radio, detection, upload format and review state, each linking into Observations; index health (`PRAGMA quick_check` and the schema version) and a confirmed Re-index; **Make the index anew** where the index is damaged or the check finds something wrong |
 | Observations (`#/data/observations`) | Search and filters (radio, detection, review state, signal range, dates, upload, with GPS only), kept in the address so a view can be bookmarked; inspect one record with its original row fields; set its review state, note and map exclusion |
-| Device profiles (`#/data/devices`) | Each address seen, with first and last seen, count, average signal and sessions; a profile with every sighting |
+| Device profiles (`#/data/devices`) | Each address seen, with what it is taken for and how sure that is, first and last seen, count, average signal and uploads; a profile with who heard it and its latest 250 sightings. In order of time, name, address, maker, brand and model, kind, technology, how often or how strong, and filtered by maker. A filter for each of the [ten kinds](architecture/decisions/0094-one-record-for-each-device-and-ten-kinds.md) here, in Observations and on the map |
+| Findings (`#/data/findings`) | [What stands out](findings.md), with reasons, a status and notes; the detection modules and how each does |
 | Uploads (`#/data/uploads`) | Each accepted upload with its node, format, size, hash and record count; its observations; the original file; delete |
 | Audit log (`#/data/audit`) | The receiver's audit trail, newest first |
 
@@ -656,6 +721,13 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
   button asks twice. The receiver removes the archive first, then the index
   rows and records the hash and record count; if the archive cannot be
   removed, nothing is deleted.
+- **An index that is damaged.** The Dashboard then says so in place of the numbers, says
+  what may be lost, and has **Make the index anew**, which asks twice (`POST
+  api/data/rebuild`). It shows how far that is, and at the end what was taken over from the
+  old index and what was not. That stays on the Dashboard until somebody hides it. The page can
+  be left meanwhile. Until it is done, the other
+  views say why they are empty
+  ([what it does](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/README.md#making-the-index-anew)).
 - **Not a proxy.** Every filter is checked and rebuilt in the bridge (known
   keys only, each once; numbers in range; dates as ISO 8601; labels from a
   fixed character set) and checked again by the receiver. Page sizes are at
@@ -664,6 +736,20 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
   known list, never echoed.
 - **Bigger answers.** Data calls may return up to 2 MiB (the other admin
   calls stay at 256 KiB).
+
+### Radio
+
+The group **Radio** is there where the app can be given a USB stick. **Set up** lists the
+sticks and switches the radio on and off, which starts the app again
+(`GET api/radio`, `POST api/radio/use`, `POST api/radio/off`). With the radio on, the
+group also has the pages of the [software radio](sdr/README.md#the-console): Receivers,
+Scanner, Activity, Bookmarks, Band plans and Hardware.
+
+These pages are the platform's own modules (`sdr/console/`), which the app serves and loads
+when one of them is opened. They talk to `api/radio/v1/…`, which the app passes on to the
+radio, and to one WebSocket. All of it is for administrators only. A page of the radio cannot
+bring down the rest of the interface: if it cannot be loaded, it says so in its own place.
+[The radio in the app](sdr/IN_THE_APP.md) has the rest.
 
 ### Map and saved searches
 
@@ -734,37 +820,51 @@ Stage 2, third part.
 
 - **Export (`#/data/export`).** The observations that match the filters (the
   "Export these…" link on the observations view and the map carries them
-  over), as CSV, JSON or KML, newest first, at most 10,000 rows; the view
-  says how many match and the file headers say how many were written. Free-text
+  over), as CSV, JSON, GeoJSON, KML or WiGLE's CSV, newest first, at most 10,000 rows;
+  below the choice stands what each of them holds. The view says how many match, and after
+  the export how many of those are in the file, whatever kept the others out. A CSV or JSON file can be uploaded again
+  ([what is in a file](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/README.md#exports),
+  [ADR-0044](architecture/decisions/0044-an-export-says-what-it-is-and-can-be-read-again.md)). Free-text
   search, here and in the views, finds exactly what was typed: `%` and `_` are
   not wildcards. The
   receiver builds the file and the bridge streams it to the browser with a
   64 MiB ceiling, as a download only (`Content-Disposition: attachment`,
   `nosniff`, a `sandbox` CSP).
-- **Two privacy profiles.** *Share-safe* is the default: device addresses,
-  network names and mobile cell identities become `REDACTED`, notes and
-  altitude are dropped, networks whose name asks not to be mapped are left out
-  with every record of their address, and positions keep 0, 1 or 2 decimal
-  places (2 ≈ 1 km).
-  A cell identity is hidden because public lists turn it back into a place. The view says plainly that this
+- **Two privacy profiles.** *Share-safe* is the default: device addresses, names,
+  mobile cell identities, what devices say of themselves and what your own classification
+  rules say become `REDACTED`; altitude, the
+  numbers of the index and what people wrote or set are dropped; networks whose name asks not
+  to be mapped are left out with every record of their address; positions keep 0, 1 or 2
+  decimal places (2 ≈ 1 km), and times the hour. The rows are in the order of what they say
+  then. A cell identity is hidden because public lists turn it back into a place. The view
+  says plainly that this
   reduces, but does not remove, the risk of identifying someone. *Evidence*
   carries the data as captured, for an investigation or a lawful request;
   it is named twice (the profile and a separate acknowledgement the button
-  waits for) and the request must carry `confirm: "evidence"`.
+  waits for) and the request must carry `confirm: "evidence"`. WiGLE's CSV is evidence
+  only: choosing it switches share-safe off, and the page says that The Cookie Jar sends
+  nothing to WiGLE. With the next format the choice is share-safe again.
 - **Every export is audited, and fails closed.** The audit entry
   (`data_exported` or `evidence_exported`) records the format, profile,
   rows, matches, size, the file's SHA-256, the filters and the account that
-  asked. If the entry cannot be written, no file is returned. The SHA-256 is
+  asked. Of a searched text it has a keyed digest, not the text
+  ([ADR-0043](architecture/decisions/0043-what-people-wrote-lies-beside-the-upload.md)).
+  If the entry cannot be written, no file is returned. The SHA-256 is
   shown to the user, so a file handed on can be matched to its entry.
-- **Spreadsheet formula guard.** A CSV cell that starts with `=`, `+`, `-`,
-  `@`, a tab, a carriage return or a line feed (and the full-width forms of
-  the first four) is prefixed with `'`, so a captured network name cannot
-  run as a formula. KML text has characters XML does not allow replaced and
+- **Spreadsheet formula guard.** What a spreadsheet would run in a CSV cell gets a `'` before
+  it: `=`, `+`, `-`, `@` (and their full-width forms), a tab, a carriage return or a line
+  feed, at the beginning of the cell or behind a semicolon, a tab or a line break in it, where
+  another separator than the comma begins a cell. The receiver takes it off when it reads the
+  file again. WiGLE's CSV has no such mark, so those names are not in it. KML text has characters XML does not allow replaced and
   is escaped; a placemark is named after the network or address, never
   "REDACTED".
 - **Lookup lists (Settings).** The built-in vendor prefixes, Bluetooth
   company identifiers, Bluetooth service UUIDs and detection rules are
-  listed; an administrator can add a list of one of those kinds. An added
+  listed; an administrator can add a list of one of those kinds. The built-in
+  ones name the holders of some 57,000 address prefixes, 3,400 Bluetooth companies
+  and 780 services ([where they are from](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/wardrive_receiver/data/README.md)).
+  A detection rule may carry `brand` and `model`, which Device profiles, Arriving now and the
+  search then show for what it matches, and which go when the list is removed. An added
   list is fetched once by the receiver, only from `raw.githubusercontent.com`,
   `gist.githubusercontent.com` or `github.com` over HTTPS, with no
   redirects, a 4 MiB limit counted after decompression, a 30 second timeout

@@ -18,6 +18,8 @@ stage: experimental
 breaking_versions:
   - "1.0.0-alpha.9"
   - "1.0.0-alpha.10"
+  # The first beta: nobody goes from the alpha into it without a decision of their own.
+  - "1.0.0-beta.1"
 description: >-
   Connect to Biscuit devices over BLE, scan, publish to MQTT, and optionally
   receive wardrive uploads from nodes
@@ -59,17 +61,18 @@ host_dbus: true
 
 # Biscuits behind Home Assistant's Bluetooth proxies are connected to Home
 # Assistant (The Cookie Jar integration), not to this app. The app reaches
-# them through Core's WebSocket API via the Supervisor's proxy, with the token
-# the Supervisor issues to this container. It can send every command of the
-# catalogue; the integration checks each one, attack commands against their three
-# interlocks (ADR-0016). It also asks there which version of the integration is
-# loaded, and restarts Home Assistant when an administrator presses for it
+# them through Core's WebSocket API via the Supervisor's proxy, over the socket or
+# with the token the Supervisor gives this container. It can send every command of
+# the catalogue; the integration checks each one, attack commands against their
+# three interlocks (ADR-0016). It also asks there which version of the integration
+# is loaded, and restarts Home Assistant when an administrator presses for it
 # (ADR-0034). This does not change the app's security rating.
 homeassistant_api: true
 
-# The optional UART passive-tap transport needs a serial device; uncomment to
-# use transport=uart instead of BLE.
-# uart: true
+# The two ways above are being replaced by sockets. `supervisor_api_tcp` and
+# `homeassistant_api_proxy` keep the ways there are, and are on by default for now,
+# which is what the app needs. They are not set here: the linter for app manifests
+# refuses a default that is repeated, and does not know the second one yet.
 
 # The upload receiver's HTTPS listener. Off twice over by default: nothing
 # listens until `receiver_enabled` is set, and no host port leads to it until
@@ -77,8 +80,12 @@ homeassistant_api: true
 # of ingress: nodes authenticate with their own bearer tokens.
 ports:
   8443/tcp: null
+  # The radio's gate, for radios on other machines (radio_machines). Closed in the
+  # same way, and opened under Radio in the app, which sets both.
+  8444/tcp: null
 ports_description:
   8443/tcp: Wardrive upload receiver (HTTPS). Only used when the receiver is enabled.
+  8444/tcp: Radios on other machines (HTTPS). Only used when they are let in under Radio.
 
 # The app may read the MQTT service a broker app announces to the Supervisor;
 # without this declaration the Supervisor refuses that read. It is used by the
@@ -91,6 +98,7 @@ services:
 # shared SSL store is mapped read-only for the broker CA certificate, with
 # mutual TLS this node's client certificate and key, and the receiver's server
 # certificate and key.
+# The radio's database is there as well, in /data/radio.
 #
 # Home Assistant's configuration folder is mapped so that the app can install
 # its integration there and update it, which makes the app the only thing to
@@ -104,11 +112,27 @@ map:
     read_only: true
   - type: homeassistant_config
     read_only: false
+# A backup is made while the app runs. The Supervisor runs these two commands in it
+# before and after it copies /data (backup.sh). The radio puts a whole copy of its
+# settings beside the database, which may be copied in the middle of a change; the next
+# start takes that copy if it has to. The upload receiver writes nothing in between: its
+# index would be copied half before and half after a change. Both always succeed, also
+# where a part is off, because the backup is given up if one fails.
+backup_pre: "/backup.sh begin"
+backup_post: "/backup.sh end"
+# What the radio has heard is left out: it is large, and says when it was heard what
+# nobody asked to keep for longer. It is forgotten after some time in the app too.
+# The mark of this copy of the data is left out so that a backup that was put back
+# is noticed (this-copy.sh).
+backup_exclude:
+  - "radio/history.db*"
+  - "this-copy"
+  # Recordings are larger still, and are deleted after some days.
+  - "radio/recordings"
 # The oldest Home Assistant the integration is tested on, at each change
 # (requirements-ha-test-min.txt; hacs.json says the same).
 homeassistant: "2026.3.0"
 options:
-  transport: "ble"
   node_id: "node-01"
   name: "Cookie Jar Node 01"
   # How the broker is reached. `ask` connects to nothing until one of the
@@ -126,15 +150,21 @@ options:
   integration: "install"
   attacks_enabled: false
   capture_enabled: false
+  board_ports: []
   legal_region: "international"
   receiver_enabled: false
+  receiver_certificate: auto
   receiver_tls_cert: "/ssl/fullchain.pem"
   receiver_tls_key: "/ssl/privkey.pem"
   receiver_retention_days: 14
+  receiver_remember_devices_days: 0
   receiver_trusted_proxies: []
   receiver_first_seen_events: false
+  receiver_home_assistant_details: false
+  radio_enabled: false
+  radio_machines: false
+  radio_decoders: true
 schema:
-  transport: list(ble|uart)
   node_id: match(^[A-Za-z0-9_-]{1,64}$)
   name: str
   mqtt_connection: list(ask|homeassistant|tls)
@@ -168,16 +198,26 @@ schema:
   # Let an administrator record a short window of a Biscuit's raw lines in the
   # app, to write a decoder from. Redacted before anyone sees it (ADR-0027).
   capture_enabled: bool
+  # The USB ports with another board than a Biscuit on them (ADR-0070). The app is
+  # given these and no other: that is why it does not ask for `uart`, which opens
+  # every serial device of the host to it, a Zigbee or Z-Wave stick included.
+  # The Supervisor starts no app while a port in its options is missing.
+  board_ports:
+    - device(subsystem=tty)
   # Which terms variant applies to this node. Country codes and locales are
   # accepted too; anything unrecognised falls back to `international`.
   legal_region: str
   # The wardrive upload receiver. HTTPS only: there is no option to serve
   # plain HTTP. Node tokens are issued in the admin UI ("Upload nodes").
   receiver_enabled: bool
+  # own: one that the app makes. ssl: the two files below. auto: those files if they are
+  # there when the receiver starts for the first time, else own; it stays with that.
+  receiver_certificate: list(auto|own|ssl)
   receiver_tls_cert: match(^/ssl/.+$)
   receiver_tls_key: match(^/ssl/.+$)
   # Uploads, and what was indexed from them, are deleted after this many days.
   receiver_retention_days: int(1,365)
+  receiver_remember_devices_days: int(0,3650)
   # Reverse proxies whose X-Forwarded-For is believed, as addresses or CIDR
   # ranges. Leave empty unless one sits in front of the upload port.
   receiver_trusted_proxies:
@@ -186,6 +226,21 @@ schema:
   # receiver has not seen before. Off by default: the recorder keeps events
   # for its own retention, outside the receiver's.
   receiver_first_seen_events: bool
+  # A Home Assistant device for each sender of the receiver, and an event for each new
+  # finding. Off by default for the same reason.
+  receiver_home_assistant_details: bool
+  # The software radio: receives with an RTL-SDR stick, and never sends. The app
+  # writes these options itself, when an administrator chooses under Radio.
+  radio_enabled: bool
+  # The stick, and the only USB device that this container may open: the
+  # Supervisor gives it that one and no other (`usb: true` would give it all).
+  radio_stick: device(subsystem=usb)?
+  # Radios on other machines: opens the gate (port 8444). A machine joins with a text
+  # that works once, and an administrator lets it in.
+  radio_machines: bool
+  # The decoders: programs that make sense of what the radio picks up. Each waits in
+  # a process of its own, and works only once an administrator has set it up.
+  radio_decoders: bool
   # The map's tile server. Unset: the map fetches no tiles and draws its
   # points on a plain grid. The bridge checks the template again and shows
   # on the map why one is not used.

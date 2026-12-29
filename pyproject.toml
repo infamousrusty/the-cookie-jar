@@ -47,16 +47,16 @@ ignore = [
 "receiver/wardrive_receiver/database.py" = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["biscuit_bridge", "wardrive_receiver"]
+known-first-party = ["biscuit_bridge", "cookie_jar_sdr", "wardrive_receiver"]
 
 # ---------------------------------------------------------------------------
-# mypy — static type analysis. Scoped to the bridge, the receiver and the app's
-# installer, which have no heavy third-party or Home Assistant imports. The HA custom
-# integration is validated structurally by hassfest instead.
+# mypy — static type analysis. Scoped to the bridge, the receiver, the SDR platform
+# and the app's installer, which have no heavy third-party or Home Assistant imports.
+# The HA custom integration is validated structurally by hassfest instead.
 # ---------------------------------------------------------------------------
 [tool.mypy]
 python_version = "3.12"
-files = ["bridge/biscuit_bridge", "receiver/wardrive_receiver", "addon/install_integration.py", "addon/start_receiver.py"]
+files = ["bridge/biscuit_bridge", "receiver/wardrive_receiver", "receiver/tools", "sdr/cookie_jar_sdr", "addon/install_integration.py", "addon/start_receiver.py"]
 warn_unused_ignores = true
 warn_redundant_casts = true
 warn_return_any = true
@@ -72,7 +72,7 @@ ignore_missing_imports = true
 # triaged in code with justified `# nosec <id>` comments, never blanket skips.
 # ---------------------------------------------------------------------------
 [tool.bandit]
-exclude_dirs = ["bridge/tests", "firmware"]
+exclude_dirs = ["bridge/tests", "sdr/tests", "firmware"]
 
 # ---------------------------------------------------------------------------
 # pytest + coverage.

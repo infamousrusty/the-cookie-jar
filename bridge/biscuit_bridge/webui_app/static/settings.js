@@ -11,12 +11,15 @@
 
 import {
   api,
+  button,
   confirmButton,
+  downloadFile,
   field,
   formatNumber,
   formatTime,
   h,
   label,
+  once,
   placeholder,
   render,
   select,
@@ -226,6 +229,67 @@ async function signatureSections() {
 }
 
 // ---------------------------------------------------------------------------
+// Debug log (api/debug-log, ADR-0084)
+// ---------------------------------------------------------------------------
+
+const DEBUG_MINUTES = [["15", "15 minutes"], ["30", "30 minutes"], ["60", "1 hour"]];
+const DEBUG_REFRESH_MS = 5000;
+
+function debugState(now) {
+  const has = formatNumber(now.lines) + (now.lines === 1 ? " line" : " lines")
+    + (now.left_out ? ", " + formatNumber(now.left_out) + " older ones made room" : "");
+  if (now.on) return "On for " + Math.max(1, Math.round(now.seconds_left / 60)) + " more min. " + has + ".";
+  return now.lines ? "Off. " + has + " can still be saved, for an hour after the end or until the app restarts." : "Off.";
+}
+
+async function debugSection() {
+  const said = message();
+  const state = h("p", { attrs: { role: "status" } });
+  const keys = h("div", { class: "row" });
+  const minutes = select(DEBUG_MINUTES, "30");
+  const card = section("debug-h", "Debug log",
+    "For when a board or a gateway does not do what it should. It holds what goes to and fro in detail, in memory only, and ends by itself. "
+    + "Names, addresses and other text from outside are replaced before it is written. Whoever switches it on or saves it is in the audit log.",
+    [state, field("For how long", minutes), keys, said]);
+
+  function show(now) {
+    state.textContent = debugState(now);
+    minutes.disabled = now.on;
+    const save = button("Save as a file", () => once(save, async () => {
+      const r = await downloadFile("api/debug-log/download", "cookie-jar-debug.txt");
+      said.textContent = r.ok ? "Saved." : r.error;
+    }), "secondary");
+    save.disabled = !now.lines;
+    const flip = now.on
+      ? button("Switch off", () => once(flip, () => change("off")))
+      : button("Switch on", () => once(flip, () => change("on", { minutes: Number(minutes.value) })));
+    render(keys, [flip, save]);
+  }
+  async function change(to, body) {
+    const r = await api("POST", "api/debug-log/" + to, body || {});
+    said.textContent = r.ok ? "" : r.error;
+    if (r.ok) show(r.data);
+  }
+  async function load() {
+    const r = await api("GET", "api/debug-log");
+    if (r.ok) show(r.data);
+    else state.textContent = r.error;
+    return r.ok && r.data.on;
+  }
+  async function later() {
+    if (!card.isConnected) return;
+    // The buttons stay as they are while nothing but the numbers changes.
+    const r = await api("GET", "api/debug-log");
+    if (r.ok && r.data.on === minutes.disabled) state.textContent = debugState(r.data);
+    else if (r.ok) show(r.data);
+    setTimeout(later, DEBUG_REFRESH_MS);
+  }
+  await load();
+  setTimeout(later, DEBUG_REFRESH_MS);
+  return card;
+}
+
+// ---------------------------------------------------------------------------
 // The view
 // ---------------------------------------------------------------------------
 
@@ -240,6 +304,7 @@ export async function settingsView(main) {
     render(main, [
       ...viewHeader("Settings", "What the app is set to."),
       section("rx-h", "Upload receiver", "", [placeholder(stats.error + " Lookup lists, signatures and export belong to the receiver.")]),
+      await debugSection(),
     ]);
     return;
   }
@@ -261,6 +326,11 @@ export async function settingsView(main) {
             stats.ok ? formatNumber(stats.data.retention_days) + " days" : "—",
             "How long captured uploads and their observations are kept before they are deleted.",
           ),
+          optionRow(
+            "receiver_remember_devices_days",
+            stats.ok ? (stats.data.remember_devices_days ? formatNumber(stats.data.remember_devices_days) + " days" : "not longer") : "—",
+            "How long a device is remembered after it was last heard, without where, also when its uploads are deleted.",
+          ),
         ],
         "App options",
       ),
@@ -269,13 +339,14 @@ export async function settingsView(main) {
   );
   const privacy = section("priv-h", "Export privacy", "", [
     h("p", {}, [
-      "Exports are share-safe unless an administrator asks for evidence: addresses, network names and mobile cell identities replaced, notes and altitude removed, positions kept to at most two decimal places. ",
-      "An evidence export carries the data as captured and is recorded as one in the audit log. Every export records the file's SHA-256, the filters and who made it.",
+      "Exports are share-safe unless an administrator asks for evidence: addresses, names, mobile cell identities and what devices say of themselves replaced, notes and altitude removed, positions kept to at most two decimal places and times to the hour. ",
+      "An evidence export carries the data as captured and is recorded as one in the audit log. Every export records the file's SHA-256, the filters and who made it. A text that was searched for is recorded only as a keyed digest.",
     ]),
   ]);
   render(main, [
     ...viewHeader("Settings", "What the app is set to, and the lookup data that labels captured observations."),
     options,
+    await debugSection(),
     privacy,
     await lookupSection(),
     ...(await signatureSections()),

@@ -26,15 +26,24 @@ import functools
 import json
 import math
 import re
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
 from aiohttp import web
 
-from ..database import ALLOWED_REVIEW_STATES
+from ..categories import GROUPS
+from ..database import DEVICE_ORDERS
+from ..detection.model import GRADES
+from ..detection.store import MODULES, STATUSES
+from ..exchange import PROFILES
+from ..exports import FORMATS
 from ..map_layers import MAX_ZOOM, MIN_ZOOM, Area
+from ..models import LABEL
+from ..notes import REVIEW_STATES
+from .errors import AdminError
 from .lookups import valid_id as valid_lookup_id
-from .receiver import EXPORT_PROFILES, AdminError, Receiver
+from .receiver import IngestRejected, Receiver
 from .searches import MAX_SAVED_SEARCHES, SavedSearches
 from .searches import valid_id as valid_search_id
 
@@ -44,8 +53,8 @@ RECEIVER: web.AppKey[Receiver] = web.AppKey("receiver", Receiver)
 
 SEARCHES: web.AppKey[SavedSearches] = web.AppKey("saved_searches", SavedSearches)
 
-# Held while drives are worked out. The receiver has two workers, for uploads
-# too: a second question of this kind waits here and not on the last of them.
+# Held while drives are worked out. The receiver has two workers for reading: a
+# second question of this kind waits here and not on the last of them.
 DRIVES: web.AppKey[asyncio.Semaphore] = web.AppKey("drives", asyncio.Semaphore)
 
 ACTOR_HEADER = "X-Cookie-Jar-Actor"
@@ -53,8 +62,7 @@ ACTOR_HEADER = "X-Cookie-Jar-Actor"
 # Home Assistant user ids are 32 lower-case hex digits (uuid4().hex).
 _ACTOR = re.compile(r"[0-9a-f]{32}")
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
-# Technology / radio type / detection category labels as the index stores them.
-_LABEL = re.compile(r"[A-Z0-9_]{1,40}")
+_FINDING = re.compile(r"[0-9a-f]{32}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 MAX_QUERY_LENGTH = 100
@@ -68,7 +76,9 @@ MAX_RSSI = 50.0
 # Page sizes are capped below the database's own caps so that one page of the
 # widest rows (observations with long advertising data) stays well inside the
 # UI client's response limit.
-PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
+#: A maker is asked for by its whole name (``enrichment.py``).
+MAX_MAKER_LENGTH = 200
+PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100, "findings": 100}
 MAX_PAGE = 1_000_000
 MAX_SESSIONS = 500
 # One view of the map holds at most this many single observations; a view with
@@ -93,7 +103,7 @@ MAP_FIELDS = (
 # thousands. The first few say enough.
 MAX_INTEGRITY_LINES = 20
 
-REVIEW_FILTERS = frozenset({"all", *ALLOWED_REVIEW_STATES})
+REVIEW_FILTERS = frozenset({"all", *REVIEW_STATES})
 
 # Upload fields that may leave the receiver. Notably not the archive path.
 UPLOAD_FIELDS = (
@@ -117,6 +127,7 @@ _FILTERS_OBSERVATIONS = frozenset(
         "query",
         "radio_type",
         "detection_category",
+        "group",
         "upload_id",
         "min_rssi",
         "max_rssi",
@@ -131,7 +142,10 @@ SAVED_FILTER_KEYS = _FILTERS_OBSERVATIONS - {"page", "page_size"}
 _FILTERS_MAP = _FILTERS_OBSERVATIONS - {"page", "page_size", "has_gps"}
 _AREA = frozenset({"south", "west", "north", "east"})
 _FILTERS_DEVICES = frozenset(
-    {"page", "page_size", "query", "technology", "detection_category", "since", "until"}
+    {
+        *("page", "page_size", "query", "technology", "detection_category", "group"),
+        *("maker", "since", "until", "order"),
+    }
 )
 
 
@@ -215,9 +229,31 @@ def parse_label(params: dict[str, str], key: str, *, extra: frozenset[str] = fro
     value = params.get(key, "")
     if value in ("", "all"):
         return ""
-    if value in extra or _LABEL.fullmatch(value):
+    if value in extra or LABEL.fullmatch(value):
         return value
     raise AdminError(400, f"invalid_{key}")
+
+
+def parse_group(params: dict[str, str]) -> str:
+    """One of the groups that everything heard is sorted into (``categories.py``)."""
+    value = params.get("group", "")
+    if value and value not in GROUPS:
+        raise AdminError(400, "invalid_group")
+    return value
+
+
+def parse_order(params: dict[str, str]) -> str:
+    value = params.get("order") or "last"
+    if value not in DEVICE_ORDERS:
+        raise AdminError(400, "invalid_order")
+    return value
+
+
+def parse_one_of(params: dict[str, str], key: str, those: Collection[str], default: str) -> str:
+    value = params.get(key) or default
+    if value != default and value not in those:
+        raise AdminError(400, f"invalid_{key}")
+    return value
 
 
 def parse_when(params: dict[str, str], key: str) -> str:
@@ -296,10 +332,11 @@ def _map_answer(data: dict[str, Any]) -> web.Response:
     )
 
 
-async def _json_body(request: web.Request, allowed: frozenset[str]) -> dict[str, Any]:
+async def json_body(request: web.Request, allowed: frozenset[str]) -> dict[str, Any]:
+    """The JSON object a request has, with no other fields than ``allowed``."""
     try:
         data = json.loads(await request.read() or b"{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):  # no text, no JSON, a number of very many digits
         raise AdminError(400, "invalid_json") from None
     if not isinstance(data, dict):
         raise AdminError(400, "invalid_json")
@@ -322,6 +359,7 @@ async def get_stats(request: web.Request) -> web.Response:
             "observations": stats["observations"],
             "mapped_observations": stats["mapped_observations"],
             "archive_bytes": stats["archive_bytes"],
+            "index_bytes": await receiver.read(receiver.database.size_sync),
             "max_archive_bytes": receiver.config.storage.max_archive_bytes,
             "integrity_warnings": stats["integrity_warnings"],
             "latest_upload": (
@@ -334,7 +372,12 @@ async def get_stats(request: web.Request) -> web.Response:
             ),
             "radio_types": stats["radio_types"],
             "detection_categories": stats["detection_categories"],
+            "groups": stats["groups"],
+            "devices": stats["devices"],
+            "makers": stats["makers"],
+            "open_findings": stats["open_findings"],
             "retention_days": receiver.config.storage.retention_days,
+            "remember_devices_days": receiver.config.storage.remember_devices_days,
         }
     )
 
@@ -350,6 +393,38 @@ async def list_uploads(request: web.Request) -> web.Response:
     )
     result["items"] = [_upload_public(item) for item in result["items"]]
     return _no_store(result)
+
+
+async def add_upload(request: web.Request) -> web.Response:
+    """A file that somebody chose on the app's own page: the body is the file."""
+    receiver = _receiver(request)
+    if (refusal := receiver.refusal) is not None:
+        # Said before anything is read, as at the port.
+        raise AdminError(refusal.status, refusal.code)
+    limit = receiver.config.ingest.max_payload_bytes
+    body = bytearray()
+    async for chunk in request.content.iter_chunked(64 * 1024):
+        body.extend(chunk)
+        if len(body) > limit:
+            raise AdminError(413, "payload_too_large")
+    if not body:
+        raise AdminError(400, "empty_payload")
+    try:
+        result = await receiver.add_file(bytes(body), actor=_actor(request))
+    except IngestRejected as refused:
+        # Its status is meant for a node, its code for everybody.
+        status = refused.status if refused.status >= 500 else 400
+        raise AdminError(status, refused.code) from None
+    return _no_store(
+        {
+            "status": result.status,
+            "upload_id": result.upload_id,
+            "records": result.records,
+            "skipped": result.skipped,
+            "format": result.payload_format,
+        },
+        status=201 if result.status == "accepted" else 200,
+    )
 
 
 async def get_upload(request: web.Request) -> web.Response:
@@ -388,7 +463,7 @@ async def download_original(request: web.Request) -> web.StreamResponse:
 async def delete_upload(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     upload_id = _upload_id(request)
-    data = await _json_body(request, frozenset({"confirm"}))
+    data = await json_body(request, frozenset({"confirm"}))
     # The operator types or confirms the id: a stray request for the wrong
     # upload, or a replayed one, deletes nothing.
     if data.get("confirm") != upload_id:
@@ -408,6 +483,7 @@ def observation_filter_args(params: dict[str, str]) -> dict[str, Any]:
         "query": parse_text(params, "query"),
         "radio_type": parse_label(params, "radio_type"),
         "detection_category": parse_label(params, "detection_category"),
+        "group": parse_group(params),
         "upload_id": parse_upload_filter(params),
         "min_rssi": min_rssi,
         "max_rssi": max_rssi,
@@ -430,7 +506,15 @@ def canonical_filters(raw: dict[str, str]) -> dict[str, str]:
     args = observation_filter_args(raw)
     has_gps = parse_bool(raw, "has_gps")
     out: dict[str, str] = {}
-    for key in ("query", "radio_type", "detection_category", "upload_id", "since", "until"):
+    for key in (
+        "query",
+        "radio_type",
+        "detection_category",
+        "group",
+        "upload_id",
+        "since",
+        "until",
+    ):
         if args[key]:
             out[key] = args[key]
     for key in ("min_rssi", "max_rssi"):
@@ -527,21 +611,25 @@ def clean_note(value: object) -> str:
 async def update_observation(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     observation_id = _observation_id(request)
-    data = await _json_body(request, frozenset({"note", "review_status", "map_excluded"}))
-    if set(data) != {"note", "review_status", "map_excluded"}:
+    place = {"upload_id", "source_row"}
+    data = await json_body(request, frozenset({"note", "review_status", "map_excluded", *place}))
+    if (
+        set(data) - place != {"note", "review_status", "map_excluded"}
+        or len(place & set(data)) == 1
+    ):
         raise AdminError(400, "missing_field")
     review = data["review_status"]
-    if not isinstance(review, str) or review not in ALLOWED_REVIEW_STATES:
+    if not isinstance(review, str) or review not in REVIEW_STATES:
         raise AdminError(400, "invalid_review_status")
     excluded = data["map_excluded"]
     if not isinstance(excluded, bool):
         raise AdminError(400, "invalid_map_excluded")
-    updated = await receiver.read(
-        receiver.database.update_observation_sync,
-        observation_id=observation_id,
+    updated = await receiver.annotate(
+        observation_id,
         note=clean_note(data["note"]),
         review_status=review,
         map_excluded=excluded,
+        place=(data["upload_id"], data["source_row"]) if place <= set(data) else None,
         actor=_actor(request),
     )
     if not updated:
@@ -561,10 +649,66 @@ async def list_devices(request: web.Request) -> web.Response:
         detection_category=parse_label(
             params, "detection_category", extra=frozenset({"FLOCK_FAMILY"})
         ),
+        group=parse_group(params),
+        maker=parse_text(params, "maker", MAX_MAKER_LENGTH),
         since=parse_when(params, "since"),
         until=parse_when(params, "until"),
+        order=parse_order(params),
     )
     return _no_store(result)
+
+
+async def list_findings(request: web.Request) -> web.Response:
+    """What the detection modules found. ``open`` is what nobody has settled."""
+    receiver = _receiver(request)
+    params = _only(request, frozenset({"page", "page_size", "status", "module", "severity"}))
+    result = await receiver.read(
+        receiver.database.findings_sync,
+        page=parse_int(params, "page", 1, 1, MAX_PAGE),
+        page_size=parse_int(params, "page_size", 50, 1, PAGE_SIZE["findings"]),
+        status=parse_one_of(params, "status", {*STATUSES, "all"}, "open"),
+        module=parse_one_of(params, "module", {module.name for module in MODULES}, ""),
+        severity=parse_one_of(params, "severity", GRADES, ""),
+    )
+    return _no_store(result)
+
+
+def _finding_key(request: web.Request) -> str:
+    key = request.match_info["key"]
+    if not _FINDING.fullmatch(key):
+        raise AdminError(404, "finding_not_found")
+    return key
+
+
+async def get_finding(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    _only(request, frozenset())
+    found = await receiver.finding(_finding_key(request))
+    if found is None:
+        raise AdminError(404, "finding_not_found")
+    return _no_store(found)
+
+
+async def decide_finding(request: web.Request) -> web.Response:
+    """Say what a finding is, or write a note on it."""
+    receiver = _receiver(request)
+    key = _finding_key(request)
+    data = await json_body(request, frozenset({"status", "note"}))
+    status = data.get("status")
+    if status is not None and status not in STATUSES:
+        raise AdminError(400, "invalid_status")
+    note = clean_note(data.get("note", ""))
+    if status is None and not note.strip():
+        raise AdminError(400, "missing_field")
+    if not await receiver.decide(key, status=status, note=note.strip(), actor=_actor(request)):
+        raise AdminError(404, "finding_not_found")
+    return _no_store({"key": key, "updated": True})
+
+
+async def get_detection(request: web.Request) -> web.Response:
+    """The detection modules: what they need, what they look for, and how they do."""
+    _only(request, frozenset())
+    return _no_store(await _receiver(request).detection())
 
 
 def clean_address(value: str) -> str:
@@ -620,11 +764,12 @@ async def list_audit(request: web.Request) -> web.Response:
 
 
 async def get_health(request: web.Request) -> web.Response:
-    """Index health: a quick integrity check, the schema and every migration."""
+    """Index health: a quick integrity check, and the version of the schema."""
     receiver = _receiver(request)
     _only(request, frozenset())
-    integrity = await receiver.read(receiver.database.integrity_check_sync, full=False)
-    migrations = await receiver.read(receiver.database.migration_statuses_sync)
+    integrity = await receiver.look_over(receiver.database.integrity_check_sync, full=False)
+    if not integrity["ok"]:
+        receiver.look_again()
     return _no_store(
         {
             "integrity": {
@@ -634,20 +779,6 @@ async def get_health(request: web.Request) -> web.Response:
                 "foreign_key_violations": len(integrity["foreign_key_violations"]),
                 "schema_version": integrity["schema_version"],
             },
-            "migrations": [
-                {
-                    key: item.get(key)
-                    for key in (
-                        "migration_key",
-                        "state",
-                        "rows_processed",
-                        "started_at",
-                        "updated_at",
-                        "completed_at",
-                    )
-                }
-                for item in migrations
-            ],
         }
     )
 
@@ -655,6 +786,19 @@ async def get_health(request: web.Request) -> web.Response:
 async def run_reindex(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     return _no_store(await receiver.reindex(actor=_actor(request)))
+
+
+async def run_rebuild(request: web.Request) -> web.Response:
+    """Begin to make the index anew. Asks to be confirmed: not all of it comes back."""
+    data = await json_body(request, frozenset({"confirm"}))
+    if data.get("confirm") != "rebuild":
+        raise AdminError(400, "confirmation_required")
+    return _no_store(await _receiver(request).rebuild(actor=_actor(request)), status=202)
+
+
+async def get_rebuild(request: web.Request) -> web.Response:
+    _only(request, frozenset())
+    return _no_store(await _receiver(request).about_rebuild())
 
 
 def _searches(request: web.Request) -> SavedSearches:
@@ -686,16 +830,16 @@ async def list_searches(request: web.Request) -> web.Response:
 
 async def create_search(request: web.Request) -> web.Response:
     receiver = _receiver(request)
-    name, filters = _search_body(await _json_body(request, frozenset({"name", "filters"})))
-    item = await receiver.read(_searches(request).save_sync, name=name, filters=filters)
+    name, filters = _search_body(await json_body(request, frozenset({"name", "filters"})))
+    item = await receiver.change(_searches(request).save_sync, name=name, filters=filters)
     return _no_store(item, status=201)
 
 
 async def update_search(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     search_id = _search_id(request)
-    name, filters = _search_body(await _json_body(request, frozenset({"name", "filters"})))
-    item = await receiver.read(
+    name, filters = _search_body(await json_body(request, frozenset({"name", "filters"})))
+    item = await receiver.change(
         _searches(request).save_sync, name=name, filters=filters, search_id=search_id
     )
     return _no_store(item)
@@ -704,14 +848,14 @@ async def update_search(request: web.Request) -> web.Response:
 async def delete_search(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     search_id = _search_id(request)
-    if not await receiver.read(_searches(request).delete_sync, search_id=search_id):
+    if not await receiver.change(_searches(request).delete_sync, search_id=search_id):
         raise AdminError(404, "search_not_found")
     return _no_store({"id": search_id, "deleted": True})
 
 
 # -- export ---------------------------------------------------------------------
 
-EXPORT_FORMATS = ("csv", "json", "kml")
+EXPORT_FORMATS = tuple(FORMATS)
 # Decimal places a share-safe export may keep: two is about 1.1 km of
 # latitude. More would make "share-safe" a position again.
 SHARE_SAFE_DECIMALS = range(0, 3)
@@ -721,20 +865,22 @@ _EXPORT_FIELDS = frozenset({"format", "profile", "coordinate_decimals", "filters
 async def export_observations(request: web.Request) -> web.Response:
     """The matching observations as a file, under a privacy profile.
 
-    ``share_safe`` (the default the interface offers) redacts addresses,
-    network names and mobile cell identities, drops notes and altitude and
-    keeps 0 to 2 decimal places of position.
-    ``evidence`` is the data as indexed; it must be asked for by name
+    ``share_safe`` (the default the interface offers) hides addresses, names, the
+    identities of mobile cells and what a device says of itself, drops notes and
+    altitude, and keeps 0 to 2 decimal places of a position and the hour of a time
+    (``exchange.py``). ``evidence`` is the data as indexed; it must be asked for by name
     (``"confirm": "evidence"``) and is audited as an evidence export.
     """
     receiver = _receiver(request)
-    data = await _json_body(request, _EXPORT_FIELDS)
+    data = await json_body(request, _EXPORT_FIELDS)
     fmt = data.get("format")
     if fmt not in EXPORT_FORMATS:
         raise AdminError(400, "invalid_format")
     profile = data.get("profile")
-    if profile not in EXPORT_PROFILES:
+    if profile not in PROFILES:
         raise AdminError(400, "invalid_profile")
+    if profile not in FORMATS[fmt].profiles:
+        raise AdminError(400, "evidence_only")
     decimals = data.get("coordinate_decimals", max(SHARE_SAFE_DECIMALS))
     if profile == "evidence":
         if data.get("confirm") != "evidence":
@@ -762,7 +908,7 @@ async def export_observations(request: web.Request) -> web.Response:
         headers={
             "Content-Type": "application/octet-stream",
             "Cache-Control": "no-store",
-            "X-Export-Format": document.extension,
+            "X-Export-Format": document.format,
             "X-Export-Profile": str(profile),
             "X-Export-Rows": str(document.rows),
             "X-Export-Matched": str(document.total),
@@ -790,7 +936,7 @@ async def list_lookups(request: web.Request) -> web.Response:
 async def add_lookup(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     fields = frozenset({"name", "kind", "url", "expected_sha256"})
-    data = await _json_body(request, fields)
+    data = await json_body(request, fields)
     if set(data) != fields:
         raise AdminError(400, "missing_field")
     item = await receiver.add_lookup_list(
@@ -802,7 +948,7 @@ async def add_lookup(request: web.Request) -> web.Response:
 async def update_lookup(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     list_id = _lookup_id(request)
-    data = await _json_body(request, frozenset({"expected_sha256"}))
+    data = await json_body(request, frozenset({"expected_sha256"}))
     if "expected_sha256" not in data:
         raise AdminError(400, "missing_field")
     item = await receiver.update_lookup_list(
@@ -814,7 +960,7 @@ async def update_lookup(request: web.Request) -> web.Response:
 async def remove_lookup(request: web.Request) -> web.Response:
     receiver = _receiver(request)
     list_id = _lookup_id(request)
-    data = await _json_body(request, frozenset({"confirm"}))
+    data = await json_body(request, frozenset({"confirm"}))
     if data.get("confirm") != list_id:
         raise AdminError(400, "confirmation_required")
     await receiver.remove_lookup_list(list_id, actor=_actor(request))
@@ -838,7 +984,10 @@ def add_data_routes(app: web.Application) -> None:
     app.router.add_get("/v1/data/stats", get_stats)
     app.router.add_get("/v1/data/health", get_health)
     app.router.add_post("/v1/data/reindex", run_reindex)
+    app.router.add_get("/v1/data/rebuild", get_rebuild)
+    app.router.add_post("/v1/data/rebuild", run_rebuild)
     app.router.add_get("/v1/data/uploads", list_uploads)
+    app.router.add_post("/v1/data/uploads", add_upload)
     app.router.add_get("/v1/data/uploads/{upload_id}", get_upload)
     app.router.add_post("/v1/data/uploads/{upload_id}/original", download_original)
     app.router.add_delete("/v1/data/uploads/{upload_id}", delete_upload)
@@ -847,6 +996,10 @@ def add_data_routes(app: web.Application) -> None:
     app.router.add_patch("/v1/data/observations/{observation_id}", update_observation)
     app.router.add_get("/v1/data/devices", list_devices)
     app.router.add_get("/v1/data/devices/profile", get_device)
+    app.router.add_get("/v1/data/findings", list_findings)
+    app.router.add_get("/v1/data/findings/{key}", get_finding)
+    app.router.add_patch("/v1/data/findings/{key}", decide_finding)
+    app.router.add_get("/v1/data/detection", get_detection)
     app.router.add_get("/v1/data/sessions", list_sessions)
     app.router.add_get("/v1/data/audit", list_audit)
     app.router.add_get("/v1/data/map/summary", map_summary)

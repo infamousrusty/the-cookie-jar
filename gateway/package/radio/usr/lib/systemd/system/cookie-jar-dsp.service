@@ -1,0 +1,54 @@
+[Unit]
+Description=Signal processing for the radios of The Cookie Jar
+Documentation=https://github.com/infamousrusty/the-cookie-jar/tree/main/gateway
+Wants=cookie-jar-radio.service
+After=systemd-tmpfiles-setup.service cookie-jar-radio.service cookie-jar-link.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -P -m cookie_jar_sdr.dsp
+Environment=PYTHONPATH=/usr/lib/cookie-jar-link PYTHONDONTWRITEBYTECODE=1
+Environment=SDR_RUN_DIR=/run/cookie-jar-radio SDR_STATE_DIR=/nonexistent
+# Without this NumPy starts a thread for each core that has nothing to do.
+Environment=OPENBLAS_NUM_THREADS=1
+Restart=always
+RestartSec=2s
+TimeoutStopSec=15s
+
+User=cookie-jar-dsp
+# It computes with what strangers send by radio, so it has no USB, no network and no key.
+# The group is for the one socket at which it reaches the way to the app.
+SupplementaryGroups=cookie-jar-link
+PrivateDevices=yes
+MemoryMax=512M
+TasksMax=64
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+DevicePolicy=closed
+IPAddressDeny=any
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

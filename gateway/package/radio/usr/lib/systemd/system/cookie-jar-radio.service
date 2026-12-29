@@ -1,0 +1,57 @@
+[Unit]
+Description=Radios of The Cookie Jar
+Documentation=https://github.com/infamousrusty/the-cookie-jar/tree/main/gateway
+After=systemd-tmpfiles-setup.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+# One process looks for radios, and each radio that is open has one of its own. So a
+# library that hangs or falls over takes one radio along.
+ExecStart=/usr/bin/python3 -P -m cookie_jar_sdr.agent
+Environment=PYTHONPATH=/usr/lib/cookie-jar-link PYTHONDONTWRITEBYTECODE=1
+Environment=SDR_RUN_DIR=/run/cookie-jar-radio SDR_STATE_DIR=/nonexistent
+Environment=SDR_DRIVERS=rtlsdr SDR_NATIVE_DIR=/usr/lib/cookie-jar-radio
+Restart=always
+RestartSec=2s
+TimeoutStopSec=15s
+# The first process tells the others, so that each closes its radio.
+KillMode=mixed
+
+User=cookie-jar-radio
+ReadWritePaths=/run/cookie-jar-radio/agent
+# Of the USB devices only sticks belong to its group (70-cookie-jar-radio.rules), and those
+# only once somebody has admitted them.
+DeviceAllow=char-usb_device rw
+MemoryMax=768M
+TasksMax=256
+# By netlink the USB library hears what is plugged in.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+DevicePolicy=closed
+IPAddressDeny=any
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

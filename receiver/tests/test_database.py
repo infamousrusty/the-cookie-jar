@@ -2,10 +2,14 @@
 
 import hashlib
 import json
+import time
+from datetime import datetime
 
+import hypothesis
 import pytest
+from hypothesis import strategies as st
 
-from wardrive_receiver.database import WardriveDatabase, _timestamp
+from wardrive_receiver.database import WardriveDatabase, _timestamp, normalise_record
 
 SAMPLE = (
     b"WigleWifi-1.6,appRelease=1.0,model=Biscuit\n"
@@ -37,9 +41,10 @@ def test_index_filters_and_annotations(tmp_path):
     assert db.list_observations_sync(radio_type="BLE")["total"] == 1
     assert db.list_observations_sync(has_gps=True)["total"] == 1
     assert db.map_summary_sync()["total"] == 1
-    assert db.update_observation_sync(
-        1, note="reviewed", review_status="interesting", map_excluded=True
-    )
+    written = {"note": "reviewed", "review_status": "interesting", "map_excluded": True}
+    nowhere = lambda _place: None  # noqa: E731
+    assert db.update_observation_sync(1, **written, folder_of=nowhere) == 0
+    assert db.update_observation_sync(99, **written, folder_of=nowhere) is None
     assert db.get_observation_sync(1)["note"] == "reviewed"
     assert db.map_summary_sync() == {"total": 0, "bounds": None}
     assert db.audit_log_sync()["total"] == 1
@@ -52,14 +57,53 @@ def test_index_filters_and_annotations(tmp_path):
         ("2026-12-24T23:30:00.25+01:00", "2026-12-24T22:30:00.250000+00:00"),
         ("2026-12-24T15:30:00Z", "2026-12-24T15:30:00+00:00"),
         ("2026-12-24 15:30:00", "2026-12-24T15:30:00"),
-        # No such moment in UTC: kept as it came, and the upload is not refused.
-        ("0001-01-01T00:00:00+14:00", "0001-01-01T00:00:00+14:00"),
-        ("9999-12-31T23:59:59-05:00", "9999-12-31T23:59:59-05:00"),
         ("1797609600", "2026-12-18T16:00:00+00:00"),
+        (1797609600.5, "2026-12-18T16:00:00.500000+00:00"),
+        # Milliseconds, microseconds and nanoseconds.
+        ("1797609600500", "2026-12-18T16:00:00.500000+00:00"),
+        (1797609600500000, "2026-12-18T16:00:00.500000+00:00"),
+        ("1797609600500000000", "2026-12-18T16:00:00.500000+00:00"),
+        ("20261218", "2026-12-18T00:00:00"),
+        (20261218, "2026-12-18T00:00:00"),
+        ("20261218T160000Z", "2026-12-18T16:00:00+00:00"),
+        ("2026-12-18 6:00:00", "2026-12-18T06:00:00"),
+        ("2026/12/18 16:00:00", "2026-12-18T16:00:00"),
+        # The first and the last moment that a clock can mean.
+        ("631152000", "1990-01-01T00:00:00+00:00"),
+        ("2099-12-31 23:59:59", "2099-12-31T23:59:59"),
     ],
 )
-def test_a_time_with_an_offset_is_stored_in_utc(given, stored):
+def test_a_time_is_stored_in_one_form(given, stored):
     assert _timestamp(given) == stored
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        *("", "  ", "yesterday", "12:30", "2026", "20261399", "nan", "1e400", "-1797609600"),
+        # A clock that was never set.
+        *("0", 0, "12", "1970-01-01 00:00:12", "631151999", "1989-12-31T23:59:59Z"),
+        *("4102444800", "2100-01-01 00:00:00", "2099-12-31T23:30:00-01:00"),
+        # No such moment in UTC.
+        *("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-05:00"),
+        *(None, True, [], {}),
+    ],
+)
+def test_what_is_no_time_is_stored_as_none(given):
+    assert _timestamp(given) is None
+
+
+def test_a_long_text_where_a_time_should_be_takes_no_time():
+    before = time.monotonic()
+    assert _timestamp("a" + " " * 20_000 + "b") is None
+    assert time.monotonic() - before < 1
+
+
+@hypothesis.given(st.integers() | st.floats() | st.text(max_size=30) | st.datetimes().map(str))
+def test_every_stored_time_is_one_that_a_clock_can_mean(value):
+    stored = _timestamp(value)
+    if stored is not None:
+        assert 1990 <= datetime.fromisoformat(stored).year < 2100
 
 
 def test_times_stored_with_an_offset_by_an_older_version_are_converted_once(tmp_path):
@@ -139,10 +183,10 @@ def test_archive_restore_verifies_and_flags_modified_payload(tmp_path):
     db = WardriveDatabase(archive_root / "wardrive.sqlite")
     db.initialize_sync()
     assert db.restore_archive_sync(archive_root)["indexed"] == 1
-    assert db.restore_archive_sync(archive_root, verify=True)["verified"] == 1
+    assert db.check_archive_sync(archive_root)["verified"] == 1
     payload_path.write_bytes(SAMPLE + b"\n")
-    result = db.restore_archive_sync(archive_root, verify=True)
-    assert result["mismatched"] == 1
+    result = db.check_archive_sync(archive_root)
+    assert (result["verified"], result["mismatched"], result["next"]) == (0, 1, None)
     assert db.get_upload_sync(upload_id)["integrity_status"] == "hash_mismatch"
     assert db.stats_sync()["integrity_warnings"] == 1
 
@@ -161,9 +205,9 @@ def test_archive_missing_flags_upload_without_deleting_observations(tmp_path):
     import shutil
 
     shutil.rmtree(folder)
-    result = db.restore_archive_sync(archive_root, verify=True)
-    assert result["missing"] == 1
-    assert db.get_upload_sync(upload_id)["integrity_status"] == "archive_missing"
+    for look in (db.check_archive_sync, db.restore_archive_sync):
+        assert look(archive_root)["missing"] == 1
+        assert db.get_upload_sync(upload_id)["integrity_status"] == "archive_missing"
     assert db.stats_sync()["observations"] == 2
 
 
@@ -177,8 +221,10 @@ def test_missing_payload_file_is_integrity_warning(tmp_path):
     db = WardriveDatabase(archive_root / "wardrive.sqlite")
     db.initialize_sync()
     db.ingest_upload_sync(SAMPLE, meta, f"incoming/2026-10-12/{upload_id}")
-    result = db.restore_archive_sync(archive_root, verify=True)
+    result = db.restore_archive_sync(archive_root)
     assert result["failed"] == 1
+    assert db.get_upload_sync(upload_id)["integrity_status"] == "payload_missing"
+    assert db.check_archive_sync(archive_root)["missing"] == 1
     assert db.get_upload_sync(upload_id)["integrity_status"] == "payload_missing"
 
 
@@ -250,42 +296,6 @@ def test_extended_technology_and_detection_categories_are_indexed_and_filterable
     assert db.stats_sync()["radio_types"]["UNKNOWN"] >= 1
     assert db.stats_sync()["detection_categories"]["AIRTAG"] == 1
     assert db.get_observation_sync(6)["raw"]["detectionCategory"] == "AirTag"
-
-
-def test_schema_migration_backfills_category_without_losing_annotations(tmp_path):
-    import sqlite3
-
-    path = tmp_path / "wardrive.sqlite"
-    db = WardriveDatabase(path)
-    db.initialize_sync()
-    payload = json.dumps({"observations": [{"Type": "AirTag", "name": "unknown-address"}]}).encode()
-    upload_id = "b2" * 16
-    meta = metadata(upload_id, payload)
-    meta["format"] = "json"
-    db.ingest_upload_sync(payload, meta, f"incoming/2026-10-12/{upload_id}")
-    db.update_observation_sync(
-        1, note="keep this annotation", review_status="interesting", map_excluded=True
-    )
-    # Simulate the v2 schema, which had no detection_category column and could mistake
-    # the device label for a transport type.
-    with sqlite3.connect(path) as conn:
-        for index in ("idx_obs_category", "idx_obs_map_area", "idx_obs_map_drive"):
-            conn.execute(f"DROP INDEX IF EXISTS {index}")
-        conn.execute("ALTER TABLE observations DROP COLUMN detection_category")
-        conn.execute("UPDATE observations SET radio_type='AIRTAG'")
-        conn.execute("UPDATE meta SET value='3' WHERE key='schema_version'")
-    db.initialize_sync()
-    # Migration is resumable and intentionally processed in bounded batches.
-    while True:
-        batch = db.backfill_category_batch_sync(1)
-        if batch["done"]:
-            break
-    result = db.get_observation_sync(1)
-    assert result["detection_category"] == "AIRTAG"
-    assert result["radio_type"] == "UNKNOWN"
-    assert result["note"] == "keep this annotation"
-    assert result["review_status"] == "interesting"
-    assert result["map_excluded"] == 1
 
 
 def test_all_requested_aliases_normalise_to_expected_filters(tmp_path):
@@ -387,3 +397,42 @@ def test_same_database_path_operations_are_serialized_across_instances(tmp_path)
         for future in futures:
             future.result()
     assert db1.stats_sync()["uploads"] == 0
+
+
+@pytest.mark.parametrize(
+    ("row", "found"),
+    [
+        pytest.param(
+            {
+                "type": "DATA:AP",
+                "data": {"MAC": "00:1B:63:00:00:01", "SSID": "Example", "rssi": -50},
+            },
+            ("00:1B:63:00:00:01", "Example", -50, "WIFI", "wifi"),
+            id="fields",
+        ),
+        pytest.param(
+            {"type": "DATA:AP", "data": "Example,00:1B:63:00:00:01,6,-50,[WPA2]"},
+            ("00:1B:63:00:00:01", "Example", -50, "WIFI", "wifi"),
+            id="a_line",
+        ),
+        pytest.param(
+            {"type": "DATA:AP", "data": 'Example,"00:1B'},
+            (None, None, None, "UNKNOWN", None),
+            id="a_line_that_cannot_be_read",
+        ),
+        pytest.param(
+            {
+                "type": "DATA:AP",
+                "MAC": "00:1B:63:00:00:02",
+                "data": {"MAC": "00:1B:63:00:00:01", "SSID": "Example"},
+            },
+            ("00:1B:63:00:00:02", None, None, "UNKNOWN", None),
+            id="its_own_address",
+        ),
+    ],
+)
+def test_a_record_inside_an_event_is_read_and_kept_as_it_was_sent(row, found):
+    record = normalise_record(row, "u" * 32, 1)
+    names = ("mac", "ssid", "rssi", "radio_type", "source_collection")
+    assert tuple(record[name] for name in names) == found
+    assert json.loads(record["raw_json"]) == row

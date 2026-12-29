@@ -18,6 +18,7 @@ aiohttp = pytest.importorskip("aiohttp")
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 from service_helpers import CSV_UPLOAD, STREAM_UPLOAD, make_config, run  # noqa: E402
 
+from wardrive_receiver.schema import DB_SCHEMA_VERSION  # noqa: E402
 from wardrive_receiver.service import data_api  # noqa: E402
 from wardrive_receiver.service.admin import build_admin_app  # noqa: E402
 from wardrive_receiver.service.archive import ArchiveStore  # noqa: E402
@@ -204,8 +205,17 @@ def test_annotation_is_validated_stored_and_audited_with_the_actor(tmp_path):
             {**change, "note": "bell\x07"},
             {**change, "note": "n" * 2001},
             {**change, "extra": 1},
+            {**change, "upload_id": stored["upload_id"]},
+            {**change, "source_row": stored["source_row"]},
         ):
             assert (await client.patch(path, json=bad)).status == 400, bad
+        place = {name: stored[name] for name in ("upload_id", "source_row")}
+        assert (await client.patch(path, json={**change, **place})).status == 200
+        for other in ({"upload_id": "f" * 32}, {"source_row": 99}, {"source_row": [1]}):
+            moved = await client.patch(path, json={**change, **place, "note": "", **other})
+            assert moved.status == 409
+            assert await moved.json() == {"error": "observation_changed"}
+        assert (await _json(await client.get(path)))["note"] == change["note"]
         assert (await client.patch(path, data=b"[1]")).status == 400
         assert (
             await client.patch(path, json=change, headers={data_api.ACTOR_HEADER: "Robert"})
@@ -417,8 +427,8 @@ def test_health_and_audit_listing(tmp_path):
         health = await _json(await client.get("/v1/data/health"))
         assert health["integrity"]["ok"] is True
         assert health["integrity"]["check"] == "quick_check"
-        assert health["integrity"]["schema_version"] == 9
-        assert isinstance(health["migrations"], list)
+        assert health["integrity"]["schema_version"] == DB_SCHEMA_VERSION
+        assert set(health) == {"integrity"}
         audit = await _json(await client.get("/v1/data/audit?page_size=5"))
         assert audit["total"] >= 1
         assert set(audit["items"][0]) == {

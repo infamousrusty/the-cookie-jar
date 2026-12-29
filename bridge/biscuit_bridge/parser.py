@@ -56,6 +56,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
+from operator import itemgetter
 
 _MAC_RE = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 
@@ -63,7 +64,7 @@ _MAC_RE = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 KNOWN_BT_TYPES = {"BLE", "CLASSIC", "MESHTASTIC", "AXON", "IBEACON", "AIRTAG", "FMNA", "DULT"}
 
 # 5 GHz Wi-Fi channel numbers, used only to label an AP's band.
-FIVE_GHZ_CHANNELS = set(range(32, 178))
+FIVE_GHZ_CHANNELS = set(range(32, 197))
 
 MAX_LINE_LEN = 512
 
@@ -359,7 +360,9 @@ def _parse_bt_record(payload: str) -> ParseResult:
         return Unknown(line="DATA:BT:" + payload, reason="too_few_fields")
     name = ",".join(payload.split(",")[:at]).strip()
     mac, rssi_s, dev_type = parts[at : at + 3]
-    payload_hex = parts[at + 3] or None if len(parts) > at + 3 else None
+    # SF=XX says which signatures of the firmware fit. It is no part of the payload.
+    optional = (part for part in parts[at + 3 :] if part and not part.upper().startswith("SF="))
+    payload_hex = next(optional, None)
 
     try:
         rssi = int(rssi_s)
@@ -550,7 +553,7 @@ def _after_name(payload: str, count: int) -> list[str] | None:
     return [mac, *(f.strip() for f in fields)] if len(fields) == count + 1 else None
 
 
-_RADIOS = frozenset({"WIFI", "BLE", "UNKNOWN"})
+_RADIOS = frozenset({"WIFI", "BLE", "UNKNOWN", ""})
 
 
 def _parse_flock_record(payload: str) -> ParseResult:
@@ -564,8 +567,11 @@ def _parse_flock_record(payload: str) -> ParseResult:
     ]
     if not found:
         return Unknown(line=line, reason="too_few_fields")
-    # A radio not known here still shows in where the signal is.
-    parts = next((p for p in found if _in_range(p[2], _valid_rssi) is not None), found[0])
+    # A radio not known here, or left empty, still shows in where the signal is, and that
+    # is hardly ever above 0 dBm.
+    signals = ((parts, _in_range(parts[2], _valid_rssi)) for parts in found)
+    fitting = [(signal > 0, parts) for parts, signal in signals if signal is not None]
+    parts = min(fitting, key=itemgetter(0))[1] if fitting else found[0]
     mac, name, rssi, serial, method = parts[:5]
     return _detection(line, FLOCK, mac, rssi, name or serial, method)
 

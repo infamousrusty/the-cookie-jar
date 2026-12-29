@@ -245,8 +245,47 @@ async def test_a_released_biscuit_is_taken_back_after_ten_minutes(bench):
     assert bench.attempts == [] and bench.keeper.released_for == 1
     await bench.clock.advance(1)
     assert bench.attempts == [(1600.0, ADDRESS)]
-    assert bench.states == ["connected", "released", "reconnecting", "connected"]
+    assert bench.states == ["connected", "pending", "connected"]
     assert bench.keeper.released_for == 0
+
+
+@on_the_bench()
+async def test_it_is_pending_until_it_is_back_however_long_that_takes(bench):
+    bench.keeper.up(ADDRESS)
+    await bench.keeper.release(ADDRESS)
+    bench.away = BluetoothError(DEVICE_NOT_FOUND, "")
+    await bench.clock.advance(RELEASE_SECONDS + 300)
+    assert len(bench.attempts) > 3
+    assert (bench.keeper.state, bench.keeper.released_for) == (LinkState.PENDING, 0)
+    bench.away = None
+    await bench.clock.advance(LONGEST_PAUSE)
+    assert bench.states == ["connected", "pending", "connected"]
+
+
+@on_the_bench()
+async def test_one_that_was_taken_is_connected_as_soon_as_it_is_found_again(bench):
+    bench.keeper.searched([])  # nothing is released yet
+    bench.keeper.up(ADDRESS)
+    await bench.keeper.release(ADDRESS)
+    # Nobody has taken it yet, and a single search can miss one that is there.
+    for found in ([ADDRESS], [OTHER], [ADDRESS.lower()], [], [ADDRESS]):
+        await bench.clock.advance(30)
+        bench.keeper.searched(found)
+    await bench.clock.advance(0)
+    assert bench.attempts == []
+    bench.keeper.searched([OTHER])
+    bench.keeper.searched([])
+    await bench.clock.advance(60)
+    assert bench.attempts == []
+    bench.keeper.searched([OTHER, ADDRESS])
+    await bench.clock.advance(0)
+    assert bench.attempts == [(1210.0, ADDRESS)]
+    assert bench.states == ["connected", "pending", "connected"]
+    # What was seen then says nothing about the next release.
+    await bench.keeper.release(ADDRESS)
+    bench.keeper.searched([ADDRESS])
+    await bench.clock.advance(RELEASE_SECONDS - 1)
+    assert len(bench.attempts) == 1
 
 
 @on_the_bench()

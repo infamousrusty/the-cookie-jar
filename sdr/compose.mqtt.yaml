@@ -1,0 +1,75 @@
+# To tell a broker for MQTT what the platform hears, besides compose.yaml:
+#
+#   COMPOSE_FILE=compose.yaml:compose.mqtt.yaml
+#
+# in sdr/.env, and there as well:
+#
+#   SDR_MQTT_HOST=broker.example      the broker, by the name that is in its certificate
+#   SDR_MQTT_USER=sdr
+#   SDR_MQTT_DIR=/etc/cookie-jar-sdr/mqtt
+#
+# In that folder there are "password", and "ca.pem" if the certificate of the broker is not
+# from a public authority. They are for the user 7116 alone:
+#
+#   sudo install -d -o 7116 -g 7116 -m 0500 /etc/cookie-jar-sdr/mqtt
+#   sudo install -o 7116 -g 7116 -m 0400 password /etc/cookie-jar-sdr/mqtt/
+#
+# What is told, and what never is, is in docs/sdr/OPERATIONS.md. Nothing comes back from
+# the broker: this service subscribes to nothing.
+services:
+  controller:
+    environment:
+      SDR_MQTT: "on"
+    volumes:
+      - run-mqtt:/run/sdr/mqtt
+
+  mqtt:
+    image: ${SDR_IMAGES:-}cookie-jar-sdr-mqtt:${SDR_VERSION:-local}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: mqtt
+    pull_policy: ${SDR_PULL:-build}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 32
+    stop_grace_period: 15s
+    user: "7116:7116"
+    networks: [broker]
+    environment:
+      SDR_LOG_LEVEL: ${SDR_LOG_LEVEL:-INFO}
+      SDR_LOG_FORMAT: ${SDR_LOG_FORMAT:-json}
+      SDR_HEALTH: "on"
+      SDR_MQTT_HOST: ${SDR_MQTT_HOST:?the name of the broker}
+      SDR_MQTT_PORT: ${SDR_MQTT_PORT:-}
+      # "off" only where nobody else can listen: the password crosses the network then.
+      SDR_MQTT_TLS: ${SDR_MQTT_TLS:-on}
+      SDR_MQTT_USER: ${SDR_MQTT_USER:-}
+      SDR_MQTT_PREFIX: ${SDR_MQTT_PREFIX:-cookie-jar-sdr}
+    volumes:
+      - run-mqtt:/run/sdr/mqtt
+      - type: bind
+        source: ${SDR_MQTT_DIR:?the folder with the password of the broker}
+        target: /etc/sdr-mqtt
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, python, -m, cookie_jar_sdr.alive]
+      interval: 60s
+      timeout: 10s
+      start_period: 30s
+      start_interval: 1s
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+
+networks:
+  broker:
+
+volumes:
+  # As in compose.yaml: the owner listens, the group calls.
+  run-mqtt:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7102,gid=7116,mode=2750"}

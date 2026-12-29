@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
-CAPABILITY_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:\.[a-z0-9]+)+$")
+CAPABILITY_ID_RE = re.compile(r"[a-z][a-z0-9]*(?:\.[a-z0-9]+)+")
 
 
 class CapabilityClass(StrEnum):
@@ -50,7 +50,7 @@ class CapabilitySpec:
 
 
 def _cap(id: str, cls: CapabilityClass, description: str, *params: str) -> CapabilitySpec:
-    if CAPABILITY_ID_RE.match(id) is None:
+    if CAPABILITY_ID_RE.fullmatch(id) is None:
         raise ValueError(f"malformed capability id: {id!r}")
     return CapabilitySpec(id=id, cls=cls, params=tuple(params), description=description)
 
@@ -72,6 +72,9 @@ CAPABILITIES: tuple[CapabilitySpec, ...] = (
     _cap("ble.scan", _P, "Scan for Bluetooth Low Energy devices", "type"),
     _cap("bt.classic.scan", _P, "Scan for Bluetooth Classic (BR/EDR) devices", "type"),
     _cap("remoteid.scan", _P, "Scan for drone Remote ID broadcasts"),
+    _cap("ieee802154.scan", _P, "Listen for Zigbee and Thread devices", "channel"),
+    _cap("wifi.ble.scan", _P, "Listen on Wi-Fi and Bluetooth Low Energy at once"),
+    _cap("radio.scan.all", _P, "Listen on Wi-Fi, Bluetooth Low Energy and 802.15.4 at once"),
     _cap("gnss.read", _P, "Read the device's GNSS fix"),
     _cap("net.port.scan", _A, "Scan ports on a declared-owned host", "target", "ports"),
     _cap("wifi.attack.deauth", _I, "Transmit Wi-Fi deauthentication frames", "target"),

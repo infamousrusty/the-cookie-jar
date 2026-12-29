@@ -47,6 +47,7 @@ from biscuit_bridge.parser import (  # noqa: E402
     STAObservation,
 )
 from biscuit_bridge.scan_state import NOTHING_TOLD  # noqa: E402
+from biscuit_bridge.supervisor import Access, Way  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
 
 TOKEN = "supervisor-token-" + "x" * 40
@@ -67,6 +68,8 @@ def biscuit(**overrides: Any) -> dict[str, Any]:
         "reachability": "connectable",
         "seconds_since_seen": 4.2,
         "released_for": 0,
+        "pending": False,
+        "health": {},
         "scan_state": "idle",
         "scan_known": True,
         "scan_told": "idle",
@@ -186,6 +189,8 @@ class FakeHomeAssistant:
                 answer = {"type": "result", "success": True, "result": devices}
             elif all(d["device_id"] != message["device_id"] for d in self.not_taken_over):
                 answer = NOT_FOUND
+        elif domain == "usb":
+            answer = answer or UNKNOWN_COMMAND
         elif domain != self.integration:
             answer = UNKNOWN_COMMAND
         if callable(answer):
@@ -213,6 +218,10 @@ class FakeHomeAssistant:
         return [m for m in self.received if not m["type"].endswith("/devices")]
 
 
+def over_network(port: int) -> Access:
+    return Access(Way(token=TOKEN, host="127.0.0.1", port=port))
+
+
 def run(scenario):
     """Start the stand-in, hand ``scenario`` a client for it, clean up."""
 
@@ -222,7 +231,7 @@ def run(scenario):
         app.router.add_get("/core/websocket", fake.handle)
         server = TestServer(app)
         await server.start_server()
-        client = HaDevices(TOKEN, str(server.make_url("/core/websocket")), timeout=2.0)
+        client = HaDevices(over_network(server.port), timeout=2.0)
         try:
             return await scenario(fake, client, server)
         finally:
@@ -267,7 +276,7 @@ def test_an_unexpected_greeting_is_a_bad_response():
 
 def test_nothing_listening_is_unavailable():
     async def main():
-        client = HaDevices(TOKEN, "ws://127.0.0.1:9/core/websocket", timeout=2.0)
+        client = HaDevices(over_network(9), timeout=2.0)
         try:
             with pytest.raises(HaDevicesError) as err:
                 await client.devices()
@@ -328,7 +337,7 @@ def test_a_command_has_more_time_than_a_question():
     """Home Assistant may have to connect to the Biscuit first."""
 
     async def scenario(fake, client, _server):
-        assert HaDevices(TOKEN)._command_timeout == 30.0
+        assert HaDevices(over_network(9))._command_timeout == 30.0
         await client.devices()
         client._timeout = 0.05
         fake.held["the_cookie_jar/command"] = asyncio.Event()
@@ -467,17 +476,13 @@ def test_a_stray_message_is_skipped():
 
 
 def test_the_token_is_not_in_the_representation():
-    assert TOKEN not in repr(HaDevices(TOKEN))
+    access = over_network(9)
+    assert TOKEN not in repr(HaDevices(access)) + repr(access) + repr(access.ways)
 
 
-def test_from_environment_needs_a_token(monkeypatch):
-    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
-    assert HaDevices.from_environment() is None
-    monkeypatch.setenv("SUPERVISOR_TOKEN", TOKEN)
-    client = HaDevices.from_environment()
-    assert client is not None
+def test_there_is_no_client_without_a_supervisor():
     with pytest.raises(ValueError):
-        HaDevices("")
+        HaDevices(Access())
 
 
 # -- what is sent ---------------------------------------------------------------
@@ -580,7 +585,7 @@ def test_for_how_long_a_biscuit_is_released_gets_through():
     async def scenario(fake, client, _server):
         fake.devices = [biscuit(released_for=541)]
         [device] = await client.devices()
-        assert device["released_for"] == 541
+        assert (device["released_for"], device["pending"]) == (541, True)
 
     run(scenario)
 
@@ -596,6 +601,8 @@ def test_devices_are_reduced_to_known_fields_of_known_types():
                 connection_path="teleport",
                 seconds_since_seen="soon",
                 released_for="ten minutes",
+                pending="yes",
+                health={"up": 3, "nested": {"a": 1}},
                 counts={"bt": -1, "ap": True, "sta": 2, "other": 9},
                 connected="yes",
                 attacks_enabled="on",  # only a real ``True`` enables it
@@ -611,7 +618,8 @@ def test_devices_are_reduced_to_known_fields_of_known_types():
         assert device["address"] == ""
         assert device["connection_path"] == "unknown"
         assert device["seconds_since_seen"] is None
-        assert device["released_for"] == 0
+        assert (device["released_for"], device["pending"]) == (0, False)
+        assert device["health"] == {"up": "3"}
         assert device["counts"] == {"bt": 0, "ap": 0, "sta": 2}
         assert device["connected"] is False
         assert device["attacks_enabled"] is False
@@ -1121,6 +1129,13 @@ def test_biscuits_set_up_in_home_assistant_are_counted_by_name():
         fake.left_behind = [{"source": "user"}, {"source": "ignore"}, {"source": "bluetooth"}, 1]
         fake.added = [{"source": "user", "disabled_by": "user"}]
         assert (await client.added(), await client.left_behind()) == (1, 2)
+        # The entry for other boards has nothing to set. While it does not run, nobody
+        # can tell, and it counts.
+        loaded = {"source": "user", "state": "loaded"}
+        fake.added = [{**loaded, "supports_options": value} for value in (True, False)]
+        assert await client.added() == 1
+        fake.added = [{"source": "user", "state": "not_loaded", "supports_options": False}]
+        assert await client.added() == 1
         fake.left_behind = {"user": 1}
         with pytest.raises(HaDevicesError) as err:
             await client.left_behind()
@@ -1609,7 +1624,7 @@ class StubRunner:
             "devices": [{"address": "11:22:33:44:55:66", "name": "Local", "rssi": -60}],
             "connected": "",
             "link": {
-                "state": "released",
+                "state": "pending",
                 "address": "11:22:33:44:55:77",
                 "released_for": 599,
                 "restores": True,
@@ -1653,7 +1668,7 @@ def test_the_view_lists_both_paths_and_the_catalogue():
         ]
         assert body["local"]["problem"] == "discover: No Bluetooth adapters found."
         assert body["local"]["link"] == {
-            "state": "released",
+            "state": "pending",
             "address": "11:22:33:44:55:77",
             "released_for": 599,
             "restores": True,
@@ -2052,3 +2067,129 @@ def test_the_setting_is_off_by_default_and_must_be_a_boolean(tmp_path, monkeypat
     path.write_text('[homeassistant]\ndevices = "yes"\n', encoding="utf-8")
     with pytest.raises(ValueError, match=r"homeassistant\.devices"):
         load(str(path))
+
+
+# -- the list of serial ports -------------------------------------------------
+
+
+def _ports_answer(message):
+    if "include_usage" in message:
+        return {"type": "result", "success": False, "error": {"code": "invalid_format"}}
+    return {"type": "result", "success": True, "result": [{"device": "/dev/ttyACM0"}]}
+
+
+@pytest.mark.parametrize(
+    ("answer", "asked"),
+    [
+        ({"type": "result", "success": True, "result": [{"device": "/dev/ttyACM0"}]}, 1),
+        (_ports_answer, 2),  # before 2026.9
+    ],
+)
+def test_the_ports_are_asked_for_in_the_way_this_home_assistant_knows(answer, asked):
+    async def scenario(fake, client, _server):
+        fake.answers["usb/list_serial_ports"] = answer
+        assert await client.serial_ports() == [{"device": "/dev/ttyACM0"}]
+        questions = [m for m in fake.received if m["type"] == "usb/list_serial_ports"]
+        assert ["include_usage" in m for m in questions] == [True, False][:asked]
+
+    run(scenario)
+
+
+def test_one_without_a_list_of_ports_has_none():
+    async def scenario(fake, client, _server):
+        fake.answers["usb/list_serial_ports"] = UNKNOWN_COMMAND
+        assert await client.serial_ports() is None
+
+    run(scenario)
+
+
+def test_a_list_that_is_refused_twice_is_an_error():
+    async def scenario(fake, client, _server):
+        refused = {"type": "result", "success": False, "error": {"code": "unknown_error"}}
+        fake.answers["usb/list_serial_ports"] = refused
+        with pytest.raises(HaDevicesError):
+            await client.serial_ports()
+
+    run(scenario)
+
+
+# -- the integration without a Biscuit --------------------------------------------
+
+FLOW = "01MAYQ7HDPZQ53Y5QY8YB08V7W"
+FORM = {"type": "form", "flow_id": FLOW, "step_id": "user"}
+
+
+def set_up(form: Any, then: Any, *, status: int = 200, loaded: bool = True, added: Any = ()):
+    """What the app asks of Home Assistant's set-up, and the error code it ends with."""
+
+    async def main():
+        fake, asked = FakeHomeAssistant(), []
+        fake.loaded = {"the_cookie_jar": "1.0.0"} if loaded else {}
+        fake.added = list(added)
+
+        async def answer(request: web.Request) -> web.Response:
+            assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+            path = request.path.removeprefix("/core/api/config/config_entries/flow")
+            asked.append(
+                (request.method, path, await request.json() if request.can_read_body else None)
+            )
+            body = then if path else form
+            if isinstance(body, str):
+                return web.Response(text=body, status=status)
+            return web.json_response(body, status=status)
+
+        app = web.Application()
+        app.router.add_get("/core/websocket", fake.handle)
+        app.router.add_route("*", "/core/api/config/config_entries/flow{tail:.*}", answer)
+        async with TestServer(app) as server:
+            client = HaDevices(over_network(server.port), timeout=2.0)
+            try:
+                await client.load_for_boards()
+            except HaDevicesError as err:
+                return asked, err.code
+            finally:
+                await client.close()
+            return asked, ""
+
+    return asyncio.run(main())
+
+
+ASKED = [
+    ("POST", "", {"handler": "the_cookie_jar"}),
+    ("POST", f"/{FLOW}", {"address": "boards"}),
+]
+
+
+def test_an_entry_for_other_boards_is_made_where_there_is_none():
+    assert set_up(FORM, {"type": "create_entry", "flow_id": FLOW}) == (ASKED, "")
+    # Somebody else was quicker.
+    assert set_up(FORM, {"type": "abort", "reason": "already_configured"}) == (ASKED, "")
+
+
+def test_nothing_is_added_beside_another_entry_or_without_the_integration():
+    assert set_up(FORM, FORM, added=[{"source": "user", "disabled_by": "user"}]) == ([], "")
+    assert set_up(FORM, FORM, loaded=False) == ([], "")
+
+
+def test_a_form_that_asks_on_is_closed():
+    asked, code = set_up(FORM, {**FORM, "step_id": "claim"})
+    assert (asked, code) == ([*ASKED, ("DELETE", f"/{FLOW}", None)], "integration_outdated")
+
+
+@pytest.mark.parametrize(
+    ("form", "status", "code"),
+    [
+        (FORM, 401, "ha_unauthorized"),
+        (FORM, 403, "ha_unauthorized"),
+        (FORM, 502, "ha_bad_response"),
+        ([], 200, "ha_bad_response"),
+        ("<html>", 200, "ha_bad_response"),
+        ("[" * 300_000, 200, "ha_bad_response"),
+        ({**FORM, "step_id": "other"}, 200, "ha_bad_response"),
+        ({**FORM, "flow_id": "../../services"}, 200, "ha_bad_response"),
+        ({**FORM, "flow_id": 7}, 200, "ha_bad_response"),
+    ],
+)
+def test_an_answer_that_is_not_the_form_ends_it(form, status, code):
+    asked, came_to = set_up(form, FORM, status=status)
+    assert (asked, came_to) == (ASKED[:1], code)

@@ -1,0 +1,1 @@
+root=PARTUUID=5a7b7a1c-3b1e-4c43-9d0a-0e9d3f0c7e02 ro quiet panic=10 usbcore.authorized_default=0 console=ttyS0,115200 console=tty0

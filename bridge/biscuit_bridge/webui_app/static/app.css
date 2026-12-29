@@ -397,6 +397,7 @@ a { color: var(--accent); }
 .stat-value .pill, .biscuit-state .pill { max-width: 100%; overflow-wrap: anywhere; }
 .pill.ok { background: var(--ok-bg); color: var(--ok-text); border-color: transparent; }
 .pill.warn { background: var(--warn-bg); color: var(--warn-text); border-color: transparent; }
+.pill.bad { background: transparent; color: var(--danger); border-color: var(--danger); }
 
 .notice {
   background: var(--panel-2);
@@ -408,6 +409,8 @@ a { color: var(--accent); }
   padding: 0.75rem max(0.875rem, 100% - var(--measure)) 0.75rem 0.875rem;
   color: var(--muted);
 }
+.notice > p:first-child { margin-top: 0; }
+.notice + .card { margin-top: 1rem; }
 .notice strong { color: var(--text); }
 /* One that has nothing to say yet (role="status") takes no room. */
 .notice:empty { margin: 0; padding: 0; border: 0; }
@@ -599,7 +602,7 @@ fieldset.choices .field.checkbox input { margin-top: 0.1875rem; }
 details.list-actions summary { font-size: var(--size-s); }
 details.list-actions input.mono { width: 34ch; max-width: 100%; }
 
-meter { width: 100%; min-width: 5rem; }
+meter, progress { width: 100%; min-width: 5rem; }
 
 /* --- Tables ------------------------------------------------------------------ */
 

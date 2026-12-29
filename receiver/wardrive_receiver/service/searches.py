@@ -21,15 +21,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .errors import AdminError
-from .state import StateError, read_json, write_json_atomic
+from .errors import NEWER_DATA, AdminError, Unavailable
+from .state import StateError, newer_version, read_json, write_json_atomic
 
 _LOGGER = logging.getLogger(__name__)
 
 MAX_SAVED_SEARCHES = 50
 MAX_NAME_LENGTH = 64
 _ID_LENGTH = 32
-_FILE_VERSION = 1
+FILE_VERSION = 1
 
 Validator = Callable[[dict[str, str]], dict[str, str]]
 
@@ -58,7 +58,7 @@ class SavedSearches:
 
     # -- reading ---------------------------------------------------------------
 
-    def _load(self) -> list[dict[str, Any]]:
+    def _load(self, *, to_change: bool = False) -> list[dict[str, Any]]:
         try:
             data = read_json(self._path)
         except StateError as err:
@@ -67,6 +67,8 @@ class SavedSearches:
             raise AdminError(500, "searches_unreadable") from None
         if data is None:
             return []
+        if to_change and newer_version(data, FILE_VERSION):
+            raise Unavailable(NEWER_DATA)
         items = data.get("items") if isinstance(data, dict) else None
         if not isinstance(items, list):
             _LOGGER.error("saved searches file has no item list")
@@ -115,7 +117,7 @@ class SavedSearches:
 
     def _write(self, items: list[dict[str, Any]]) -> None:
         try:
-            write_json_atomic(self._path, {"version": _FILE_VERSION, "items": items})
+            write_json_atomic(self._path, {"version": FILE_VERSION, "items": items})
         except StateError as err:
             _LOGGER.error("saved searches not written: %s", err)
             raise AdminError(500, "searches_not_saved") from None
@@ -127,7 +129,7 @@ class SavedSearches:
         clean = clean_name(name)
         checked = self._validate(filters)
         with self._lock:
-            items = self._load()
+            items = self._load(to_change=True)
             if any(
                 entry["name"].casefold() == clean.casefold() and entry["id"] != search_id
                 for entry in items
@@ -151,7 +153,7 @@ class SavedSearches:
 
     def delete_sync(self, *, search_id: str) -> bool:
         with self._lock:
-            items = self._load()
+            items = self._load(to_change=True)
             kept = [item for item in items if item["id"] != search_id]
             if len(kept) == len(items):
                 return False

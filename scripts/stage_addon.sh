@@ -8,6 +8,10 @@
 #   rootfs/biscuit_bridge/             the bridge package (no bytecode caches)
 #   rootfs/wardrive_receiver/          the upload receiver package, which the
 #                                      image runs as a second service
+#   rootfs/cookie_jar_sdr/             the SDR platform, whose processes are the
+#                                      app's radio (addon/radio.sh)
+#   rootfs/radio_console/              the pages of its console that the app shows
+#   rootfs/radio_decoders.txt          the programs of its decoders, with versions
 #   rootfs/integration/the_cookie_jar/ the Home Assistant integration, which the
 #                                      app installs (addon/install_integration.py)
 #   rootfs/biscuit_bridge/CHANGELOG.md the repository's changelog, which the
@@ -42,14 +46,20 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Copy the two packages, the integration, and the changelog the bridge's UI
-# shows, from SRC_ROOT into DEST.
+# Copy the packages, the radio's pages, the integration, and the changelog the
+# bridge's UI shows, from SRC_ROOT into DEST.
 stage() {
   local src="$1" dest="$2"
   rm -rf "${dest}"
   mkdir -p "${dest}"
   cp -R "${src}/bridge/biscuit_bridge" "${dest}/biscuit_bridge"
   cp -R "${src}/receiver/wardrive_receiver" "${dest}/wardrive_receiver"
+  cp -R "${src}/sdr/cookie_jar_sdr" "${dest}/cookie_jar_sdr"
+  cp -R "${src}/sdr/console" "${dest}/radio_console"
+  # The frame around the pages is the app's own; this one belongs to a platform
+  # that runs by itself.
+  rm "${dest}/radio_console/index.html" "${dest}/radio_console/sdr.js"
+  cp "${src}/sdr/native/decoders.txt" "${dest}/radio_decoders.txt"
   mkdir "${dest}/integration"
   cp -R "${src}/custom_components/the_cookie_jar" "${dest}/integration/the_cookie_jar"
   find "${dest}" -type d -name '__pycache__' -prune -exec rm -rf {} +
@@ -68,6 +78,7 @@ case "${1:-}" in
     trap 'rm -rf "${tmp}"' EXIT
     mkdir "${tmp}/src"
     git -C "${repo}" archive HEAD addon bridge/biscuit_bridge receiver/wardrive_receiver \
+      sdr/cookie_jar_sdr sdr/console sdr/native/decoders.txt \
       custom_components/the_cookie_jar CHANGELOG.md |
       tar -x -C "${tmp}/src"
     slug="$(sed -n 's/^slug:[[:space:]]*//p' "${tmp}/src/addon/config.yaml" | tr -d '"')"

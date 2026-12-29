@@ -22,7 +22,7 @@ from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 from hearing import hear  # noqa: E402
 
-from biscuit_bridge import __version__, access  # noqa: E402
+from biscuit_bridge import __version__, access, preflight  # noqa: E402
 from biscuit_bridge.access import (  # noqa: E402
     REMOTE_USER_GROUPS_HEADER,
     REMOTE_USER_ID_HEADER,
@@ -30,6 +30,7 @@ from biscuit_bridge.access import (  # noqa: E402
 )
 from biscuit_bridge.audit import Caller  # noqa: E402
 from biscuit_bridge.catalogue import INDEX  # noqa: E402
+from biscuit_bridge.config import BridgeConfig  # noqa: E402
 from biscuit_bridge.ha_devices import HaDevicesError  # noqa: E402
 from biscuit_bridge.heard import HeardTable  # noqa: E402
 from biscuit_bridge.parser import BTObservation  # noqa: E402
@@ -40,6 +41,7 @@ from biscuit_bridge.webui_app import server  # noqa: E402
 
 WRITE = {WRITE_HEADER: "1"}
 DEVICE = "abcdef0123456789"
+BOARD = "d_0"
 
 
 class StubRunner:
@@ -202,6 +204,22 @@ _CONTROL_ROUTES = (
     ("POST", f"/app/api/control/devices/ha/{DEVICE}/heard/clear", True),
     ("GET", "/app/api/control/devices/local/heard", False),
     ("POST", "/app/api/control/devices/local/heard/clear", True),
+    # Other boards (test_board_routes).
+    ("POST", "/app/api/control/boards", True),
+    ("POST", "/app/api/control/boards/look", True),
+    ("POST", "/app/api/control/boards/ask", True),
+    ("GET", "/app/api/control/boards/plan", False),
+    ("POST", f"/app/api/control/boards/{BOARD}/name", True),
+    ("POST", f"/app/api/control/boards/{BOARD}/enabled", True),
+    ("POST", f"/app/api/control/boards/{BOARD}/remove", True),
+    ("GET", f"/app/api/control/devices/board/{BOARD}/heard", False),
+    ("POST", f"/app/api/control/devices/board/{BOARD}/heard/clear", True),
+    ("POST", f"/app/api/control/devices/board/{BOARD}/scan", True),
+    ("POST", f"/app/api/control/devices/board/{BOARD}/command", True),
+    ("GET", "/app/api/control/devices/boards/heard", False),
+    ("POST", "/app/api/control/devices/boards/heard/clear", True),
+    ("POST", "/app/api/control/devices/boards/scan", True),
+    ("POST", "/app/api/control/devices/boards/command", True),
 )
 
 
@@ -209,7 +227,7 @@ def test_every_control_route_is_in_the_list_above():
     app = build_app(StubRunner(), (), None, FakeHa())
     [shell] = [r._app for r in app.router.resources() if hasattr(r, "_app")]
     served = {
-        (route.method, route.resource.canonical.replace("{device_id}", DEVICE))
+        (route.method, route.resource.canonical.format(device_id=DEVICE, board_id=BOARD))
         for route in shell.router.routes()
         if "/api/control/" in route.resource.canonical and route.method != "HEAD"
     }
@@ -300,7 +318,7 @@ def test_an_administrator_reaches_the_devices_view():
 
     status, data = _run(_serve(runner, ha, body))
     assert status == 200
-    assert set(data) == {"version", "local", "homeassistant", "catalogue", "topics"}
+    assert set(data) == {"version", "local", "homeassistant", "catalogue", "topics", "boards"}
     # The app's own version: the view names it when the integration in Home
     # Assistant is missing or older than the app.
     assert data["version"] == __version__
@@ -376,6 +394,20 @@ def test_the_overview_says_why_the_other_views_are_closed(ingress):
     [(code, fix)] = unknown
     assert code == "HOST-02"
     assert access.SUPERVISOR_WITH_GROUPS in fix
+
+
+def test_an_app_without_a_way_to_the_supervisor_names_one_thing_to_do(ingress):
+    """To update the app. That the role is unknown follows from it, and has another remedy."""
+    runner = StubRunner()
+    (cut_off,) = preflight.cut_off(BridgeConfig(addon=True), ())
+    snapshot = runner.state_snapshot
+    runner.state_snapshot = lambda: {**snapshot(), "setup": [cut_off.as_dict()]}
+
+    async def body(client):
+        async with client.get("/app/api/overview") as resp:
+            return [found["code"] for found in (await resp.json())["setup"]]
+
+    assert _run(_serve(runner, FakeHa(), body, names_groups=supervisor(False))) == ["HOST-03"]
 
 
 def test_the_devices_view_without_home_assistant_says_so():

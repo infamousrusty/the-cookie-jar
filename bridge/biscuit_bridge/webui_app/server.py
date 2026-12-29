@@ -24,6 +24,8 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
   Biscuit control (``api/receiver``, ``api/data``, ``api/control``) also refuse
   a signed-in user whom the Supervisor names as not an administrator
   (``access.admin_refusal``).
+* **The radio** (``api/radio``, in :mod:`.radio`) is a platform with an interface of its
+  own. What administrators ask of it is passed on, and it checks that itself.
 * **Narrow feature surface.** The shell, a read-only overview, the release
   notes of the running version (``api/changes``, from the changelog shipped in
   the image; public information, so not administrator-only), management of
@@ -40,9 +42,11 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -76,6 +80,7 @@ from ..ha_devices import (
     HaDevicesError,
 )
 from ..map_tiles import MapSettings
+from ..preflight import CUT_OFF
 from ..receiver_admin import (
     MAX_EXPORT_BYTES,
     MAX_ORIGINAL_BYTES,
@@ -84,15 +89,31 @@ from ..receiver_admin import (
     ReceiverUnavailable,
     read_limited,
 )
+from ..receiver_switch import (
+    LOWEST_PORT,
+    USUAL_PORT,
+    PortTaken,
+    ReceiverSwitch,
+    why_stopped,
+)
 from ..scan_rota import HomeAssistantLine, Line, LocalLine, ScanError, ScanRota
 from ..scans import TOPIC_IDS, TOPICS, turns
+from ..supervisor import ServiceUnavailable
+from . import debug as debug_routes
+from . import keeping
+from .boards import BoardRoutes
 from .changes import Changelog
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
 
+    from ..boards import BoardService
+    from ..debug_log import DebugLog
     from ..ha_setup import HaSetup
+    from ..recorder import Recorder
     from ..runner import Runner
+    from ..supervisor import Access
+    from .radio import Radio
 
 log = logging.getLogger("biscuit_bridge.webui_app")
 
@@ -117,6 +138,7 @@ def content_security_policy(tile_origin: str | None = None) -> str:
             images,
             "font-src 'self'",
             "connect-src 'self'",
+            "media-src 'self'",
             "manifest-src 'self'",
             "require-trusted-types-for 'script'",
         ]
@@ -218,8 +240,13 @@ _MAX_NOTE_BODY_BYTES = 16 * 1024
 _MAX_SELECTION_BODY_BYTES = 32 * 1024
 
 
-# Why this request must not reach what is for administrators, or None.
-_ROLE_REFUSAL = "cookie_jar_role_refusal"
+# Why this request must not reach what is for administrators, or None. aiohttp asks for a
+# key of its own class since 3.14; the oldest Home Assistant that is supported has 3.13.
+_ROLE_REFUSAL: Any = (
+    web.RequestKey("cookie_jar_role_refusal", object)
+    if hasattr(web, "RequestKey")
+    else "cookie_jar_role_refusal"
+)
 
 
 def _api_error(status: int, code: str) -> web.Response:
@@ -310,15 +337,22 @@ async def _json_object(
     return data
 
 
+def _in_a_thread(action: Callable[[], None]) -> None:
+    threading.Thread(target=action, daemon=True).start()
+
+
 def _receiver_routes(
     admin: ReceiverAdmin | None,
     connection: Callable[[], dict[str, object]] = lambda: {},
+    access: Access | None = None,
+    switch: ReceiverSwitch | None = None,
 ) -> list[web.RouteDef]:
     """Upload-node management, proxied to the receiver's admin socket.
 
     Every answer is ``no-store``: two of them carry a token that is shown once.
     ``connection`` gives the broker connection's allow-listed description
-    (profile, tier, shared account) for the support diagnostics.
+    (profile, tier, shared account), and ``access`` the way to the Supervisor, for
+    the support diagnostics.
     """
 
     def answer(data: dict[str, Any], status: int = 200) -> web.Response:
@@ -342,16 +376,54 @@ def _receiver_routes(
     async def overview(request: web.Request) -> web.StreamResponse:
         if (refused := _not_admin(request)) is not None:
             return refused
+        around = {"port": await port(), "can_switch": switch is not None and switch.is_there}
         if admin is None:
-            return answer({"enabled": False})
+            return answer({"enabled": False, **around})
         try:
-            return answer({"enabled": True, "reachable": True, **await admin.overview()})
+            return answer({"enabled": True, "reachable": True, **around, **await admin.overview()})
         except ReceiverUnavailable:
-            # Enabled but not answering: starting, stopped, or refused its
-            # configuration. The add-on log says which.
-            return answer({"enabled": True, "reachable": False})
+            # Enabled but not answering. Whoever stopped it says why; else it is starting.
+            why = await asyncio.to_thread(why_stopped, admin.socket_path)
+            return answer({"enabled": True, "reachable": False, "stopped": why, **around})
         except ReceiverError as err:
             return answer({"error": err.code}, err.status)
+
+    async def port() -> int | None:
+        """The port of the host. Not known is not worth an error: the page says so."""
+        if switch is None or not switch.is_there:
+            return None
+        try:
+            return await asyncio.to_thread(switch.port)
+        except ServiceUnavailable as err:
+            log.warning("the receiver's port is not known: %s", err)
+            return None
+
+    async def turn(request: web.Request) -> web.StreamResponse:
+        """Switch the receiver on or off. The app starts again, and this page with it."""
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        if switch is None or not switch.is_there:
+            return answer({"error": "no_supervisor"}, 409)
+        try:
+            body = await _json_object(request, frozenset({"on", "port"}))
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        on, wanted = body.get("on"), body.get("port", USUAL_PORT)
+        if not isinstance(on, bool):
+            return answer({"error": "invalid_enabled"}, 400)
+        if type(wanted) is not int or not LOWEST_PORT <= wanted <= 65535:
+            return answer({"error": "invalid_port"}, 400)
+        try:
+            await asyncio.to_thread(*((switch.turn_on, wanted) if on else (switch.turn_off,)))
+        except PortTaken:
+            return answer({"error": "port_taken"}, 409)
+        except ServiceUnavailable as err:
+            log.warning("the receiver was not switched: %s", err)
+            return answer({"error": "supervisor_unavailable"}, 503)
+        log.info("the receiver was switched %s in the admin UI", "on" if on else "off")
+        # After the answer has left. The Supervisor ends this process, so nobody waits for it.
+        asyncio.get_running_loop().call_later(1.0, _in_a_thread, switch.restart)
+        return answer({"restarting": True}, 202)
 
     async def add(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         body = await _json_object(request, frozenset({"name", "quota_per_hour"}))
@@ -383,6 +455,9 @@ def _receiver_routes(
             # How this app reaches its broker and how well that link is
             # protected: the same three fields the Overview shows, no address.
             "connection": connection(),
+            # How the app reached the Supervisor last: "socket", "tcp", or "" where it
+            # has not, or where there is none.
+            "supervisor": access.used if access is not None else "",
             "receiver": await admin_.diagnostics(),
         }
         response = answer(document)
@@ -392,6 +467,7 @@ def _receiver_routes(
 
     return [
         web.get("/api/receiver", overview),
+        web.post("/api/receiver/switch", turn),
         web.post("/api/receiver/nodes", guarded(add)),
         web.post("/api/receiver/nodes/{source_id}/rotate", guarded(rotate)),
         web.patch("/api/receiver/nodes/{source_id}", guarded(update)),
@@ -577,7 +653,11 @@ _MAX_TOPICS_TEXT = 512
 
 
 def _control_routes(
-    runner: Runner, ha: HaDevices | None, ha_setup: HaSetup | None, rota: ScanRota
+    runner: Runner,
+    ha: HaDevices | None,
+    ha_setup: HaSetup | None,
+    rota: ScanRota,
+    boards: BoardService | None,
 ) -> list[web.RouteDef]:
     """The Devices view: Biscuits on this app's Bluetooth and behind Home Assistant.
 
@@ -678,6 +758,8 @@ def _control_routes(
                 "topics": [
                     {"id": t.id, "radio": t.radio, "title": t.title, "hint": t.hint} for t in TOPICS
                 ],
+                # Those that are no Biscuit, with topics of their own (webui_app/boards.py).
+                "boards": None if boards is None else boards.overview(),
             }
         )
 
@@ -1024,12 +1106,16 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
             try:
                 return await action(admin, request)
             except ReceiverError as err:
-                return answer({"error": err.code}, err.status)
+                said = {"reason": err.reason} if err.reason else {}
+                return answer({"error": err.code, **said}, err.status)
 
         return handler
 
     async def stats(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
         return answer(await admin_.stats())
+
+    async def live(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.live(request.query))
 
     async def health(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
         return answer(await admin_.health())
@@ -1037,8 +1123,24 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
     async def reindex(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.reindex(actor=_actor(request)))
 
+    async def rebuilt(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.rebuilt())
+
+    async def rebuild(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"confirm"}))
+        return answer(await admin_.rebuild(body.get("confirm"), actor=_actor(request)), 202)
+
     async def uploads(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.uploads(request.rel_url.query))
+
+    async def add_upload(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        # Not a type that a form on another site could send, on top of the write guard.
+        if request.content_type != "application/octet-stream":
+            raise ReceiverError(415, "file_required")
+        added = await admin_.add_upload(
+            request.content.iter_chunked(_COPY_CHUNK), actor=_actor(request)
+        )
+        return answer(added, 201 if added["status"] == "accepted" else 200)
 
     async def upload(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.upload(request.match_info["upload_id"]))
@@ -1144,11 +1246,26 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
 
     async def annotate(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         body = await _json_object(
-            request, frozenset({"note", "review_status", "map_excluded"}), _MAX_NOTE_BODY_BYTES
+            request,
+            frozenset({"note", "review_status", "map_excluded", "upload_id", "source_row"}),
+            _MAX_NOTE_BODY_BYTES,
         )
         return answer(
             await admin_.annotate(request.match_info["observation_id"], body, actor=_actor(request))
         )
+
+    async def findings(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.findings(request.rel_url.query))
+
+    async def finding(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.finding(request.match_info["key"]))
+
+    async def decide(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"status", "note"}), _MAX_NOTE_BODY_BYTES)
+        return answer(await admin_.decide(request.match_info["key"], body, actor=_actor(request)))
+
+    async def detection(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.detection())
 
     async def devices(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.devices(request.rel_url.query))
@@ -1187,15 +1304,23 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
 
     return [
         web.get("/api/data/stats", guarded(stats)),
+        web.get("/api/data/live", guarded(live)),
         web.get("/api/data/health", guarded(health)),
         web.post("/api/data/reindex", guarded(reindex)),
+        web.get("/api/data/rebuild", guarded(rebuilt)),
+        web.post("/api/data/rebuild", guarded(rebuild)),
         web.get("/api/data/uploads", guarded(uploads)),
+        web.post("/api/data/uploads", guarded(add_upload)),
         web.get("/api/data/uploads/{upload_id}", guarded(upload)),
         web.post("/api/data/uploads/{upload_id}/original", guarded(original)),
         web.delete("/api/data/uploads/{upload_id}", guarded(delete_upload)),
         web.get("/api/data/observations", guarded(observations)),
         web.get("/api/data/observations/{observation_id}", guarded(observation)),
         web.patch("/api/data/observations/{observation_id}", guarded(annotate)),
+        web.get("/api/data/findings", guarded(findings)),
+        web.get("/api/data/findings/{key}", guarded(finding)),
+        web.patch("/api/data/findings/{key}", guarded(decide)),
+        web.get("/api/data/detection", guarded(detection)),
         web.get("/api/data/devices", guarded(devices)),
         web.get("/api/data/devices/profile", guarded(device)),
         web.get("/api/data/sessions", guarded(sessions)),
@@ -1447,6 +1572,11 @@ def build_shell_app(
     capture: CaptureService | None = None,
     ha_setup: HaSetup | None = None,
     names_groups: Callable[[], Awaitable[bool]] | None = None,
+    access: Access | None = None,
+    boards: BoardService | None = None,
+    radio: Radio | None = None,
+    debug: DebugLog | None = None,
+    recorder: Recorder | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -1465,7 +1595,12 @@ def build_shell_app(
     ``ha_setup`` knows what is left to do in Home Assistant (ADR-0034).
     ``names_groups`` says whether the Supervisor names a user's groups
     (``supervisor.GroupsFromSupervisor``); without it nobody who comes through
-    ingress is an administrator.
+    ingress is an administrator. ``access`` is how the app reaches the Supervisor.
+    ``boards`` are the boards other than a Biscuit, or ``None`` where there is no
+    place to keep their list (ADR-0070). ``radio`` is the way to the software radio
+    beside the bridge, or ``None`` where there is none to be had (ADR-0060).
+    ``debug`` is the debug log with its switch (ADR-0084). ``recorder`` keeps what the
+    app's own devices hear, or is ``None`` where there is no receiver (ADR-0093).
     """
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
@@ -1487,9 +1622,12 @@ def build_shell_app(
         )
 
     async def overview(request: web.Request) -> web.StreamResponse:
-        shown = _overview_snapshot(runner)
-        if request[_ROLE_REFUSAL] == ROLE_UNKNOWN:
-            # Every other view is closed to this person, so the reason stands here.
+        about = {"radio": "none" if radio is None else radio.state}
+        shown = _overview_snapshot(runner) | about
+        without_a_way = any(found["code"] == CUT_OFF for found in shown["setup"])
+        if request[_ROLE_REFUSAL] == ROLE_UNKNOWN and not without_a_way:
+            # Every other view is closed to this person, so the reason stands here. An app
+            # that cannot reach the Supervisor at all says so already, and what to do.
             shown["setup"] = [_ROLE_UNKNOWN_FINDING, *shown["setup"]]
         return web.json_response(shown)
 
@@ -1510,10 +1648,27 @@ def build_shell_app(
             *_receiver_routes(
                 receiver_admin,
                 lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
+                access,
+                ReceiverSwitch(access) if access is not None else None,
             ),
-            *_control_routes(runner, ha_devices, ha_setup, rota),
+            *_control_routes(runner, ha_devices, ha_setup, rota, boards),
+            *BoardRoutes(boards, not_admin=_not_admin, json_object=_json_object).routes(),
             *_data_routes(receiver_admin),
             *_capture_routes(capture, ha_devices, rota),
+            *debug_routes.routes(
+                debug,
+                lambda *about: runner.note(*about),
+                not_admin=_not_admin,
+                json_object=_json_object,
+                download_policy=_DOWNLOAD_CSP,
+            ),
+            *keeping.routes(
+                recorder,
+                lambda *about: runner.note(*about),
+                not_admin=_not_admin,
+                json_object=_json_object,
+            ),
+            *([] if radio is None else radio.routes(_not_admin)),
             # Static assets under a dedicated, non-root prefix so they never
             # shadow the explicit routes above. index.html references them as
             # ``assets/app.css`` / ``assets/app.js`` (relative to /app/).
@@ -1531,4 +1686,7 @@ def build_shell_app(
         await rota.aclose()
 
     app.on_cleanup.append(end_turns)
+    if radio is not None:
+        app.on_shutdown.append(radio.shut)
+        app.on_cleanup.append(radio.close)
     return app

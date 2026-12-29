@@ -1,0 +1,75 @@
+{
+  "about": "What Flock You tells the phone app, and what the app sends of it. The app's half is phone/app/src/test, the receiver's is receiver/tests/test_phone.py. All of it is made up. 'position' is the app's setting for positions; 'sent' is null where the app sends nothing. 'stored' is how the receiver's index has it.",
+  "file": {"format": "cookie-jar-phone", "version": 1, "detector": "com.flockyou"},
+  "cases": [
+    {
+      "name": "a tracker, with the position left out",
+      "action": "com.flockyou.DETECTION",
+      "extras": {"detection_id": "1f0c6a52-9d3e-4b8e-8a55-0123456789ab", "device_type": "AIRTAG", "device_name": "AirTag", "mac_address": "02:00:5e:00:53:01", "ssid": null, "threat_level": "MEDIUM", "threat_score": 55, "protocol": "BLUETOOTH_LE", "detection_method": "AIRTAG_DETECTED", "signal_strength": "GOOD", "rssi": -61, "timestamp": 1798480000123, "manufacturer": "Apple", "latitude": 54.512345, "longitude": -31.512345},
+      "position": false,
+      "sent": {"event": "device", "time": 1798480000123, "radio": "BLUETOOTH_LE", "level": "MEDIUM", "kind": "AIRTAG", "method": "AIRTAG_DETECTED", "id": "1f0c6a52-9d3e-4b8e-8a55-0123456789ab", "score": 55, "address": "02:00:5E:00:53:01", "name": "AirTag", "maker": "Apple", "rssi": -61},
+      "stored": {"radio_type": "BLE", "detection_category": "AIRTAG", "mac": "02:00:5E:00:53:01", "ssid": "AirTag", "rssi": -61.0, "latitude": null, "method": "AIRTAG_DETECTED", "record_type": "PHONE:DEVICE"}
+    },
+    {
+      "name": "an access point, with the position rounded",
+      "action": "com.flockyou.DETECTION",
+      "extras": {"detection_id": "a-2", "device_type": "ROGUE_AP", "device_name": null, "mac_address": "02-00-5E-00-53-02", "ssid": "Café, free", "threat_level": "HIGH", "threat_score": 80, "protocol": "WIFI", "detection_method": "WIFI_EVIL_TWIN", "rssi": -48, "timestamp": 1798480060000, "manufacturer": null, "latitude": 54.512345, "longitude": -31.512678},
+      "position": true,
+      "sent": {"event": "device", "time": 1798480060000, "radio": "WIFI", "level": "HIGH", "kind": "ROGUE_AP", "method": "WIFI_EVIL_TWIN", "id": "a-2", "score": 80, "address": "02:00:5E:00:53:02", "network": "Café, free", "rssi": -48, "latitude": 54.512, "longitude": -31.513},
+      "stored": {"radio_type": "WIFI", "detection_category": "ROGUE_AP", "mac": "02:00:5E:00:53:02", "ssid": "Café, free", "rssi": -48.0, "latitude": 54.512, "longitude": -31.513, "method": "WIFI_EVIL_TWIN"}
+    },
+    {
+      "name": "something odd in the mobile network, whose description stays on the phone",
+      "action": "com.flockyou.CELLULAR_ANOMALY",
+      "extras": {"anomaly_type": "ENCRYPTION_DOWNGRADE", "anomaly_description": "Near 1 Example Street", "threat_level": "MEDIUM", "timestamp": 1798480120000},
+      "position": true,
+      "sent": {"event": "anomaly", "time": 1798480120000, "radio": "CELLULAR", "level": "MEDIUM", "kind": "ENCRYPTION_DOWNGRADE"},
+      "stored": {"radio_type": "CELLULAR", "detection_category": "CELLULAR_ANOMALY", "mac": null, "ssid": null, "method": "ENCRYPTION_DOWNGRADE", "record_type": "PHONE:ANOMALY"}
+    },
+    {
+      "name": "a jammed satellite receiver",
+      "action": "com.flockyou.GNSS_ANOMALY",
+      "extras": {"anomaly_type": "JAMMING_DETECTED", "anomaly_description": "x", "threat_level": "HIGH", "timestamp": 1798480180000, "technical_details": "y", "confidence": "HIGH"},
+      "position": false,
+      "sent": {"event": "anomaly", "time": 1798480180000, "radio": "GNSS", "level": "HIGH", "kind": "JAMMING_DETECTED"},
+      "stored": {"radio_type": "GNSS", "detection_category": "GNSS_ANOMALY"}
+    },
+    {
+      "name": "a kind that a later Flock You brings",
+      "action": "com.flockyou.DETECTION",
+      "extras": {"detection_id": "a-5", "device_type": "MOON_CAMERA", "threat_level": "LOW", "protocol": "RF", "detection_method": "NEW_METHOD", "rssi": 0, "timestamp": 1798480240000},
+      "position": false,
+      "sent": {"event": "device", "time": 1798480240000, "radio": "RF", "level": "LOW", "kind": "MOON_CAMERA", "method": "NEW_METHOD", "id": "a-5"},
+      "stored": {"radio_type": "RF", "detection_category": "OTHER", "rssi": null}
+    },
+    {
+      "name": "a name with control characters, and an address that is none",
+      "action": "com.flockyou.DETECTION",
+      "extras": {"detection_id": "a 6", "device_type": "UNKNOWN_SURVEILLANCE", "device_name": "bad\u0007\nname\u2028", "mac_address": "flood:1", "threat_level": "INFO", "protocol": "BLUETOOTH_LE", "detection_method": "lower case", "rssi": 400, "threat_score": 900, "timestamp": 1798480300000},
+      "position": false,
+      "sent": {"event": "device", "time": 1798480300000, "radio": "BLUETOOTH_LE", "level": "INFO", "kind": "UNKNOWN_SURVEILLANCE", "name": "badname"},
+      "stored": {"radio_type": "BLE", "detection_category": "UNKNOWN_SURVEILLANCE", "ssid": "badname", "mac": null}
+    },
+    {
+      "name": "a message without a level",
+      "action": "com.flockyou.DETECTION",
+      "extras": {"device_type": "AIRTAG", "protocol": "BLUETOOTH_LE", "timestamp": 1798480360000},
+      "position": false,
+      "sent": null
+    },
+    {
+      "name": "a message with a clock that was never set",
+      "action": "com.flockyou.DETECTION",
+      "extras": {"device_type": "AIRTAG", "protocol": "BLUETOOTH_LE", "threat_level": "LOW", "timestamp": 12},
+      "position": false,
+      "sent": null
+    },
+    {
+      "name": "a message of another program",
+      "action": "com.example.DETECTION",
+      "extras": {"device_type": "AIRTAG", "protocol": "BLUETOOTH_LE", "threat_level": "LOW", "timestamp": 1798480360000},
+      "position": false,
+      "sent": null
+    }
+  ]
+}

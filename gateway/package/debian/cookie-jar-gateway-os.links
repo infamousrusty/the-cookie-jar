@@ -1,0 +1,12 @@
+/dev/null etc/systemd/system-generators/systemd-ssh-generator
+/dev/null etc/systemd/system/console-getty.service
+/dev/null etc/systemd/system/ctrl-alt-del.target
+/dev/null etc/systemd/system/debug-shell.service
+/usr/lib/systemd/system/multi-user.target etc/systemd/system/default.target
+/dev/null etc/systemd/system/getty@.service
+/dev/null etc/systemd/system/serial-getty@.service
+/dev/null etc/systemd/system/systemd-bootctl.socket
+/dev/null etc/systemd/system/systemd-firstboot.service
+/dev/null etc/systemd/system/usbguard-dbus.service
+/usr/lib/cookie-jar-gateway/usb.py usr/sbin/cookie-jar-usb
+/usr/lib/cookie-jar-gateway/debug.py usr/sbin/cookie-jar-debug

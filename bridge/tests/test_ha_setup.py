@@ -515,7 +515,8 @@ def test_the_bridge_reports_a_kept_copy_and_remembers_it(tmp_path, monkeypatch):
             return 0
 
     monkeypatch.setattr(entry_point, "Runner", Runner)
-    monkeypatch.setattr("biscuit_bridge.ha_devices.HaDevices.from_environment", HomeAssistant)
+    monkeypatch.setattr("biscuit_bridge.ha_devices.HaDevices", lambda _access: HomeAssistant())
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "made-up")
     cfg = BridgeConfig()
     cfg.webui.enabled = False
     cfg.homeassistant.devices = True

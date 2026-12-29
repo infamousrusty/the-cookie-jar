@@ -31,6 +31,7 @@ class FakeElement extends Node {
     this.textContent = "";
     this.className = "";
     this.children = [];
+    this.style = {};
     const classes = new Set();
     this.classList = {
       add: (name) => classes.add(name),
@@ -43,6 +44,10 @@ class FakeElement extends Node {
   removeAttribute(name) { this.attributes.delete(name); }
   heard(type) { return this.listeners.get(type) || []; }
   addEventListener(type, listener) { this.listeners.set(type, [...this.heard(type), listener]); }
+  removeEventListener(type, listener) {
+    this.listeners.set(type, this.heard(type).filter((one) => one !== listener));
+  }
+  getBoundingClientRect() { return { width: 8 * this.textContent.length, height: 30 }; }
   fire(type, event = {}) {
     for (const listener of this.heard(type)) listener({ currentTarget: this, ...event });
   }
@@ -55,7 +60,10 @@ class FakeElement extends Node {
   click() { this.fire("click"); }
 }
 const question = new FakeElement("p");
+const page = new FakeElement("html");
 globalThis.document = {
+  addEventListener: (type, listener) => page.addEventListener(type, listener),
+  removeEventListener: (type, listener) => page.removeEventListener(type, listener),
   activeElement: null,
   createElement: (tag) => new FakeElement(tag),
   getElementById: (id) => (id === "question" ? question : null),
@@ -173,6 +181,15 @@ def test_a_question_waits_until_it_is_answered_or_left(tmp_path):
         elsewhere.focus();
         assert.equal(el.textContent, "Delete", "left, and still armed");
         assert.equal(question.textContent, "");
+        // Nothing beside it moves before the press that took the focus is a click.
+        const as_wide = 8 * "Confirm delete".length + "px";
+        mock.timers.tick(1000);
+        assert.equal(el.style.minWidth, as_wide);
+        page.fire("pointerup");
+        assert.equal(el.style.minWidth, as_wide);
+        mock.timers.tick(1);
+        assert.deepEqual(el.style, { minWidth: "", minHeight: "" });
+        assert.ok([...page.listeners.values()].every((left) => left.length === 0));
         el.click();
         el.fire("keydown", { key: "Tab" });
         assert.ok(el.classList.contains("armed"));

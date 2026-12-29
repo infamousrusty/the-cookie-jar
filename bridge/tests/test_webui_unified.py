@@ -25,6 +25,8 @@ import biscuit_bridge.webui_app as webui_app  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
 
 _STATIC = Path(webui_app.__file__).parent / "static"
+#: The radio's pages, which the image has beside the app (scripts/stage_addon.sh).
+_CONSOLE = Path(__file__).resolve().parents[2] / "sdr" / "console"
 
 
 class StubRunner:
@@ -178,10 +180,12 @@ def test_overview_projection_is_allowlisted():
             "mqtt_connected",
             "setup",
             "connection",
+            "radio",
             "attacks_enabled",
             "counts",
         }
         assert data["mqtt_connected"] is True
+        assert data["radio"] == "none"
         assert data["version"] == biscuit_bridge.__version__
         assert data["setup"] == [
             {
@@ -250,8 +254,13 @@ def test_frontend_modules_load_only_from_this_origin():
         # Import statements only: ``import ... from "x";`` on one line, or the
         # closing ``} from "x";`` of one that spans several.
         targets = re.findall(r'(?m)^(?:import\s[^;]*?|\}\s*)from\s+"([^"]+)";', source)
-        # No module is loaded any other way.
-        assert "import(" not in source, path.name
+        # No module is loaded any other way, but for the radio's pages. They are fetched when
+        # somebody opens one, by addresses that are written out.
+        loaded = re.findall(r'\bimport\("\./radio/([a-z]+\.js)"\)', source)
+        assert source.count("import(") == len(loaded), path.name
+        assert bool(loaded) is (path.name == "radio.js"), path.name
+        for name in loaded:
+            assert (_CONSOLE / name).is_file(), name
         found += len(targets)
         for target in targets:
             assert target.startswith("./") and target.endswith(".js"), (path.name, target)
@@ -337,11 +346,14 @@ def test_the_live_results_buttons_take_one_scan_each():
     from biscuit_bridge.catalogue import INDEX, STOP_COMMANDS
     from biscuit_bridge.scans import turns
 
-    source = (_STATIC / "live.js").read_text(encoding="utf-8")
+    source = (_STATIC / "listen.js").read_text(encoding="utf-8")
     start = source.index("const EVERYDAY = [")
     table = source[start : source.index("\n];", start)]
     choices = re.findall(r'(?m)^  \["[^"]+", (\[[^\]]+\])\],$', table)
+    # The last one is for the boards that hear Zigbee, and not on a Biscuit's page.
+    assert choices.pop() == json.dumps(["zigbee"])
     assert len(choices) == 3
+    source = (_STATIC / "live.js").read_text(encoding="utf-8")
     # Each of those scans has words of its own for when it was started elsewhere.
     words = source[source.index("const SCANNING = {") :]
     for topics in choices:
@@ -361,7 +373,7 @@ def test_the_overview_shows_the_set_up_findings():
 
 def test_the_setup_card_names_what_each_kind_of_finding_stops():
     """Every finding code belongs to a part of the app the card can name, or to the system."""
-    from biscuit_bridge import loops, preflight, runner
+    from biscuit_bridge import loops, preflight, receiver_entities, runner
     from biscuit_bridge.ha_setup import UNCONFINED
 
     codes = [v for v in vars(preflight).values() if isinstance(v, str) and v.startswith("MQTT-")]
@@ -371,7 +383,8 @@ def test_the_setup_card_names_what_each_kind_of_finding_stops():
     prefixes = re.findall(
         r'\["([A-Z]+-)", "(?:Stops|Affects): ', source[start : source.index("];", start)]
     )
-    for code in [*codes, runner.BLUETOOTH_NOT_USABLE, loops.LOOP_ENDED]:
+    others = [runner.BLUETOOTH_NOT_USABLE, loops.LOOP_ENDED, receiver_entities.NEWER_DATA]
+    for code in [*codes, *others]:
         assert sum(code.startswith(prefix) for prefix in prefixes) == 1, code
     # That one stops nothing, and the card does not say that it does, nor that a
     # Biscuit reached through Home Assistant is none the worse for it.

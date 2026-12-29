@@ -1,0 +1,257 @@
+# The SDR platform on one machine, for this machine alone. In the folder sdr/:
+#
+#   sudo host/install.sh                                once: the rights for the USB stick
+#   docker compose up --detach --wait
+#   docker compose exec controller sdrctl administrator NAME
+#
+# Then the console is at http://localhost:8460. host/certificate.sh opens it for other
+# machines, with HTTPS. docs/sdr/DOCKER_DEPLOYMENT.md has all of this and the settings for
+# sdr/.env, among them those for images that are published instead of built here.
+#
+# No service has a network except "web", and the agent for radios in the network. They
+# meet at sockets, each in a folder of its own that only the two of them can enter. The
+# numbers are the users of cookie_jar_sdr/link/sockets.py.
+name: cookie-jar-sdr
+
+x-service: &service
+  image: ${SDR_IMAGES:-}cookie-jar-sdr:${SDR_VERSION:-local}
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+    target: service
+    # Two files that the console shares with the app.
+    additional_contexts:
+      app: ../bridge/biscuit_bridge/webui_app/static
+  pull_policy: ${SDR_PULL:-build}
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 256m
+  pids_limit: 64
+  stop_grace_period: 15s
+  environment: &environment
+    SDR_LOG_LEVEL: ${SDR_LOG_LEVEL:-INFO}
+    SDR_LOG_FORMAT: ${SDR_LOG_FORMAT:-json}
+    SDR_HEALTH: "on"
+  # Whether the program still answers. "controller" and "web" have questions of their own.
+  healthcheck: &alive
+    test: [CMD, python, -m, cookie_jar_sdr.alive]
+    interval: 60s
+    timeout: 10s
+    start_period: 30s
+    start_interval: 1s
+  logging:
+    driver: local
+    options: {max-size: 10m, max-file: "3"}
+
+x-agent: &agent
+  <<: *service
+  image: ${SDR_IMAGES:-}cookie-jar-sdr-agent:${SDR_VERSION:-local}
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+    target: agent
+  mem_limit: 768m
+  pids_limit: 256
+
+# The programs that decode. Each of them reads what strangers send, so each is alone: no
+# network, no device, no file of ours, and no socket but the one at which "dsp" gives it
+# samples. Which of them has work is decided in the console.
+x-decoder: &decoder
+  <<: *service
+  image: ${SDR_IMAGES:-}cookie-jar-sdr-decoders:${SDR_VERSION:-local}
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+    target: decoders
+  network_mode: none
+  mem_limit: 512m
+  # Eight radios with eight threads each, and what starts them.
+  pids_limit: 128
+  # The program writes here what it knows, and nothing of it stays.
+  tmpfs: ["/tmp:size=32m,mode=1777"]
+
+services:
+  controller:
+    <<: *service
+    user: "7102:7102"
+    network_mode: none
+    command: [python, -m, cookie_jar_sdr.controller]
+    volumes:
+      - state:/var/lib/sdr
+      - run-controller:/run/sdr/controller
+      - run-node:/run/sdr/node
+      - run-scanner:/run/sdr/scanner
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      # For sdrctl, in this container only.
+      - /run/sdr/local:size=1m,mode=0700,uid=7102,gid=7102
+    healthcheck:
+      <<: *alive
+      test: [CMD, sdrctl, status]
+
+  api:
+    <<: *service
+    user: "7101:7101"
+    network_mode: none
+    command: [python, -m, cookie_jar_sdr.api]
+    volumes:
+      - run-controller:/run/sdr/controller
+      - run-api:/run/sdr/api
+
+  # It sees spectra and asks the controller to tune. A radio or the database it never sees.
+  scanner:
+    <<: *service
+    user: "7106:7106"
+    network_mode: none
+    command: [python, -m, cookie_jar_sdr.scanner]
+    volumes:
+      - run-scanner:/run/sdr/scanner
+
+  dsp:
+    <<: *service
+    user: "7103:7103"
+    network_mode: none
+    command: [python, -m, cookie_jar_sdr.dsp]
+    environment:
+      <<: *environment
+      SDR_AGENTS: ${SDR_AGENTS:-agent}
+      SDR_DECODERS: rtl433,adsb,ais,aprs,lora
+    volumes:
+      - run-node:/run/sdr/node
+      - run-agent:/run/sdr/agent
+      - run-agent-net:/run/sdr/agent-net
+      - run-decoder-rtl433:/run/sdr/decoder-rtl433
+      - run-decoder-adsb:/run/sdr/decoder-adsb
+      - run-decoder-ais:/run/sdr/decoder-ais
+      - run-decoder-aprs:/run/sdr/decoder-aprs
+      - run-decoder-lora:/run/sdr/decoder-lora
+
+  # The only one with devices: those of USB, and of these the ones that belong to the
+  # group. The folder is given as it is, and not each device, because a stick gets a new
+  # name whenever it is plugged in. On a machine without USB Docker makes an empty one.
+  agent:
+    <<: *agent
+    user: "7104:7104"
+    network_mode: none
+    group_add: ["${SDR_USB_GROUP:-7104}"]
+    device_cgroup_rules: ["c 189:* rw"]
+    environment:
+      <<: *environment
+      SDR_DRIVERS: ${SDR_DRIVERS:-rtlsdr,soapy}
+      # What SoapySDR shall look for besides sticks, such as driver=espsdr,usb=1
+      SDR_SOAPY: ${SDR_USB_SOAPY:-}
+    volumes:
+      - run-agent:/run/sdr/agent
+      - type: bind
+        source: /dev/bus/usb
+        target: /dev/bus/usb
+        read_only: true
+        bind: {create_host_path: true}
+
+  # The same program for radios behind rtl_tcp or SoapyRemote. Neither has a sign-in or
+  # encryption, so they belong into a network that you trust. To use it, write to
+  # sdr/.env:  COMPOSE_PROFILES=network  SDR_AGENTS=agent,agent-net  and the addresses.
+  agent-net:
+    <<: *agent
+    profiles: [network]
+    user: "7105:7105"
+    networks: [radios]
+    environment:
+      <<: *environment
+      SDR_AGENT: agent-net
+      SDR_DRIVERS: ${SDR_NET_DRIVERS:-rtltcp,soapy}
+      SDR_RTLTCP: ${SDR_RTLTCP:-}
+      SDR_SOAPY: ${SDR_SOAPY:-}
+    volumes:
+      - run-agent-net:/run/sdr/agent-net
+
+  decoder-rtl433:
+    <<: *decoder
+    user: "7110:7110"
+    environment: {<<: *environment, SDR_DECODER: rtl433}
+    volumes: ["run-decoder-rtl433:/run/sdr/decoder-rtl433"]
+
+  decoder-adsb:
+    <<: *decoder
+    user: "7111:7111"
+    environment: {<<: *environment, SDR_DECODER: adsb}
+    volumes: ["run-decoder-adsb:/run/sdr/decoder-adsb"]
+
+  decoder-ais:
+    <<: *decoder
+    user: "7112:7112"
+    environment: {<<: *environment, SDR_DECODER: ais}
+    volumes: ["run-decoder-ais:/run/sdr/decoder-ais"]
+
+  decoder-aprs:
+    <<: *decoder
+    user: "7113:7113"
+    environment: {<<: *environment, SDR_DECODER: aprs}
+    volumes: ["run-decoder-aprs:/run/sdr/decoder-aprs"]
+
+  # Its program is one of ours, and needs what the signal processing needs.
+  decoder-lora:
+    <<: *service
+    user: "7115:7115"
+    network_mode: none
+    # Eight radios, and each needs nearly 100 MB.
+    mem_limit: 1g
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    command: [python, -m, cookie_jar_sdr.decoders]
+    environment: {<<: *environment, SDR_DECODER: lora}
+    volumes: ["run-decoder-lora:/run/sdr/decoder-lora"]
+
+  web:
+    <<: *service
+    image: ${SDR_IMAGES:-}cookie-jar-sdr-web:${SDR_VERSION:-local}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: web
+    user: "7100:7100"
+    networks: [web]
+    # Not for other machines: passwords would cross the network without encryption. For
+    # them there is compose.https.yaml.
+    ports: ["127.0.0.1:${SDR_PORT:-8460}:8460"]
+    volumes:
+      - run-api:/run/sdr/api
+    tmpfs:
+      - /config:size=1m,mode=0700,uid=7100,gid=7100
+      - /data:size=1m,mode=0700,uid=7100,gid=7100
+    healthcheck:
+      <<: *alive
+      test: [CMD, /usr/bin/caddy, health, "http://127.0.0.1:8460/api/v1/health"]
+
+networks:
+  web:
+  radios:
+
+volumes:
+  state:
+  # In memory. The owner is the service that listens there, the group the one that may
+  # call. The first digit gives the group to the socket as well. Without these options
+  # such a folder would be open to everybody.
+  run-controller:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7102,gid=7101,mode=2750"}
+  run-node:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7102,gid=7103,mode=2750"}
+  run-scanner:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7102,gid=7106,mode=2750"}
+  run-api:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7101,gid=7100,mode=2750"}
+  run-agent:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7104,gid=7103,mode=2750"}
+  run-agent-net:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7105,gid=7103,mode=2750"}
+  run-decoder-rtl433:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7110,mode=2750"}
+  run-decoder-adsb:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7111,mode=2750"}
+  run-decoder-ais:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7112,mode=2750"}
+  run-decoder-aprs:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7113,mode=2750"}
+  run-decoder-lora:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7103,gid=7115,mode=2750"}

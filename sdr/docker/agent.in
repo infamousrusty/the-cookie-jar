@@ -1,0 +1,5 @@
+# What the image of the agent installs. The radio libraries in C are built beside it
+# (../native). Regenerate agent.txt with scripts/lock_sdr.sh, never by hand.
+-c ../requirements.txt
+aiohttp
+msgspec

@@ -1,0 +1,27 @@
+# In front of the api, for this machine alone. No other machine reaches this port
+# (compose.yaml). For those there is https.caddy, which takes this file with it.
+{
+	admin off
+	auto_https off
+	persist_config off
+	# Whoever calls an address says no name, and gets the one certificate that there is.
+	default_sni {$SDR_SITE:localhost}
+	servers {
+		protocols h1 h2
+		max_header_size 32KB
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+	}
+}
+
+# A page could let its own name point to this machine, and everything here would then
+# belong to that page. So only these names are answered.
+http://localhost:8460, http://127.0.0.1:8460, http://[::1]:8460 {
+	reverse_proxy unix//run/sdr/api/web.sock
+}
+
+:8460 {
+	abort
+}

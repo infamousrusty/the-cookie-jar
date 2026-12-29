@@ -1,0 +1,2 @@
+/dev/null etc/systemd/system/ser2net.service
+/usr/lib/cookie-jar-serial/allow.py usr/sbin/cookie-jar-serial

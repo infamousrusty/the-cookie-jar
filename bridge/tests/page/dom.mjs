@@ -23,6 +23,7 @@ export class Element {
     this.attributes = new Map();
     this.listeners = new Map();
     this.dataset = {};
+    this.style = {};
     this.changes = []; // what its text was set to, one after another
     for (const name of MIRRORED) this[name] = false;
     const classes = () => this.className.split(" ").filter(Boolean);
@@ -71,6 +72,15 @@ export class Element {
   }
 
   // -- attributes and values
+  // Of the radio buttons with one name only one is on.
+  get checked() { return Boolean(this.isOn); }
+  set checked(on) {
+    this.isOn = on;
+    if (on && this.getAttribute("type") === "radio") {
+      const name = this.getAttribute("name");
+      for (const other of all(document.body, (el) => el !== this && el.getAttribute("name") === name)) other.isOn = false;
+    }
+  }
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
     if (MIRRORED.includes(name)) this[name] = true;
@@ -91,6 +101,11 @@ export class Element {
   addEventListener(type, listener) {
     this.listeners.set(type, [...(this.listeners.get(type) || []), listener]);
   }
+  removeEventListener(type, listener) {
+    this.listeners.set(type, (this.listeners.get(type) || []).filter((one) => one !== listener));
+  }
+  // Nothing is drawn, so nothing has a size.
+  getBoundingClientRect() { return { width: 0, height: 0 }; }
   /** True unless a listener has asked for the browser not to do what it does by itself. */
   fire(type, more = {}) {
     let goesOn = true;
@@ -157,6 +172,14 @@ export function tick(id, on = true) {
   box.fire("change");
 }
 
+/** Pick a radio button. */
+export function pick(el) {
+  if (!visible(el) || el.disabled) throw new Error("cannot pick " + el.id);
+  el.focus();
+  el.checked = true;
+  el.fire("change");
+}
+
 /** Choose this value in a select. */
 export function choose(el, value) {
   if (!el.options.includes(value)) throw new Error("no option " + value);
@@ -168,11 +191,14 @@ export function choose(el, value) {
 globalThis.Node = Element;
 globalThis.document = {
   hidden: false,
+  addEventListener: (type, listener) => document.body.addEventListener(type, listener),
+  removeEventListener: (type, listener) => document.body.removeEventListener(type, listener),
   createElement: (tag) => new Element(tag),
   getElementById: (id) => all(document.body, (el) => el.id === id)[0] || null,
   querySelector: (selector) => document.body.querySelector(selector),
   createTextNode: (text) => new Text(text),
   getSelection: () => null,
+  getElementById: (id) => all(document.body, (el) => el.id === id)[0] || null,
 };
 document.body = new Element("body");
 document.activeElement = document.body;

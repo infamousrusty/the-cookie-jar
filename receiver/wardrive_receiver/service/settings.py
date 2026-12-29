@@ -21,12 +21,25 @@ MIB = 1024 * 1024
 
 IpNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
+# "own": the app made it itself, and senders pin it. "ssl": the operator's. "ssl_missing": the
+# operator's is gone, and the app's own stands in. Empty where nobody says (no app).
+CERTIFICATES = ("", "own", "ssl", "ssl_missing")
+
 # sockaddr_un.sun_path is 108 bytes on Linux, including the terminator.
 MAX_SOCKET_PATH_BYTES = 100
 
 
 class ConfigError(ValueError):
     """The configuration file is missing, malformed or unsafe."""
+
+    #: What the app's page calls it (``cli.say_why``).
+    code = "configuration_refused"
+
+
+class CertificateError(ConfigError):
+    """The TLS certificate or its key cannot be used."""
+
+    code = "certificate_unusable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +53,8 @@ class IngestConfig:
     # Serve TLS directly. Both or neither.
     tls_cert: Path | None = None
     tls_key: Path | None = None
+    # Which certificate that is, for the status: one of :data:`CERTIFICATES`.
+    certificate: str = ""
     # Refuse an upload that did not arrive over TLS, before any credential is
     # read. Turning this off sends bearer tokens and captures in the clear.
     require_https: bool = True
@@ -61,10 +76,18 @@ class StorageConfig:
     """Where the index, the raw archive and the credential digests are kept."""
 
     data_dir: Path = Path("/data/receiver")
-    max_archive_bytes: int = 2048 * MIB
+    # Uploads as they arrived, and the index of them, which is about twelve times as large.
+    max_archive_bytes: int = 8192 * MIB
+    # Room on the disk that is left to the rest of the system. The Supervisor makes no
+    # backup and installs no update with less than 2 GB.
+    min_free_bytes: int = 2048 * MIB
     # Days an upload is kept, counted from when it was received. After that
     # its raw archive and every observation indexed from it are deleted.
     retention_days: int = 14
+    # Days a device is remembered after it was last heard, also when its uploads are
+    # deleted: what it is, and when and how often it was heard, never where. With 0 it goes
+    # with the last upload that heard it.
+    remember_devices_days: int = 0
     # Days an archive that could not be read or indexed is kept aside for
     # inspection before it is deleted. It may hold capture data, so it is
     # never kept indefinitely; the longest any upload can exist is
@@ -81,12 +104,14 @@ class AdminConfig:
 
 @dataclass(frozen=True, slots=True)
 class EventsConfig:
-    """First-seen device events for Home Assistant (``first_seen.py``)."""
+    """What Home Assistant is told of single devices, senders and findings."""
 
     # Off by default: once published, Home Assistant's recorder keeps the
     # events for its own retention, outside this service's.
     first_seen: bool = False
     max_per_upload: int = 20
+    # The same for a device for each sender, and for new findings (``home.py``).
+    home_assistant_details: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +214,7 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
         "port",
         "tls_cert",
         "tls_key",
+        "certificate",
         "require_https",
         "trusted_proxies",
         "max_payload_mib",
@@ -207,6 +233,9 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
     tls_key = _optional_path(ingest, "ingest", "tls_key")
     if (tls_cert is None) != (tls_key is None):
         raise ConfigError("ingest.tls_cert and ingest.tls_key must be set together")
+    certificate = ingest.get("certificate", defaults.certificate)
+    if certificate not in CERTIFICATES:
+        raise ConfigError(f"ingest.certificate must be one of {', '.join(CERTIFICATES[1:])}")
     require_https = _bool(ingest, "ingest", "require_https", defaults.require_https)
     trusted_proxies = _networks(ingest, "ingest", "trusted_proxies")
     if require_https and tls_cert is None and not trusted_proxies:
@@ -220,6 +249,7 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
         port=_int(ingest, "ingest", "port", defaults.port, 1, 65535),
         tls_cert=tls_cert,
         tls_key=tls_key,
+        certificate=certificate,
         require_https=require_https,
         trusted_proxies=trusted_proxies,
         max_payload_bytes=_int(ingest, "ingest", "max_payload_mib", 10, 1, 100) * MIB,
@@ -231,14 +261,32 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
     )
 
     storage = _table(
-        raw, "storage", {"data_dir", "max_archive_mib", "retention_days", "quarantine_days"}
+        raw,
+        "storage",
+        {
+            "data_dir",
+            "max_archive_mib",
+            "min_free_mib",
+            "retention_days",
+            "remember_devices_days",
+            "quarantine_days",
+        },
     )
     storage_defaults = StorageConfig()
     storage_config = StorageConfig(
         data_dir=_path(storage, "storage", "data_dir", storage_defaults.data_dir),
-        max_archive_bytes=_int(storage, "storage", "max_archive_mib", 2048, 64, 102_400) * MIB,
+        max_archive_bytes=_int(storage, "storage", "max_archive_mib", 8192, 64, 102_400) * MIB,
+        min_free_bytes=_int(storage, "storage", "min_free_mib", 2048, 0, 102_400) * MIB,
         retention_days=_int(
             storage, "storage", "retention_days", storage_defaults.retention_days, 1, 365
+        ),
+        remember_devices_days=_int(
+            storage,
+            "storage",
+            "remember_devices_days",
+            storage_defaults.remember_devices_days,
+            0,
+            3650,
         ),
         quarantine_days=_int(
             storage, "storage", "quarantine_days", storage_defaults.quarantine_days, 1, 365
@@ -250,12 +298,15 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
     if len(str(socket_path).encode()) > MAX_SOCKET_PATH_BYTES:
         raise ConfigError(f"admin.socket path is longer than {MAX_SOCKET_PATH_BYTES} bytes")
 
-    events = _table(raw, "events", {"first_seen", "max_per_upload"})
+    events = _table(raw, "events", {"first_seen", "max_per_upload", "home_assistant_details"})
     events_defaults = EventsConfig()
     events_config = EventsConfig(
         first_seen=_bool(events, "events", "first_seen", events_defaults.first_seen),
         max_per_upload=_int(
             events, "events", "max_per_upload", events_defaults.max_per_upload, 1, 100
+        ),
+        home_assistant_details=_bool(
+            events, "events", "home_assistant_details", events_defaults.home_assistant_details
         ),
     )
 

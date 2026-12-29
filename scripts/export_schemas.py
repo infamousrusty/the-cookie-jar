@@ -28,6 +28,7 @@ from biscuit_bridge.platform import capabilities as caps  # noqa: E402
 from biscuit_bridge.platform import envelope as env  # noqa: E402
 from biscuit_bridge.platform import observation as obs  # noqa: E402
 from biscuit_bridge.platform import registry as reg  # noqa: E402
+from biscuit_bridge.platform.details import DETAILS  # noqa: E402
 
 CONTRACTS_DIR = REPO / "docs" / "contracts"
 
@@ -103,7 +104,22 @@ def observation_schema() -> dict:
             "accuracy_m": {"type": ["number", "null"]},
             "location_source": {"enum": sorted(obs.LOCATION_SOURCES)},
             "raw": {"type": ["string", "null"], "maxLength": obs.RAW_MAX_BYTES},
+            "detail": {"type": ["object", "null"]},
         },
+        # A kind with a record of its own always carries it; the others never do.
+        "allOf": [
+            *(
+                {
+                    "if": {"properties": {"kind": {"const": kind}}},
+                    "then": {"required": ["detail"], "properties": {"detail": record.schema()}},
+                }
+                for kind, record in sorted(DETAILS.items())
+            ),
+            {
+                "if": {"properties": {"kind": {"enum": sorted(obs.KINDS - DETAILS.keys())}}},
+                "then": {"properties": {"detail": {"type": "null"}}},
+            },
+        ],
     }
 
 

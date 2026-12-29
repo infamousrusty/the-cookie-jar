@@ -52,6 +52,7 @@ from .const import (
     STATUS_CHAR,
     UPDATE_COOLDOWN_SECONDS,
 )
+from .core.health import READ_SECONDS, read_health
 from .core.heard import HeardTable
 from .core.identity import MIN_KEY_BYTES, MacMode, device_words
 from .core.onboarding import extract_firmware, extract_serial
@@ -252,7 +253,7 @@ class BiscuitConnection:
         self._write_lock = asyncio.Lock()  # taken after the other one, never before it
         self._closed = False
         self._keeper = LinkKeeper(
-            hass, address, self.async_connect, self._why_unreachable, self._notify_listeners
+            hass, address, self._async_restore, self._why_unreachable, self._notify_listeners
         )
         self._lines = LineAssembler()
         # Holds nothing until a Home Assistant administrator opens a bounded
@@ -307,6 +308,8 @@ class BiscuitConnection:
         self.connection_source: str = ""  # scanner/proxy name
         self.connect_failures = 0
         self.line_errors = 0
+        # What it said about itself when it came back, for the app's interface only.
+        self.health: dict[str, str] = {}
 
     # -- entity update plumbing -----------------------------------------
 
@@ -340,6 +343,26 @@ class BiscuitConnection:
         """How many seconds the Biscuit is still left to somebody else; 0 when it is not."""
         return 0.0 if self.connected else self._keeper.held_off_for
 
+    @property
+    def pending(self) -> bool:
+        """Whether it was released and is not back yet, also after the ten minutes."""
+        return not self.connected and self._keeper.pending
+
+    async def _async_restore(self) -> None:
+        """Have the link without a command, and read what the Biscuit says about itself."""
+        await self.async_connect()
+        client = self._client
+        if client is None:  # it ended in the same moment
+            return
+        try:
+            async with asyncio.timeout(READ_SECONDS):
+                told = read_health(bytes(await client.read_gatt_char(STATUS_CHAR)))
+        except Exception as exc:  # the link is what counts, and says itself when it ends
+            _LOGGER.debug("the status of Biscuit %s could not be read: %s", self.address, exc)
+            return
+        if client is self._client:
+            self.health = told
+
     async def async_release(self) -> None:
         """Leave the Biscuit to somebody else, the phone app for one, for ten minutes.
 
@@ -352,6 +375,7 @@ class BiscuitConnection:
         # A command that was connecting all the while has taken it back since. It was
         # asked for before the release.
         self._keeper.hold_off(RELEASE_SECONDS)
+        self._notify_listeners()
 
     def _why_unreachable(self) -> BiscuitUnreachableError | None:
         try:

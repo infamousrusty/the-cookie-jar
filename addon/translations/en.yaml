@@ -1,10 +1,5 @@
 ---
 configuration:
-  transport:
-    name: Transport
-    description: >-
-      How the app reaches the Biscuit. "ble" observes and controls over
-      Bluetooth; "uart" is the optional passive serial tap (observe only).
   node_id:
     name: Node ID
     description: >-
@@ -133,17 +128,33 @@ configuration:
       decoder development. Network names, device names, addresses and
       positions are replaced before anything is shown. Nothing is written to
       disk, and a capture is forgotten after 15 minutes.
+  board_ports:
+    name: USB ports with a board on them
+    description: >-
+      For boards other than a Biscuit that are plugged into this machine: a
+      GhostESP board, say, or a Zigbee sniffer. Choose each one's port here,
+      then add the board under Devices in the app. The app can use no other
+      port. Take a board off this list before you unplug it for good: Home
+      Assistant does not start the app while a port on it is missing. A board
+      that is reached over Bluetooth does not go here.
   receiver_enabled:
     name: Enable the upload receiver
     description: >-
       Accept wardrive uploads from nodes over HTTPS on port 8443. Off by
       default. Also give the port a host port under Network, and register
       each node under "Upload nodes" in the app's interface to get its token.
+  receiver_certificate:
+    name: Which certificate the receiver uses
+    description: >-
+      You need none: the app makes its own ("own"), and Home Assistant itself
+      may well be without HTTPS. "ssl" takes the two files below. "auto" takes
+      them if they are there at the first start, else its own, and stays with
+      that. Senders have to be told when it changes.
   receiver_tls_cert:
     name: Receiver certificate
     description: >-
-      Path under /ssl of the certificate (full chain) the upload port serves.
-      The receiver serves HTTPS only and does not start without it.
+      Path under /ssl of your own certificate (full chain), if you have one
+      for this.
   receiver_tls_key:
     name: Receiver private key
     description: Path under /ssl of the private key for that certificate.
@@ -152,6 +163,13 @@ configuration:
     description: >-
       Uploads and the observations indexed from them are deleted after this
       many days (1 to 365).
+  receiver_remember_devices_days:
+    name: Remember devices for (days)
+    description: >-
+      0 forgets a device with the last upload that heard it. A higher number
+      remembers it for that many days after it was last heard (up to 3650):
+      its address, name and kind, and when and how often it was heard, but
+      not where.
   receiver_trusted_proxies:
     name: Trusted reverse proxies
     description: >-
@@ -166,6 +184,44 @@ configuration:
       address, network name or position. Home Assistant's recorder keeps
       these events for its own history period, which the receiver's retention
       does not shorten or delete.
+  receiver_home_assistant_details:
+    name: Show senders and new findings in Home Assistant
+    description: >-
+      Off by default. When on, each device that sends to the receiver becomes
+      a device in Home Assistant: whether it is connected, when its last data
+      came, its open findings, and how many trackers, cameras, networks and so
+      on it heard within the last hour. New findings become events of a "New
+      finding" entity. The names you gave the senders are published, but no
+      address, network name or position. Home Assistant's recorder keeps this
+      for its own history period, which the receiver's retention does not
+      shorten or delete.
+  radio_enabled:
+    name: Switch the radio on
+    description: >-
+      Off by default. Receive with an RTL-SDR stick in a USB socket of this
+      machine: spectrum, waterfall, scanner and FM radio, under "Radio" in the
+      app. Choose the stick there; the app then sets this option and the next
+      one by itself. The radio only receives.
+  radio_stick:
+    name: The radio's USB stick
+    description: >-
+      The one USB device that the app may open. Easier to choose under "Radio"
+      in the app, which lists the sticks that it can use. If the app does not
+      start because this device is missing, plug it in or clear this option.
+  radio_machines:
+    name: Radios on other machines
+    description: >-
+      Off by default. Let another machine, such as a small computer near the
+      antenna, bring its radios into this app over an encrypted connection. Easier
+      to open under "Radio" in the app, which also gives it a port. Each machine
+      joins with a text that works once, and you let it in.
+  radio_decoders:
+    name: Radio decoders
+    description: >-
+      On by default, and used only while the radio is. The programs that make
+      sense of what it picks up, such as weather sensors and aircraft. They wait
+      until you set one up under "Radio" in the app. Switched off, they save
+      about 130 MB of memory.
   map_tile_url:
     name: Map tile server
     description: >-

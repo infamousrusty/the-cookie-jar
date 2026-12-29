@@ -1,0 +1,22 @@
+# The platform for other machines (compose.https.yaml). No port without encryption leads
+# here, so nobody can be kept away from this one.
+#
+# Strict-Transport-Security is left out on purpose. It counts for every port of a name, and
+# the same machine may have Home Assistant at http://NAME:8123, which would be gone.
+import /etc/caddy/Caddyfile
+
+(certificate) {
+	tls /etc/sdr-tls/certificate.pem /etc/sdr-tls/key.pem {
+		protocols tls1.3
+	}
+}
+
+https://{$SDR_SITE}:8461 {
+	import certificate
+	reverse_proxy unix//run/sdr/api/web.sock
+}
+
+https://:8461 {
+	import certificate
+	abort
+}

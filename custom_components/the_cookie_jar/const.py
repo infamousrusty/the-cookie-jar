@@ -29,6 +29,9 @@ CONF_MAC_HASH_KEY = "mac_hash_key"
 
 # Config/option keys
 CONF_ADDRESS = "address"
+# Instead of an address, and then the unique id of an entry without a Biscuit: it
+# loads the integration for the boards that the app reaches through it (ADR-0070).
+ONLY_BOARDS = "boards"
 OPT_ATTACKS_ENABLED = "attacks_enabled"
 OPT_MAC_MODE = "mac_mode"
 OPT_MIN_RSSI = "min_rssi"

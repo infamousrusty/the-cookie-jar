@@ -12,7 +12,7 @@ import json
 import pytest
 
 from wardrive_receiver.events import build_device_event_payload, derive_device_key
-from wardrive_receiver.exports import EXPORT_FIELDS
+from wardrive_receiver.exchange import COLUMNS, REDACTED, share_safe
 from wardrive_receiver.parser import (
     DEFAULT_LIMITS,
     ParserLimits,
@@ -21,11 +21,8 @@ from wardrive_receiver.parser import (
     parse_payload,
 )
 from wardrive_receiver.security import (
-    REDACTED,
     SourceTokenRegistry,
-    apply_export_privacy,
     generate_token,
-    share_safe_export_privacy,
     token_digest,
     valid_token,
 )
@@ -95,7 +92,7 @@ def test_s9_share_safe_redacts_and_coarsens():
             "longitude": -1.234567,
         }
     ]
-    out = share_safe_export_privacy(rows)[0]
+    (out,) = share_safe(rows, 2)
     assert out["mac"] == REDACTED and out["node_mac"] == REDACTED
     assert out["ssid"] == REDACTED
     assert out["note"] is None
@@ -122,33 +119,21 @@ def test_s9_share_safe_leaves_no_way_back_to_the_place():
         "latitude": 1.234,
         "longitude": 2.0,
     }
-    assert set(row) <= set(EXPORT_FIELDS)  # these are the names the file uses
-    out = share_safe_export_privacy([row])[0]
+    assert set(row) <= set(COLUMNS)  # these are the names the file uses
+    (out,) = share_safe([row], 2)
     assert {out[field] for field in cell} == {REDACTED}
     assert out["vendor_prefix"] == REDACTED and out["altitude"] is None
     assert {field: out[field] for field in kept} == kept
     # Nothing is invented for a row that is not a mobile one.
-    bare = share_safe_export_privacy([{"mac": "", "cell_id": None, "nci": ""}])[0]
+    (bare,) = share_safe([{"mac": "", "cell_id": None, "nci": ""}], 2)
     assert bare == {"mac": "", "cell_id": None, "nci": ""}
     assert row["cell_id"] == 87654321  # the evidence copy is untouched
 
 
-def test_s9_granular_flags_are_independent():
-    rows = [{"mac": "aa:bb:cc:dd:ee:ff", "ssid": "x", "note": "n", "cell_id": 7}]
-    only_ssid = apply_export_privacy(rows, suppress_ssids=True)[0]
-    assert only_ssid["ssid"] == REDACTED
-    assert only_ssid["mac"] == "aa:bb:cc:dd:ee:ff"  # not redacted
-    assert only_ssid["note"] == "n"  # not dropped
-    assert only_ssid["cell_id"] == 7
-    only_macs = apply_export_privacy(rows, redact_macs=True)[0]
-    assert (only_macs["mac"], only_macs["cell_id"]) == (REDACTED, 7)
-    only_cells = apply_export_privacy(rows, redact_cells=True)[0]
-    assert (only_cells["mac"], only_cells["cell_id"]) == ("aa:bb:cc:dd:ee:ff", REDACTED)
-
-
 def test_s9_rejects_invalid_coordinate_precision():
-    with pytest.raises(ValueError, match="invalid_coordinate_precision"):
-        apply_export_privacy([], coordinate_precision=9)
+    for decimals in (-1, 3, 9):
+        with pytest.raises(ValueError, match="invalid_coordinate_decimals"):
+            list(share_safe([], decimals))
 
 
 # --- Core credential registry (ingest trust boundary) ---------------------

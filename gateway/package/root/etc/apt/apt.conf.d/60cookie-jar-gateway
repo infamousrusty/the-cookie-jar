@@ -1,0 +1,22 @@
+// Read after 20auto-upgrades and 50unattended-upgrades, so these values win.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+
+APT::Install-Recommends "false";
+APT::Install-Suggests "false";
+
+// Nobody is there to answer a question about a changed settings file: keep ours.
+DPkg::Options { "--force-confdef"; "--force-confold"; };
+
+// Debian has no live patching for its kernel, and a library is in use until every
+// program that holds it has started again. So each update asks for a restart, and
+// the machine takes it at night. A minute without the gateway stops nothing else.
+DPkg::Post-Invoke { "touch /run/reboot-required"; };
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "true";
+Unattended-Upgrade::SyslogEnable "true";

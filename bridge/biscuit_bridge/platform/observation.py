@@ -9,6 +9,8 @@ Validation enforces the trust boundary for untrusted device data: bounded
 numeric ranges, bounded text, no control characters, and a ``raw`` cap. The
 pseudonymisation of ``id`` is the adapter's responsibility; this type records
 which mode was applied via ``id_mode``.
+
+What only one kind of observation has is in ``detail`` (:mod:`.details`).
 """
 
 from __future__ import annotations
@@ -18,11 +20,12 @@ from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
 from . import ids
+from .details import DETAILS, Detail
 from .errors import CommandError
 
 OBSERVATION_VERSION = 1
 
-Kind = Literal["wifi_ap", "wifi_sta", "ble", "bt_classic"]
+Kind = Literal["wifi_ap", "wifi_sta", "ble", "bt_classic", "ieee802154"]
 KINDS: frozenset[str] = frozenset(get_args(Kind))
 
 IdMode = Literal["raw", "hashed", "truncated"]
@@ -31,7 +34,8 @@ ID_MODES: frozenset[str] = frozenset(get_args(IdMode))
 LocationSource = Literal["none", "device_gnss", "survey_fixed"]
 LOCATION_SOURCES: frozenset[str] = frozenset(get_args(LocationSource))
 
-RSSI_MIN, RSSI_MAX = -127, 20
+# A LoRa radio still reads a signal far below what Wi-Fi or Bluetooth can.
+RSSI_MIN, RSSI_MAX = -150, 20
 CHANNEL_MIN, CHANNEL_MAX = 1, 233
 RAW_MAX_BYTES = 512
 SSID_MAX_BYTES = 32
@@ -81,6 +85,7 @@ class LiveObservation:
     accuracy_m: float | None = None
     location_source: LocationSource = "none"
     raw: str | None = None
+    detail: Detail | None = None
     v: int = OBSERVATION_VERSION
 
     def __post_init__(self) -> None:
@@ -123,6 +128,8 @@ class LiveObservation:
                 raise CommandError("bad_observation", "raw longer than 512 bytes")
             if self.id_mode != "raw" and self.id and self.id in self.raw:
                 raise CommandError("bad_observation", "raw leaks the pseudonymised id")
+        if type(self.detail) is not DETAILS.get(self.kind, type(None)):
+            raise CommandError("bad_observation", f"wrong detail for {self.kind}")
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise to the wire form (stable key order)."""
@@ -149,4 +156,5 @@ class LiveObservation:
             "accuracy_m": self.accuracy_m,
             "location_source": self.location_source,
             "raw": self.raw,
+            "detail": self.detail.to_dict() if self.detail is not None else None,
         }

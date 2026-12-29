@@ -6,8 +6,9 @@
 //     so `require-trusted-types-for 'script'` never trips.
 //   * No eval / new Function / inline handlers. The only scripts are this
 //     module and the modules it imports (ui.js, biscuits.js, live.js, data.js,
-//     mapview.js, map.js, settings.js, setup.js, changes.js, capture.js), served
-//     same-origin.
+//     mapview.js, map.js, settings.js, setup.js, changes.js, capture.js, findings.js, radio.js),
+//     served same-origin. The radio's own pages are modules too, fetched from this
+//     app when one of them is opened (radio.js).
 //   * External navigation is scheme-checked before any href is set.
 //
 //   * Every write carries a custom header (see `api`), which the server
@@ -23,14 +24,14 @@
 // ADR-0028) is in live.js, and what is left to set up in Home Assistant
 // (ADR-0034) in setup.js. Settings are in settings.js, the release notes
 // ("What's new", ADR-0017) in changes.js, and recording a Biscuit's lines for
-// decoder development (ADR-0027) in capture.js.
+// decoder development (ADR-0027) in capture.js. The software radio beside the
+// bridge (ADR-0060) has a group of the menu to itself, in radio.js.
 
 import {
   api,
   button,
   confirmButton,
   ERRORS,
-  formatBytes,
   h,
   menuOpen,
   once,
@@ -41,6 +42,7 @@ import {
   saveAsFile,
   SEE_DEVICES,
   stat,
+  storage,
   table,
   viewHeader,
 } from "./ui.js";
@@ -57,6 +59,7 @@ import {
   signalText,
   whyRefused,
 } from "./biscuits.js";
+import { addBoard, boardsCard, boardsShape } from "./boards.js";
 import { DATA_VIEWS } from "./data.js";
 import { mapView } from "./mapview.js";
 import { liveView } from "./live.js";
@@ -64,6 +67,10 @@ import { settingsView } from "./settings.js";
 import { restarting, setupHint, setupStep } from "./setup.js";
 import { changesView } from "./changes.js";
 import { captureView } from "./capture.js";
+import { arrivingView } from "./arriving.js";
+import { findingsView } from "./findings.js";
+import { ownDevicesCard } from "./keeping.js";
+import { isRadio, radioIs, radioNav, radioRoute } from "./radio.js";
 
 // ---------------------------------------------------------------------------
 // Information architecture (one nav; control/* + data/* + system)
@@ -88,6 +95,8 @@ const NAV = [
     label: "Wardrive data",
     items: [
       { id: "data/dashboard", label: "Dashboard", view: DATA_VIEWS.dashboard },
+      { id: "data/live", label: "Arriving now", view: arrivingView },
+      { id: "data/findings", label: "Findings", view: findingsView },
       { id: "data/observations", label: "Observations", view: DATA_VIEWS.observations },
       { id: "data/devices", label: "Device profiles", view: DATA_VIEWS.devices },
       { id: "data/uploads", label: "Uploads", view: DATA_VIEWS.uploads },
@@ -112,6 +121,8 @@ for (const group of NAV) {
   for (const item of group.items) ROUTES.set(item.id, item);
 }
 const DEFAULT_ROUTE = "overview";
+// The radio's group comes after Control, where there is a radio.
+const groups = () => [...NAV.slice(0, 2), ...radioNav(), ...NAV.slice(2)];
 const NO_BISCUIT = "Home Assistant has no Biscuit set up. Add one there under Settings, Devices and services, The Cookie Jar.";
 
 // ---------------------------------------------------------------------------
@@ -121,18 +132,21 @@ const NO_BISCUIT = "Home Assistant has no Biscuit set up. Add one there under Se
 // What a set-up finding means for the app, by the start of its code.
 const FINDING_STOPS = [
   ["HOST-02", "Closes: every page that only administrators may use"],
+  ["HOST-03", "Stops: Biscuits in Home Assistant. Closes: every page that only administrators may use"],
   ["HOST-", "Stops nothing, and leaves the app less protected"],
   ["MQTT-", "Stops: publishing to an MQTT broker"],
   ["BLE-", "Stops: this app's own Bluetooth"],
   ["APP-", "Affects: the part of the app named here"],
+  ["STO-", "Affects: the upload receiver"],
 ];
 
 /**
  * What stops the broker connection (MQTT-*) or the app's own Bluetooth
- * (BLE-*), what is wrong with the system itself (HOST-*), or that a part of the
- * app had to be started again (APP-*). Each comes with the one action that
- * resolves it and the part it affects, so that nobody configures a broker they
- * do not need to get a scan running.
+ * (BLE-*), what is wrong with the system itself (HOST-*), that a part of the
+ * app had to be started again (APP-*), or that a newer release of the app wrote
+ * the receiver's data (STO-*). Each comes with the one action that resolves it
+ * and the part it affects, so that nobody configures a broker they do not need
+ * to get a scan running.
  * The text comes from the bridge and is set as text, never as markup.
  *
  * `reassure(viaHomeAssistant)` says that a Biscuit Home Assistant reaches
@@ -389,41 +403,80 @@ function diagnosticsCard() {
   ]);
 }
 
-/** The one-time token panel. The token is held in the DOM only, until dismissed. */
-function tokenPanel(issued, nodeName, onDismiss) {
-  const token = h("input", {
+/** Where a sender has to send to, as far as this page can know it. */
+function ingestAddress(port) {
+  // What the browser has in its address bar is this machine, unless Home Assistant is
+  // reached from outside through somebody else's name.
+  const relayed = location.hostname.endsWith(".ui.nabu.casa");
+  const host = relayed ? "<address of your Home Assistant at home>" : location.hostname;
+  return "https://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + port + INGEST_PATH;
+}
+
+/** A value to copy, and the button for it. */
+function copyRow(name, value, secret) {
+  const input = h("input", {
     class: "token-field",
-    attrs: { type: "text", readonly: "", "aria-label": "Node token", spellcheck: "false", autocomplete: "off" },
+    attrs: { type: "text", readonly: "", "aria-label": name, spellcheck: "false", autocomplete: "off" },
   });
-  token.value = issued.token;
+  input.value = value;
   const copied = h("span", { class: "muted", attrs: { role: "status" } });
   const copy = button("Copy", async () => {
-    token.select();
+    input.select();
     try {
-      await navigator.clipboard.writeText(token.value);
+      await navigator.clipboard.writeText(input.value);
       copied.textContent = "Copied.";
     } catch {
-      copied.textContent = "Select the token and copy it by hand.";
+      copied.textContent = "Select it and copy it by hand.";
     }
-  });
+  }, secret ? "" : "secondary");
+  return { input, row: h("div", {}, [h("p", { class: "muted", text: name }), h("div", { class: "row" }, [input, copy, copied])]) };
+}
+
+/** How a sender knows that it talks to this app and to nobody else. */
+function certificateRows(certificate) {
+  if (!certificate) return [];
+  if (certificate.kind === "ssl") {
+    return [h("p", { class: "muted", text: "The receiver uses your own certificate from /ssl. A sender checks it like a website's, so give it the name that is in the certificate, not a number." })];
+  }
+  return [
+    h("p", { class: "muted", text: "The receiver has a certificate of its own, so you need none. It is on no list, so the sender has to be told which one it is: Cookie Jar Phone takes the certificate file, a script the fingerprint." }),
+    h("div", { class: "row" }, [button("Save the certificate", () => saveAsFile("cookie-jar-receiver.pem", certificate.pem), "secondary")]),
+    copyRow("Fingerprint of its key, for scripts (curl --insecure --pinnedpubkey)", "sha256//" + certificate.key_sha256).row,
+    copyRow("SHA-256 of the certificate", certificate.sha256).row,
+  ];
+}
+
+/** The one-time token panel. The token is held in the DOM only, until dismissed. */
+function tokenPanel(issued, nodeName, where, onDismiss) {
+  const token = copyRow("Node token", issued.token, true);
   const done = button("I have stored it", () => {
-    token.value = "";
+    token.input.value = "";
     onDismiss();
   }, "secondary");
   return h("div", { class: "card token-card", attrs: { role: "alert" } }, [
     h("h2", { class: "card-title", text: "Token for " + nodeName }),
     h("p", { class: "notice", text: "This token is shown once and cannot be shown again. Store it on the node now. If it is lost, rotate the node's token." }),
-    h("div", { class: "row" }, [token, copy, copied]),
-    h("p", { class: "muted" }, [
-      "The node uploads with the header ",
-      h("code", { text: "Authorization: Bearer <token>" }),
-      " to ",
-      h("code", { text: INGEST_PATH }),
-      " on this app's upload port, over HTTPS.",
-    ]),
+    token.row,
+    where.port
+      ? copyRow("Address to send to", ingestAddress(where.port)).row
+      : h("p", { class: "muted" }, ["The node sends to ", h("code", { text: INGEST_PATH }), " on this app's upload port, over HTTPS."]),
+    h("p", { class: "muted" }, ["A script sends the token in the header ", h("code", { text: "Authorization: Bearer <token>" }), "."]),
+    ...certificateRows(where.certificate),
     h("div", { class: "row" }, [done]),
   ]);
 }
+
+// Why there is no receiver, by the code that it left, and what to do.
+const STOPPED = {
+  options_unusable: "One of the receiver's settings cannot be used. Correct it in this app's Configuration tab and start the app again.",
+  configuration_refused: "One of the receiver's settings cannot be used. Correct it in this app's Configuration tab and start the app again.",
+  certificate_missing: "receiver_certificate is set to ssl, and one of the two files is not there. Set it to own in this app's Configuration tab: the app then makes a certificate, and you need none. Or put both files there.",
+  certificate_unusable: "The certificate or its key cannot be used. Set receiver_certificate to own in this app's Configuration tab, or replace both files. Then start the app again.",
+  certificate_not_made: "The app could not make its certificate. The disk may be full.",
+  state_unusable: "The receiver cannot read its own files. Restore a backup of this app, or report this with the app log.",
+  cannot_start: "The receiver could not open its port or its folder.",
+  crashed: "The receiver ended by itself. It is started again, but not more than five times in a minute. If this stays, start the app again and report it with the app log.",
+};
 
 async function nodesView(main) {
   const statusCard = h("div", { class: "card" }, [h("p", { class: "placeholder", text: "Loading…" })]);
@@ -431,6 +484,7 @@ async function nodesView(main) {
   const message = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
   const listCard = h("div", { class: "card" });
   const formCard = h("div", { class: "card" });
+  const own = ownDevicesCard();
   const supportCard = diagnosticsCard();
   supportCard.hidden = true;
   render(main, [
@@ -439,14 +493,93 @@ async function nodesView(main) {
     tokenSlot,
     formCard,
     listCard,
+    own.card,
     supportCard,
   ]);
+
+  // Where to send to, and the certificate, for whoever gets a token on this page.
+  let where = {};
+  let controls = [];
+  let wasLocked = false;
 
   const say = (text) => {
     message.textContent = text || "";
   };
+
+  function lockForm(why) {
+    for (const control of controls) control.disabled = Boolean(why);
+    // What the last action came to stays, unless this is about the form as a whole.
+    if (why || wasLocked) say(why);
+    wasLocked = Boolean(why);
+  }
+
+  /** Look again soon, while this page is open. */
+  function again(after = 3000) {
+    setTimeout(() => {
+      if (statusCard.isConnected) load();
+    }, after);
+  }
+
+  /** The app starts again with other settings: until it is back nothing answers. */
+  async function turn(body, slot) {
+    const r = await api("POST", "api/receiver/switch", body);
+    if (!r.ok) {
+      slot.textContent = r.error;
+      return;
+    }
+    render(statusCard, h("p", { class: "placeholder", text: "The app starts again. This page comes back by itself in about half a minute." }));
+    again(15000);
+  }
+
+  function portInput(value) {
+    const port = h("input", { attrs: { type: "number", min: "1024", max: "65535", step: "1" } });
+    port.value = String(value);
+    return port;
+  }
+
+  function switchOn(s) {
+    const told = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
+    const port = portInput(s.port || 8443);
+    return [
+      h("div", { class: "stat-grid" }, [stat("Receiver", "off")]),
+      h("p", { text: "The receiver takes what phones, boards and scripts send, during a drive or after it. It needs no certificate and no HTTPS on your Home Assistant: it makes its own." }),
+      s.can_switch
+        ? h("div", { class: "filters" }, [
+          s.port ? null : field("Port on this machine", port),
+          h("div", { class: "row" }, [confirmButton("Switch it on", "Confirm: the app starts again", () => turn({ on: true, port: Number(port.value) }, told))]),
+        ])
+        : h("p", { class: "muted", text: "Turn on receiver_enabled where this app is set up." }),
+      told,
+    ];
+  }
+
+  /** What leads to the receiver, and what is in the way of it. */
+  function reachRows(s) {
+    const rows = [];
+    if (s.certificate && s.certificate.kind === "ssl_missing") {
+      rows.push(h("p", { class: "notice", text: "Your certificate in /ssl is gone. Until it is back the receiver uses one of its own, which your senders do not know and refuse. To keep to that one, set receiver_certificate to own and give it to them." }));
+    }
+    if (s.port) {
+      rows.push(copyRow("Address to send to", ingestAddress(s.port)).row);
+    } else if (s.can_switch) {
+      const told = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
+      const port = portInput(8443);
+      rows.push(
+        h("p", { class: "notice", text: "The receiver runs, but no port of this machine leads to it, so nothing can reach it from outside." }),
+        h("div", { class: "filters" }, [
+          field("Port on this machine", port),
+          h("div", { class: "row" }, [confirmButton("Open the port", "Confirm: the app starts again", () => turn({ on: true, port: Number(port.value) }, told))]),
+        ]),
+        told,
+      );
+    }
+    const about = certificateRows(s.certificate && s.certificate.kind === "ssl_missing" ? null : s.certificate);
+    if (about.length) rows.push(h("details", {}, [h("summary", { text: "What a sender has to know about the certificate" }), ...about]));
+    return rows;
+  }
+
   const showToken = (issued, name) => {
-    render(tokenSlot, tokenPanel(issued, name, () => render(tokenSlot, [])));
+    render(tokenSlot, tokenPanel(issued, name, where, () => render(tokenSlot, [])));
     reveal(tokenSlot);
   };
 
@@ -461,31 +594,33 @@ async function nodesView(main) {
     await load();
   }
 
-  function nodeRow(node) {
+  function nodeRow(node, canChange) {
     const base = "api/receiver/nodes/" + encodeURIComponent(node.source_id);
     return [
       h("div", {}, [h("div", { text: node.name }), h("div", { class: "muted mono", text: node.source_id })]),
       h("span", { class: "pill " + (node.enabled ? "ok" : "warn"), text: node.enabled ? "enabled" : "disabled" }),
       node.quota_per_hour + " / hour",
-      h("div", { class: "actions" }, [
+      canChange ? h("div", { class: "actions" }, [
         confirmButton("Rotate token", "Confirm: old token stops working", () =>
           act(api("POST", base + "/rotate"), (issued) => showToken(issued, node.name)), "secondary"),
         button(node.enabled ? "Disable" : "Enable", () =>
           act(api("PATCH", base, { enabled: !node.enabled })), "secondary"),
         confirmButton("Revoke", "Confirm revoke", () => act(api("DELETE", base)), "danger"),
-      ]),
+      ]) : "",
     ];
   }
 
   function renderForm() {
     const name = h("input", { id: "node-name", attrs: { type: "text", maxlength: "64", required: "", autocomplete: "off" } });
     const quota = h("input", { id: "node-quota", attrs: { type: "number", min: "1", max: "10000", step: "1", placeholder: "60" } });
+    const register = h("button", { class: "btn", text: "Register", attrs: { type: "submit" } });
+    controls = [name, quota, register];
     const form = h("form", {}, [
       h("h2", { class: "card-title", text: "Register a node" }),
       h("div", { class: "filters" }, [
         field("Name", name),
         field("Uploads per hour", quota),
-        h("div", { class: "row" }, [h("button", { class: "btn", text: "Register", attrs: { type: "submit" } })]),
+        h("div", { class: "row" }, [register]),
       ]),
       message,
     ]);
@@ -502,6 +637,16 @@ async function nodesView(main) {
     render(formCard, form);
   }
 
+  /** Why every upload is refused now, as an error code; "" if none is for that reason. */
+  function refusal(st) {
+    if (st.index_version || st.nodes_version) return "data_from_newer_release";
+    if (st.index_damaged) return "index_damaged";
+    if (st.index_being_rebuilt) return "index_being_rebuilt";
+    if (st.disk_full) return "not_enough_disk_space";
+    if (st.quota_reached) return "archive_quota_exceeded";
+    return st.backup_running ? "backup_running" : "";
+  }
+
   async function load() {
     const r = await api("GET", "api/receiver");
     if (!r.ok) {
@@ -510,41 +655,54 @@ async function nodesView(main) {
       return;
     }
     const s = r.data;
+    where = { port: s.port, certificate: s.certificate };
+    // The form is always here. What it needs is said above it, not found out by its absence.
+    formCard.hidden = false;
+    lockForm(!s.enabled ? "Switch the receiver on first." : !s.reachable ? "The receiver has to run first." : "");
+    if (s.enabled) own.load();
     if (!s.enabled) {
-      render(statusCard, h("p", { class: "placeholder", text: "The receiver is not enabled. Turn it on in this app's configuration to accept uploads from nodes." }));
-      formCard.hidden = true;
+      render(statusCard, switchOn(s));
       listCard.hidden = true;
       supportCard.hidden = true;
       return;
     }
     if (!s.reachable) {
+      const why = s.stopped || {};
       render(statusCard, [
-        h("div", { class: "stat-grid" }, [stat("Receiver", "not answering", "warn")]),
-        h("p", { class: "placeholder", text: "The receiver is enabled but not answering. It may still be starting, or it refused its configuration: check the app log." }),
+        h("div", { class: "stat-grid" }, [stat("Receiver", why.code ? "stopped" : "starting", "warn")]),
+        h("p", { text: STOPPED[why.code] || "The receiver is starting. If this stays for more than a minute, the app log says why." }),
+        why.text ? h("p", { class: "muted mono", text: why.text }) : null,
       ]);
-      formCard.hidden = true;
       listCard.hidden = true;
       supportCard.hidden = true;
+      if (!why.code || why.code === "crashed") again();
       return;
     }
-    formCard.hidden = false;
+    const st = s.status || {};
+    const reason = refusal(st);
+    const newer = reason === "data_from_newer_release";
+    // Without the index, which has the audit log, no node can be changed either.
+    const locked = newer || reason === "index_damaged" || reason === "index_being_rebuilt";
+    if (locked) lockForm(newer ? "Not until the app is updated." : "Not until the index is there again.");
     listCard.hidden = false;
     supportCard.hidden = false;
-    const st = s.status || {};
-    render(statusCard, h("div", { class: "stat-grid" }, [
-      stat("Receiver", "running", "ok"),
+    render(statusCard, [h("div", { class: "stat-grid" }, [
+      reason ? stat("Receiver", "refusing uploads", "warn") : stat("Receiver", "running", "ok"),
       stat("Nodes", String(s.sources.length)),
       stat("Uploads held", String(st.uploads ?? "—")),
       stat("Observations", String(st.observations ?? "—")),
-      stat("Archive", formatBytes(st.archive_bytes) + " of " + formatBytes(st.max_archive_bytes)),
-      stat("Kept for", (st.retention_days ?? "—") + " days"),
-      stat("Quarantined", String(st.quarantined ?? 0), st.quarantined ? "warn" : ""),
-    ]));
+      stat("Storage used", storage(st)),
+      // Without the index nobody knows what is due.
+      st.index_version ? stat("Kept for", "nothing is deleted now", "warn") : stat("Kept for", (st.retention_days ?? "—") + " days"),
+      stat("Quarantined", String(st.quarantined ?? "—"), st.quarantined ? "warn" : ""),
+    ]), reason ? h("p", { class: "placeholder", text: ERRORS[reason] }) : null, ...reachRows(s)]);
     if (!s.sources.length) {
-      render(listCard, h("p", { class: "placeholder", text: "No nodes yet. Until one is registered, every upload is refused." }));
+      render(listCard, h("p", { class: "placeholder", text: locked
+        ? "No nodes can be shown or registered until " + (newer ? "the app is updated." : "the index is there again.")
+        : "No nodes yet. Until one is registered, every upload is refused." }));
       return;
     }
-    render(listCard, table(["Node", "State", "Quota", ""], s.sources.map(nodeRow), "Upload nodes"));
+    render(listCard, table(["Node", "State", "Quota", ""], s.sources.map((node) => nodeRow(node, !locked)), "Upload nodes"));
   }
 
   renderForm();
@@ -813,6 +971,16 @@ function remoteShape(remote, catalogue) {
   ]);
 }
 
+/** What a Biscuit said about itself when it came back, in its own words; null when it said nothing. */
+function healthTable(health) {
+  const rows = Object.entries(health || {});
+  if (!rows.length) return null;
+  return h("div", {}, [
+    h("p", { class: "muted", text: "What the Biscuit said about itself when it came back:" }),
+    h("dl", { class: "details" }, rows.flatMap(([name, value]) => [h("dt", { text: name }), h("dd", { text: value })])),
+  ]);
+}
+
 /** The figures of one Biscuit behind Home Assistant, redrawn on every refresh. */
 function remoteFigures(d) {
   const link = linkState(d);
@@ -823,6 +991,8 @@ function remoteFigures(d) {
       stat("Scan", scanLabel(d.scan_state), isScanning(d.scan_state) ? "ok" : ""),
       ...countStats(d.counts),
     ]),
+    d.pending && !d.connected ? h("p", { class: "notice", text: d.name + " " + pendingText(d.released_for) }) : null,
+    healthTable(d.health),
     h("div", { class: "muted mono", text: d.address + (d.firmware ? " · firmware " + d.firmware : "") }),
     h("div", { class: "muted", text: (PATH_LABELS[d.connection_path] || PATH_LABELS.unknown) + (d.proxy ? " (" + d.proxy + ")" : "") }),
   ];
@@ -945,10 +1115,7 @@ function waitingText(link) {
   if (link.state === "reconnecting") {
     return "Connecting to " + link.address + " again. The app keeps trying by itself, at least once a minute.";
   }
-  if (link.state === "released") {
-    const minutes = Math.max(1, Math.ceil(link.released_for / 60));
-    return link.address + " is released, so that the Biscuit's phone app or another program can use it. This app takes it back in " + (minutes === 1 ? "a minute" : minutes + " minutes") + ".";
-  }
+  if (link.state === "pending") return link.address + " " + pendingText(link.released_for);
   return "";
 }
 
@@ -1021,7 +1188,7 @@ function localCard(local, catalogue, refresh, notes, kept) {
   }
   const waiting = h("p", { class: "notice", attrs: { role: "status" } });
   if (!local.connected && local.link.address) {
-    const released = local.link.state === "released";
+    const released = local.link.state === "pending";
     children.push(waiting, h("div", { class: "row" }, [
       released ? linkButton("Connect now", { command: "connect", address: local.link.address }) : null,
       linkButton(released ? "Do not take it back" : "Stop trying", { command: "disconnect" }),
@@ -1043,11 +1210,14 @@ function localCard(local, catalogue, refresh, notes, kept) {
       // A question about a Biscuit that has gone is not one any more.
       if (next.connected !== local.connected) for (const each of el.querySelectorAll(".armed")) each.disarm();
       render(live, next.connected === local.connected
-        ? h("div", { class: "stat-grid" }, [
-          stat("Connected to", next.connected, "ok"),
-          stat("Scan", scanLabel(next.scan_state), isScanning(next.scan_state) ? "ok" : ""),
-          ...countStats(next.counts),
-        ])
+        ? [
+          h("div", { class: "stat-grid" }, [
+            stat("Connected to", next.connected, "ok"),
+            stat("Scan", scanLabel(next.scan_state), isScanning(next.scan_state) ? "ok" : ""),
+            ...countStats(next.counts),
+          ]),
+          healthTable(next.health),
+        ]
         // Only while a rebuild is held back: never leave old figures standing.
         : h("p", { class: "notice", text: "No longer connected to " + local.connected + "." }));
     }
@@ -1075,12 +1245,17 @@ async function devicesView(main) {
   const heldSlot = h("div");
   const remoteSlot = h("div");
   const localSlot = h("div", {}, [h("div", { class: "card" }, [h("p", { class: "placeholder", text: "Loading…" })])]);
+  const boardsSlot = h("div");
+  const adding = addBoard(() => load());
+  adding.el.hidden = true;
   render(main, [
-    ...viewHeader("Devices", "Every Biscuit this app can drive: in range of its own Bluetooth, or connected to Home Assistant through a proxy."),
+    ...viewHeader("Devices", "Every device this app can drive: Biscuits in range of its own Bluetooth or behind Home Assistant's, and other boards."),
     staleSlot,
     heldSlot,
     remoteSlot,
     localSlot,
+    boardsSlot,
+    adding.el,
     h("p", { class: "muted", text: "What a scan sees can be personal data. Use it only within an authorised scope, and keep it no longer than you need." }),
   ]);
   // Kept across a rebuild of a card, per Biscuit: its status line, and the
@@ -1139,7 +1314,11 @@ async function devicesView(main) {
     last = r.data;
     const catalogue = last.catalogue || [];
     const local = last.local;
+    const { boards } = last;
+    adding.el.hidden = !boards || boards.read_only;
+    if (boards) adding.update(boards);
     const held = [
+      boards ? draw("boards", boardsSlot, boardsShape(boards), () => boardsCard(boards, load, { notes: (id) => noteLine(notes, id), keyed, cardTitle }), boards) : false,
       drawRemote(last),
       draw("local", localSlot, localShape(local, catalogue), () => localCard(local, catalogue, load, notes, kept), local),
     ];
@@ -1167,7 +1346,7 @@ async function devicesView(main) {
 // ---------------------------------------------------------------------------
 
 function buildNav(navEl, activeId) {
-  const groups = NAV.map((group) => {
+  const built = groups().map((group) => {
     const children = [];
     if (group.label) children.push(h("div", { class: "nav-group-label", text: group.label }));
     for (const item of group.items) {
@@ -1181,16 +1360,20 @@ function buildNav(navEl, activeId) {
     }
     return h("div", { class: "nav-group" }, children);
   });
-  render(navEl, groups);
+  render(navEl, built);
 }
 
-/** The route and its parameters: "#/data/observations?radio_type=BLE". */
+/**
+ * The route and its parameters: "#/data/observations?radio_type=BLE". `id` is the route's
+ * place in the menu, which for a page of the radio is not all of its address.
+ */
 function currentRoute() {
   const raw = (location.hash || "").replace(/^#\/?/, "");
   const cut = raw.indexOf("?");
   const id = cut < 0 ? raw : raw.slice(0, cut);
   const params = new URLSearchParams(cut < 0 ? "" : raw.slice(cut + 1));
-  return ROUTES.has(id) ? { id, params } : { id: DEFAULT_ROUTE, params: new URLSearchParams() };
+  const route = ROUTES.get(id) || radioRoute(id);
+  return route ? { id: route.id, route, params } : { id: DEFAULT_ROUTE, route: ROUTES.get(DEFAULT_ROUTE), params: new URLSearchParams() };
 }
 
 /**
@@ -1205,17 +1388,18 @@ function receiverOffView(label) {
     h("div", { class: "card" }, [
       h("h2", { class: "card-title", text: "The upload receiver is off" }),
       h("p", { text: "A wardrive node is a device that records while you travel and uploads its files here afterwards. These pages show those files. Scanning with a Biscuit does not need them." }),
-      h("p", { class: "muted", text: "To receive uploads, turn on receiver_enabled in the app's Configuration tab in Home Assistant. It needs a TLS certificate and a published port; the app's documentation has the steps." }),
-      h("div", { class: "row" }, [h("a", { class: "btn", href: DEVICES_ROUTE, text: "Scan with a Biscuit" })]),
+      h("p", { class: "muted", text: "To receive uploads, or to add a file here yourself, switch the receiver on under Upload nodes." }),
+      h("div", { class: "row" }, [h("a", { class: "btn", href: "#/data/nodes", text: "Upload nodes" }), h("a", { class: "btn", href: DEVICES_ROUTE, text: "Scan with a Biscuit" })]),
     ]),
   ];
 }
 
 let navigations = 0;
+// What the page that is shown has to end when it is left, if it said so.
+let leavePage = null;
 
 async function routeTo(main, navEl) {
-  const { id, params } = currentRoute();
-  const route = ROUTES.get(id);
+  const { id, route, params } = currentRoute();
   const mine = ++navigations;
   const current = () => mine === navigations;
   buildNav(navEl, id);
@@ -1227,10 +1411,16 @@ async function routeTo(main, navEl) {
   if (id.startsWith("data/")) {
     const receiver = await api("GET", "api/receiver");
     if (!current()) return;
-    if (receiver.ok && receiver.data.enabled === false) view = () => receiverOffView(route.label);
+    // Where it can be switched on is no place to say only that it is off.
+    if (id !== "data/nodes" && receiver.ok && receiver.data.enabled === false) view = () => receiverOffView(route.label);
   }
+  if (leavePage) leavePage();
+  leavePage = null;
   render(main, page);
-  const result = view(page, params);
+  // A page that keeps something going says how it ends. If it says so after it was left,
+  // that is now.
+  const visit = { onLeave: (end) => (current() ? (leavePage = end) : end()) };
+  const result = view(page, params, visit);
   // A view either renders into the page itself (async, live) or returns nodes.
   if (result && result.then) {
     await result;
@@ -1243,14 +1433,16 @@ async function routeTo(main, navEl) {
   document.title = "The Cookie Jar — " + route.label;
 }
 
+/** What the app says about itself when the page opens: its name, and whether it has a radio. */
 async function loadNodeName(statusEl) {
-  // Not fatal when it fails: the header label is cosmetic.
+  // Not fatal when it fails: the header label is cosmetic, and the radio's pages are missing.
   const r = await api("GET", "api/overview");
-  if (!r.ok) return;
+  if (!r.ok) return false;
   const s = r.data;
   statusEl.textContent = [s.name || "node", s.transport, s.version ? "version " + s.version : ""]
     .filter(Boolean)
     .join(" · ");
+  return radioIs(s.radio);
 }
 
 // ---------------------------------------------------------------------------
@@ -1261,7 +1453,7 @@ function main() {
   const view = document.getElementById("view");
   const nav = document.getElementById("nav");
   const status = document.getElementById("node-status");
-  loadNodeName(status);
+  const known = loadNodeName(status);
   // With large text the name takes two lines. What keeps clear of it asks for
   // the height it has.
   const header = document.querySelector(".app-header");
@@ -1304,7 +1496,10 @@ function main() {
     view.focus();
   });
   if (!location.hash) location.replace("#/" + DEFAULT_ROUTE);
-  go();
+  // An address of the radio means nothing before the app has said whether it has one. Every
+  // other page is shown at once, and the menu gets the radio's group when that is known.
+  if (isRadio(location.hash.replace(/^#\/?/, ""))) known.then(go);
+  else go().then(() => known).then((radio) => radio && buildNav(nav, currentRoute().id));
 }
 
 main();

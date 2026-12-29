@@ -300,7 +300,11 @@ Paths marked *(proposed)* do not exist yet; unmarked paths were verified.
    the v10 step. So (1) every v10 step checks for the column before
    `ALTER TABLE` (idempotent), and (2) this PR adds a guard that refuses to
    open a DB whose `schema_version` is higher than the code's (finding
-   `STO-05`), protecting every later downgrade. Downgrade to alpha.6 itself
+   `STO-05`), protecting every later downgrade. *Part (2) is done, ahead of
+   this PR, for the index and the receiver's three state files: the receiver
+   starts and says what is wrong instead of ending, and changes nothing
+   ([details](../../../receiver/README.md#data-from-a-newer-release)). The new
+   version raises `DB_SCHEMA_VERSION`, nothing else.* Downgrade to alpha.6 itself
    stays "restore the pre-upgrade backup" (documented).
 10. **Security.** Admin socket only; the ingest port 404s `/v1/live/*`
     (test). Identifiers minimised in the bridge before sending. Storage
@@ -529,6 +533,11 @@ Paths marked *(proposed)* do not exist yet; unmarked paths were verified.
 
 ## PR-08: Interchange formats — WiGLE 1.6 and GeoJSON export, import provenance
 
+*Status, December 2026: the two formats are built, not quite as planned here
+([ADR-0044](../decisions/0044-an-export-says-what-it-is-and-can-be-read-again.md)): WiGLE's
+CSV is an evidence export, and names that a spreadsheet would run are left out of it. What
+WiGLE's first line says of the program is not kept on import yet.*
+
 1. **Objective.** Export observations (or a survey) as WiGLE CSV 1.6 and
    GeoJSON; capture `appRelease`/`model`/`device` from WiGLE pre-headers on
    import; fixture corpus for Marauder/GhostESP/Piglet/Biscuit WiGLE files.
@@ -708,7 +717,10 @@ Paths marked *(proposed)* do not exist yet; unmarked paths were verified.
    receiver CLI that checkpoints WAL and pauses writes (bounded 60 s);
    start-up `PRAGMA integrity_check` (quick_check for large DBs) with
    quarantine+rebuild path; disk-free floor (default 512 MiB) → stop live
-   persistence, finding `STO-04`, keep uploads refused with 507; chaos tests
+   persistence, finding `STO-04`, keep uploads refused with 507 (*the backup hooks,
+   the check at the start with the way to make the index anew, and the disk floor for
+   uploads, 2 GiB, are done ahead of this PR:
+   [ADR-0041](../decisions/0041-a-full-disk-a-damaged-index-and-a-backup.md)*); chaos tests
    (receiver kill, broker loss, USB unplug storm, HA restart stand-in, clock
    jump); performance test (sustained 500 obs/s from 4 sessions for 10 min on
    CI amd64: no unbounded memory, loop lag p99 < 250 ms); diagnostics: device

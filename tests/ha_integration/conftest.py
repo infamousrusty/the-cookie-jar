@@ -16,6 +16,8 @@ REPO = Path(__file__).resolve().parents[2]
 for folder in (REPO / "bridge", REPO):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
+# The app's stand-ins for boards. Last: some of its test helpers have the names of ours.
+sys.path.append(str(REPO / "bridge" / "tests"))
 
 # Import it now. The test core later puts its own configuration directory,
 # which also holds a ``custom_components`` package, at the front of sys.path;
@@ -24,7 +26,9 @@ from fakes import FakeClock, FakeLink  # noqa: E402
 from homeassistant.setup import async_setup_component  # noqa: E402
 
 import custom_components.the_cookie_jar  # noqa: E402, F401
+from biscuit_bridge.ha_boards import HaBoards  # noqa: E402
 from biscuit_bridge.ha_devices import HaDevices  # noqa: E402
+from biscuit_bridge.supervisor import Access, Way  # noqa: E402
 from custom_components.the_cookie_jar import coordinator  # noqa: E402
 from custom_components.the_cookie_jar import link as keeper  # noqa: E402
 
@@ -81,7 +85,7 @@ def expected_lingering_timers(request) -> bool:
     The timer finds the socket closed and does nothing; the harness only sees
     that it is there. Only the app's client leaves one.
     """
-    return "app_client" in request.fixturenames
+    return bool({"app_client", "app_boards"} & set(request.fixturenames))
 
 
 @pytest.fixture
@@ -89,6 +93,16 @@ async def app_client(hass, aiohttp_client, hass_access_token, socket_enabled):
     """The app's Home Assistant client, on this core's WebSocket."""
     assert await async_setup_component(hass, "websocket_api", {})
     server = (await aiohttp_client(hass.http.app)).server
-    client = HaDevices(hass_access_token, str(server.make_url("/api/websocket")))
+    here = Way(token=hass_access_token, host=server.host, port=server.port)
+    client = HaDevices(Access(here), "/api/websocket")
     yield client
     await client.close()
+
+
+@pytest.fixture
+async def app_boards(hass, aiohttp_client, hass_access_token, socket_enabled):
+    """The app's way to boards through Home Assistant, on this core's WebSocket."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    server = (await aiohttp_client(hass.http.app)).server
+    here = Way(token=hass_access_token, host=server.host, port=server.port)
+    return HaBoards(Access(here), "/api/websocket")

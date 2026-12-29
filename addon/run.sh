@@ -15,9 +15,9 @@
 #
 # Which broker is used is decided by the bridge, not here: this script passes
 # on mqtt_connection and the broker options as they are. For the homeassistant
-# profile the bridge reads the announced broker from the Supervisor itself,
-# with the SUPERVISOR_TOKEN this container was started with, so the service
-# password is never written anywhere. The broker's certificates are not
+# profile the bridge reads the announced broker from the Supervisor itself, over
+# the socket or with the token this container was started with (SUPERVISOR_SOCKET,
+# SUPERVISOR_TOKEN), so the service password is never written anywhere. The broker's certificates are not
 # checked here either. A setting the bridge cannot use stops the broker
 # connection, not the app: the interface stays up and says what is missing
 # (set-up findings).
@@ -59,6 +59,13 @@ ingress_gateway="172.30.32.2"
 # administration. Only the admin UI uses it, and only when the receiver is
 # enabled; receiver.sh renders the same path, and a test keeps the two equal.
 receiver_socket="/run/wardrive-receiver/admin.sock"
+# The radio (radio.sh, six more s6 services): where its interface answers, which
+# a test compares with radio.sh, and the files of its pages in the image.
+radio_socket="/srv/radio/run/api/web.sock"
+radio_pages="/app/radio_console"
+# Where the bridge waits for the serial devices of other machines (ADR-0083). The
+# radio's controller calls there, at the same path in its own settings.
+gateway_socket="/srv/radio/run/serial/bridge.sock"
 
 # -- non-secret configuration -------------------------------------------------
 # @json yields a double-quoted, escaped string, which is also a valid TOML basic
@@ -68,12 +75,16 @@ tmp="$(mktemp "${config}.XXXXXX")"
 trap 'rm -f "${tmp}"' EXIT
 jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   --arg receiver_socket "${receiver_socket}" \
-  --arg integration_status "${integration_status}" '
+  --arg integration_status "${integration_status}" \
+  --arg radio_socket "${radio_socket}" --arg radio_pages "${radio_pages}" \
+  --arg gateway_socket "${gateway_socket}" '
   def str: if type == "string" then @json | gsub("\u007f"; "\\u007f")
            else error("expected a string, got \(type)") end;
   def opt: if . == null or . == "" then empty else str end;
   def int: if type == "number" and . == floor then tostring
            else error("expected an integer, got \(type)") end;
+  def list(item): if type == "array" then "[" + (map(item) | join(", ")) + "]"
+                  else error("expected a list, got \(type)") end;
   def bool: if type == "boolean" then tostring else error("expected a boolean, got \(type)") end;
   # An install made before this option existed has no value for it: that is
   # "ask", never a profile chosen for the operator.
@@ -81,7 +92,6 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
 
   "# Rendered from options.json by run.sh on every start. Do not edit.",
   "addon = true",
-  "transport = \(.transport | str)",
   "",
   "[ble]",
   "discover_interval = \(.ble_discover_interval | int)",
@@ -117,6 +127,14 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   # Absent in options saved before the option existed: off.
   "enabled = \(.capture_enabled == true)",
   "",
+  "[boards]",
+  "registry = \("\($data_dir)/devices.json" | str)",
+  # Absent in options saved before the option existed: none.
+  "ports = \(.board_ports // [] | list(str))",
+  # Other machines come in through the gate of the radio, so both options count.
+  (if .radio_enabled == true and .radio_machines == true
+    then "gateways = \($gateway_socket | str)" else empty end),
+  "",
   "[homeassistant]",
   "devices = true",
   "sidebar_marker = \("\($data_dir)/sidebar-entry-added" | str)",
@@ -134,9 +152,24 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "[node]",
   "node_id = \(.node_id | str)",
   "name = \(.name | str)",
+  "",
+  "[receiver]",
+  # Also while the receiver is off: what was announced is taken back then.
+  "announced = \("\($data_dir)/senders-announced.json" | str)",
   (if (.receiver_enabled | bool) == "true"
-   then "", "[receiver]", "admin_socket = \($receiver_socket | str)"
-   else empty end)
+   then "admin_socket = \($receiver_socket | str)",
+     "keeping = \("\($data_dir)/keeping.json" | str)"
+   else empty end),
+  "",
+  "[radio]",
+  # The app can switch it on by itself, so it is offered while it is off. Absent
+  # in options saved before the options existed: off, and no stick.
+  "offered = true",
+  "pages = \($radio_pages | str)",
+  "remembered = \("\($data_dir)/radio-stick" | str)",
+  (.radio_stick | opt | "stick = \(.)"),
+  (if .radio_enabled == true then "socket = \($radio_socket | str)" else empty end),
+  "machines = \(.radio_enabled == true and .radio_machines == true)"
 ' "${options}" >"${tmp}"
 mv "${tmp}" "${config}"
 trap - EXIT

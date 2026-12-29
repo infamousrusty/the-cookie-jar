@@ -25,7 +25,6 @@ from hypothesis import strategies as st
 
 from wardrive_receiver import database as database_module
 from wardrive_receiver.database import (
-    DB_SCHEMA_VERSION,
     WardriveDatabase,
     device_key,
     lookup_fingerprint,
@@ -37,6 +36,7 @@ from wardrive_receiver.lookup_lists import (
     require_pin,
     verify_document,
 )
+from wardrive_receiver.schema import DB_SCHEMA_VERSION, DEVICE_KEY_SQL
 
 RULE = {
     "id": "remote.test",
@@ -279,37 +279,33 @@ def test_each_candidate_is_one_probe_of_the_device_index(tmp_path, monkeypatch):
         {"MAC": "AA:BB:CC:00:00:01", "Type": "BLE"},  # new on another technology
     ]
     assert len(_new(db, rows)) == 2
+    # Three distinct devices in the upload, however much is indexed: for each a look whether
+    # there is a record of it, and for the two new ones whether their network ever asked not
+    # to be mapped.
+    asks = [sql for sql in traced.statements if sql.startswith("SELECT 1 FROM devices")]
     reads = traced.reading_observations()
-    # Three distinct devices in the upload, however much is indexed: one read for
-    # each, and for the two new ones another, whether their network ever asked
-    # not to be mapped.
-    assert len(reads) == 5
+    assert (len(asks), len(reads)) == (3, 2)
     with db._connect() as connection:
-        for statement in reads:
+        for statement in asks + reads:
             plan = " ".join(
                 str(row["detail"]) for row in connection.execute(f"EXPLAIN QUERY PLAN {statement}")
             )
             # Every term is answered by an index: the key and the technology.
             assert (
-                "INDEX idx_obs_address (<expr>=? AND technology=?)" in plan
-                or "INDEX idx_obs_opted_out (<expr>=?)" in plan
+                "sqlite_autoindex_devices_1 (technology=? AND address_key=?)" in plan
+                or "INDEX idx_obs_key_opted_out (<expr>=?)" in plan
             ), plan
             assert "SCAN" not in plan.upper(), plan
 
 
-def test_without_its_index_the_lookup_fails_and_never_reads_the_table_instead(tmp_path):
-    """The cost is a condition of the statement, not a hope about the planner."""
+def test_a_device_that_is_remembered_is_not_new(tmp_path):
     db = _database(tmp_path)
-    _ingest(db, [_wifi("AA:BB:CC:00:00:01")])
-    with db._connect() as connection:
-        connection.execute("DROP INDEX idx_obs_address")
-    with pytest.raises(sqlite3.OperationalError):
-        _ingest(db, [_wifi("AA:BB:CC:00:00:02")])
-    # The refused upload left nothing behind, and a start puts the index back.
-    assert _rows(db, "SELECT COUNT(*) FROM uploads")[0][0] == 1
-    assert _rows(db, "SELECT COUNT(*) FROM observations")[0][0] == 1
-    db.initialize_sync()
-    assert _new(db, [_wifi("AA:BB:CC:00:00:02")]) == [("WIFI", "AA:BB:CC:00:00:02")]
+    upload_id, _ = _ingest(db, [_wifi("AA:BB:CC:00:00:01")])
+    assert db.delete_rows_sync(upload_id, float("inf"), is_remembered=True)
+    assert db.delete_upload_sync(upload_id)
+    assert _new(db, [_wifi("AA:BB:CC:00:00:01"), _wifi("AA:BB:CC:00:00:02")]) == [
+        ("WIFI", "AA:BB:CC:00:00:02")
+    ]
 
 
 def test_nothing_reads_the_index_for_devices_unless_asked(tmp_path, monkeypatch):
@@ -342,9 +338,10 @@ def test_the_python_form_of_a_device_key_is_the_one_sqlite_computes(text):
 
 def _as_version_8(db: WardriveDatabase) -> None:
     with db._connect() as connection:
-        connection.execute("DROP INDEX idx_obs_address")
+        connection.execute("DROP INDEX idx_obs_key")
         connection.execute("ALTER TABLE observations DROP COLUMN lookup_set_id")
         connection.execute("DROP TABLE lookup_sets")
+        connection.execute("CREATE TABLE migration_state (migration_key TEXT PRIMARY KEY)")
         connection.execute("UPDATE meta SET value='8' WHERE key='schema_version'")
 
 
@@ -357,7 +354,6 @@ def test_an_index_from_the_previous_version_is_upgraded_in_place(tmp_path):
     assert _rows(upgraded, "SELECT value FROM meta WHERE key='schema_version'")[0][0] == str(
         DB_SCHEMA_VERSION
     )
-    assert DB_SCHEMA_VERSION == 9
     # Rows labelled before this was recorded say so; nothing is guessed for them.
     assert {row[0] for row in _rows(upgraded, "SELECT lookup_set_id FROM observations")} == {None}
     assert upgraded.lookup_sets_sync() == []
@@ -370,18 +366,28 @@ def test_an_index_from_the_previous_version_is_upgraded_in_place(tmp_path):
     assert len(again.lookup_sets_sync()) == 1
 
 
+@pytest.mark.parametrize("earlier", ["AA-BB-CC-00-00-01", "aabbcc000001", " AABB.CC00.0001 "])
+def test_a_device_is_not_new_whose_address_an_earlier_release_stored_as_written(tmp_path, earlier):
+    db = _database(tmp_path)
+    _ingest(db, [_wifi("AA:BB:CC:00:00:01")])
+    with db._connect() as connection:
+        connection.execute("UPDATE observations SET mac=?", (earlier,))
+    assert _new(db, [_wifi("AA:BB:CC:00:00:01"), _wifi("AA:BB:CC:00:00:02")]) == [
+        ("WIFI", "AA:BB:CC:00:00:02")
+    ]
+
+
 def test_an_older_address_index_is_replaced_and_not_kept_beside_the_new_one(tmp_path):
     db = _database(tmp_path)
     _ingest(db, [_wifi("AA:BB:CC:00:00:01")])
     with db._connect() as connection:
-        connection.execute("DROP INDEX idx_obs_address")
+        connection.execute("DROP INDEX idx_obs_key")
         connection.execute(
-            "CREATE INDEX idx_obs_device_key ON observations"
-            f"(technology, {database_module._DEVICE_KEY_SQL})"
+            f"CREATE INDEX idx_obs_device_key ON observations(technology, {DEVICE_KEY_SQL})"
         )
     upgraded = _database(tmp_path)
     names = {row[0] for row in _rows(upgraded, "SELECT name FROM sqlite_master WHERE type='index'")}
-    assert "idx_obs_address" in names and "idx_obs_device_key" not in names
+    assert "idx_obs_key" in names and "idx_obs_device_key" not in names
     assert _new(upgraded, [_wifi("aa:bb:cc:00:00:01"), _wifi("AA:BB:CC:00:00:02")]) == [
         ("WIFI", "AA:BB:CC:00:00:02")
     ]
@@ -542,61 +548,6 @@ def test_a_set_outlives_its_observations_and_holds_nothing_from_them(tmp_path):
         "service_uuids",
         "rules",
     }
-
-
-def _pending(db: WardriveDatabase, migration: str) -> None:
-    with db._connect() as connection:
-        connection.execute(
-            """INSERT OR REPLACE INTO migration_state
-            (migration_key,state,cursor,rows_processed,started_at,updated_at,completed_at)
-            VALUES(?,'pending',0,0,'2026-10-12T00:00:00+00:00','2026-10-12T00:00:00+00:00',NULL)""",
-            (migration,),
-        )
-
-
-def test_relabelling_with_the_data_in_effect_records_that_data(tmp_path):
-    db = _database(tmp_path)
-    _ingest(db, [_wifi("AA:BB:CC:00:00:01", SSID="remote"), _wifi("AA:BB:CC:00:00:02")])
-    (first,) = db.lookup_sets_sync()
-    db.reload_lookup_lists_sync([_rules_list(RULE)])
-    _pending(db, "sprint3_enrichment_v1")
-    assert db.backfill_sprint3_batch_sync(1) == {
-        "done": False,
-        "updated": 1,
-        "last_id": 1,
-        "errors": 0,
-    }
-    # Half done: one row says the new data, the other still says the old.
-    _old, new = db.lookup_sets_sync()
-    assert [row[0] for row in _rows(db, "SELECT lookup_set_id FROM observations ORDER BY id")] == [
-        new["id"],
-        first["id"],
-    ]
-    while not db.backfill_sprint3_batch_sync(10)["done"]:
-        pass
-    labelled = _rows(db, "SELECT detection_category,lookup_set_id FROM observations ORDER BY id")
-    assert [tuple(row) for row in labelled] == [
-        ("REMOTE_TEST", new["id"]),
-        ("WIFI_ACCESS_POINT", new["id"]),
-    ]
-
-
-def test_a_backfill_with_nothing_to_do_records_no_set(tmp_path):
-    db = _database(tmp_path)
-    _pending(db, "sprint3_enrichment_v1")
-    assert db.backfill_sprint3_batch_sync(10)["done"] is True
-    assert db.lookup_sets_sync() == []
-
-
-def test_relabelling_with_the_packaged_data_alone_is_not_recorded_as_anything_else(tmp_path):
-    """The older migration ignores local and cached lists, so it must not claim them."""
-    db = _database(tmp_path, lookup_lists=[_rules_list(RULE)])
-    _ingest(db, [_wifi("AA:BB:CC:00:00:01", SSID="remote")])
-    assert _rows(db, "SELECT lookup_set_id FROM observations")[0][0] is not None
-    _pending(db, "canonical_reclassification_v3")
-    while not db.backfill_category_batch_sync(10)["done"]:
-        pass
-    assert _rows(db, "SELECT lookup_set_id FROM observations")[0][0] is None
 
 
 # -- remote lists must be pinned ------------------------------------------------------

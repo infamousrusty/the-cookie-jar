@@ -16,7 +16,11 @@ abi <abi/3.0>,
 #
 # The upload receiver has one too. It is the part that reads files from the
 # network, and it has no business with the app's settings and passwords or with
-# the token for Home Assistant.
+# the token for Home Assistant. So have the radio's processes, which take samples
+# from a USB stick and make sense of what the air says: the one that opens the
+# stick has a profile by itself, and only that one reaches USB (ADR-0060). The one
+# that other machines call has another, and only that one has a port (ADR-0061). So
+# have the decoders, which run programs that others have written (ADR-0062).
 #
 # The rest keeps what a taken-over process could do small: it may write to the
 # app's data and to temporary folders only, never to a program, a library or the
@@ -51,13 +55,13 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
   # Being stopped from outside, and s6 signalling its own.
   signal (receive) peer=unconfined,
   signal (receive) peer={runc,crun},
-  signal (send, receive) peer=*the_cookie_jar{,//integration,//receiver},
-  ptrace (read, readby) peer=*the_cookie_jar{,//integration,//receiver},
+  signal (send, receive) peer=*the_cookie_jar{,//integration,//receiver,//radio,//radio_agent,//radio_gate,//radio_decoder},
+  ptrace (read, readby) peer=*the_cookie_jar{,//integration,//receiver,//radio,//radio_agent,//radio_gate,//radio_decoder},
 
   # The image: read all of it, run the programs in it.
   /{,**} r,
   /init mix,
-  /{run,receiver}.sh ix,
+  /{run,receiver,radio,backup,this-copy}.sh ix,
   /{app,bin,command,lib,package,sbin,usr}/** mix,
   /etc/s6-overlay/** ix,
   # s6 copies the services to /run and starts them there.
@@ -70,6 +74,14 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
   /var/tmp/{,**} rwkl,
   /dev/{,**} rwk,
   @{PROC}/@{pid}/{fd,task}/** rw,
+  # The radio's launcher says that it goes first when the machine runs out of
+  # memory.
+  @{PROC}/@{pid}/oom_score_adj rw,
+  # Where the radio's pages get their data. The other sockets there are the
+  # radio's own.
+  /srv/radio/run/api/web.sock rw,
+  # And where the bridge waits for the serial devices of other machines.
+  /srv/radio/run/serial/bridge.sock rw,
   # Python would like to keep compiled copies beside its files. It works
   # without; refused here in silence, or the host's log fills with it.
   deny /{app,usr}/**/__pycache__/{,**} w,
@@ -90,6 +102,10 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
   # is taken over by the program's loader.
   /usr/local/bin/install-integration Cx -> integration,
   /usr/local/bin/wardrive-receiver Cx -> receiver,
+  /usr/local/bin/radio-{controller,api,scanner,dsp,sdrctl} Cx -> radio,
+  /usr/local/bin/radio-agent Cx -> radio_agent,
+  /usr/local/bin/radio-decoder Cx -> radio_decoder,
+  /usr/local/bin/radio-gate Cx -> radio_gate,
 
   profile integration flags=(attach_disconnected,mediate_deleted) {
     #include <abstractions/base>
@@ -166,5 +182,144 @@ profile the_cookie_jar flags=(attach_disconnected,mediate_deleted) {
     /data/receiver/{,**} rwk,
     /ssl/{,**} r,
     /run/wardrive-receiver/{,**} rw,
+  }
+
+  # The radio, but for the part that opens the stick. radio.sh starts each process
+  # as a user of its own, so none has a capability, and "owner" below keeps the
+  # settings to the one that writes them.
+  profile radio flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+
+    # They meet at Unix sockets and have nothing to do with a network.
+    network unix stream,
+    unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, setopt, shutdown),
+
+    signal (receive) peer=unconfined,
+    signal (receive) peer={runc,crun},
+    signal (receive) peer=*the_cookie_jar,
+    ptrace (readby) peer=*the_cookie_jar,
+
+    # The programs, their interpreter and its packages. No other program.
+    /usr/local/bin/radio-{controller,api,scanner,dsp,sdrctl} r,
+    /usr/local/bin/python3* rmix,
+    /{,usr/,usr/local/}lib/{,**} rm,
+    /etc/ld-musl-*.path r,
+    # Public certificates. The HTTP library reads them when it is loaded.
+    /etc/ssl/{,**} r,
+    /app/ r,
+    /app/cookie_jar_sdr/{,**} r,
+    deny /{app,usr}/**/__pycache__/{,**} w,
+
+    # Where they meet, and what the radio keeps.
+    /srv/radio/run/{,**} rw,
+    owner /data/radio/{,**} rwk,
+    # What a new machine is told about the gate. Not its key.
+    /data/radio-gate/certificate.pem r,
+  }
+
+  # The gate: the only process of the radio with a port, for machines that bring their
+  # radios. It takes calls, and gives up calling anybody before the first one comes
+  # (cookie_jar_sdr/gate). Of the others it reaches the controller alone, at a socket
+  # that offers nothing else.
+  profile radio_gate flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+
+    network inet stream,
+    network unix stream,
+    unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, setopt, shutdown),
+
+    signal (receive) peer=unconfined,
+    signal (receive) peer={runc,crun},
+    signal (receive) peer=*the_cookie_jar,
+    ptrace (readby) peer=*the_cookie_jar,
+
+    /usr/local/bin/radio-gate r,
+    /usr/local/bin/python3* rmix,
+    /{,usr/,usr/local/}lib/{,**} rm,
+    /etc/ld-musl-*.path r,
+    /etc/ssl/{,**} r,
+    /app/ r,
+    /app/cookie_jar_sdr/{,**} r,
+    deny /{app,usr}/**/__pycache__/{,**} w,
+
+    /data/radio-gate/{certificate,key}.pem r,
+    /srv/radio/run/gate/{,**} rw,
+  }
+
+  # The agent: the only process of the app that opens a USB device. Which one that
+  # can be is the container's to say: the stick of the option radio_stick.
+  profile radio_agent flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+
+    # Unix sockets as above. The kernel says over netlink what is plugged in.
+    network unix stream,
+    network netlink raw,
+    unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, setopt, shutdown),
+
+    # It ends the process that it has started for a radio, if that hangs.
+    signal (send, receive) peer=*the_cookie_jar//radio_agent,
+    signal (receive) peer=unconfined,
+    signal (receive) peer={runc,crun},
+    signal (receive) peer=*the_cookie_jar,
+    ptrace (readby) peer=*the_cookie_jar,
+
+    /usr/local/bin/radio-agent r,
+    /usr/local/bin/python3* rmix,
+    /{,usr/,usr/local/}lib/{,**} rm,
+    /etc/ld-musl-*.path r,
+    /etc/ssl/{,**} r,
+    /app/ r,
+    /app/cookie_jar_sdr/{,**} r,
+    @{PROC}/@{pid}/stat r,
+    @{PROC}/@{pid}/fd/ r,
+    deny /{app,usr}/**/__pycache__/{,**} w,
+    # libffi asks for these to find SELinux, and does without them.
+    deny @{PROC}/@{pid}/mounts r,
+
+    /srv/radio/run/{agent,node}/{,**} rw,
+    /dev/bus/usb/{,**} rw,
+    /sys/bus/usb/devices/ r,
+    /sys/devices/**/usb[0-9]*/{,**} r,
+  }
+
+  # A decoder, and the program that it runs: written by others, and fed with what
+  # anybody sends. It reaches the signal processing at the one socket that is there
+  # for its user, and its own folder in memory. Nothing else of the radio or the app.
+  profile radio_decoder flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+
+    network unix stream,
+    unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, setopt, shutdown),
+
+    # It ends the program that it has started.
+    signal (send, receive) peer=*the_cookie_jar//radio_decoder,
+    signal (receive) peer=unconfined,
+    signal (receive) peer={runc,crun},
+    signal (receive) peer=*the_cookie_jar,
+    ptrace (readby) peer=*the_cookie_jar,
+
+    /usr/local/bin/radio-decoder r,
+    /usr/local/bin/python3* rmix,
+    # The programs stay in this profile.
+    /usr/local/lib/radio/bin/{,*} rmix,
+    /{,usr/,usr/local/}lib/{,**} rm,
+    /etc/ld-musl-*.path r,
+    /etc/ssl/{,**} r,
+    /app/ r,
+    /app/cookie_jar_sdr/{,**} r,
+    deny /{app,usr}/**/__pycache__/{,**} w,
+
+    # A process that starts another one closes what that shall not have, and looks
+    # there for what it has open.
+    @{PROC}/@{pid}/fd/ r,
+    # The programs are the first to go when the machine runs out of memory, and what
+    # one of them leaves behind is found in the list of all processes.
+    owner @{PROC}/@{pid}/oom_score_adj rw,
+    @{PROC}/ r,
+    @{PROC}/@{pid}/stat r,
+
+    /srv/radio/run/decoder-*/{,**} rw,
+    /dev/shm/ r,
+    owner /dev/shm/{,**} rwk,
   }
 }

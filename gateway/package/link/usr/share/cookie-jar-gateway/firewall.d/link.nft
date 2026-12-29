@@ -1,0 +1,3 @@
+# The one address or port that the way to the app may use, once somebody has joined it.
+# Written by cookie-jar-link. Until then its user reaches nothing.
+include "/etc/cookie-jar-gateway/link*.nft"

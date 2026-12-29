@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cookie Jar Phone</string>
+    <string name="about">Sends what Flock You finds on this phone to your Cookie Jar receiver, without a tap.</string>
+
+    <string name="receiver_title">Your receiver</string>
+    <string name="address">Address, such as https://homeassistant.example:8443</string>
+    <string name="token">Token, from The Cookie Jar under Upload nodes</string>
+    <string name="token_kept">Token. One is saved. Type a new one to replace it.</string>
+    <string name="authority_none">Certificate: one that Android trusts</string>
+    <string name="authority_own">Certificate: the one you chose, and no other</string>
+    <string name="authority_choose">Choose the certificate from Upload nodes (PEM)</string>
+    <string name="authority_remove">Use Android’s authorities</string>
+
+    <string name="what_title">What is sent</string>
+    <string name="wifi_only">On Wi-Fi only</string>
+    <string name="positions">Send positions, rounded to about 100 metres</string>
+    <string name="home">Home, such as 54.500, -31.500. No position is sent within 300 metres of it.</string>
+    <string name="place" translatable="false">%1$s, %2$s</string>
+    <string name="on">Send what Flock You finds</string>
+
+    <string name="save">Save and test</string>
+    <string name="send_now">Send now</string>
+    <string name="empty">Delete what waits</string>
+    <string name="empty_sure">Delete every finding that waits on this phone? What was sent stays on the receiver.</string>
+    <string name="yes_delete">Delete</string>
+    <string name="no">Cancel</string>
+
+    <string name="flock_title">In Flock You</string>
+    <string name="flock_how">Open Automation in the settings and switch on “Automation broadcasts”. Under “Configure broadcast events”, enter this name at “Only send to”, and save:</string>
+    <string name="flock_copy">Copy the name</string>
+    <string name="flock_position">Its “Include location” has to be on as well if you want positions.</string>
+
+    <string name="state_title">State</string>
+    <string name="state_waiting">Waiting: %1$d</string>
+    <string name="state_sent">Last sent: %1$s</string>
+    <string name="state_never">Nothing was sent yet.</string>
+    <string name="state_problem">Last problem: %1$s</string>
+    <string name="state_stopped">Stopped: %1$s. Correct it and press “Save and test”.</string>
+    <string name="state_lost">Not sent and gone: %1$s</string>
+    <string name="state_off">Sending is off. Flock You’s messages are not kept.</string>
+
+    <string name="testing">Asking the receiver…</string>
+    <string name="test_good">The receiver knows this phone.</string>
+    <string name="test_too_old">The receiver knows this phone, but this version of The Cookie Jar cannot read its findings yet. They wait here.</string>
+    <string name="test_no_answer">No answer. Is the phone in the right network, and is the port open?</string>
+    <string name="test_not_trusted">The receiver’s certificate cannot be checked. The token was not sent.</string>
+    <string name="test_refused">The receiver said no: %1$s</string>
+    <string name="bad_address">This is no address of a receiver. It starts with https://.</string>
+    <string name="bad_token">This is not a token of a receiver.</string>
+    <string name="bad_authority">This is neither the receiver’s own certificate nor one of an authority, or it is not valid now.</string>
+    <string name="bad_home">Home has to be two numbers, such as 54.500, -31.500.</string>
+    <string name="no_authority">The certificate could not be read.</string>
+
+    <string name="channel">Sending has stopped</string>
+    <string name="stopped_title">Findings are not being sent</string>
+    <string name="stopped_text">The receiver does not take them. Open the app to see why.</string>
+</resources>

@@ -1,0 +1,36 @@
+# HTTPS, so that browsers and radios on other machines can reach the platform. It comes
+# besides compose.yaml, by a line in sdr/.env that host/certificate.sh writes:
+#
+#   sudo sdr/host/certificate.sh radio.home.arpa
+#   cd sdr && docker compose up --detach
+#
+# Then the console is at https://radio.home.arpa. The port without encryption stays, and
+# still belongs to this machine alone.
+#
+# Docker opens the port past ufw and firewalld. Do not open it to the Internet: the
+# platform is made for your own network, or a VPN into it.
+services:
+  web:
+    command: [/usr/bin/caddy, run, --config, /etc/caddy/https.caddy, --adapter, caddyfile]
+    ports:
+      - "${SDR_HTTPS_ADDRESS:-0.0.0.0}:${SDR_HTTPS_PORT:-443}:8461"
+    environment:
+      SDR_SITE: ${SDR_SITE:?the name or the address of this machine, see host/certificate.sh}
+    volumes:
+      - type: bind
+        source: ${SDR_TLS_DIR:?the folder with the certificate, see host/certificate.sh}
+        target: /etc/sdr-tls
+        read_only: true
+        bind: {create_host_path: false}
+
+  # A machine that joins gets the authority of the certificate with its invitation, unless it
+  # is a public one. This folder has nothing secret in it.
+  controller:
+    environment:
+      SDR_CA_FILE: ${SDR_AUTHORITY:+/etc/sdr-authority/ca.pem}
+    volumes:
+      - type: bind
+        source: ${SDR_TLS_DIR:?the folder with the certificate, see host/certificate.sh}/authority
+        target: /etc/sdr-authority
+        read_only: true
+        bind: {create_host_path: false}

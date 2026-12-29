@@ -46,9 +46,47 @@ def test_satisfies_adapter_protocol(adapter) -> None:
     assert adapter.name == "marauder"
 
 
-def test_no_identity_or_probe_request(adapter) -> None:
-    assert adapter.identify_request() is None
+ANSWER = (
+    '@MARAUDER:{"protocol":1,"tx":"cookiejar","command":"protocolinfo","status":"success",'
+    '"code":"OK","firmware":"v1.22.0","capabilities":[]}'
+)
+BANNER = ["ESP32 Marauder", "", "v1.22.0", "", "By: justcallmekoko", "", "----"]
+
+
+def test_it_is_asked_with_the_one_command_that_only_answers(adapter) -> None:
+    assert adapter.identify_request() == b"\nprotocolinfo --machine cookiejar\n"
     assert adapter.probe_request() is None
+
+
+@pytest.mark.parametrize("line", [ANSWER, "> " + ANSWER, "\x1b[0m> > " + ANSWER])
+def test_the_answer_names_the_version(adapter, line) -> None:
+    assert adapter.parse_identity(["#protocolinfo --machine cookiejar", line]) == FirmwareInfo(
+        adapter="marauder", firmware="ESP32 Marauder", version="1.22.0"
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        ANSWER.replace("cookiejar", "other"),  # not to this question
+        ANSWER.replace("protocolinfo", "sdstream"),
+        ANSWER.replace("v1.22.0", "newest"),
+        ANSWER.replace("}", ""),
+        "@MARAUDER:[1]}",
+        "-60 Ch: 1 " + ANSWER,
+        "-60 Device: marauder",
+        "ESSID: ESP32 Marauder",
+    ],
+)
+def test_nothing_else_passes_for_an_answer(adapter, line) -> None:
+    assert adapter.parse_identity([line]) is None
+
+
+def test_the_banner_is_read_once_the_version_has_come(adapter) -> None:
+    assert adapter.parse_identity(BANNER[:2]) is None
+    assert adapter.parse_identity(BANNER[:3]) == FirmwareInfo(
+        adapter="marauder", firmware="ESP32 Marauder", version="1.22.0"
+    )
 
 
 def test_parse_identity_banner_with_version(adapter) -> None:
@@ -56,8 +94,8 @@ def test_parse_identity_banner_with_version(adapter) -> None:
     assert fw == FirmwareInfo(adapter="marauder", firmware="ESP32 Marauder", version="1.22.0")
 
 
-def test_parse_identity_banner_case_insensitive_no_version(adapter) -> None:
-    fw = adapter.parse_identity(["booting marauder cli..."])
+def test_parse_identity_banner_without_a_version(adapter) -> None:
+    fw = adapter.parse_identity(["ESP32 Marauder", *["--"] * 6])
     assert fw == FirmwareInfo(adapter="marauder", firmware="ESP32 Marauder", version=None)
 
 
@@ -157,7 +195,7 @@ def test_decode_banner_emits_status_with_version(adapter) -> None:
 
 
 def test_decode_banner_without_version(adapter) -> None:
-    events = adapter.decode("Marauder starting", _ctx())
+    events = adapter.decode("ESP32 Marauder", _ctx())
     assert events[0].payload == {"marauder": "banner", "version": None}
 
 
@@ -174,3 +212,7 @@ def test_decode_banner_without_version(adapter) -> None:
 def test_decode_scan_output_is_dropped_not_fabricated(adapter, line) -> None:
     # No observation is invented from unconfirmed scan-line formats.
     assert adapter.decode(line, _ctx()) == []
+
+
+def test_a_stop_is_one_fixed_command(adapter) -> None:
+    assert adapter.encode_stop() == b"stopscan\n"

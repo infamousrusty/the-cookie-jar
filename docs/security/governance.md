@@ -432,13 +432,19 @@ that was pushed:
    `release-please-config.json`). A draft has **no git tag yet** and fires no
    `release` event — nothing is public at this point.
 
-4. The gated **`artefacts`** job (same workflow, `needs: release`,
+   The job **`gateway-image`** then builds the disk image of the
+   [gateway](../gateway/README.md) from that commit and tests it in a virtual machine
+   (`.github/actions/gateway-image`, the same steps as in `gateway.yml`). What passed is
+   handed to the next job. If it fails, nothing is published: "Re-run failed jobs".
+
+4. The gated **`artefacts`** job (same workflow, `needs: [release, gateway-image]`,
    `if: release_created == 'true'`, `environment: production`) then:
    - checks out the **released commit SHA** (the release PR's merge commit,
      now on `main`), because the tag does not exist yet, and verifies it is on
      `main`;
    - builds the integration zip, the bridge source tarball and the add-on
-     bundle (`scripts/stage_addon.sh --bundle`, reproducible);
+     bundle (`scripts/stage_addon.sh --bundle`, reproducible), and takes the gateway
+     image that was tested;
    - produces **SHA-256 checksums** (`SHA256SUMS`);
    - generates an **SBOM** (CycloneDX + SPDX via Syft);
    - produces **build provenance** (GitHub Artifact Attestations, aiming at
@@ -559,10 +565,36 @@ the minor and it proposes `1.1.0-alpha.1`, which implies a stable `1.0.0` that
 was never released. With the `prerelease` strategy, while the current version is
 a pre-release of `X.0.0` every release — `fix`, `feat` or breaking — increments
 only the pre-release number, so the track stays on `1.0.0-alpha.N` until it is
-deliberately ended. To leave alpha, set `"prerelease": false` in the config
-(keep the strategy): the next release drops the suffix and becomes the stable
-`1.0.0`. Re-enabling `"prerelease": true` after a stable release starts the next
-pre-release line at the following minor or major (for example `1.1.0-alpha`).
+deliberately ended, in one of these two ways. Re-enabling `"prerelease": true` after a
+stable release starts the next pre-release line at the following minor or major (for
+example `1.1.0-alpha`).
+
+**From alpha to beta.** The strategy never goes from `alpha` to `beta` by itself, and
+`"prerelease-type": "beta"` alone does not make it: the next release would be one more
+alpha. It takes a `Release-As`:
+
+1. The last alpha has the beta's version in `breaking_versions` (section 4c), and has been
+   out for at least two days. The Supervisor then leaves the step into the beta to a person.
+2. A pull request into `dev` sets `"prerelease-type": "beta"`. Its description has this block:
+
+   ```text
+   BEGIN_COMMIT_OVERRIDE
+   chore: go on to the beta
+
+   Release-As: 1.0.0-beta.1
+   END_COMMIT_OVERRIDE
+   ```
+
+3. The release PR then has to say `1.0.0-beta.1`. If it says anything else, do not merge
+   it. After it, `beta.2` and so on follow by themselves.
+
+**From beta to stable.** Set `"prerelease": false` in the config and keep the strategy: the
+next release drops the suffix and becomes the stable `1.0.0`. In the same pull request take
+`stage: experimental` out of `addon/config.yaml`. The tests allow that while the config and
+the version do not say the same, which is until the release PR is merged. List the version
+in `breaking_versions` one release earlier if it asks something of the person who updates.
+
+Both steps were tried with release-please 17.13.1 on this configuration.
 
 **One version for every shipped component.** The repository is a single
 release-please package, so the release PR also stamps the version into the files
@@ -627,10 +659,21 @@ older version cannot read, or the oldest Home Assistant it runs on.
 If it does:
 
 - the commit says so (`feat!:`), and says what to do in **one** `BREAKING CHANGE:`
-  paragraph, which becomes the **BREAKING CHANGES** section in the changelog. The
-  description of the pull request is the commit's text, wrapped at 72 characters:
-  keep the lines of that paragraph shorter, and indent all but the first, or the
-  changelog has the first line alone;
+  note, which becomes the **BREAKING CHANGES** section in the changelog. The note
+  stands in the description of the pull request, in a block of its own:
+
+  ```text
+  BEGIN_COMMIT_OVERRIDE
+  feat!: the title of the pull request
+
+  BREAKING CHANGE: The whole note, on one line, however long it is.
+  END_COMMIT_OVERRIDE
+  ```
+
+  Of a note over several lines the changelog may get the last line only.
+  release-please reads the block from the pull request, also after the merge, so a
+  mistake is put right there. The release PR shows what the changelog will say:
+  read it after each merge of such a change;
 - the release's version is in `breaking_versions` in `addon/config.yaml`, **and it
   already is in the release before it**. The Supervisor reads the list of the
   release that is installed, not of the one that is offered. It then leaves the
@@ -647,6 +690,33 @@ The version is known for certain only when the release PR is open. A test
 section that is not listed; correct the list on `dev`, and the release PR follows.
 The test does not see the release before it: check that by hand, with
 `git show v<version before>:addon/config.yaml`.
+
+### 4d. Withdrawing a release
+
+A release that is published cannot be changed or unpublished (section 4b), and the
+Supervisor offers the version that `addon/config.yaml` names on `main`. A bad release is
+therefore withdrawn by a **new version that repairs it**. Note the time of each step.
+
+1. **Decide how bad it is.** It is withdrawn when it can lose data, when it does not start,
+   when something transmits that should not, or when it has a serious weakness. Anything else
+   is repaired in the ordinary next release.
+2. **Say so at once.** Open an issue "Do not install 1.0.0-beta.N" that says what goes wrong
+   and what to do, and pin it. Put the same sentence at the top of the release's notes, which
+   can still be edited. For a weakness, first open a draft advisory, and write in public only
+   that the version should not be used.
+3. **Tell the people who test it**, in the way they were invited. Those who have updated
+   restore the backup from before
+   ([going back](../quickstart.md#going-back)). The app store has no older version to offer.
+4. **Repair it**: revert the change on `dev`, or correct it, and release as always. The
+   version is a new and higher one. Never put `main` back to a lower one: the app's stored
+   files may be of a newer kind than an older version can read.
+   The checks and the approval stay as they are: a repair in a hurry needs them most.
+5. **Leave the image where it is.** Whoever restores a backup has the Supervisor fetch the
+   image of that version, and without it the restore fails. Keep the last three versions for
+   90 days at least. Only an image that is harmful
+   itself is deleted ([image publishing](image-publishing.md)).
+6. **Afterwards:** close and unpin the issue, publish the advisory, and add the test that
+   would have caught it.
 
 ## 5. Owner-action checklist
 

@@ -34,6 +34,7 @@ from biscuit_bridge.parser import (
     Telemetry,
     parse_line,
 )
+from biscuit_bridge.recorder import as_line
 from biscuit_bridge.runner import Runner
 from biscuit_bridge.sighting import (
     OBSERVATIONS,
@@ -83,6 +84,9 @@ class Leaving:
     def listed(self) -> list[dict]:
         return self.runner.heard.snapshot(100)["items"]
 
+
+#: The number of the beacon in the samples. It is mostly zeros, as an address may be too.
+BEACON = "00000000-0000-4000-8000-0000000000FF"
 
 # -- any record, any name, any address ---------------------------------------------
 
@@ -141,13 +145,13 @@ def digits(value: object) -> str:
 
     Each text by itself: the end of a field's name and what the field holds are no address.
     """
-    return "|".join(re.sub(r"[\W_]", "", text) for text in texts(value)).upper()
+    return "|".join(re.sub(r"[\W_]", "", text.replace(BEACON, "")) for text in texts(value)).upper()
 
 
 def not_its_end(said: str, device: str) -> bool:
     """Whether the last two octets of its address stand nowhere in what a device says."""
     end = r"[\W_]*".join(device[-5:].replace(":", ""))
-    return re.search(end, said, re.IGNORECASE) is None
+    return re.search(end, said.replace(BEACON, ""), re.IGNORECASE) is None
 
 
 @settings(max_examples=400, deadline=None)
@@ -336,18 +340,27 @@ def _published(line: str) -> bool:
     return bool(bridge.sent)
 
 
+def _kept(line: str) -> str:
+    bridge = Leaving(MacMode.HASHED)
+    bridge.hears(line)
+    [item] = bridge.listed
+    return "yes" if as_line(item, 1, 0) is not None else "no"
+
+
 def table() -> list[str]:
     """The table of docs/security.md, worked out from the code."""
     rows = [
-        f"{BEGIN} `raw` | `hashed` | `truncated` | Live results | MQTT | Entity |",
-        "|---|---|---|---|---|---|---|",
+        f"{BEGIN} `raw` | `hashed` | `truncated` | Live results | MQTT | Entity | Can be kept |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for name, line in SAMPLES["records"].items():
         shown = " | ".join(_shown_as(line, mode) for mode in MODES)
         # Entities are the integration's: tests/ha_integration/test_connection.py.
         entity = "yes" if name in SAMPLES["entities"] else "no"
         mqtt = "yes" if _published(line) else "no"
-        rows.append(f"| {SAMPLES['titles'][name]} | {shown} | yes | {mqtt} | {entity} |")
+        rows.append(
+            f"| {SAMPLES['titles'][name]} | {shown} | yes | {mqtt} | {entity} | {_kept(line)} |"
+        )
     return rows
 
 

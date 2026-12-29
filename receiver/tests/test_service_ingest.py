@@ -13,7 +13,7 @@ import logging
 import sqlite3
 import stat
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -552,7 +552,7 @@ def test_expect_continue_is_only_answered_after_admission(tmp_path):
 # -- step 7: parse once, archive, index -------------------------------------------
 
 
-def test_parsing_happens_once_and_never_on_the_event_loop(tmp_path, monkeypatch):
+def test_a_payload_is_checked_once_and_never_on_the_event_loop(tmp_path, monkeypatch):
     """Review finding S1."""
     seen = []
     real_parse = receiver_module.parse_upload
@@ -567,12 +567,12 @@ def test_parsing_happens_once_and_never_on_the_event_loop(tmp_path, monkeypatch)
         return real_parse(payload, content_type, limits)
 
     def second_parse(*args, **kwargs):
-        raise AssertionError("the index re-parsed a payload the listener had already parsed")
+        raise AssertionError("the index read a payload that the listener had already checked")
 
     async def body(client, receiver):
         _, token = await _node(receiver)
         monkeypatch.setattr(receiver_module, "parse_upload", spy)
-        monkeypatch.setattr(database_module, "extract_records", second_parse)
+        monkeypatch.setattr(database_module, "iter_records", second_parse)
         assert (await _post(client, token)).status == 200
 
     run(with_ingest(make_config(tmp_path), body))
@@ -665,17 +665,37 @@ def test_replay_after_a_crash_between_archive_and_index_is_still_idempotent(tmp_
 
 
 def test_a_full_archive_refuses_uploads(tmp_path):
-    config = make_config(tmp_path, max_archive_bytes=len(CSV_UPLOAD) + 10)
+    """Full is what the uploads and their index take together."""
+    empty = run(with_ingest(make_config(tmp_path / "empty"), _index_bytes))
+    config = make_config(tmp_path, max_archive_bytes=empty + len(CSV_UPLOAD) + 10)
 
     async def body(client, receiver):
+        await _looked_over(receiver)
         _, token = await _node(receiver)
         assert (await _post(client, token)).status == 200
+        assert receiver.archive_bytes < empty
         full = await _post(client, token)
         assert full.status == 507
         assert (await full.json())["error"] == "archive_quota_exceeded"
         assert len(_archived(config)) == 1
+        assert (await receiver.status())["quota_reached"] == 1
+        document = await receiver.diagnostics()
+        assert document["process"]["refusing_uploads"] == "archive_quota_exceeded"
+        await receiver.purge_expired(datetime.now(UTC) + timedelta(days=365))
+        assert (await receiver.status())["quota_reached"] == 0
 
     run(with_ingest(config, body))
+
+
+async def _looked_over(receiver):
+    """The index is read once after the start. Until then a write cannot empty its log, which
+    counts as well."""
+    await receiver._looking
+
+
+async def _index_bytes(_client, receiver):
+    await _looked_over(receiver)
+    return receiver.database.size_sync()
 
 
 def test_archive_size_is_measured_once_at_start_not_per_upload(tmp_path, monkeypatch):

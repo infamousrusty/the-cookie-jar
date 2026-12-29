@@ -26,7 +26,9 @@ from ..security import (
     MAX_SOURCE_NAME_LENGTH,
     MAX_SOURCE_QUOTA_PER_HOUR,
 )
-from .data_api import RECEIVER, add_data_routes
+from .data_api import RECEIVER, add_data_routes, json_body
+from .errors import BACKUP_RUNNING
+from .live import MAX_BATCH_BYTES, MAX_BATCH_LINES, LiveRefused
 from .receiver import AdminError, Receiver
 from .state import StateError
 
@@ -34,22 +36,15 @@ _LOGGER = logging.getLogger(__name__)
 
 _SOURCE_ID = re.compile(r"[0-9a-f]{16}")
 _MAX_BODY_BYTES = 16 * 1024
+_BEGIN_BACKUP, _END_BACKUP = "/v1/backup/begin", "/v1/backup/end"
+_TAKE_FIRST_SEEN = "/v1/events/first-seen/take"
+_TAKE_FOR_HOME = "/v1/home-assistant/take"
+_DIAGNOSTICS = "/v1/diagnostics"
+LIVE = "/v1/live"
 
 
 def _fail(status: int, code: str) -> web.Response:
     return web.json_response({"error": code}, status=status)
-
-
-async def _body(request: web.Request, allowed: set[str]) -> dict[str, Any]:
-    try:
-        data = json.loads(await request.read() or b"{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise AdminError(400, "invalid_json") from None
-    if not isinstance(data, dict):
-        raise AdminError(400, "invalid_json")
-    if set(data) - allowed:
-        raise AdminError(400, "unknown_field")
-    return data
 
 
 def _name(data: dict[str, Any]) -> str:
@@ -82,9 +77,19 @@ def _source_id(request: web.Request) -> str:
     return source_id
 
 
+def _changes_something(request: web.Request) -> bool:
+    """Whether a request changes a file, if only to record that it was made."""
+    if request.path in (_BEGIN_BACKUP, _END_BACKUP, _TAKE_FIRST_SEEN, _TAKE_FOR_HOME):
+        return False
+    return request.method != "GET" or request.path == _DIAGNOSTICS
+
+
 @web.middleware
 async def _errors(request: web.Request, handler: Any) -> web.StreamResponse:
     try:
+        if request.app[RECEIVER].is_being_backed_up and _changes_something(request):
+            # Said at once, instead of letting somebody wait for minutes.
+            raise AdminError(BACKUP_RUNNING.status, BACKUP_RUNNING.code)
         response: web.StreamResponse = await handler(request)
     except AdminError as err:
         response = _fail(err.status, err.code)
@@ -114,6 +119,19 @@ async def take_first_seen(request: web.Request) -> web.Response:
     return web.json_response(request.app[RECEIVER].take_first_seen())
 
 
+async def take_for_home_assistant(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[RECEIVER].take_for_home_assistant())
+
+
+async def begin_backup(request: web.Request) -> web.Response:
+    return web.json_response({"nothing_is_written": await request.app[RECEIVER].begin_backup()})
+
+
+async def end_backup(request: web.Request) -> web.Response:
+    request.app[RECEIVER].end_backup()
+    return web.json_response({})
+
+
 async def run_retention(request: web.Request) -> web.Response:
     return web.json_response(await request.app[RECEIVER].purge_expired())
 
@@ -123,7 +141,7 @@ async def list_sources(request: web.Request) -> web.Response:
 
 
 async def add_source(request: web.Request) -> web.Response:
-    data = await _body(request, {"name", "quota_per_hour"})
+    data = await json_body(request, frozenset({"name", "quota_per_hour"}))
     quota = _quota(data, None)
     source_id, token = await request.app[RECEIVER].add_source(
         _name(data), DEFAULT_SOURCE_QUOTA_PER_HOUR if quota is None else quota
@@ -139,7 +157,7 @@ async def rotate_source(request: web.Request) -> web.Response:
 
 async def update_source(request: web.Request) -> web.Response:
     source_id = _source_id(request)
-    data = await _body(request, {"quota_per_hour", "enabled"})
+    data = await json_body(request, frozenset({"quota_per_hour", "enabled"}))
     quota = _quota(data, None)
     enabled = data.get("enabled")
     if enabled is not None and not isinstance(enabled, bool):
@@ -156,13 +174,62 @@ async def remove_source(request: web.Request) -> web.Response:
     return web.json_response({"source_id": source_id})
 
 
+async def get_live(request: web.Request) -> web.Response:
+    """Who sends while it listens, and what was heard last. Personal data: names, addresses."""
+    run, number = request.query.get("run", ""), request.query.get("number", "0")
+    if not (number.isascii() and number.isdigit() and len(number) <= 15) or len(run) > 64:
+        raise AdminError(400, "invalid_filter")
+    return web.json_response(request.app[RECEIVER].live.snapshot(run, int(number)))
+
+
+async def add_live(request: web.Request) -> web.Response:
+    """What one of the app's own devices heard: a batch as at the port (``live_port.py``)."""
+    receiver = request.app[RECEIVER]
+    body = bytearray()
+    async for chunk in request.content.iter_chunked(64 * 1024):
+        body.extend(chunk)
+        if len(body) > MAX_BATCH_BYTES:
+            raise AdminError(413, "payload_too_large")
+    try:
+        said = json.loads(bytes(body))
+        kind, one, key, number = said["kind"], said["id"], said["session"], said["n"]
+        batch = said["lines"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise AdminError(400, "invalid_batch") from None
+    if (
+        not all(isinstance(text, str) and 0 < len(text) <= 128 for text in (kind, one, key))
+        or type(number) is not int
+        or number < 0
+        or not isinstance(batch, list)
+        or len(batch) > MAX_BATCH_LINES
+    ):
+        raise AdminError(400, "invalid_batch")
+    try:
+        following, taken = await receiver.take_from_app(kind, one, _name(said), key, number, batch)
+    except LiveRefused as err:
+        raise AdminError(409 if err.after is None else 503, err.code) from None
+    return web.json_response(
+        {
+            "next": following,
+            "kept": taken.kept,
+            "thinned": taken.thinned,
+            "skipped": taken.skipped,
+        }
+    )
+
+
 def build_admin_app(receiver: Receiver) -> web.Application:
     app = web.Application(middlewares=[_errors], client_max_size=_MAX_BODY_BYTES)
     app[RECEIVER] = receiver
     app.router.add_get("/v1/status", get_status)
-    app.router.add_get("/v1/diagnostics", get_diagnostics)
+    app.router.add_get(_DIAGNOSTICS, get_diagnostics)
+    app.router.add_post(_BEGIN_BACKUP, begin_backup)
+    app.router.add_post(_END_BACKUP, end_backup)
     app.router.add_post("/v1/retention/run", run_retention)
-    app.router.add_post("/v1/events/first-seen/take", take_first_seen)
+    app.router.add_post(_TAKE_FIRST_SEEN, take_first_seen)
+    app.router.add_post(_TAKE_FOR_HOME, take_for_home_assistant)
+    app.router.add_get(LIVE, get_live)
+    app.router.add_post(LIVE, add_live)
     app.router.add_get("/v1/sources", list_sources)
     app.router.add_post("/v1/sources", add_source)
     app.router.add_post("/v1/sources/{source_id}/rotate", rotate_source)

@@ -372,7 +372,7 @@ def test_the_process_exits_with_the_code_that_says_so(tmp_path, quick, monkeypat
         raise RuntimeError("fault")
 
     monkeypatch.setattr(Runner, "_command_loop", ends)
-    monkeypatch.setattr(entry, "MqttPublisher", lambda _cfg: Publisher())
+    monkeypatch.setattr(entry, "MqttPublisher", lambda _cfg, **_: Publisher())
     monkeypatch.setenv("MAC_HASH_KEY", "ab" * 32)
     toml = tmp_path / "bridge.toml"
     toml.write_text(
@@ -429,7 +429,7 @@ def test_each_other_loop_is_kept_running_too(runner, quick, monkeypatch, part):
             await asyncio.Event().wait()
 
     if part == "receiver":
-        runner._receiver = SimpleNamespace(run=loop, restate=lambda: None)
+        runner._receiver = SimpleNamespace(run=loop, restate=lambda: None, findings=())
     elif part == "another part":
         runner.look_after(part, loop)
     else:

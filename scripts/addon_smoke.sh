@@ -8,8 +8,8 @@
 # Three layers, cheapest first:
 #
 #   1. Static: labels, architecture, version, tools the launchers need, the
-#      shipped packages being byte-identical to bridge/biscuit_bridge and
-#      receiver/wardrive_receiver, and the shipped changelog being the
+#      shipped packages being byte-identical to bridge/biscuit_bridge,
+#      receiver/wardrive_receiver and sdr/cookie_jar_sdr, and the shipped changelog being the
 #      repository's CHANGELOG.md.
 #   2. Unit: the bridge and receiver test suites on the image's own interpreter
 #      and installed dependencies (CI's test job runs an older Python on glibc;
@@ -24,7 +24,12 @@
 #      on stop. The upload receiver must stay off by default; switched on, it
 #      must issue a node token through the UI, accept an upload over TLS with
 #      it, come back after being killed, and shut down cleanly. It must have
-#      nothing of the app's secrets, nor be able to read them. Then the
+#      nothing of the app's secrets, nor be able to read them. The radio
+#      (ADR-0060) is off by default as well; switched on, without a stick,
+#      because a runner has none, its six processes must run as users of their
+#      own in their own AppArmor profiles, answer the UI, let another machine
+#      join with a text that works once, come back after being killed, and give
+#      the Supervisor's backup a whole copy. Then the
 #      first install: the manifest's defaults with nothing in /ssl must leave
 #      the app running and asking how to reach the broker, not stopped. Last,
 #      the stock install (ADR-0014): the `homeassistant` profile against a
@@ -32,8 +37,9 @@
 #      by a stand-in for the Supervisor's service registry. The app must wait
 #      while no broker is announced, join it without a restart once one is,
 #      say which tier it is on, and keep the service password out of the log
-#      and off the disk. Then the Mosquitto app's own image, as shipped, with a
-#      login for the app and the access list its documentation describes:
+#      and off the disk; and it must do the same where the Supervisor gives it
+#      a socket and no token. Then the Mosquitto app's own image, as shipped,
+#      with a login for the app and the access list its documentation describes:
 #      measure what that list restricts, and check that the app, on its own
 #      login there, still refuses an attack command sent over MQTT.
 #
@@ -257,7 +263,7 @@ not_as_locked="$(LC_ALL=C comm -23 <(printf '%s\n' "${locked}") <(printf '%s\n' 
 pass "every package in the lock is installed at the locked version ($(wc -l <<<"${locked}") packages)"
 
 # shellcheck disable=SC2016 # expanded by the shell inside the image
-in_image sh -c 'for t in bash jq od head curl; do command -v "$t" >/dev/null || { echo "missing $t" >&2; exit 1; }; done
+in_image sh -c 'for t in bash jq od head curl openssl; do command -v "$t" >/dev/null || { echo "missing $t" >&2; exit 1; }; done
   test -x /run.sh && test -x /usr/bin/with-contenv && test -x /usr/bin/bashio && test -x /init'
 pass "launcher prerequisites (s6 init, with-contenv, bashio, jq)"
 
@@ -269,6 +275,27 @@ in_image sh -c 'test -x /receiver.sh &&
   test "$(cat /etc/s6-overlay/user-bundles.d/user/type)" = bundle &&
   test -x /command/s6-permafailon'
 pass "the receiver is an s6 service in the user bundle"
+
+# shellcheck disable=SC2016 # expanded by the shell inside the image
+in_image sh -c 'test -x /radio.sh && for name in controller api gate scanner dsp agent \
+    decoder-rtl433 decoder-adsb decoder-ais decoder-aprs decoder-lora; do
+    test -x "/usr/local/bin/radio-${name%%-*}" && test -x "/etc/s6-overlay/s6-rc.d/radio-${name}/run" &&
+      test -e "/etc/s6-overlay/user-bundles.d/user/contents.d/radio-${name}" || { echo "radio-${name}" >&2; exit 1; }
+  done'
+# The library asks the kernel for the sticks of this machine. Any number will do.
+in_image python3 -I -c '
+import ctypes
+assert ctypes.CDLL("/usr/local/lib/radio/librtlsdr.so.0").rtlsdr_get_device_count() >= 0'
+pass "the radio's processes are s6 services, and its libraries load"
+# Nothing to receive with is needed to see that each program of the decoders starts, and that it
+# is the one for this processor.
+# shellcheck disable=SC2016 # expanded by the shell inside the image
+in_image sh -c 'cd /usr/local/lib/radio/bin && for asked in "rtl_433 -V" "readsb --version" "AIS-catcher -h" "multimon-ng -h"; do
+    said="$(./${asked} 2>&1 || true)"
+    case "${said}" in *"rtl_433 version"* | *"readsb version"* | *"(C)"*) ;; *) echo "${asked}: ${said}" >&2; exit 1 ;; esac
+  done
+  test "$(ls | wc -l)" = 4'
+pass "the programs of the radio's decoders run"
 
 # What the Dockerfile removes must not come back with a base bump.
 # shellcheck disable=SC2016 # expanded by the shell inside the image
@@ -299,6 +326,21 @@ if [ -z "${shipped}" ] || [ "${shipped}" != "${source_tree}" ]; then
   fail "the shipped package differs from receiver/wardrive_receiver"
 fi
 pass "shipped package is byte-identical to receiver/wardrive_receiver ($(wc -l <<<"${shipped}") files)"
+
+manifest="find cookie_jar_sdr -type f ! -name '*.py[cod]' | LC_ALL=C sort | xargs sha256sum"
+shipped="$(in_image sh -c "cd /app && ${manifest}")"
+source_tree="$(cd "${repo}/sdr" && sh -c "${manifest}")"
+if [ -z "${shipped}" ] || [ "${shipped}" != "${source_tree}" ]; then
+  fail "the shipped package differs from sdr/cookie_jar_sdr"
+fi
+# The app has a frame of its own around the console's pages.
+manifest="find . -type f ! -name index.html ! -name sdr.js | LC_ALL=C sort | xargs sha256sum"
+shipped="$(in_image sh -c "cd /app/radio_console && ${manifest}")"
+source_tree="$(cd "${repo}/sdr/console" && sh -c "${manifest}")"
+if [ -z "${shipped}" ] || [ "${shipped}" != "${source_tree}" ]; then
+  fail "the radio's pages differ from sdr/console"
+fi
+pass "shipped radio is byte-identical to sdr/cookie_jar_sdr and sdr/console"
 
 # The integration the app installs, and the program that installs it.
 manifest="find the_cookie_jar -type f ! -name '*.py[cod]' | LC_ALL=C sort | xargs sha256sum"
@@ -590,7 +632,7 @@ receiver_view() { as_admin -fsS "http://${app}:8099/app/api/receiver" 2>/dev/nul
 docker logs "${app}" >"${work}/default.log" 2>&1
 grep -q "the upload receiver is off" "${work}/default.log" ||
   fail "the receiver service did not report that it is off"
-[ "$(receiver_view | jq -c .)" = '{"enabled":false}' ] ||
+[ "$(receiver_view | jq -c '[.enabled, has("sources"), has("status")]')" = "[false,false,false]" ] ||
   fail "the UI does not report the receiver as off"
 if as_ingress curl -sk -m 5 -o /dev/null "${ingest_url}"; then
   fail "something listens on the upload port although the receiver is off"
@@ -599,6 +641,25 @@ if docker exec "${app}" test -e /data/receiver.toml -o -e /data/receiver; then
   fail "a disabled receiver left state in /data"
 fi
 pass "the upload receiver is off by default: no listener, no state, bridge unaffected"
+
+# What the Supervisor runs in the app before and after it makes a backup, which it
+# gives up if one of the two fails.
+hook() { # backup_pre | backup_post
+  local command
+  command="$(sed -n "s/^$1: \"\(.*\)\"\$/\1/p" "${repo}/addon/config.yaml")"
+  [ -n "${command}" ] || fail "no $1 in addon/config.yaml"
+  # shellcheck disable=SC2086 # split into words, as the Supervisor does
+  docker exec "${app}" ${command} >"${work}/hook.log" 2>&1 || fail "$1 fails: $(cat "${work}/hook.log")"
+  [ ! -s "${work}/hook.log" ] || fail "$1 complains: $(cat "${work}/hook.log")"
+}
+grep -q "the radio is off" "${work}/default.log" || fail "the radio did not report that it is off"
+if docker exec "${app}" sh -c 'test -e /data/radio || test -e /srv/radio/run/api/web.sock'; then
+  fail "a radio that is off left state in /data or listens"
+fi
+pass "the radio is off by default: no process, no state"
+hook backup_pre
+hook backup_post
+pass "a backup can be made while the upload receiver and the radio are off"
 
 key_state() { docker exec "${app}" sh -c 'stat -c %a /data/mac_hash.key /data/bridge.toml | tr "\n" " "; cat /data/mac_hash.key'; }
 read -r key_mode toml_mode key <<<"$(key_state)"
@@ -639,7 +700,9 @@ docker stop -t 30 "${app}" >/dev/null
 docker rm "${app}" >/dev/null
 # The operator also makes the connection profile explicit, as the log asked.
 jq '.receiver_enabled = true | .receiver_tls_cert = "/ssl/receiver.crt" | .receiver_tls_key = "/ssl/receiver.key"
-    | .mqtt_connection = "tls"' \
+    | .mqtt_connection = "tls"
+    | .radio_enabled = true | .radio_stick = "/sys/devices/none/usb1/1-9"
+    | .radio_machines = true' \
   "${work}/data/options.json" >"${work}/options.next"
 cat "${work}/options.next" >"${work}/data/options.json"
 start_app
@@ -752,6 +815,32 @@ for family, kind in (
   [ "$(sockets "${profile}//integration")" = "UNIX STREAM" ] ||
     fail "the installer's profile leaves it other sockets: $(sockets "${profile}//integration")"
   pass "the receiver has internet sockets and no netlink one, and the installer has neither"
+  [ "$(sockets "${profile}//radio")" = "UNIX STREAM" ] ||
+    fail "the radio's profile leaves it other sockets: $(sockets "${profile}//radio")"
+  [ "$(sockets "${profile}//radio_agent")" = "UNIX STREAM,NETLINK RAW" ] ||
+    fail "the profile of the radio's agent leaves it other sockets: $(sockets "${profile}//radio_agent")"
+  [ "$(sockets "${profile}//radio_gate")" = "INET STREAM,UNIX STREAM" ] ||
+    fail "the profile of the radio's gate leaves it other sockets: $(sockets "${profile}//radio_gate")"
+  [ "$(sockets "${profile}//radio_decoder")" = "UNIX STREAM" ] ||
+    fail "the profile of the radio's decoders leaves it other sockets: $(sockets "${profile}//radio_decoder")"
+  pass "only the radio's gate has an internet socket, and only its agent a netlink one"
+  # A decoder starts its program and no other one.
+  decoder_starts() { # PROGRAM ARGUMENT
+    docker run --rm --platform "${platform}" "${fewer[@]}" --user 7110:7110 \
+      --security-opt "apparmor=${profile}//radio_decoder" --entrypoint python3 "${image}" -I -c '
+import subprocess, sys
+try:
+    subprocess.run(sys.argv[1:], capture_output=True, timeout=60)
+except PermissionError:
+    print("refused")
+else:
+    print("started")' "$@"
+  }
+  [ "$(decoder_starts /usr/local/lib/radio/bin/readsb --version)" = "started" ] ||
+    fail "the profile of the radio's decoders keeps them from starting their programs"
+  [ "$(decoder_starts /bin/busybox true)" = "refused" ] ||
+    fail "the profile of the radio's decoders lets them start another program"
+  pass "the radio's decoders can start their programs, and no shell"
   refused_so_far="$(refusals | wc -l)"
 fi
 pass "the receiver has neither the Supervisor's token nor anything else in its environment"
@@ -766,6 +855,114 @@ else
     fail "the receiver does not give up the sockets that it does not need"
   pass "the receiver can open sockets to the network only"
 fi
+
+# The radio, switched on in the same options. Its stick is not there, as when
+# somebody has pulled it out: the agent runs and finds none.
+radio_ask() { # PATH [curl arguments...] -> the answer to an administrator, as ingress passes the request on
+  as_ingress curl -fsS -H "X-Remote-User-Groups: ${groups-system-users,system-admin}" -H "X-Remote-User-Id: $(printf '%032d' 7)" -H "X-Remote-User-Name: smoke" \
+    "${@:2}" "http://${app}:8099/app/api/radio/v1/$1" 2>/dev/null
+}
+radio_node() { # The app's own machine, and not another one that has joined
+  [ "$(radio_ask nodes | jq -c '[.nodes[] | select(.name != "Shed").state]' 2>/dev/null)" = '["online"]' ]
+}
+wait_for "the radio's processes to find each other" radio_node
+[ "$(radio_ask me | jq -r '.role')" = "administrator" ] || fail "the radio does not know who asks"
+[ "$(radio_ask devices | jq -c '.radios')" = "[]" ] || fail "the radio has found a stick that is not there"
+if groups=system-users radio_ask me >/dev/null || groups="" radio_ask me >/dev/null; then
+  fail "the radio answers somebody who is no administrator"
+fi
+pass "the radio's processes work together and answer the UI, for administrators only"
+
+radio_pid() { # NAME, with its first letter in brackets, and USER, if there are several
+  # shellcheck disable=SC2016 # expanded by the shell inside the container
+  docker exec "${app}" sh -c 'for p in /proc/[0-9]*; do
+      if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "/usr/local/bin/radio-'"$1"' "; then
+        if [ -z "'"${2:-}"'" ] || [ "$(stat -c %u "$p")" = "'"${2:-}"'" ]; then echo "${p#/proc/}"; fi
+      fi
+    done'
+}
+for process in '[c]ontroller:7102:radio' '[a]pi:7101:radio' '[g]ate:7107:radio_gate' '[s]canner:7106:radio' '[d]sp:7103:radio' '[a]gent:7104:radio_agent' \
+  '[d]ecoder:7110:radio_decoder' '[d]ecoder:7111:radio_decoder' '[d]ecoder:7112:radio_decoder' \
+  '[d]ecoder:7113:radio_decoder' '[d]ecoder:7115:radio_decoder'; do
+  IFS=: read -r name user own <<<"${process}"
+  pid="$(radio_pid "${name}" "${user}")"
+  [[ "${pid}" =~ ^[0-9]+$ ]] || fail "not one process, but: '${pid}' runs as the radio's ${name} with the user ${user}"
+  # A process may read the environment of another one of the same user.
+  docker exec -u "${user}:${user}" "${app}" cat "/proc/${pid}/environ" | tr '\0' '\n' >"${work}/radio.env"
+  grep -q -x "HOME=/" "${work}/radio.env" || fail "the environment of the radio's ${name} cannot be read"
+  if grep -v -x -E '(HOME|TZ|LC_CTYPE|PATH|PYTHONPATH|TMPDIR|OPENBLAS_NUM_THREADS|SDR_[A-Z_]+)=.*' "${work}/radio.env" >&2; then
+    fail "the environment of the radio's ${name} holds more than it needs (above)"
+  fi
+  if [ "${#confined[@]}" -gt 0 ]; then
+    [ "$(docker exec "${app}" cat "/proc/${pid}/attr/current")" = "${profile}//${own} (enforce)" ] ||
+      fail "the radio's ${name} does not run in the profile ${own}"
+  fi
+done
+[ "${#confined[@]}" -eq 0 ] || pass "each of the radio's processes runs in its AppArmor profile"
+pass "each of the radio's processes has a user of its own, and no secret in its environment"
+
+# Another machine brings its radios: it has the same programs, the text that an administrator
+# has made in the app, and nothing else.
+radio_ask me/confirmation -X POST -H "X-Cookie-Jar-Request: 1" >/dev/null ||
+  fail "the radio does not take a confirmation"
+invitation="$(radio_ask enrolments -H "X-Cookie-Jar-Request: 1" -H "Content-Type: application/json" \
+  -d "{\"name\": \"Shed\", \"url\": \"https://${app}:8444\"}" | jq -r .text)"
+machine() { # ARGUMENT... -> sdrctl on another machine, with the text of the invitation
+  docker run --rm -i --network "${net}" --user 7108:7108 --read-only --cap-drop ALL \
+    --entrypoint /usr/local/bin/radio-sdrctl "${image}" "$@" <<<"${invitation}"
+}
+[ "$(machine invitation)" = "${app} 8444" ] || fail "the text for another machine names another place"
+[ "$(docker exec "${app}" stat -c '%a %u' /data/radio-gate/key.pem)" = "400 7107" ] ||
+  fail "the key of the radio's gate can be read by others"
+joined="$(machine join --file /dev/shm/node.json)" || fail "another machine cannot join: ${joined}"
+[ "$(radio_ask nodes | jq -c '[.nodes[] | select(.name == "Shed").state]')" = '["pending"]' ] ||
+  fail "a machine that has joined does not wait for a yes"
+if machine join --file /dev/shm/node.json 2>/dev/null; then
+  fail "a text for another machine works twice"
+fi
+[ "$(as_ingress curl -ks -o /dev/null -w '%{http_code}' "https://${app}:8444/api/v1/me")" = "404" ] ||
+  fail "the radio's gate offers more than machines need"
+pass "another machine joins at the radio's gate with a text that works once, and waits for a yes"
+
+# As the Supervisor does before a backup, which it gives up if this fails.
+hook backup_pre
+hook backup_post
+[ "$(docker exec "${app}" sh -c 'ls /data/radio/backups | grep -c "^manual-.*[.]db$"')" = "1" ] ||
+  fail "a backup does not get a copy of the radio's settings"
+[ "$(docker exec "${app}" stat -c '%a %u' /data/radio)" = "700 7102" ] ||
+  fail "the radio's settings can be read by others"
+docker exec "${app}" kill -9 "$(radio_pid '[d]sp')"
+radio_down_seen() {
+  docker logs "${app}" >"${work}/radio.log" 2>&1
+  grep -q "radio.sh: dsp exited unexpectedly (code 256, signal 9)" "${work}/radio.log"
+}
+wait_for "s6 to notice the killed process of the radio" radio_down_seen
+wait_for "the radio to come back" radio_node
+status_is online || fail "the bridge went offline when a process of the radio was killed"
+[ "${#confined[@]}" -eq 0 ] || nothing_refused
+pass "a backup gets a whole copy of the radio's settings, and a killed process comes back"
+
+# A backup that is put back must not let a machine in that was shut out since. The Supervisor
+# tells nobody, but one file is in no backup: to the radio, its loss is a restore.
+shed="$(radio_ask nodes | jq -r '.nodes[] | select(.name == "Shed").node_id')"
+shed_is() { [ "$(radio_ask nodes | jq -r '.nodes[] | select(.name == "Shed").state' 2>/dev/null)" = "$1" ]; }
+radio_ask "nodes/${shed}" -X PATCH -H "X-Cookie-Jar-Request: 1" -H "Content-Type: application/json" \
+  -d '{"admitted": true}' >/dev/null || fail "an administrator cannot let another machine in"
+shed_is offline || fail "a machine that was let in still waits"
+again() { # The controller starts again, as with the app.
+  local before
+  before="$(radio_pid '[c]ontroller')"
+  docker exec "${app}" kill -9 "${before}"
+  controller_is_new() { [ "$(radio_pid '[c]ontroller')" != "${before}" ] && radio_node; }
+  wait_for "the radio's controller to come back" controller_is_new
+}
+again
+shed_is offline || fail "a machine that was let in waits again after an ordinary start"
+docker exec "${app}" rm /data/this-copy
+again
+shed_is pending || fail "a machine is let in by a backup that was put back"
+[ "${#confined[@]}" -eq 0 ] || nothing_refused
+pass "after a restored backup, other machines wait for an administrator again"
 
 # The bridge reads the receiver's counters and publishes them for Home
 # Assistant: through the same per-node broker rules as everything else, so
@@ -850,6 +1047,16 @@ if grep -q -F -e "smoke node" -e "${token}" "${work}/receiver-state.json"; then
 fi
 pass "Home Assistant sees the receiver's counts change, and only counts"
 
+# While a backup is made nothing is written, and all that was is in the index itself.
+hook backup_pre
+[ "$(upload "${token}" third)" = "503" ] || fail "an upload is accepted while a backup is made"
+if docker exec "${app}" test -s /data/receiver/wardrive.sqlite3-wal; then
+  fail "a backup would hold an index whose last changes are in another file"
+fi
+hook backup_post
+[ "$(upload "${token}" third)" = "200" ] || fail "no upload is accepted after a backup"
+pass "uploads wait while a backup is made, and are accepted again after it"
+
 docker stop -t 30 "${app}" >/dev/null
 docker logs "${app}" >"${work}/receiver.log" 2>&1
 grep -q "wardrive_receiver.service.server: shutting down" "${work}/receiver.log" ||
@@ -885,9 +1092,10 @@ chmod a+rx "${work}/first-ssl"
 # The token the Supervisor gives every app, present from the first start as it
 # is on a real host.
 supervisor_token="$(openssl rand -hex 32)"
+to_supervisor=(-e "SUPERVISOR_TOKEN=${supervisor_token}")
 start_first() {
   docker run -d --name "${app}" --platform "${platform}" --network "${net}" \
-    -e "SUPERVISOR_TOKEN=${supervisor_token}" "${fewer[@]}" "${confined[@]}" \
+    "${to_supervisor[@]}" "${fewer[@]}" "${confined[@]}" \
     -v "${work}/first-data:/data" -v "${work}/first-ssl:/ssl:ro" \
     -v "${work}/homeassistant:/homeassistant" "${image}" >/dev/null
 }
@@ -935,7 +1143,7 @@ pass "the app stays up under s6, logs the finding once and opens no broker conne
 ble_finding() { setup_view | jq -e '[.setup[] | select(.code == "BLE-01") | .rechecked] == [true]' >/dev/null; }
 wait_for "the Bluetooth set-up finding" ble_finding
 docker logs "${app}" >"${work}/first.log" 2>&1
-[ "$(grep -c -F "set-up needed [BLE-01] transport is ble" "${work}/first.log")" = "1" ] ||
+[ "$(grep -c -F "set-up needed [BLE-01] " "${work}/first.log")" = "1" ] ||
   fail "the Bluetooth finding is not in the log exactly once"
 [ "$(grep -c -F "Bluetooth discovery failed (" "${work}/first.log")" = "1" ] ||
   fail "discovery failures are logged more than once for one cause"
@@ -1052,7 +1260,7 @@ echo "== 6. stock install: the homeassistant profile and the announced broker"
 # so the name core-mosquitto can only mean the stock one.
 docker rm -f "${broker}" >/dev/null
 docker rm "${app}" >/dev/null
-mkdir "${work}/stock" "${work}/registry"
+mkdir "${work}/stock" "${work}/registry" "${work}/api"
 addons_pw="$(openssl rand -hex 32)"
 core_pw="$(openssl rand -hex 32)"
 printf '%s\n' 'listener 1883' 'allow_anonymous false' \
@@ -1068,21 +1276,31 @@ chmod -R a+rX "${work}/stock"
 # /addons/self/options, where the app switches its sidebar entry on once. The
 # registry says "Service not enabled" (HTTP 400) until the entry file exists,
 # which is what the Supervisor answers while no broker app is running, and gives
-# the entry once it does. The log records what was asked.
+# the entry once it does. It listens in both places a current Supervisor does: on
+# the network, where it wants the token, and on a socket, where whoever opens it
+# is this app and a token has no place. The log records what was asked, and which
+# way.
 cat >"${work}/registry/supervisor.py" <<'PY'
 import http.server
 import json
 import os
 import pathlib
+import socket
+import socketserver
 import sys
+import threading
 
 TOKEN = os.environ["SUPERVISOR_TOKEN"]
 ENTRY = pathlib.Path(sys.argv[1])
+SOCKET = sys.argv[2]
 
 
 class Registry(http.server.BaseHTTPRequestHandler):
     def _token_ok(self):
         return self.headers.get("Authorization") == f"Bearer {TOKEN}"
+
+    def address_string(self):
+        return "network"
 
     def do_GET(self):
         if not self._token_ok():
@@ -1114,13 +1332,37 @@ class Registry(http.server.BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
+class OnSocket(Registry):
+    def _token_ok(self):
+        return "Authorization" not in self.headers
+
+    def do_GET(self):
+        if self.path == "/info" and self._token_ok():
+            self._send(200, {"result": "ok", "data": {"supervisor": "2026.12.4"}})
+        else:
+            super().do_GET()
+
+    def address_string(self):
+        return "socket"
+
+
+class SocketServer(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+
+by_socket = SocketServer(SOCKET, OnSocket)
+os.chmod(SOCKET, 0o600)
+threading.Thread(target=by_socket.serve_forever, daemon=True).start()
 http.server.ThreadingHTTPServer(("0.0.0.0", 80), Registry).serve_forever()
 PY
 chmod -R a+rX "${work}/registry"
+# Where the Supervisor binds the socket of an app: AppArmor may go by this path, and not
+# by the one that the app opens it under.
+its_folder=/run/os/supervisor/apps/the_cookie_jar
 docker run -d --name "${registry}" --platform "${platform}" --network "${net}" \
   --network-alias supervisor -e "SUPERVISOR_TOKEN=${supervisor_token}" -e PYTHONUNBUFFERED=1 \
-  -v "${work}/registry:/registry:ro" --entrypoint python3 "${image}" \
-  /registry/supervisor.py /registry/mqtt.json >/dev/null
+  -v "${work}/registry:/registry:ro" -v "${work}/api:${its_folder}" --entrypoint python3 "${image}" \
+  /registry/supervisor.py /registry/mqtt.json "${its_folder}/supervisor.sock" >/dev/null
 
 # The operator's one action: choose the profile. Everything else stays at the
 # manifest's defaults, including a host, port and user name that do not apply.
@@ -1211,6 +1453,41 @@ grep -q "shutting down" "${work}/stock.log" ||
   fail "the bridge was killed instead of shutting down on SIGTERM"
 wait_for "the node to report offline on the announced broker" stock_status_is offline
 pass "clean shutdown: the node goes offline on the announced broker"
+
+# The same install where the Supervisor gives the app a socket and no token, which
+# is what the network and the token are being replaced by. The folder is mounted
+# as the Supervisor mounts it.
+if grep -q '^socket ' "${work}/registry.log"; then
+  fail "the app used a socket that its container was not told of"
+fi
+docker rm "${app}" >/dev/null
+to_supervisor=(-e SUPERVISOR_SOCKET=/run/supervisor/api/supervisor.sock -v "${work}/api:/run/supervisor/api:ro")
+start_first
+wait_for "the node to join the broker announced over the socket" stock_status_is online
+if docker exec "${app}" test -e /run/s6/container_environment/SUPERVISOR_TOKEN; then
+  fail "the container has a token: this shows nothing about the socket"
+fi
+docker logs "${app}" >"${work}/stock.log" 2>&1
+grep -q -F "reaching the Supervisor over the socket it gave this app" "${work}/stock.log" ||
+  fail "the log does not say how the app reaches the Supervisor"
+docker logs "${registry}" >"${work}/registry.log" 2>&1
+grep -q -E '^socket .*"GET /services/mqtt HTTP/1.1" 200' "${work}/registry.log" ||
+  fail "the service entry was not read over the socket"
+socket_asked_for_home_assistant() {
+  docker logs "${registry}" >"${work}/registry.log" 2>&1
+  grep -q -E '^socket .*"GET /core/websocket HTTP/1.1"' "${work}/registry.log"
+}
+wait_for "the app to ask for Home Assistant over the socket" socket_asked_for_home_assistant
+# Who is an administrator rests on the Supervisor's version, which is asked there as well.
+as_admin -fsS "http://${app}:8099/app/api/control/devices" >/dev/null ||
+  fail "with a socket and no token an administrator is not known as one"
+docker logs "${registry}" >"${work}/registry.log" 2>&1
+grep -q -E '^socket .*"GET /info HTTP/1.1" 200' "${work}/registry.log" ||
+  fail "the Supervisor's version was not read over the socket"
+[ "${#confined[@]}" -eq 0 ] || nothing_refused
+docker stop -t 30 "${app}" >/dev/null
+to_supervisor=(-e "SUPERVISOR_TOKEN=${supervisor_token}")
+pass "with a socket and no token the app does the same: the announced broker, Home Assistant and who is an administrator"
 
 # The operator's own broker without TLS (owner decision 4): the hidden switch,
 # under tls, to a broker on this host. Then the switch together with

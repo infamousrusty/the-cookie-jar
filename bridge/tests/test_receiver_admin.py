@@ -47,6 +47,8 @@ from biscuit_bridge.webui import build_app  # noqa: E402
 WRITE = {WRITE_HEADER: "1"}
 NODE = "0123456789abcdef"
 OTHER = "fedcba9876543210"
+# Beside a bridge that has no Supervisor.
+NO_SWITCH = {"port": None, "can_switch": False}
 TOKEN = "tok_" + "Aa0-_" * 8  # 44 characters from the token alphabet
 
 
@@ -187,7 +189,7 @@ def test_without_a_receiver_the_view_says_so_and_offers_nothing():
         return overview, writes, fake.calls
 
     overview, writes, calls = _serve(body, enabled=False)
-    assert overview == (200, {"enabled": False})
+    assert overview == (200, {"enabled": False, **NO_SWITCH})
     assert writes == [(404, {"error": "receiver_not_enabled"})] * 4
     assert calls == []
 
@@ -203,7 +205,7 @@ def test_a_receiver_that_is_not_answering_is_reported_not_hidden(caplog):
 
     with caplog.at_level(logging.WARNING, logger="biscuit_bridge.receiver_admin"):
         overview, add = _serve(body, running=False)
-    assert overview == (200, {"enabled": True, "reachable": False})
+    assert overview == (200, {"enabled": True, "reachable": False, "stopped": {}, **NO_SWITCH})
     assert add == (503, {"error": "receiver_unavailable"})
     # Why it failed is for the log, not the browser.
     assert "receiver admin socket" in caplog.text
@@ -562,7 +564,7 @@ def test_an_answer_that_is_not_a_small_json_object_is_an_outage(response):
 
     write, read = _serve(body)
     assert write == (503, {"error": "receiver_bad_response"})
-    assert read == (200, {"enabled": True, "reachable": False})
+    assert read == (200, {"enabled": True, "reachable": False, "stopped": {}, **NO_SWITCH})
 
 
 @pytest.mark.parametrize(
@@ -721,6 +723,20 @@ def test_projections_drop_what_they_do_not_recognise():
         assert project_status({"last_retention_run": unsaid}) == {}
     # A top-level field of that name from the receiver is not taken as given.
     assert project_status({"retention_incomplete": 0}) == {}
+    # What a newer release wrote: two whole numbers for each part it knows.
+    both = {"found": 99, "known": 9}
+    assert project_status({"newer": {"index": {**both, "path": "/data"}, "diary": both}}) == {
+        "index_version": 99,
+        "index_version_known": 9,
+    }
+    for unsaid in (
+        None,
+        [],
+        {"nodes": 2},
+        {"nodes": {"found": 2}},
+        {"nodes": {**both, "known": "1"}},
+    ):
+        assert project_status({"newer": unsaid}) == {}
     assert project_sources(
         [
             {"source_id": NODE, "name": "a", "quota_per_hour": 1, "enabled": True},

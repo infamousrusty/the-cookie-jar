@@ -1,8 +1,10 @@
 # ESP32-C6 and ESP32-H2: device design and research (DEV-08)
 
-!!! info "Status: design, not yet implemented"
-    Facts are from ESP-IDF `master` and GhostESP `v2.2.2` on 24 December 2026.
-    Nothing here has been run against hardware.
+!!! info "Status: firmware written, not yet released, never run on a board"
+    The firmware is in
+    [`firmware/sniffer802154`](https://github.com/infamousrusty/the-cookie-jar/tree/main/firmware/sniffer802154)
+    and builds with ESP-IDF v5.5.7 for the C6, C5 and H2. The adapter is the one of the
+    [nRF52840](nrf52840.md).
 
 ## 1. Summary
 
@@ -14,9 +16,9 @@ These are chips and not firmwares, and the two need different answers.
   no Wi-Fi. What it can add is 802.15.4, and for that it needs a small firmware
   written here.
 
-**Recommendation:** treat C6 as done with DEV-02. Build the H2 firmware only if
-the operator wants Zigbee and Thread data and has no nRF52840. The owner has a C6,
-which can run the same firmware.
+A C6 or C5 can run any of three: GhostESP for Wi-Fi and Bluetooth, this
+firmware for Zigbee and Thread alone, or the project's [listener](listener.md) for all of
+them in turn.
 
 ## 2. Radios
 
@@ -33,33 +35,33 @@ which can run the same firmware.
 | GhostESP `capture -802154` | PCAP file on the SD card; binary on the serial line when that fails | Whole frames, binary, mixed with console text |
 | ESP-IDF example `ieee802154_cli` | A hex dump over several lines | No signal, link quality, channel or time, and its last line reads past the end of the frame |
 
-## 4. The proposed firmware
+## 4. The firmware
 
-ESP-IDF's receive callback already gives the channel, signal, link quality and
-time of each frame. A small firmware can print them **in exactly the format of
-Nordic's sniffer**, and accept the same four commands:
+ESP-IDF's receive callback gives the signal, link quality and time of each frame.
+The firmware prints them **in exactly the format of Nordic's sniffer**, and accepts
+the same commands:
 
 ```text
 received: <hex> power: <dBm> lqi: <n> time: <microseconds>
 ```
 
-Then one adapter, the one from [DEV-07](nrf52840.md), serves an nRF52840, a C6,
-a C5 and an H2, and DEV-08 adds no Python beyond recognising the identity line.
+So one adapter, the one from [DEV-07](nrf52840.md), serves an nRF52840, a C6, a C5
+and an H2. Compared with Nordic's, it does two things more:
 
-Compared with Nordic's, two improvements are cheap:
+- **It sends the header only.** The frame is cut on the device after the sender's
+  address. A frame without a sender is not sent at all.
+- **It says what it is.** `version` answers with a fixed name, a version and the chip.
 
-- **Send the header only.** The payload is cut on the device and never crosses
-  the cable.
-- **Identify itself.** `version` answers with a fixed name and a version.
+It only receives:
 
-Properties to keep:
+- The chip would acknowledge frames by itself. ESP-IDF v5.5.7 starts with that
+  switched on, and `esp_ieee802154_set_promiscuous(true)` switches it off.
+- A check of the finished image refuses one that has the driver's transmit function,
+  or a program that calls anything of the driver beyond seven listed functions.
 
-- Receive only. The transmit function is not linked in, and a build check
-  asserts it.
-- ESP-IDF pinned by version and container digest; the image built in CI and
-  signed with the release, like the app image.
-- Flashed by the operator, from a browser or with `esptool`. The app does not
-  flash devices.
+It is flashed by the operator, from a browser or with `esptool`. The app does not
+flash devices. ESP-IDF is pinned by version and container digest, and the same source
+gives the same file.
 
 This adds a firmware for the project to maintain: a build, a release file and a
 toolchain to keep current. That is the real price, and the reason it is last.
@@ -87,10 +89,11 @@ Thread adapter.
 - The build contains no transmit call, and a frame's payload never appears on
   the serial line.
 - The image is reproducible from the pinned toolchain.
+- A C6 lists a known Zigbee device of the operator's on its right channel.
 
-## 8. Open questions
+## 8. Open work
 
-| Question | For |
+| What | When |
 | --- | --- |
-| Is a project firmware wanted, with its upkeep? | Owner |
-| Can the image be verified with the same signature check as the app image? | The build |
+| Attach the three images to a release, with checksums and the release's signature | With the release in which the board can be chosen |
+| A run on a real C6, C5 or H2 | Before that release |

@@ -39,13 +39,17 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Quick start: quickstart.md
+  - Known limitations: known-limitations.md
+  - The first beta: beta.md
   - Architecture: architecture.md
   - Unified add-on UI: unified-ui.md
+  - What the app looks for: findings.md
   - BLE protocol: biscuit-ble-protocol.md
   - Onboarding (claim by serial): onboarding.md
   - Command catalogue: command-catalogue.md
   - MQTT topics: mqtt-topics.md
   - Provisioning & OTA: provisioning-ota.md
+  - Uploading to the receiver: receiver-upload.md
   - Security:
       - Threat model: security.md
       - Quality gates: security/quality-gates.md
@@ -60,19 +64,44 @@ nav:
   - Platform contracts: contracts/README.md
   - Devices:
       - Overview and order: devices/README.md
+      - Every radio, every way in: devices/transit.md
+      - Commands and grouped scans: devices/commands.md
+      - "Listener for the ESP32-C5, C6 and S3": devices/listener.md
       - ESP32 Marauder (DEV-01 design): devices/marauder.md
-      - GhostESP (DEV-02 design): devices/ghostesp.md
+      - GhostESP (DEV-02): devices/ghostesp.md
       - Bruce (DEV-03 design): devices/bruce.md
-      - Evil-M5 (DEV-04 design): devices/evil-m5.md
+      - Evil-M5 (DEV-04): devices/evil-m5.md
       - Meshtastic and LoRa (DEV-06 design): devices/meshtastic.md
-      - nRF52840 (DEV-07 design): devices/nrf52840.md
-      - ESP32-C6 and H2 (DEV-08 design): devices/esp32-c6-h2.md
+      - nRF52840 (DEV-07): devices/nrf52840.md
+      - ESP32-C6, C5 and H2 (DEV-08): devices/esp32-c6-h2.md
   - Ways in:
       - Overview and order: ingest/README.md
       - Bluetooth gateway firmware (design): ingest/bluetooth-gateway.md
-      - Device lines, JSON by schema version (design): ingest/device-lines.md
+      - Live data, sent while a device listens: ingest/live-data.md
+      - Device lines, JSON by schema version: ingest/device-lines.md
       - Signed files and duplicates (design): ingest/signed-files.md
       - Software radio (design): ingest/sdr.md
+  - Gateway for remote devices:
+      - Set up and use: gateway/README.md
+      - Messages for serial devices: gateway/serial-messages.md
+  - Software radio platform:
+      - Overview: sdr/README.md
+      - In the app: sdr/IN_THE_APP.md
+      - Run it with Docker: sdr/DOCKER_DEPLOYMENT.md
+      - Architecture: sdr/ARCHITECTURE.md
+      - Hardware support: sdr/HARDWARE_SUPPORT.md
+      - Drivers: sdr/DRIVER_ADAPTERS.md
+      - ESP32 boards: sdr/ESP32_INTEGRATION.md
+      - Signal processing: sdr/DSP_PIPELINE.md
+      - Band plan of the United Kingdom: sdr/BAND_PLANS.md
+      - Scanner: sdr/SCANNER_ENGINE.md
+      - Decoders: sdr/DECODER_PLUGINS.md
+      - Data schemas: sdr/DATA_SCHEMAS.md
+      - API reference: sdr/API_REFERENCE.md
+      - Operations: sdr/OPERATIONS.md
+      - Security and privacy: sdr/SECURITY.md
+      - Testing: sdr/TESTING.md
+      - Roadmap: sdr/DEVELOPMENT_ROADMAP.md
   - Roadmap: ROADMAP.md
   - Decisions:
       - Index: architecture/decisions/README.md
@@ -114,4 +143,34 @@ nav:
       - 0036 Decide by class who may use a command: architecture/decisions/0036-decide-by-class-who-may-use-a-command.md
       - 0037 Restore the link the operator wanted: architecture/decisions/0037-restore-the-link-the-operator-wanted-and-nothing-else.md
       - 0038 The integration keeps the link to a Biscuit: architecture/decisions/0038-the-integration-keeps-the-link.md
+      - 0040 Reading the upload index takes no lock: architecture/decisions/0040-reading-the-index-takes-no-lock.md
+      - 0041 A full disk, a damaged index and a backup: architecture/decisions/0041-a-full-disk-a-damaged-index-and-a-backup.md
+      - 0043 What people wrote lies beside the upload: architecture/decisions/0043-what-people-wrote-lies-beside-the-upload.md
+      - 0044 An export says what it is: architecture/decisions/0044-an-export-says-what-it-is-and-can-be-read-again.md
       - 0047 Stop what was started before letting go of a Biscuit: architecture/decisions/0047-stop-what-was-started-before-letting-go.md
+      - 0050 Software radio platform beside the app: architecture/decisions/0050-build-the-software-radio-platform-beside-the-app.md
+      - 0051 Radio platform in separate processes: architecture/decisions/0051-split-the-software-radio-platform-into-processes.md
+      - 0052 Radio records defined once: architecture/decisions/0052-define-the-records-of-the-radio-platform-once.md
+      - 0053 Receive-only by construction: architecture/decisions/0053-receive-only-by-construction.md
+      - 0054 One holder of a radio at a time: architecture/decisions/0054-lease-a-radio-to-one-holder-at-a-time.md
+      - 0055 Spectrum and audio as binary frames: architecture/decisions/0055-stream-spectrum-and-audio-as-binary-frames.md
+      - 0056 Radio platform state in SQLite: architecture/decisions/0056-keep-the-state-of-the-radio-platform-in-sqlite.md
+      - 0057 Radio libraries: architecture/decisions/0057-build-the-radio-libraries-and-keep-them-apart.md
+      - 0058 What may be heard and kept: architecture/decisions/0058-let-people-hear-and-keep-only-what-is-meant-for-everyone.md
+      - 0059 Accounts and roles of the radio platform: architecture/decisions/0059-give-the-radio-platform-accounts-and-roles-of-its-own.md
+      - 0060 The radio in the app, with one stick: architecture/decisions/0060-put-the-radio-into-the-app-with-one-usb-stick.md
+      - 0061 Other machines through a gate: architecture/decisions/0061-let-other-machines-into-the-app-through-a-gate.md
+      - 0070 Boards say who they are: architecture/decisions/0070-boards-that-say-who-they-are-and-what-they-hear.md
+      - 0081 Separate Debian gateway: architecture/decisions/0081-a-separate-debian-gateway-for-remote-devices.md
+      - 0082 What a serial device is sent: architecture/decisions/0082-let-the-gateway-decide-what-a-serial-device-is-sent.md
+      - 0083 The boards of a gateway: architecture/decisions/0083-work-with-the-boards-of-a-gateway-in-the-bridge.md
+      - 0084 A debug log: architecture/decisions/0084-a-debug-log-for-a-limited-time.md
+      - 0085 Radio samples on the gateway: architecture/decisions/0085-work-out-radio-samples-on-the-gateway.md
+      - 0086 Release the gateway with the app: architecture/decisions/0086-release-the-gateway-with-the-app.md
+      - 0090 A small app that Flock You feeds: architecture/decisions/0090-a-small-app-that-flock-you-feeds.md
+      - 0091 The receiver makes its own certificate: architecture/decisions/0091-the-receiver-makes-its-own-certificate.md
+      - 0092 Live data in confirmed batches: architecture/decisions/0092-live-data-in-confirmed-batches.md
+      - 0093 What the app's own devices hear can be kept: architecture/decisions/0093-what-the-apps-own-devices-hear-can-be-kept.md
+      - 0094 One record for each device, and ten kinds: architecture/decisions/0094-one-record-for-each-device-and-ten-kinds.md
+      - 0095 Findings come from modules that look at each upload: architecture/decisions/0095-findings-come-from-modules-that-look-at-uploads.md
+      - 0096 Each sender is a device in Home Assistant: architecture/decisions/0096-each-sender-is-a-device-in-home-assistant.md

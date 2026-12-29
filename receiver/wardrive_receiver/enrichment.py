@@ -6,14 +6,23 @@ import csv
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from . import json_text
+
 _LOGGER = logging.getLogger(__name__)
 MAX_REGISTRY_FILE_BYTES = 20 * 1024 * 1024
 MAX_REGISTRY_ROWS = 500_000
+# Of the services in one record, which are a few dozen at most in an advertisement.
+MAX_SERVICES = 64
+_MAX_SERVICE_UUID = 64
+_SERVICES_READ = MAX_SERVICES * _MAX_SERVICE_UUID  # characters
+
+# What the IEEE calls the blocks of addresses that it gives out, by the bits it decides.
+_BLOCKS = {24: "IEEE MA-L", 28: "IEEE MA-M", 36: "IEEE MA-S"}
 
 
 def normalise_address(value: Any) -> tuple[str, bool, bool]:
@@ -23,6 +32,23 @@ def normalise_address(value: Any) -> tuple[str, bool, bool]:
         return "", False, False
     first = int(raw[:2], 16)
     return raw, bool(first & 0x02), bool(first & 0x01)
+
+
+# The end of the Bluetooth base UUID, on which every service that has a number stands.
+_ON_THE_BASE = "00001000800000805F9B34FB"
+
+
+def service_key(uuid: Any) -> str | None:
+    """The form in which the lists have a service: four digits where it has a number, else 32.
+
+    None for what is no UUID, or a number of more than 16 bits: none was ever given out.
+    """
+    digits = str(uuid).strip().strip("{}").removeprefix("0x").replace("-", "").upper()
+    if len(digits) == 32 and digits.endswith(_ON_THE_BASE):
+        digits = digits[:8]
+    if len(digits) == 8 and digits.startswith("0000"):
+        digits = digits[4:]
+    return digits if re.fullmatch(r"[0-9A-F]{4}|[0-9A-F]{32}", digits) else None
 
 
 def _csv_rows(path: Path) -> list[dict[str, str]]:
@@ -58,6 +84,26 @@ class OfflineRegistry:
     oui: dict[str, dict[str, str]]
     company_ids: dict[int, dict[str, str]]
     service_uuids: dict[str, dict[str, str]]
+    # The prefixes of ``oui`` by how many digits of an address they decide, the most
+    # first: a record is looked up a few times, however long the lists are.
+    _by_length: list[tuple[int, dict[str, dict[str, str]]]] = field(
+        init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        by_length: dict[int, dict[str, dict[str, str]]] = {}
+        # Where two lists have the same prefix, the one with more bits or digits counts.
+        for prefix in sorted(
+            self.oui, key=lambda p: (int(self.oui[p]["bits"]), len(p)), reverse=True
+        ):
+            data = self.oui[prefix]
+            bits = int(data["bits"])
+            if 1 <= bits <= 48:
+                digits = (bits + 3) // 4
+                # Some lists fill a prefix up to a whole address.
+                decides = prefix[:digits] if len(prefix) == 12 else prefix.zfill(digits)
+                by_length.setdefault(digits, {}).setdefault(decides, data)
+        self._by_length = sorted(by_length.items(), reverse=True)
 
     @classmethod
     def load(
@@ -72,6 +118,9 @@ class OfflineRegistry:
         if custom_directory and Path(custom_directory).resolve() != primary.resolve():
             dirs.append(Path(custom_directory))
         oui: dict[str, dict[str, str]] = {}
+        # Tens of thousands of prefixes belong to a few makers with many: one entry for each
+        # maker and length is half the memory.
+        makers: dict[tuple[str, ...], dict[str, str]] = {}
         companies: dict[int, dict[str, str]] = {}
         services: dict[str, dict[str, str]] = {}
         for folder in dirs:
@@ -84,12 +133,15 @@ class OfflineRegistry:
                     except ValueError:
                         continue
                     if 24 <= bit_count <= 36 and bit_count <= len(prefix) * 4:
-                        oui[prefix] = {
-                            "vendor": row.get("vendor", "").strip(),
-                            "registry": row.get("registry", "IEEE").strip(),
-                            "updated_at": row.get("updated_at", "").strip(),
+                        maker = {
+                            "vendor": (row.get("vendor") or "").strip(),
+                            "registry": (
+                                row.get("registry") or _BLOCKS.get(bit_count, "IEEE")
+                            ).strip(),
+                            "updated_at": (row.get("updated_at") or "").strip(),
                             "bits": str(bit_count),
                         }
+                        oui[prefix] = makers.setdefault(tuple(maker.values()), maker)
             for row in _csv_rows(folder / "bluetooth_company_ids.csv"):
                 raw = row.get("company_id", "").strip()
                 try:
@@ -108,8 +160,7 @@ class OfflineRegistry:
                         "updated_at": row.get("updated_at", "").strip(),
                     }
             for row in _csv_rows(folder / "bluetooth_service_uuids.csv"):
-                uuid = re.sub(r"[^0-9A-Fa-f]", "", row.get("uuid", "")).upper()
-                if uuid:
+                if uuid := service_key(row.get("uuid", "")):
                     services[uuid] = {
                         "name": row.get("name", "").strip(),
                         "registry": row.get("registry", "Bluetooth SIG").strip(),
@@ -161,8 +212,7 @@ class OfflineRegistry:
                 for row in rows:
                     if not isinstance(row, dict):
                         continue
-                    uuid = re.sub(r"[^0-9A-Fa-f]", "", str(row.get("uuid", ""))).upper()
-                    if uuid:
+                    if uuid := service_key(row.get("uuid", "")):
                         services[uuid] = {
                             "name": str(row.get("name", "")).strip(),
                             "registry": str(row.get("registry", "Custom lookup")).strip(),
@@ -189,20 +239,9 @@ class OfflineRegistry:
                 ),
             }
         matched = None
-        for prefix in sorted(
-            self.oui, key=lambda p: (int(self.oui[p]["bits"]), len(p)), reverse=True
-        ):
-            data = self.oui[prefix]
-            try:
-                bits = int(data["bits"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if bits < 1 or bits > 48:
-                continue
-            nibbles = (bits + 3) // 4
-            candidate = prefix[:nibbles] if len(prefix) == 12 else prefix
-            if compact[:nibbles] == candidate.zfill(nibbles):
-                matched = (candidate.zfill(nibbles), data)
+        for digits, prefixes in self._by_length:
+            if data := prefixes.get(compact[:digits]):
+                matched = (compact[:digits], data)
                 break
         if not matched:
             return {
@@ -234,32 +273,30 @@ class OfflineRegistry:
                 identifier = int(raw, 16)
         except ValueError:
             return None, None
+        if not 0 <= identifier <= 0xFFFF:  # a company has a number of 16 bits
+            return None, None
         record = self.company_ids.get(identifier)
         return (record["name"], f"{identifier:04X}") if record else (None, f"{identifier:04X}")
 
     def lookup_services(self, value: Any) -> str:
+        """The first services of a record with their names, as JSON."""
         if not value:
             return "[]"
         if isinstance(value, list):
             values = value
         else:
-            raw = str(value).strip()
-            try:
-                parsed = json.loads(raw)
-                values = parsed if isinstance(parsed, list) else [parsed]
-            except (json.JSONDecodeError, TypeError):
+            raw = str(value).strip()[:_SERVICES_READ]
+            parsed = json_text.read(raw)
+            if parsed is None:
                 values = re.split(r"[,;\s]+", raw)
+            else:
+                values = parsed if isinstance(parsed, list) else [parsed]
         found = []
-        for item in values:
-            uuid = str(item).strip().lower()
+        for item in values[:MAX_SERVICES]:
+            uuid = str(item).strip().lower()[:_MAX_SERVICE_UUID].strip()
             if not uuid:
                 continue
-            compact = re.sub(r"[^0-9a-f]", "", uuid).upper()
-            if len(compact) == 32 and compact.endswith("00001000800000805F9B34FB"):
-                short = compact[4:8]
-            else:
-                short = compact
-            rec = self.service_uuids.get(short) or self.service_uuids.get(compact)
+            rec = self.service_uuids.get(service_key(uuid) or "")
             found.append(
                 {
                     "uuid": uuid,
@@ -267,7 +304,7 @@ class OfflineRegistry:
                     "registry": rec["registry"] if rec else None,
                 }
             )
-        return json.dumps(found, ensure_ascii=False, separators=(",", ":"))
+        return json_text.write(found)
 
 
 @lru_cache(maxsize=8)

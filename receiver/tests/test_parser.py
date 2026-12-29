@@ -15,7 +15,8 @@ def test_json_array_count():
 
 
 def test_json_envelope_count():
-    assert parse_payload(b'{"observations":[{}, {}, {}]}', "application/json") == ("json", 3)
+    payload = b'{"observations":[{"mac":"x"}, {}, {}]}'
+    assert parse_payload(payload, "application/json") == ("json", 3)
 
 
 def test_raw_json_content_type_sniff():

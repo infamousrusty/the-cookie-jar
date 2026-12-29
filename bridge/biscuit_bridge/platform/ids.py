@@ -27,8 +27,8 @@ _DECODE = {c: i for i, c in enumerate(_ALPHABET)}
 
 DEVICE_ID_PREFIX = "d_"
 _DEVICE_ID_BODY = f"[{_ALPHABET}]{{26}}"
-DEVICE_ID_RE = re.compile(rf"^{re.escape(DEVICE_ID_PREFIX)}{_DEVICE_ID_BODY}$")
-ULID_RE = re.compile(rf"^[{_ALPHABET}]{{26}}$")
+DEVICE_ID_RE = re.compile(rf"{re.escape(DEVICE_ID_PREFIX)}{_DEVICE_ID_BODY}")
+ULID_RE = re.compile(rf"[{_ALPHABET}]{{26}}")
 
 _TIME_BITS = 48
 _RANDOM_BITS = 80
@@ -53,7 +53,7 @@ def new_device_id() -> str:
 
 def is_device_id(value: str) -> bool:
     """True if ``value`` is a well-formed device id."""
-    return isinstance(value, str) and DEVICE_ID_RE.match(value) is not None
+    return isinstance(value, str) and DEVICE_ID_RE.fullmatch(value) is not None
 
 
 class _UlidFactory:
@@ -104,7 +104,7 @@ def new_ulid() -> str:
 
 def is_ulid(value: str) -> bool:
     """True if ``value`` is a well-formed ULID."""
-    return isinstance(value, str) and ULID_RE.match(value) is not None
+    return isinstance(value, str) and ULID_RE.fullmatch(value) is not None
 
 
 def ulid_timestamp_ms(value: str) -> int:

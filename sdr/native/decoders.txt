@@ -1,0 +1,11 @@
+# The programs of the decoders, each at a commit of its main line. Fixes of the last weeks
+# are in there that no release has yet. build-decoders.sh fetches exactly these commits.
+#
+# acarsdec is not here: ACARS is locked (docs/sdr/DECODER_PLUGINS.md), and what nobody can
+# use does not belong into an image.
+#
+# name          version         commit                                    licence           address
+rtl_433         2026-12-26      3b4e086891264b66b6ed6315e3054d4ca4fd9150  GPL-2.0-or-later  https://github.com/merbanan/rtl_433
+readsb          3.16.23         621ea2f2f364e9eb25fea4c42888205547397cff  GPL-3.0-or-later  https://github.com/wiedehopf/readsb
+AIS-catcher     0.71-73         db348d0bff197ce78ff612cbc9a84d520df73a49  GPL-3.0-or-later  https://github.com/jvde-github/AIS-catcher
+multimon-ng     1.6.2-5         4b396ad966dc4169f584d57db9ff69d8fec9a430  GPL-2.0-or-later  https://github.com/EliasOenal/multimon-ng

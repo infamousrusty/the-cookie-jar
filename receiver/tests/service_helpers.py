@@ -20,7 +20,8 @@ from typing import Any
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from wardrive_receiver.service.ingest import INGEST_PATH, build_ingest_app
+from wardrive_receiver.service.ingest import INGEST_PATH
+from wardrive_receiver.service.live_port import build_port_app
 from wardrive_receiver.service.receiver import Receiver
 from wardrive_receiver.service.settings import (
     AdminConfig,
@@ -72,14 +73,15 @@ def short_directory() -> Path:
 
 
 def make_config(tmp_path: Path, *, max_archive_bytes: int | None = None, **ingest: Any) -> Any:
-    """A configuration for tests: loopback, any free port, TLS not required.
+    """A configuration for tests: loopback, any free port, TLS not required, and no room
+    kept free on the disk, which is not the receiver's own here.
 
     Built directly from the dataclasses, so a test can set a value the file
     loader would refuse (a tiny payload cap, port 0).
     """
     settings: dict[str, Any] = {"host": "127.0.0.1", "port": 0, "require_https": False}
     settings.update(ingest)
-    storage = StorageConfig(data_dir=tmp_path / "data")
+    storage = StorageConfig(data_dir=tmp_path / "data", min_free_bytes=0)
     if max_archive_bytes is not None:
         storage = replace(storage, max_archive_bytes=max_archive_bytes)
     return ServiceConfig(
@@ -100,7 +102,7 @@ async def with_ingest(
     """Start a receiver and its upload endpoint, run ``body``, tear both down."""
     receiver = Receiver(config)
     await receiver.start()
-    client = TestClient(TestServer(build_ingest_app(receiver, config.ingest)))
+    client = TestClient(TestServer(build_port_app(receiver, config.ingest)))
     await client.start_server()
     try:
         return await body(client, receiver)

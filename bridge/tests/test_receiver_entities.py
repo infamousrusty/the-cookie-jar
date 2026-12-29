@@ -23,8 +23,10 @@ import pytest
 from biscuit_bridge import __version__, receiver_entities
 from biscuit_bridge.config import BridgeConfig
 from biscuit_bridge.mqtt_publisher import MqttPublisher
+from biscuit_bridge.receiver_admin import STORED_PARTS
 from biscuit_bridge.receiver_entities import (
     MAX_TAKES_PER_POLL,
+    NEWER_DATA,
     OFFLINE,
     ONLINE,
     POLL_SECONDS,
@@ -39,10 +41,12 @@ from biscuit_bridge.receiver_entities import (
     event_config_topic,
     event_discovery,
     event_topic,
+    newer_data_findings,
     project_first_seen,
     state_from_status,
     state_topic,
     status_topic,
+    storage_findings,
 )
 from biscuit_bridge.receiver_errors import ReceiverError, ReceiverUnavailable
 from biscuit_bridge.runner import Runner
@@ -52,7 +56,8 @@ STATUS = {
     "sources": 2,
     "accepted_since_start": 7,
     "replayed_since_start": 1,
-    "archive_bytes": 1000,
+    "archive_bytes": 900,
+    "index_bytes": 100,
     "max_archive_bytes": 4096,
     "uploads": 41,
     "observations": 123456,
@@ -60,16 +65,21 @@ STATUS = {
     "retention_days": 14,
     "quarantine_days": 30,
     "quarantined": 3,
+    "open_findings": 4,
+    "open_findings_high": 1,
 }
 STATE = {
     "uploads": 41,
     "observations": 123456,
     "nodes": 2,
-    "archive_bytes": 1000,
+    "archive_bytes": 900,
+    # With the index: 1,000 of 4,096.
     "archive_used_percent": 24.4,
     "quarantined": 3,
     "integrity_warnings": 0,
     "accepted_since_start": 7,
+    "open_findings": 4,
+    "open_findings_high": 1,
     # The receiver has not run retention yet, so nothing is claimed either way.
     "retention_problem": None,
 }
@@ -78,6 +88,7 @@ REQUIRED = (
     "observations",
     "sources",
     "archive_bytes",
+    "index_bytes",
     "max_archive_bytes",
     "quarantined",
     "integrity_warnings",
@@ -120,23 +131,25 @@ def test_a_limit_that_is_not_positive_gives_no_state(limit):
 
 
 @pytest.mark.parametrize(
-    ("used", "limit", "percent"),
+    ("archive", "index", "limit", "percent"),
     [
-        (0, 4096, 0.0),
-        (1, 3, 33.3),
-        (2, 3, 66.7),
-        (4096, 4096, 100.0),
+        (0, 0, 4096, 0.0),
+        (1, 0, 3, 33.3),
+        (1, 1, 3, 66.7),
+        (0, 1, 3, 33.3),
+        (96, 4000, 4096, 100.0),
         # Retention runs hourly, so the archive can sit above its limit for a
         # while. The share is of the limit and stops at all of it.
-        (5000, 4096, 100.0),
+        (5000, 9000, 4096, 100.0),
     ],
 )
-def test_the_share_used_is_one_decimal_and_never_more_than_all(used, limit, percent):
-    state = state_from_status({**STATUS, "archive_bytes": used, "max_archive_bytes": limit})
+def test_the_share_used_is_one_decimal_and_never_more_than_all(archive, index, limit, percent):
+    sizes = {"archive_bytes": archive, "index_bytes": index, "max_archive_bytes": limit}
+    state = state_from_status({**STATUS, **sizes})
     assert state is not None
     assert state["archive_used_percent"] == percent
     # The size itself is reported as it is, over the limit or not.
-    assert state["archive_bytes"] == used
+    assert state["archive_bytes"] == archive
 
 
 @pytest.mark.parametrize(
@@ -363,6 +376,42 @@ def test_a_receiver_that_stops_answering_is_published_offline_and_warned_of_once
     ]
 
 
+def test_one_poll_that_is_not_answered_in_time_is_no_outage(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    late = ReceiverUnavailable(cause="TimeoutError")
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source(STATUS, late, STATUS, late, STATUS, late, late), recorder)
+    _poll(monitor, 6)
+    assert recorder.published == [("available", True), ("state", STATE)]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    _poll(monitor)
+    assert recorder.published[2:] == [("available", False)]
+    assert "is not available (receiver_unavailable: TimeoutError)" in caplog.text
+
+
+def test_one_late_answer_does_not_take_back_what_is_wrong_with_the_data(caplog):
+    late = ReceiverUnavailable(cause="TimeoutError")
+    newer = {**STATUS, **_newer("index")}
+    monitor = ReceiverMonitor(Source(newer, late, newer, late, late), Recorder())
+    for expected in (1, 1, 1, 1, 0):
+        _poll(monitor)
+        assert len(monitor.findings) == expected
+    assert caplog.text.count("set-up needed") == 1
+
+
+@pytest.mark.parametrize("cause", ["FileNotFoundError", "ConnectionRefusedError", ""])
+def test_a_receiver_that_is_not_there_is_offline_at_once(cause):
+    recorder = Recorder()
+    _poll(ReceiverMonitor(Source(STATUS, ReceiverUnavailable(cause=cause)), recorder), 2)
+    assert recorder.published[2:] == [("available", False)]
+
+
+def test_a_receiver_that_was_never_there_is_not_waited_for():
+    recorder = Recorder()
+    _poll(ReceiverMonitor(Source(ReceiverUnavailable(cause="TimeoutError")), recorder))
+    assert recorder.published == [("available", False)]
+
+
 def test_the_log_names_the_local_cause_of_an_outage(caplog):
     caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
     down = ReceiverUnavailable(cause="ConnectionRefusedError")
@@ -459,6 +508,155 @@ def test_an_incomplete_answer_is_offline_not_a_partial_state(caplog):
     _poll(monitor, 2)
     assert recorder.published[2:] == [("available", False)]
     assert "receiver_bad_response" in caplog.text
+
+
+def _newer(part: str) -> dict[str, int]:
+    return {f"{part}_version": 99, f"{part}_version_known": 9}
+
+
+# A receiver without its index has no totals to give.
+WITHOUT_AN_INDEX = {
+    **{k: v for k, v in STATUS.items() if k not in ("uploads", "observations", "quarantined")},
+    **_newer("index"),
+}
+
+
+@pytest.mark.parametrize("part", STORED_PARTS)
+def test_data_of_a_newer_release_is_a_finding_for_each_part(part):
+    (finding,) = newer_data_findings({**STATUS, **_newer(part)})
+    assert finding.code == NEWER_DATA == "STO-05"
+    assert "version 99" in finding.problem and "knows 9" in finding.problem
+    assert "is left as it is" in finding.problem
+    # Whether an upload can be stored is the first thing to know about it.
+    assert ("every upload is refused" in finding.problem) is (part in ("index", "nodes"))
+    assert finding.fix.startswith("Update the app") and "backup" in finding.fix
+    assert "also removes every upload received since" in finding.fix
+    # The page then adds no "restart the app", which would change nothing.
+    assert finding.rechecked is True
+
+
+def test_every_part_has_its_own_finding_and_the_uploads_come_first():
+    status = {**STATUS, **_newer("lookups"), **_newer("index")}
+    first, second = newer_data_findings(status)
+    assert "index" in first.problem and "lookup" in second.problem
+    assert newer_data_findings(STATUS) == ()
+
+
+def test_a_receiver_without_its_index_is_offline_and_the_page_says_why(caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    recorder = Recorder()
+    source = Source(STATUS, WITHOUT_AN_INDEX, WITHOUT_AN_INDEX, STATUS)
+    publisher = StubPublisher()
+    publisher.findings = ()
+    runner = Runner(BridgeConfig(), publisher, receiver_status=source)
+    assert runner._receiver is not None
+    runner._receiver._publisher = recorder
+    _poll(runner._receiver)
+    assert runner.state_snapshot()["setup"] == []
+    _poll(runner._receiver, 2)
+    assert recorder.published[2:] == [("available", False)]
+    assert caplog.text.count("is not available (data_from_newer_release)") == 1
+    (finding,) = runner.state_snapshot()["setup"]
+    assert finding["code"] == NEWER_DATA
+    _poll(runner._receiver)
+    assert recorder.published[3:] == [("available", True), ("state", STATE)]
+    assert runner.state_snapshot()["setup"] == []
+
+
+@pytest.mark.parametrize("part", [part for part in STORED_PARTS if part != "index"])
+def test_a_receiver_with_its_index_is_there_and_the_page_says_what_is_wrong(part, caplog):
+    source = Source({**STATUS, **_newer(part)})
+    publisher = StubPublisher()
+    publisher.findings = ()
+    runner = Runner(BridgeConfig(), publisher, receiver_status=source)
+    assert runner._receiver is not None
+    runner._receiver._publisher = Recorder()
+    _poll(runner._receiver, 3)
+    assert runner._receiver.available is True
+    assert [finding["code"] for finding in runner.state_snapshot()["setup"]] == [NEWER_DATA]
+    # The README sends people to the log for these too: once for each, not at every poll.
+    assert caplog.text.count(f"set-up needed [{NEWER_DATA}]") == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "reason", "code"),
+    [
+        ("index_version", "data_from_newer_release", NEWER_DATA),
+        ("index_damaged", "index_damaged", "STO-06"),
+        ("disk_full", "not_enough_disk_space", "STO-04"),
+        # That is what an administrator asked for, so there is nothing to do.
+        ("index_being_rebuilt", "index_being_rebuilt", None),
+    ],
+)
+def test_one_that_answers_from_the_start_is_not_awaited(field, reason, code, caplog):
+    caplog.set_level(logging.INFO, logger="biscuit_bridge.receiver_entities")
+    answer = {k: v for k, v in WITHOUT_AN_INDEX.items() if not k.startswith("index_")}
+    answer |= _newer("index") if field == "index_version" else {field: 1}
+    monitor = ReceiverMonitor(Source(answer), Recorder())
+    _poll(monitor, STARTUP_GRACE_POLLS * 2)
+    assert monitor.available is False
+    assert "not answering yet" not in caplog.text
+    assert caplog.text.count(f"is not available ({reason})") == 1
+    assert [finding.code for finding in monitor.findings] == ([code] if code else [])
+
+
+STORAGE = {"min_free_bytes": 2 * 1024**3, "max_archive_bytes": 8 * 1024**3}
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "says", "fix"),
+    [
+        ({"disk_full": 1}, "STO-04", "It leaves 2 GiB free", "backups"),
+        ({"disk_full": 1, "min_free_bytes": 0}, "STO-04", "would not fit any more", "backups"),
+        ({"quota_reached": 1}, "STO-04", "all of the 8 GiB", "receiver_retention_days"),
+        ({"index_damaged": 1}, "STO-06", "every upload is refused", "Make the index anew"),
+    ],
+)
+def test_what_stops_uploads_is_a_finding_with_the_way_out(answer, code, says, fix):
+    (finding,) = storage_findings({**STATUS, **STORAGE, **answer})
+    assert finding.code == code
+    assert says in finding.problem and "refuse" in finding.problem
+    assert fix in finding.fix
+    assert finding.rechecked is True
+    for figures in ({"free_bytes": 5, "archive_bytes": 7}, {"free_bytes": 6, "index_bytes": 8}):
+        # Said in the log once, not each time that a figure changes.
+        assert storage_findings({**STATUS, **STORAGE, **answer, **figures}) == (finding,)
+
+
+def test_a_receiver_that_takes_uploads_or_is_busy_needs_nothing():
+    nothing = dict.fromkeys(("disk_full", "quota_reached", "index_damaged"), 0)
+    assert storage_findings({**STATUS, **STORAGE, **nothing, "backup_running": 1}) == ()
+    assert storage_findings(STATUS) == ()
+
+
+def test_a_receiver_that_has_no_room_still_gives_its_numbers():
+    recorder = Recorder()
+    monitor = ReceiverMonitor(Source({**STATUS, **STORAGE, "disk_full": 1}), recorder)
+    _poll(monitor)
+    assert monitor.available is True
+    assert [finding.code for finding in monitor.findings] == ["STO-04"]
+
+
+def test_a_finding_stands_while_the_receiver_is_asked_again():
+    """An upload that is being indexed can keep the answer waiting for seconds."""
+    seen = []
+
+    class Slow(Source):
+        async def status(self):
+            seen.append([finding.code for finding in monitor.findings])
+            return await super().status()
+
+    monitor = ReceiverMonitor(Slow({**STATUS, **_newer("lookups")}), Recorder())
+    _poll(monitor, 2)
+    assert seen == [[], [NEWER_DATA]]
+
+
+def test_what_the_receiver_said_does_not_outlive_its_answers():
+    monitor = ReceiverMonitor(Source(WITHOUT_AN_INDEX, ReceiverUnavailable()), Recorder())
+    _poll(monitor)
+    assert monitor.findings
+    _poll(monitor)
+    assert monitor.findings == ()
 
 
 def test_a_defect_while_reading_is_logged_and_the_polling_goes_on(caplog):
@@ -561,6 +759,22 @@ def _polls_in_time(source: Source, **intervals: float) -> None:
 def test_a_receiver_that_is_down_is_asked_again_sooner():
     # The long interval would time this test out: the short one is in use.
     _polls_in_time(Source(ReceiverUnavailable()), interval=30, retry_interval=0.01)
+
+
+def test_a_receiver_that_did_not_answer_in_time_is_asked_again_sooner():
+    late = ReceiverUnavailable(cause="TimeoutError")
+    monitor = ReceiverMonitor(Source(STATUS, late, STATUS), Recorder(), interval=30)
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 3:
+            raise asyncio.CancelledError
+
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(asyncio.CancelledError):
+        patch.setattr("biscuit_bridge.receiver_entities.asyncio.sleep", sleep)
+        asyncio.run(monitor.run())
+    assert slept == [30, RETRY_SECONDS, 30]
 
 
 def test_a_receiver_that_is_up_is_asked_at_the_ordinary_interval():

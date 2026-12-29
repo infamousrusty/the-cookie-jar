@@ -11,3 +11,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from wardrive_receiver.stacks import make_room
+
+# As the service does before it starts a thread (stacks.py).
+make_room()

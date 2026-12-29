@@ -1,6 +1,6 @@
 # Ways in: how data reaches The Cookie Jar
 
-!!! info "Status: design, not yet implemented"
+!!! info "Status: designs, except where the table says that a route exists"
     Upstream facts were read from source and documentation on 25 December
     2026. Nothing on these pages has been run against hardware.
 
@@ -18,8 +18,9 @@ over all of them.
 | **Serial over the network**: ESPHome's serial proxy | An ESP32 on Wi-Fi, Home Assistant 2026.5 or later | Yes | Passive ones | [below](#serial-over-the-network) |
 | **Serial cable** to the host | A free port that the host passes through | Yes | Passive ones | [Board designs](../devices/README.md) |
 | **Biscuit over Bluetooth** | A Biscuit | Yes | Yes | Exists |
-| **Upload over HTTPS** | A node with a token | In batches | No | Exists |
-| **Software radio** | An SDR stick and a decoder app | Yes | No | [SDR](sdr.md) |
+| **Upload over HTTPS** | A node with a token | No, a file afterwards | No | [Exists](../receiver-upload.md) |
+| **Live link over HTTPS** | The same node and token | Yes | No | [Exists](live-data.md) |
+| **Software radio** | An SDR stick in the app, or with a decoder app | Yes | No | [In the app](../sdr/IN_THE_APP.md), [other decoders](sdr.md) |
 
 What travels is either a board's own lines, decoded by that board's adapter, or
 the project's own [device lines](device-lines.md), which are JSON with a

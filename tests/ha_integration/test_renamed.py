@@ -252,7 +252,7 @@ async def open_take_over(hass, source=SOURCE_USER):
     if not found:
         # Connected to the old integration, it is not heard: it is offered from there.
         ((marker, field),) = result["data_schema"].schema.items()
-        assert [option["value"] for option in field.config["options"]] == [ADDRESS]
+        assert [option["value"] for option in field.config["options"]] == [ADDRESS, "boards"]
         assert marker.default() == ADDRESS
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_ADDRESS: ADDRESS.lower()}

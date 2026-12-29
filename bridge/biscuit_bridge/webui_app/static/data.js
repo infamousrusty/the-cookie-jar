@@ -15,10 +15,12 @@ import {
   collapsible,
   confirmButton,
   downloadFile,
+  ERRORS,
   field,
   formatBytes,
   formatNumber,
   formatTime,
+  GROUPS,
   h,
   label,
   menuOpen,
@@ -28,7 +30,9 @@ import {
   reveal,
   roomy,
   select,
+  sendFile,
   stat,
+  storage,
   table,
   viewHeader,
 } from "./ui.js";
@@ -45,6 +49,7 @@ const OBSERVATION_FILTERS = [
   "query",
   "radio_type",
   "detection_category",
+  "group",
   "upload_id",
   "min_rssi",
   "max_rssi",
@@ -54,7 +59,7 @@ const OBSERVATION_FILTERS = [
   "until",
   "page",
 ];
-const DEVICE_FILTERS = ["query", "technology", "detection_category", "since", "until", "page"];
+const DEVICE_FILTERS = ["query", "technology", "group", "maker", "detection_category", "since", "until", "order", "page"];
 // What a saved search keeps: the observation filters, less paging.
 const SAVED_FILTERS = OBSERVATION_FILTERS.filter((name) => name !== "page");
 // The map shows positioned observations only (mapview.js).
@@ -131,7 +136,7 @@ function dayInput(value) {
   return input;
 }
 
-function message() {
+export function message() {
   return h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
 }
 
@@ -163,10 +168,15 @@ function labelOptions(counts, anyLabel, extra) {
   return options;
 }
 
+/** The filter for what something is taken for. */
+function kindSelect(params) {
+  return select([["", "Any kind"], ...Object.entries(GROUPS)], params.get("group") || "");
+}
+
 /** The counts used to fill filter lists. A failure leaves the lists short, not broken. */
 export async function loadFacets() {
   const r = await api("GET", "api/data/stats");
-  return r.ok ? r.data : { radio_types: {}, detection_categories: {} };
+  return r.ok ? r.data : { radio_types: {}, detection_categories: {}, groups: {} };
 }
 
 /** A card that explains why there is nothing to show. */
@@ -175,7 +185,7 @@ export function problemCard(error) {
 }
 
 /** A definition list of the fields that have a value. */
-function details(rows) {
+export function details(rows) {
   const items = [];
   for (const [name, value] of rows) {
     // Empty values, and the empty lists some sources write as text, say nothing.
@@ -189,18 +199,98 @@ function details(rows) {
 // Dashboard
 // ---------------------------------------------------------------------------
 
-function countTable(title, counts, filterName, total) {
+function countTable(title, counts, filterName, total, { name = label, unit = "Observations", to = "data/observations" } = {}) {
   const entries = Object.entries(counts || {}).sort((a, b) => b[1] - a[1]);
   if (!entries.length) return h("div", { class: "card" }, [h("h2", { class: "card-title", text: title }), placeholder("Nothing indexed yet.")]);
   const rows = entries.map(([key, count]) => [
-    h("a", { href: route("data/observations", new URLSearchParams({ [filterName]: key })), text: label(key) }),
+    h("a", { href: route(to, new URLSearchParams({ [filterName]: key })), text: name(key) }),
     formatNumber(count),
-    h("meter", { attrs: { min: "0", max: String(Math.max(total, 1)), value: String(count), "aria-label": label(key) } }),
+    h("meter", { attrs: { min: "0", max: String(Math.max(total, 1)), value: String(count), "aria-label": name(key) } }),
   ]);
-  return h("div", { class: "card" }, [h("h2", { class: "card-title", text: title }), table(["", "Observations", "Share"], rows, title)]);
+  return h("div", { class: "card" }, [h("h2", { class: "card-title", text: title }), table(["", unit, "Share"], rows, title)]);
 }
 
-function healthCard() {
+const REBUILD_REFRESH_MS = 2000;
+// When the rebuild finished whose result somebody has hidden on this page.
+let hiddenRebuild = "";
+
+/** What came of an index that was made anew, in words. */
+function rebuildResult(r) {
+  if (r.state === "failed") return "The index could not be made anew on " + formatTime(r.finished_at) + ". " + ERRORS[r.error];
+  const lost = [];
+  if (r.failed) lost.push(formatNumber(r.failed) + " files could not be indexed and are in the quarantine.");
+  if (r.unreadable) lost.push(formatNumber(r.unreadable) + " files could not be read. They stay in the archive, and each start of the app tries them again.");
+  if (r.uploads_lost) lost.push(formatNumber(r.uploads_lost) + " uploads of the old index are not in the new one, because of their file: it is missing, or one of those above.");
+  if (r.not_taken_over) lost.push(formatNumber(r.not_taken_over) + " notes or lines of the audit log could not be taken over.");
+  if (r.observations_unread) lost.push(formatNumber(r.observations_unread) + " observations of the old index could not be read, so nobody can say whether they had a review state or a note.");
+  if (r.parts_unread) lost.push("Parts of the old index could not be read at all, so nobody can say what else was in them.");
+  return "The index was made anew on " + formatTime(r.finished_at) + ": " + formatNumber(r.uploads) + " uploads, with what was written on " + formatNumber(r.annotations)
+    + " of their observations (review states, notes and map settings), and " + formatNumber(r.audit_rows) + " lines of the audit log. "
+    + (lost.length ? lost.join(" ") : "Nothing was lost.");
+}
+
+/** What came of the last rebuild, for whoever was elsewhere when it finished, until it is hidden. */
+function rebuildNews(rebuild) {
+  if (!rebuild || !["done", "failed"].includes(rebuild.state) || rebuild.finished_at === hiddenRebuild) return null;
+  const news = h("div", { class: "notice", attrs: { role: "status" } }, [
+    h("p", { text: rebuildResult(rebuild) }),
+    button("Hide", () => {
+      hiddenRebuild = rebuild.finished_at;
+      news.remove();
+    }, "secondary"),
+  ]);
+  return news;
+}
+
+/**
+ * Make the index anew from the archive, and say how far that is. `rebuild`: what the
+ * receiver says of it now. `again` shows the whole page anew when it is over.
+ */
+function rebuildCard(again, rebuild) {
+  const body = h("div", {}, []);
+  const card = h("div", { class: "card" }, [
+    h("h2", { class: "card-title", text: "Make the index anew" }),
+    h("p", { class: "muted", text: "Reads every upload in the archive again, which can take many minutes. Uploads are refused meanwhile, and nothing can be looked at. Review states, notes and map settings are in the archive as well, and come back with their uploads. If the index was damaged before this version of the app first ran, they are taken from it as far as they can be read. The audit log is only in the old index: what cannot be read of it is lost, and so are uploads whose file is missing. The old index is kept in the quarantine for as long as other files there, with what it says of uploads that are deleted in that time." }),
+    rebuild && rebuild.needed_bytes !== undefined
+      ? h("p", { class: "muted", text: "Needs " + formatBytes(rebuild.needed_bytes) + " free on the disk, the reserve for Home Assistant included. " + formatBytes(rebuild.free_bytes) + " are free." })
+      : null,
+    body,
+  ]);
+  const start = confirmButton("Make the index anew", "Confirm: make it anew", async () => {
+    const r = await api("POST", "api/data/rebuild", { confirm: "rebuild" });
+    // Without an answer nobody knows whether it has begun.
+    if (r.ok || !r.code || r.code === "index_being_rebuilt" || r.code === "receiver_unavailable") await look();
+    else render(body, [placeholder(r.error), h("div", { class: "row" }, [start])]);
+  });
+  function show(state) {
+    render(body, [
+      placeholder("Making the index anew: " + formatNumber(state.done) + " of " + formatNumber(state.uploads) + " uploads."),
+      h("progress", { attrs: { max: String(Math.max(state.uploads, 1)), value: String(state.done), "aria-label": "Uploads indexed" } }),
+    ]);
+  }
+  /** Ask until it is over. One answer that does not come, as on a phone that sleeps, ends nothing. */
+  async function look() {
+    const r = await api("GET", "api/data/rebuild");
+    if (!card.isConnected) return; // Left for another page.
+    if (r.ok && r.data.state !== "running") {
+      await again();
+      return;
+    }
+    if (r.ok) show(r.data);
+    else render(body, placeholder("Nobody can say now how far it is. " + r.error + " This is tried again."));
+    later();
+  }
+  function later() {
+    setTimeout(() => card.isConnected && look(), REBUILD_REFRESH_MS);
+  }
+  if (rebuild && rebuild.state === "running") {
+    show(rebuild);
+    later();
+  } else render(body, h("div", { class: "row" }, [start]));
+  return card;
+}
+
+function healthCard(again) {
   const body = h("div", {}, [placeholder("Checks the index without changing it.")]);
   const note = message();
   const check = button("Check index health", async () => {
@@ -213,7 +303,6 @@ function healthCard() {
       return;
     }
     const integrity = r.data.integrity;
-    const migrations = r.data.migrations || [];
     render(body, [
       h("div", { class: "stat-grid" }, [
         stat("Integrity", integrity.ok ? "ok" : "problems found", integrity.ok ? "ok" : "warn"),
@@ -221,13 +310,7 @@ function healthCard() {
         stat("Foreign-key problems", String(integrity.foreign_key_violations ?? 0), integrity.foreign_key_violations ? "warn" : ""),
       ]),
       integrity.ok ? null : h("ul", { class: "mono" }, integrity.results.map((line) => h("li", { text: line }))),
-      migrations.length
-        ? table(
-            ["Migration", "State", "Rows", "Updated"],
-            migrations.map((m) => [h("span", { class: "mono", text: m.migration_key || "—" }), m.state || "—", formatNumber(m.rows_processed), formatTime(m.updated_at)]),
-            "Migrations",
-          )
-        : placeholder("No migrations are recorded."),
+      integrity.ok ? null : rebuildCard(again, (await api("GET", "api/data/rebuild")).data),
     ]);
   }, "secondary");
   const reindex = confirmButton("Re-index archive", "Confirm: re-read the archive", async () => {
@@ -238,41 +321,68 @@ function healthCard() {
   }, "secondary");
   return h("div", { class: "card" }, [
     h("h2", { class: "card-title", text: "Index health" }),
-    h("p", { class: "muted", text: "Re-indexing reads the upload archive and adds anything the index is missing. Uploads that cannot be read are set aside in quarantine, not deleted. It is recorded in the audit log." }),
+    h("p", { class: "muted", text: "Re-indexing reads the upload archive and adds anything the index is missing. Uploads that cannot be read are set aside in quarantine, not deleted. After that, every file is compared with the digest that it arrived with, which can take minutes. Both are recorded in the audit log, with what they found." }),
     h("div", { class: "row" }, [check, reindex]),
     note,
     body,
   ]);
 }
 
-async function dashboardView(main) {
+/** How many findings wait for somebody, and where they are. */
+function openFindings(counts = {}) {
+  const many = Object.values(counts).reduce((sum, count) => sum + count, 0);
+  const cell = stat("Open findings", formatNumber(many), counts.high ? "warn" : "");
+  if (many) cell.append(h("a", { class: "small", href: route("data/findings"), text: "Look at them" }));
+  return cell;
+}
+
+async function dashboardView(main, params) {
   render(main, [...viewHeader("Dashboard", "What the receiver holds."), problemCard("Loading…")]);
-  const r = await api("GET", "api/data/stats");
+  const [r, asked] = await Promise.all([api("GET", "api/data/stats"), api("GET", "api/data/rebuild")]);
+  if (!main.isConnected) return;
+  const again = () => dashboardView(main, params);
+  const rebuild = asked.ok ? asked.data : null;
   if (!r.ok) {
-    render(main, [...viewHeader("Dashboard", "What the receiver holds."), problemCard(r.error)]);
+    let card = null;
+    if (r.code === "index_damaged") card = rebuildCard(again, rebuild);
+    // The two answers are not of the same moment.
+    if (r.code === "index_being_rebuilt") card = rebuildCard(again, { uploads: 0, done: 0, ...rebuild, state: "running" });
+    render(main, [
+      ...viewHeader("Dashboard", "What the receiver holds."),
+      rebuildNews(rebuild),
+      problemCard(r.error),
+      card,
+    ]);
     return;
   }
   const s = r.data;
   const latest = s.latest_upload;
   render(main, [
     ...viewHeader("Dashboard", "What the receiver holds."),
+    rebuildNews(rebuild),
     h("div", { class: "card" }, [
       h("div", { class: "stat-grid" }, [
+        openFindings(s.open_findings),
         stat("Uploads", formatNumber(s.uploads)),
         stat("Observations", formatNumber(s.observations)),
+        stat("Devices", formatNumber(s.devices)),
         stat("On the map", formatNumber(s.mapped_observations)),
-        stat("Archive", formatBytes(s.archive_bytes) + " of " + formatBytes(s.max_archive_bytes)),
+        stat("Storage used", storage(s)),
         stat("Integrity warnings", formatNumber(s.integrity_warnings), s.integrity_warnings ? "warn" : "ok"),
         stat("Kept for", s.retention_days + " days"),
         stat("Latest upload", latest ? formatTime(latest.received_at) : "none yet"),
       ]),
     ]),
     h("div", { class: "card-pair" }, [
+      countTable("By kind", s.groups, "group", s.observations, { name: (group) => GROUPS[group] || label(group) }),
       countTable("By technology", s.radio_types, "radio_type", s.observations),
-      countTable("By detection", s.detection_categories, "detection_category", s.observations),
     ]),
-    h("p", { class: "notice", text: "Detection categories are search labels from the upload and the receiver's rules, not proof of what a device is. Inspect an observation's evidence and original fields before drawing a conclusion." }),
-    healthCard(),
+    h("div", { class: "card-pair" }, [
+      countTable("By detection", s.detection_categories, "detection_category", s.observations),
+      countTable("Makers with most devices", s.makers, "maker", s.devices, { name: String, unit: "Devices", to: "data/devices" }),
+    ]),
+    h("p", { class: "notice", text: "Kinds and detections are search labels from the upload and the receiver's rules, not proof of what a device is. Inspect an observation's evidence and original fields before drawing a conclusion." }),
+    healthCard(again),
   ]);
 }
 
@@ -285,6 +395,7 @@ export function observationForm(params, facets, routeId = "data/observations", w
   query.value = params.get("query") || "";
   const tech = select(labelOptions(facets.radio_types, "Any technology"), params.get("radio_type") || "");
   const category = select(labelOptions(facets.detection_categories, "Any detection"), params.get("detection_category") || "");
+  const kind = kindSelect(params);
   const review = select([["", "Any review state"], ...REVIEW_STATES], params.get("review_status") || "");
   const gps = h("input", { attrs: { type: "checkbox" } });
   gps.checked = params.get("has_gps") === "1";
@@ -308,6 +419,7 @@ export function observationForm(params, facets, routeId = "data/observations", w
   const form = h("form", { class: "filters" }, [
     field("Search", query),
     field("Technology", tech),
+    field("Kind", kind),
     field("Detection", category),
     field("Review", review),
     field("Min RSSI (dBm)", minRssi),
@@ -330,6 +442,7 @@ export function observationForm(params, facets, routeId = "data/observations", w
     const set = (name, value) => value !== "" && next.set(name, value);
     set("query", query.value.trim());
     set("radio_type", tech.value);
+    set("group", kind.value);
     set("detection_category", category.value);
     set("review_status", review.value);
     set("min_rssi", minRssi.value);
@@ -364,6 +477,9 @@ function annotationForm(observation, onSaved) {
       note: note.value,
       review_status: review.value,
       map_excluded: exclude.checked,
+      // Which one is meant: its number is another one in an index that was made anew.
+      upload_id: observation.upload_id,
+      source_row: observation.source_row,
     });
     status.textContent = r.ok ? "Saved. The change is in the audit log; the original upload is untouched." : r.error;
     if (r.ok) onSaved({ id: observation.id, leftOff: exclude.checked });
@@ -506,6 +622,8 @@ const FILTER_NAMES = {
   radio_type: "technology",
   // The same thing, as the device profiles call it.
   technology: "technology",
+  group: "kind",
+  maker: "maker",
   detection_category: "detection",
   upload_id: "upload",
   min_rssi: "min dBm",
@@ -514,6 +632,7 @@ const FILTER_NAMES = {
   review_status: "review",
   since: "from",
   until: "to",
+  order: "in order of",
 };
 
 // What the reader has folded away. It stays so while they turn the pages of a
@@ -549,8 +668,10 @@ export function filterSummary(filters) {
     if (name === "has_gps") parts.push(FILTER_NAMES[name]);
     else if (["radio_type", "technology", "detection_category", "review_status"].includes(name))
       parts.push(FILTER_NAMES[name] + ": " + label(value));
+    else if (name === "group") parts.push(FILTER_NAMES[name] + ": " + (GROUPS[value] || value));
     else if (name === "upload_id") parts.push(FILTER_NAMES[name] + ": " + shortHash(value));
     else if (name === "since" || name === "until") parts.push(FILTER_NAMES[name] + ": " + (dayOf(value) || value));
+    else if (name === "order") parts.push(FILTER_NAMES[name] + " " + (DEVICE_ORDERS[value] || value).toLowerCase());
     else parts.push(FILTER_NAMES[name] + ": " + value);
   }
   return parts.length ? parts.join(" · ") : "everything";
@@ -622,6 +743,28 @@ export async function savedSearches(routeId, params) {
 // Device profiles
 // ---------------------------------------------------------------------------
 
+const DEVICE_ORDERS = {
+  last: "Last seen",
+  first: "First seen, newest first",
+  name: "Name",
+  address: "Address and prefix",
+  maker: "Maker",
+  product: "Brand and model",
+  kind: "Detection",
+  technology: "Technology",
+  often: "Seen most often",
+  signal: "Strongest signal",
+};
+
+/** Whose device it is. A maker leads to all of its devices. */
+function makerCell(name) {
+  return name ? h("a", { href: route("data/devices", new URLSearchParams({ maker: name })), text: name }) : "Unknown";
+}
+
+function productText(d) {
+  return [d.brand, d.model].filter(Boolean).join(" ");
+}
+
 function deviceForm(params, facets) {
   const query = h("input", { attrs: { type: "search", maxlength: "100", autocomplete: "off" } });
   query.value = params.get("query") || "";
@@ -630,14 +773,23 @@ function deviceForm(params, facets) {
     labelOptions(facets.detection_categories, "Any detection", [["FLOCK_FAMILY", "Flock (with signatures)"]]),
     params.get("detection_category") || "",
   );
+  const kind = kindSelect(params);
   const since = dayInput(params.get("since"));
   const until = dayInput(params.get("until"));
+  const makers = Object.entries(facets.makers || {}).map(([name, count]) => [name, name + " (" + formatNumber(count) + ")"]);
+  const chosen = params.get("maker") || "";
+  if (chosen && !makers.some(([name]) => name === chosen)) makers.unshift([chosen, chosen]);
+  const maker = select([["", "Any maker"], ...makers], chosen);
+  const order = select(Object.entries(DEVICE_ORDERS), params.get("order") || "last");
   const form = h("form", { class: "filters" }, [
-    field("Address, vendor or name", query),
+    field("Address, maker, name or model", query),
     field("Technology", tech),
+    field("Kind", kind),
+    field("Maker", maker),
     field("Detection", category),
     field("From", since),
     field("To", until),
+    field("In order of", order),
     h("div", { class: "row" }, [
       h("button", { class: "btn", text: "Apply", attrs: { type: "submit" } }),
       button("Clear", () => go("data/devices"), "secondary"),
@@ -649,12 +801,35 @@ function deviceForm(params, facets) {
     const set = (name, value) => value !== "" && next.set(name, value);
     set("query", query.value.trim());
     set("technology", tech.value);
+    set("group", kind.value);
+    set("maker", maker.value);
     set("detection_category", category.value);
     set("since", dayEdge(since.value));
     set("until", dayEdge(until.value, true));
+    if (order.value !== "last") set("order", order.value);
     go("data/devices", next);
   });
   return h("div", { class: "card" }, [form]);
+}
+
+const LEVELS = {
+  weak: "A guess",
+  moderate: "Likely",
+  strong: "Says so itself, or a known signature",
+  confirmed: "Confirmed",
+};
+
+/** What a device is taken for, by the best reason there is. */
+function kindOf(d) {
+  return (GROUPS[d.group] || "Unknown") + ": " + label(d.detection_category || "UNCLASSIFIED");
+}
+
+/** How long devices are known, for the head of the list. */
+function knownFor(s) {
+  if (!s.retention_days) return "";
+  if (!s.remember_devices_days)
+    return " A device is forgotten with the last upload that heard it (after " + formatNumber(s.retention_days) + " days). To have them remembered for longer, set receiver_remember_devices_days on the app's Configuration tab.";
+  return " A device is remembered for " + formatNumber(s.remember_devices_days) + " days after it was last heard, without where. Addresses that a device makes up anew all the time go with their uploads.";
 }
 
 function trendText(value) {
@@ -676,15 +851,32 @@ async function deviceProfile(main, technology, address) {
     back,
     h("div", { class: "card" }, [
       h("div", { class: "stat-grid" }, [
-        stat("Vendor", s.vendor_name || "Unknown"),
+        stat("Taken for", kindOf(s)),
+        stat("How sure", LEVELS[s.level] || "—"),
+        stat("Name", s.name || "—"),
+        stat("Maker", s.vendor_name || "Unknown"),
+        productText(s) ? stat("Brand and model", productText(s)) : null,
         stat("Observations", formatNumber(s.observations)),
-        stat("Survey sessions", formatNumber(s.sessions)),
+        stat("Uploads", formatNumber(s.sessions)),
         stat("First seen", formatTime(s.first_seen)),
         stat("Last seen", formatTime(s.last_seen)),
         stat("Average signal", typeof s.average_rssi === "number" ? s.average_rssi.toFixed(1) + " dBm" : "—"),
         stat("Signal range", rssiText(s.min_rssi) + " to " + rssiText(s.max_rssi)),
         stat("First to last", trendText(s.rssi_trend)),
       ]),
+    ]),
+    h("div", { class: "card" }, [
+      h("h2", { class: "card-title", text: "Heard by" }),
+      table(
+        ["Source", "Observations", "First seen", "Last seen"],
+        r.data.sources.map((one) => [
+          one.name || "Uploads that are deleted, or without a name",
+          formatNumber(one.observations),
+          formatTime(one.first_seen),
+          formatTime(one.last_seen),
+        ]),
+        "Heard by",
+      ),
     ]),
     h("div", { class: "card" }, [
       h("h2", { class: "card-title", text: "Sightings (latest 250)" }),
@@ -717,7 +909,7 @@ async function devicesView(main, params) {
   const results = h("div", { class: "card" }, [placeholder("Loading…")]);
   const facets = await loadFacets();
   render(main, [
-    ...viewHeader("Device profiles", "Each address seen, with when, how often and how strongly. Records without an address are not grouped here."),
+    ...viewHeader("Device profiles", "Each address seen, with when, how often and how strongly. Records without an address are not grouped here." + knownFor(facets)),
     filterCard(Object.fromEntries(filters), deviceForm(filters, facets)),
     results,
   ]);
@@ -735,12 +927,14 @@ async function devicesView(main, params) {
   }
   render(results, [
     table(
-      ["Technology", "Detection", "Address", "Vendor", "Observations", "First seen", "Last seen", "Average signal", "Sessions", ""],
+      ["Technology", "Taken for", "Address", "Name", "Maker", "Brand and model", "Observations", "First seen", "Last seen", "Average signal", "Uploads", ""],
       r.data.items.map((d) => [
         pill(label(d.technology)),
-        (d.detection_categories || "").split(",").filter(Boolean).map(label).join(", ") || "Unclassified",
+        kindOf(d),
         h("span", { class: "mono", text: d.mac || "—" }),
-        d.vendor_name || "Unknown",
+        d.name || "—",
+        makerCell(d.vendor_name),
+        productText(d) || "—",
         formatNumber(d.observations),
         formatTime(d.first_seen),
         formatTime(d.last_seen),
@@ -829,6 +1023,40 @@ async function uploadPanel(slot, upload, reload) {
   reveal(slot);
 }
 
+/** For whatever only writes a file, or cannot be told to trust the receiver's certificate. */
+function addFileCard(added) {
+  const file = h("input", { id: "add-file", attrs: { type: "file", accept: ".csv,.txt,.log,.json,.jsonl,.geojson,text/plain,text/csv,application/json" } });
+  const said = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
+  const send = h("button", { class: "btn", text: "Add", attrs: { type: "submit" } });
+  const form = h("form", { class: "filters" }, [field("File from this device", file), h("div", { class: "row" }, [send])]);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!file.files.length) {
+      said.textContent = "Choose a file.";
+      return;
+    }
+    send.disabled = true;
+    said.textContent = "Reading it…";
+    const r = await sendFile("api/data/uploads", file.files[0]);
+    send.disabled = false;
+    if (!r.ok) {
+      said.textContent = r.error;
+      return;
+    }
+    said.textContent = r.data.status === "duplicate"
+      ? "This file is here already. Nothing was added."
+      : "Added, with " + formatNumber(r.data.records) + (r.data.records === 1 ? " observation." : " observations.");
+    form.reset();
+    added();
+  });
+  return h("div", { class: "card" }, [
+    h("h2", { class: "card-title", text: "Add a file" }),
+    h("p", { class: "muted", text: "A drive that something else has saved: WiGLE's CSV, a recording of a Biscuit, or JSON. This way needs no port, no token and no certificate." }),
+    form,
+    said,
+  ]);
+}
+
 async function uploadsView(main, params) {
   const filters = pick(params, ["query", "page"]);
   const page = Number(filters.get("page") || "1");
@@ -847,7 +1075,8 @@ async function uploadsView(main, params) {
   const inspect = h("div");
   const results = h("div", { class: "card" }, [placeholder("Loading…")]);
   render(main, [
-    ...viewHeader("Uploads", "Every capture a node has sent, kept exactly as it arrived."),
+    ...viewHeader("Uploads", "Every capture a node has sent or you have added, kept exactly as it arrived."),
+    addFileCard(() => load()),
     h("div", { class: "card" }, [form]),
     inspect,
     results,
@@ -948,6 +1177,23 @@ const DECIMALS = [
   ["0", "Whole degrees (about 110 km)"],
 ];
 const MAX_EXPORT_ROWS = 10000;
+// The formats, and what each of them holds.
+const FORMATS = [
+  ["csv", "CSV (spreadsheets)", "Every column. An apostrophe stands before whatever a spreadsheet would run as a formula."],
+  ["json", "JSON", "Every field that has something in it, one observation on each line."],
+  ["geojson", "GeoJSON (map programs)", "Every field. Only observations with a position."],
+  ["kml", "KML (Google Earth)", "The name, the time, the kind, the maker and the signal. Only observations with a position."],
+  [
+    "wigle",
+    "WiGLE CSV 1.6",
+    "For programs that read WiGLE's format. Only networks, Bluetooth devices and mobile cells with an address, a time and a position. " +
+      "Left out is what the map here leaves out (a name that asks not to be mapped, and what is marked \"Leave off the map\"), " +
+      "and any name that a spreadsheet would run as a formula. It has no share-safe form. " +
+      "The Cookie Jar sends nothing to WiGLE: whoever uploads the file there publishes where other people's devices are.",
+  ],
+];
+const EVIDENCE_ONLY = "wigle";
+const LEFT_OUT = "The others are left out by this format or profile, or are older than what one file holds. ";
 
 export function withPosition(filters) {
   const next = new URLSearchParams(filters);
@@ -969,10 +1215,11 @@ function radio(name, value, text, hint, checked) {
   const input = h("input", { attrs: { type: "radio", name, value } });
   input.checked = Boolean(checked);
   input.id = "f-" + name + "-" + value;
-  return h("div", { class: "field checkbox" }, [
+  const row = h("div", { class: "field checkbox" }, [
     input,
     h("label", { attrs: { for: input.id } }, [h("strong", { text }), h("span", { class: "muted block", text: hint })]),
   ]);
+  return [row, input];
 }
 
 async function exportView(main, params) {
@@ -981,19 +1228,21 @@ async function exportView(main, params) {
   const count = new URLSearchParams(filters);
   count.set("page_size", "1");
   const matched = await api("GET", "api/data/observations?" + count.toString());
+  const total = matched.ok ? matched.data.total : null;
 
-  const format = select([["csv", "CSV (spreadsheets)"], ["json", "JSON"], ["kml", "KML (map apps; positioned observations only)"]], "csv");
+  const format = select(FORMATS.map(([value, label]) => [value, label]), "csv");
+  const about = h("p", { class: "muted" });
   const decimals = select(DECIMALS, "2");
-  const shareSafe = radio(
+  const [shareSafeRow, shareSafe] = radio(
     "profile",
     "share_safe",
     "Share-safe",
-    "Device addresses, network names and mobile cell identities replaced with REDACTED, notes and altitude removed, positions rounded, " +
-      "and networks whose name asks not to be mapped (_nomap, _optout) left out. " +
+    "Device addresses, names, mobile cell identities, what devices say of themselves and what your own classification rules say replaced with REDACTED, altitude and what people wrote or set removed, " +
+      "positions rounded, times rounded to the hour, and networks whose name asks not to be mapped (_nomap, _optout) left out. " +
       "This reduces but does not remove the risk of identifying someone: a track of rounded positions can still point to a home. Treat the file as personal data.",
     true,
   );
-  const evidence = radio(
+  const [evidenceRow, evidence] = radio(
     "profile",
     "evidence",
     "Evidence",
@@ -1012,30 +1261,34 @@ async function exportView(main, params) {
   const go_ = h("button", { class: "btn", text: "Export", attrs: { type: "submit" } });
   const form = h("form", { class: "stack" }, [
     field("Format", format),
-    h("fieldset", { class: "choices" }, [h("legend", { text: "Privacy" }), shareSafe, evidence]),
+    about,
+    h("fieldset", { class: "choices" }, [h("legend", { text: "Privacy" }), shareSafeRow, evidenceRow]),
     decimalsField,
     ackField,
     h("div", { class: "row" }, [go_]),
     msg,
   ]);
 
-  function chosen() {
-    const picked = form.querySelector('input[name="profile"]:checked');
-    return picked ? picked.value : "share_safe";
-  }
   function sync() {
-    const isEvidence = chosen() === "evidence";
-    decimalsField.hidden = isEvidence;
-    ackField.hidden = !isEvidence;
-    go_.textContent = isEvidence ? "Export evidence" : "Export";
-    go_.disabled = isEvidence && !ack.checked;
+    about.textContent = FORMATS.find(([value]) => value === format.value)[2];
+    const needsEvidence = format.value === EVIDENCE_ONLY;
+    if (needsEvidence !== shareSafe.disabled) {
+      // Back to the safe one as soon as there is a choice again.
+      shareSafe.disabled = needsEvidence;
+      (needsEvidence ? evidence : shareSafe).checked = true;
+      ack.checked = false;
+    }
+    decimalsField.hidden = evidence.checked;
+    ackField.hidden = !evidence.checked;
+    go_.textContent = evidence.checked ? "Export evidence" : "Export";
+    go_.disabled = evidence.checked && !ack.checked;
   }
   form.addEventListener("change", sync);
   sync();
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const profile = chosen();
+    const profile = evidence.checked ? "evidence" : "share_safe";
     const body = { format: format.value, profile, filters: Object.fromEntries(filters) };
     if (profile === "evidence") {
       if (!ack.checked) return;
@@ -1045,18 +1298,18 @@ async function exportView(main, params) {
     }
     go_.disabled = true;
     msg.textContent = "Exporting…";
-    const r = await downloadFile("api/data/export", "cookie-jar-export." + format.value, body);
+    const r = await downloadFile("api/data/export", "cookie-jar-export", body);
     sync();
     if (!r.ok) {
       msg.textContent = r.error;
       return;
     }
-    const of = r.matched !== null && r.rows !== null && r.matched > r.rows ? " of " + formatNumber(r.matched) + " that matched (newest first)" : "";
-    msg.textContent =
-      "Saved " + r.name + ": " + formatNumber(r.rows) + " rows" + of + ". SHA-256 " + r.sha256 + ", recorded in the audit log.";
+    // Of all that match, and not only of those that this format and profile are for.
+    const all = total === null ? r.matched : total;
+    const of = r.rows !== null && all > r.rows ? " of the " + formatNumber(all) + " that match. " + LEFT_OUT : ". ";
+    msg.textContent = "Saved " + r.name + ": " + formatNumber(r.rows) + " rows" + of + "SHA-256 " + r.sha256 + ", recorded in the audit log.";
   });
 
-  const total = matched.ok ? matched.data.total : null;
   render(main, [
     ...viewHeader("Export", "The observations that match these filters, as a file, under a privacy profile."),
     observationForm(filters, facets, "data/export", true),

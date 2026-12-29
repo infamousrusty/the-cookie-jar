@@ -1,0 +1,10 @@
+WigleWifi-1.6,appRelease=2,model=the-cookie-jar,release=2,device=the-cookie-jar,display=the-cookie-jar,board=the-cookie-jar,brand=the-cookie-jar,star=Sol,body=3,subBody=0
+MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type
+02:00:00:00:00:01,"Tea, ""Room""",[WPA2-PSK-CCMP-128][RSN-PSK-CCMP-128][ESS],2026-10-12 00:01:00,6,2437,-58,54.512345,-31.187654,10.5,8,506F9A 11223344,,WIFI
+02:00:00:00:00:02,Speaker,Audio [10],2026-10-12 00:01:01,0,7936,-61,54.5,-31.1,10,5,,,BT
+02:00:00:00:00:03,,Misc,2026-10-12 00:01:02,0,7936,-62,54.5,-31.1,10,5,,117,BLE
+00101_7033_17811,Name,GSM;xx,2026-10-12 00:01:03,20,,-77,54.5,-31.1,10,5,,,GSM
+001001_7033_17811999,Name,WCDMA;xx,2026-10-12 00:01:04,10700,,-78,54.5,-31.1,10,5,,,WCDMA
+001001_703_17811,Name,LTE;xx,2026-10-12 00:01:05,5110,,-79,54.5,-31.1,10,5,,,LTE
+00101_7033000_17811999123,Name,NR;xx,2026-10-12 00:01:06,5110,,-80,54.5,-31.1,10,5,,,NR
+41_12_4711,Name,CDMA;xx,2026-10-12 00:01:07,5110,,-81,54.5,-31.1,10,5,,,CDMA

@@ -1,13 +1,15 @@
-# Shared ESPHome package for The Cookie Jar nodes (route 1: dedicated HA node).
+# Shared ESPHome package for The Cookie Jar's listening node.
 # Included by node configs via:
 #   packages:
 #     base: !include common/biscuit-base.yaml
 #
-# Provides: encrypted native API, authenticated OTA, Wi-Fi with fallback AP,
+# Provides: encrypted native API and updates, Wi-Fi with fallback AP,
 # a WS2812 status LED, and health sensors. Secrets come from secrets.yaml
 # (see ../secrets.example.yaml) and are never committed.
 
 esphome:
+  # The release that CI checks these files with (requirements-esphome.txt).
+  min_version: 2026.12.0
   name: ${node_id}
   friendly_name: ${friendly_name}
 
@@ -18,11 +20,11 @@ api:
   # Reboot if HA is unreachable for a while (field node self-heals).
   reboot_timeout: 15min
 
-# Authenticated OTA (ESPHome native OTA; integrity + password, unlike the stock
-# firmware's unsigned OTA). See docs/provisioning-ota.md.
+# Updates over the air, encrypted and authenticated with the key of the API above. A board
+# that runs firmware with an OTA password gets this once over USB (docs/provisioning-ota.md).
 ota:
   - platform: esphome
-    password: !secret ota_password
+    encryption:
 
 logger:
   level: INFO
@@ -47,9 +49,8 @@ light:
     id: status_led
     pin: ${led_pin}
     num_leds: 1
-    rmt_channel: 0
     chipset: ws2812
-    rgb_order: GRB
+    channel_colors: GRB
     restore_mode: ALWAYS_OFF
 
 # Health telemetry surfaced to HA.

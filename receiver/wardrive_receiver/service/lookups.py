@@ -57,16 +57,16 @@ from ..lookup_lists import (
     require_pin,
     verify_document,
 )
-from .errors import AdminError
+from .errors import NEWER_DATA, AdminError, Unavailable
 from .searches import clean_name
-from .state import StateError, read_json, write_json_atomic
+from .state import StateError, newer_version, read_json, write_json_atomic
 
 _LOGGER = logging.getLogger(__name__)
 
 FETCH_TIMEOUT_SECONDS = 30
 _CONNECT_TIMEOUT_SECONDS = 10
 _CHUNK = 64 * 1024
-_FILE_VERSION = 1
+FILE_VERSION = 1
 _USER_AGENT = "the-cookie-jar-receiver lookup-list-fetch"
 
 Fetch = Callable[[str], Awaitable[bytes]]
@@ -138,7 +138,7 @@ def _parse(kind: str, payload: bytes, expected_sha256: str) -> tuple[str, list[d
         digest = verify_document(payload, expected_sha256)
         try:
             document = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
             raise ValueError("invalid_lookup_payload") from None
         return digest, normalise_lookup_payload(kind, document)
     except ValueError as err:
@@ -159,7 +159,7 @@ class LookupLists:
 
     # -- reading ---------------------------------------------------------------
 
-    def _load(self) -> list[dict[str, Any]]:
+    def _load(self, *, to_change: bool = False) -> list[dict[str, Any]]:
         try:
             data = read_json(self._path)
         except StateError as err:
@@ -167,6 +167,8 @@ class LookupLists:
             raise AdminError(500, "lookups_unreadable") from None
         if data is None:
             return []
+        if to_change and newer_version(data, FILE_VERSION):
+            raise Unavailable(NEWER_DATA)
         if not isinstance(data, dict) or not isinstance(data.get("items"), list):
             _LOGGER.error("lookup lists file has no item list")
             raise AdminError(500, "lookups_unreadable")
@@ -212,7 +214,7 @@ class LookupLists:
             for item in items
         ]
         try:
-            write_json_atomic(self._path, {"version": _FILE_VERSION, "items": stored})
+            write_json_atomic(self._path, {"version": FILE_VERSION, "items": stored})
         except StateError as err:
             _LOGGER.error("lookup lists not saved: %s", err)
             raise AdminError(500, "lookups_not_saved") from None
@@ -239,7 +241,7 @@ class LookupLists:
     def precheck_add_sync(self, new: dict[str, str]) -> None:
         """Refuse a duplicate or a full store before spending a fetch on it."""
         with self._lock:
-            self._refuse_duplicate(self._load(), new)
+            self._refuse_duplicate(self._load(to_change=True), new)
 
     @staticmethod
     def _refuse_duplicate(items: list[dict[str, Any]], new: dict[str, str]) -> None:
@@ -263,7 +265,7 @@ class LookupLists:
     ) -> list[dict[str, Any]]:
         """Store a fetched, verified list. Returns the lists now in effect."""
         with self._lock:
-            items = self._load()
+            items = self._load(to_change=True)
             # Checked again under the lock: another addition may have landed
             # while this one was fetching.
             self._refuse_duplicate(items, new)
@@ -280,9 +282,10 @@ class LookupLists:
             self._save(items)
             return items
 
-    def get_sync(self, list_id: str) -> dict[str, Any]:
+    def precheck_update_sync(self, list_id: str) -> dict[str, Any]:
+        """The list to update, before a fetch is spent on it."""
         with self._lock:
-            for item in self._load():
+            for item in self._load(to_change=True):
                 if item["id"] == list_id:
                     return item
         raise AdminError(404, "lookup_not_found")
@@ -302,7 +305,7 @@ class LookupLists:
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Move a list to the version just fetched under its new pin."""
         with self._lock:
-            items = self._load()
+            items = self._load(to_change=True)
             for item in items:
                 if item["id"] == list_id:
                     previous = dict(item)
@@ -315,7 +318,7 @@ class LookupLists:
 
     def remove_sync(self, list_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         with self._lock:
-            items = self._load()
+            items = self._load(to_change=True)
             for index, item in enumerate(items):
                 if item["id"] == list_id:
                     del items[index]

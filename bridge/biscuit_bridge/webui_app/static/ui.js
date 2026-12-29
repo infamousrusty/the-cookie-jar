@@ -78,16 +78,35 @@ export const SEE_DEVICES = " Devices says what to do.";
 export const ERRORS = {
   // Upload nodes.
   invalid_name: "Give it a name of 1 to 64 printable characters.",
+  origin_not_found: "This device is not there any more.",
+  keeping_not_saved: "The choice could not be saved. The disk may be full.",
+  invalid_batch: "The receiver did not understand what the app handed it. Please report this.",
   invalid_quota: "The quota must be a whole number from 1 to 10000 uploads per hour.",
   invalid_enabled: "That change was not understood.",
   no_changes: "Nothing to change.",
   source_not_found: "That node no longer exists.",
   maximum_sources: "The receiver already has its maximum number of nodes.",
   state_not_written: "The receiver could not save the change. Nothing was changed.",
+  no_supervisor: "Home Assistant's Supervisor is not there, so this app cannot change its own settings. Change receiver_enabled where you set this app up.",
+  supervisor_unavailable: "Home Assistant's Supervisor did not take the change. Try again, or switch receiver_enabled in this app's Configuration tab.",
+  port_taken: "Something else on this machine already listens on that port. Choose another one.",
+  invalid_port: "A port is a number from 1024 to 65535.",
+  file_required: "Choose a file.",
+  file_refused: "This file could not be read as a drive.",
+  payload_too_large: "The file is too large. The receiver takes 10 MiB at a time unless set otherwise: split it, for example by the day.",
+  empty_payload: "The file is empty.",
+  storage_error: "The file could not be written, and nothing of it is kept. Check the app log.",
   // The receiver as a whole.
   receiver_not_enabled: "The receiver is not enabled in this app's configuration.",
   receiver_unavailable: "The receiver is not answering. Check the app log.",
   receiver_bad_response: "The receiver gave an answer this page does not understand.",
+  data_from_newer_release: "A newer release of this app wrote this data, so this release leaves it as it is. The Overview page says what to do.",
+  index_damaged: "The index of the uploads is damaged, so every upload is refused and none can be looked at. It can be made anew on the Dashboard page.",
+  index_being_rebuilt: "The index is being made anew from the archive. Uploads are refused until that is done. The Dashboard page says how far it is.",
+  not_enough_disk_space: "There is too little room on the disk. Delete old backups, for example, and try again.",
+  archive_quota_exceeded: "The uploads and their index take all the room that they may. Delete uploads that you no longer need, or keep them for fewer days.",
+  backup_running: "A backup of this app is being made, so nothing is changed or accepted now. Try again when it is done.",
+  rebuild_failed: "The index could not be made anew. Nothing was changed; check the app log.",
   receiver_error: "The receiver reported an error. Check the app log.",
   admin_required: "Only Home Assistant administrators can use this.",
   role_unknown: "This is for administrators, and Home Assistant's Supervisor does not say whether you are one. Update it to version 2026.10.4 or later, then load this page again.",
@@ -100,7 +119,7 @@ export const ERRORS = {
   args_too_long: "The arguments are too long for one Bluetooth command (480 characters at most). Name fewer targets at a time.",
   internal_error: "The app hit an error. The app log has the details.",
   unknown_device: "That Biscuit is no longer in range.",
-  ha_not_enabled: "This app is not running under Home Assistant.",
+  ha_not_enabled: "This app has no connection to Home Assistant. If it runs there, its Overview says why.",
   ha_device_not_found: "Home Assistant no longer has that Biscuit.",
   biscuit_unreachable:
     "Home Assistant could not reach that Biscuit. Check that a proxy with active connections can hear it.",
@@ -120,10 +139,28 @@ export const ERRORS = {
   restart_refused:
     "Home Assistant refused to restart. It does so while its configuration has an error, or while it is updating its database. Its log, and a notification there, say which.",
   ha_bad_response: "Home Assistant gave an answer this page does not understand.",
+  // Other boards.
+  boards_not_enabled: "This app has no place to keep a list of boards.",
+  boards_read_only: "The list of boards is from a newer version of this app. It is used as it is and cannot be changed here.",
+  boards_not_saved: "The list of boards could not be saved. Nothing was changed. The disk may be full.",
+  bad_board_name: "Give it a name of 1 to 64 printable characters.",
+  board_not_found: "That board was removed.",
+  board_added_already: "A board is added on that place already.",
+  board_off: "That board is switched off. Switch it on under Devices.",
+  board_link_lost: "The board could not be reached. It may be unplugged or out of range.",
+  too_many_boards: "The app already has its maximum number of boards.",
+  place_not_found: "That list is old. Look for boards again.",
+  place_not_usable: "The app cannot use that place.",
+  not_identified: "Ask who it is first.",
+  device_not_ready: "The board is not ready. It may be unplugged, out of range or still starting.",
+  not_offered: "The board's firmware cannot do that.",
+  rate_limited: "It was given a lot to do in a short time, so this has to wait a moment.",
+  in_flight: "It is still busy with the last thing it was asked.",
   // Capture: a short recording of a Biscuit's lines.
   capture_disabled: "Capturing is turned off in this app's configuration.",
   capture_busy: "Home Assistant is already capturing from that Biscuit. That window closes by itself within five minutes.",
   already_running: "A capture is already running.",
+  debug_log_empty: "The debug log is empty. It may have expired, or the app has restarted.",
   not_ready: "There is no finished capture. It may have been discarded or have expired.",
   nothing_selected: "Choose at least one line.",
   bad_selection: "That choice of lines was not understood.",
@@ -134,6 +171,9 @@ export const ERRORS = {
   invalid_page_size: "That page size is not allowed.",
   invalid_query: "Search text must be at most 100 printable characters.",
   invalid_radio_type: "That technology is not a valid filter.",
+  invalid_group: "That kind is not a valid filter.",
+  invalid_maker: "That maker is not a valid filter.",
+  invalid_order: "That order is not known.",
   invalid_technology: "That technology is not a valid filter.",
   invalid_detection_category: "That detection category is not a valid filter.",
   invalid_upload_id: "That upload id is not valid.",
@@ -148,6 +188,7 @@ export const ERRORS = {
   invalid_map_excluded: "The map setting was not understood.",
   invalid_area: "That part of the map was not understood.",
   invalid_zoom: "That zoom level is not allowed.",
+  invalid_source_row: "Part of the change was not understood.",
   missing_field: "Part of the change was missing.",
   unknown_field: "Part of the change was not understood.",
   invalid_json: "The request was not understood.",
@@ -156,6 +197,7 @@ export const ERRORS = {
   confirmation_required: "Confirm the action to go ahead.",
   upload_not_found: "That upload no longer exists.",
   observation_not_found: "That observation no longer exists.",
+  observation_changed: "Nothing was saved: the index has been made anew since this page was opened, and this number is another observation now. Copy your note, reload the page and look for the observation again.",
   device_not_found: "No observations of that device are held.",
   archive_missing: "The original file of this upload is missing from the archive. Re-index to check the archive.",
   archive_not_removed: "The upload's original file could not be deleted. Nothing was removed; check the app log.",
@@ -166,12 +208,20 @@ export const ERRORS = {
   invalid_filters: "Those filters cannot be saved.",
   search_not_found: "That saved search no longer exists.",
   search_name_taken: "A saved search already has that name.",
+  invalid_status: "A finding cannot have that status.",
+  invalid_module: "There is no detection module of that name.",
+  invalid_severity: "A severity is low, medium or high.",
+  finding_not_found: "That finding no longer exists. It goes when the uploads it rests on are deleted.",
+  too_many_decisions: "The receiver holds as many decisions as it can. Set some that are false alarms or trusted back to new.",
+  too_many_notes: "This finding has as many notes as one can hold.",
+  decisions_unreadable: "The receiver could not read what was decided about findings, so nothing was changed. The app log names the file.",
   search_limit: "The limit of 50 saved searches is reached. Delete one to save another.",
   searches_unreadable: "The receiver could not read its saved searches. Nothing was changed; check the app log.",
   searches_not_saved: "The receiver could not save the change. Nothing was changed.",
   // Export.
-  invalid_format: "Choose CSV, JSON or KML.",
+  invalid_format: "Choose one of the formats in the list.",
   invalid_profile: "Choose share-safe or evidence.",
+  evidence_only: "This format has no share-safe form. Choose evidence, or another format.",
   invalid_coordinate_decimals: "A share-safe export keeps 0, 1 or 2 decimal places of position.",
   // Lookup lists.
   lookup_not_found: "That lookup list no longer exists.",
@@ -225,6 +275,32 @@ export async function api(method, path, body) {
   // stopped an attack); the Devices view words it from that.
   const reason = typeof data.reason === "string" ? data.reason : "";
   return { ok: false, code, reason, error: errorText(code, resp.status), data };
+}
+
+/** Send one file as it is. What it is, the receiver finds out. */
+export async function sendFile(path, file) {
+  let resp;
+  try {
+    resp = await fetch(path, {
+      method: "POST",
+      headers: { ...headersFor("POST"), "Content-Type": "application/octet-stream" },
+      cache: "no-store",
+      body: file,
+    });
+  } catch {
+    return { ok: false, error: "The file did not reach the app." };
+  }
+  let data = {};
+  try {
+    data = await resp.json();
+  } catch {
+    if (resp.ok) return { ok: false, error: "The app's answer could not be read." };
+  }
+  if (resp.ok) return { ok: true, data };
+  const code = typeof data.error === "string" ? data.error : "";
+  const reason = typeof data.reason === "string" ? " (" + data.reason.replaceAll("_", " ") + ")" : "";
+  // Home Assistant itself refuses a body that is too large for it, with a page of its own.
+  return { ok: false, error: errorText(code || (resp.status === 413 ? "payload_too_large" : ""), resp.status) + reason };
 }
 
 // A file name the server offered: plain characters only, or none at all.
@@ -317,6 +393,28 @@ function askAloud(text) {
 }
 
 /**
+ * Keep the size of an element until the key or the mouse button that is down now
+ * is up again. A press that takes a question back must still meet what it was
+ * aimed at: if the words became shorter at once, everything beside them would
+ * move away from under the pointer, and there would be no click.
+ */
+function holdStill(el) {
+  const { width, height } = el.getBoundingClientRect();
+  el.style.minWidth = width + "px";
+  el.style.minHeight = height + "px";
+  const ends = ["pointerup", "pointercancel", "keyup"];
+  const release = () => {
+    for (const end of ends) document.removeEventListener(end, release, true);
+    // The click comes right after the end of the press.
+    setTimeout(() => {
+      el.style.minWidth = "";
+      el.style.minHeight = "";
+    }, 0);
+  };
+  for (const end of ends) document.addEventListener(end, release, true);
+}
+
+/**
  * A button that asks once more before it acts: the first click arms it, the
  * second runs `onConfirm`. Every run takes its own two clicks: the button is
  * back to its first state before `onConfirm` starts, whatever comes of it.
@@ -357,7 +455,10 @@ export function confirmButton(label, confirmLabel, onConfirm, cls) {
     el.classList.remove("armed");
     askAloud("");
   };
-  el.addEventListener("blur", () => el.disarm());
+  el.addEventListener("blur", () => {
+    if (armed) holdStill(el);
+    el.disarm();
+  });
   // Safari takes the focus from a button that is pressed, and gives it to what
   // is around it. That is no leaving: it would end the question that is being
   // answered, before the click arrives.
@@ -375,6 +476,11 @@ export function formatBytes(n) {
   if (n < 1024 * 1024) return Math.round(n / 1024) + " KiB";
   if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MiB";
   return (n / (1024 * 1024 * 1024)).toFixed(2) + " GiB";
+}
+
+/** What the uploads and their index take together, of what they may. */
+export function storage(counts) {
+  return formatBytes(counts.archive_bytes + (counts.index_bytes || 0)) + " of " + formatBytes(counts.max_archive_bytes);
 }
 
 /** Format an ISO time for display in the browser's locale; "—" if absent or unreadable. */
@@ -504,6 +610,20 @@ export function select(options, value) {
   el.value = value === undefined || value === null ? "" : String(value);
   return el;
 }
+
+/** What everything heard is sorted into (the receiver's categories.py), what matters first. */
+export const GROUPS = {
+  trackers: "Trackers",
+  cameras: "Cameras and surveillance",
+  tools: "Security tools",
+  trouble: "Radio trouble",
+  air_and_sea: "Aircraft, drones and ships",
+  mesh: "Mesh and amateur radio",
+  home: "Smart home and sensors",
+  personal: "Bluetooth devices",
+  networks: "Networks",
+  unknown: "Unknown",
+};
 
 /** A label for an index value such as BLE or FLOCK_SIGNATURE. */
 export function label(value) {

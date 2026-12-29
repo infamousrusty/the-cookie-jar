@@ -1,0 +1,7 @@
+# ESPHome, only to check the examples in esphome/ (scripts/check_esphome.sh, and the job
+# "ESPHome examples" in .github/workflows/quality.yml). In a file of its own: it brings a
+# lot along and is needed nowhere else.
+#
+# A new version that renames an option fails that job, which is what it is for: correct the
+# example, and raise `min_version` in it if the old name does not work any more.
+esphome==2026.12.2

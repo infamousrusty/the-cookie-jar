@@ -212,3 +212,7 @@ def test_decode_drops_observation_failing_trust_boundary(adapter) -> None:
     # Channel 999 parses but is out of the observation's allowed range, so the
     # record is dropped rather than raised.
     assert adapter.decode("DATA:AP:Bad,AA:BB:CC:DD:EE:FF,999,-50,OPEN", _ctx()) == []
+
+
+def test_a_stop_is_the_same_command_as_the_scan_buttons_send(adapter) -> None:
+    assert adapter.encode_stop() == adapter._frame({"command": "run", "key": "stopscan"})

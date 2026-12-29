@@ -122,11 +122,13 @@ Wi-Fi/BLE observation from a Marauder line it has not actually been shown.
   falls back to `/dev/serial/by-path/*` (stable per physical USB port). The
   registry entry records the resolved locator; raw `/dev/ttyUSB*` is never used
   because it renumbers.
-- **Identity / `identify`:** the Marauder has no quiet "who are you" query — any
-  command produces output. The adapter identifies the device from its **boot
-  banner / version line** (emitted on reset and by `help`), parsing the
+- **Identity / `identify`:** from v1.17.0 on the adapter asks
+  `protocolinfo --machine cookiejar`, which answers with one `@MARAUDER:` record and
+  does nothing else. The word in it shows that the answer is to our own question. An
+  earlier version of this design said that there is no such query; that was wrong.
+  Older firmware is identified from its **boot banner**, as whole lines, parsing the
   `v<major>.<minor>.<patch>` string into `FirmwareInfo(adapter="marauder", ...)`.
-  If no banner is seen within the identify window, identity stays `None` and the
+  If neither is seen within the identify window, identity stays `None` and the
   session supervisor retries — it never guesses.
 
 ## 6. Capability mapping
@@ -139,7 +141,7 @@ Wi-Fi scanner has **no AP-only / STA-only split** (unlike the Biscuit), so
 
 | Capability id | Class | Marauder command | Work package | Notes |
 | --- | --- | --- | --- | --- |
-| `device.info` | passive | boot banner / `help` | WP-A | identity only; read-only |
+| `device.info` | passive | `protocolinfo --machine` / boot banner | WP-A | identity only; read-only |
 | `wifi.scan.all` | passive | `scanall` | WP-A | AP+STA together |
 | `wifi.sniff.beacon` | passive | `sniffbeacon` | WP-A | |
 | `wifi.sniff.probe` | passive | `sniffprobe` | WP-A | |
@@ -173,9 +175,8 @@ three rows above do **not** map cleanly and are deliberately not offered:
   source is given), which the one-shot `(target)` capability does not model. It
   needs its own design before it is offered.
 
-`device.info` is not an encodable capability either: the Marauder has no
-side-effect-free identity query, so identity is read from the boot banner
-(§5), not requested. `ble.scan`'s `type` is validated against the firmware's
+`device.info` is not an encodable capability either: the session asks for the
+identity by itself (§5). `ble.scan`'s `type` is validated against the firmware's
 own filter set (`airtag`, `ibeacon`, `flipper`, `flock`, `meta`); an absent
 type runs the general scan.
 

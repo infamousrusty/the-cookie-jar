@@ -177,3 +177,16 @@ Chosen option: 1, the WebSocket API through the Supervisor.
 - Amended by [ADR-0035](0035-listen-for-several-things-in-turns.md): requests now
   run side by side on the one connection, and the device list carries what the
   Biscuit said went wrong last, with addresses replaced.
+- Since alpha.11 the app reaches the Supervisor's proxy through the socket that the
+  Supervisor puts into its container (`SUPERVISOR_SOCKET`,
+  [supervisor 7463][sup-sockets]; read in the source of 2026.11.1, 2026.12.0 and
+  2026.12.4), and as described above where there is none. The Supervisor means to
+  withdraw the token and the network way, and tells developers of apps that still use
+  them ([supervisor 7476][sup-tcp]); neither names a date for apps. A second socket, of Core's own, is announced
+  (`HOMEASSISTANT_API_SOCKET`), but no released Core listens on it
+  (`CORE_APP_SOCKET_MIN_VERSION` is still "TBD"), so the app does not use it: whether
+  a caller on it is the Supervisor's user, which the integration takes this app by,
+  can only be tested then.
+
+[sup-sockets]: https://github.com/home-assistant/supervisor/pull/7463
+[sup-tcp]: https://github.com/home-assistant/supervisor/pull/7476

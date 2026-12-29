@@ -1,0 +1,13 @@
+# What builds the radio's libraries (build.sh) and the programs of its decoders
+# (build-decoders.sh): a C and C++ compiler, and what reads the instructions of those programs.
+# They are used while the image is built, and are not in it. These are the packages for the
+# machines that an image is built on. Digests from https://pypi.org/project/NAME/VERSION/#files
+ziglang==0.17.1 \
+    --hash=sha256:ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54 \
+    --hash=sha256:b7c5f02fccd40f89b999ee16a1f5ddced56e6182370f8affe494bcf8a28cf07e
+cmake==4.5.2 \
+    --hash=sha256:7c479c90c70b71c1424aa4b035d492043c170b1255a1599fda35e3fc3c07ad8a \
+    --hash=sha256:58f55365c275d5f748795314c9054f996829705afdd7c87a9fb9ec708d5eba47
+ninja==1.13.2 \
+    --hash=sha256:915bd482c4be41c75120fd67a22e0bb3f0fbb3bbc5f95b89787deadd59e27ef2 \
+    --hash=sha256:0e083700470c02ca154a855ae6d692d03564f5064cae52e113896f9ccc078418

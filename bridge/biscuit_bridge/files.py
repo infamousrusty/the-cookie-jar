@@ -10,7 +10,9 @@ from typing import Any
 
 def fsync_directory(directory: Path) -> None:
     """Make a rename in ``directory`` durable, where the platform allows it."""
-    fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    if not hasattr(os, "O_DIRECTORY"):
+        return  # Windows, for ``scripts/board_check.py``: it does not open directories
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:

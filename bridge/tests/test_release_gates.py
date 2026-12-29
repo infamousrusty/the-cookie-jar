@@ -9,6 +9,7 @@ release exists.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import yaml
@@ -96,3 +97,10 @@ def test_promote_mints_its_token_from_the_client_id_input():
         assert inputs["client-id"] == "${{ vars.PROMOTE_APP_CLIENT_ID || vars.PROMOTE_APP_ID }}", (
             step["name"]
         )
+
+
+def test_a_change_of_the_radio_platform_makes_a_release():
+    # It is a part of the app and has the app's version (test_version_sync.py), so a fix that
+    # touches nothing else must reach the people who have it.
+    config = json.loads((REPO / "release-please-config.json").read_text(encoding="utf-8"))
+    assert "exclude-paths" not in config["packages"]["."]

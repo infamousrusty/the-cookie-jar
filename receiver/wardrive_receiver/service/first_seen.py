@@ -26,49 +26,22 @@ about when.
 
 from __future__ import annotations
 
-import logging
-import re
-import secrets
 import threading
 from collections import deque
 from collections.abc import Iterable
-from pathlib import Path
 from typing import Any
 
 from ..events import build_device_event_payload
-from .state import StateError, read_json, write_json_atomic
 
-_LOGGER = logging.getLogger(__name__)
-
+# The key of the device names, in an owner-only file beside the token registry. A new one
+# would give every device a new name and break any automation that matched one.
 KEY_FILE = "first_seen_key.json"
-_KEY = re.compile(r"[0-9a-f]{64}")
 # Events waiting for the bridge. The bridge takes them every poll (a minute at
 # most), so this only fills while it is away.
 MAX_PENDING = 500
 # The most events one take hands over; the bridge asks again while more wait.
 TAKE_LIMIT = 50
 DEFAULT_MAX_PER_UPLOAD = 20
-
-
-def load_or_create_key(data_dir: Path) -> bytes:
-    """The install's event key: 32 random bytes, created on first use.
-
-    Kept in an owner-only JSON file beside the token registry. A file that
-    exists but is not a key is an error, never replaced: a new key would give
-    every device a new pseudonym and break any automation that matched one.
-    Blocking: call from a worker thread.
-    """
-    path = data_dir / KEY_FILE
-    saved = read_json(path)
-    if saved is None:
-        key = secrets.token_bytes(32)
-        write_json_atomic(path, {"key": key.hex()})
-        _LOGGER.info("first-seen events: created this install's device key")
-        return key
-    value = saved.get("key") if isinstance(saved, dict) else None
-    if not isinstance(value, str) or not _KEY.fullmatch(value):
-        raise StateError(f"{KEY_FILE} does not hold a key; move it aside to make a new one")
-    return bytes.fromhex(value)
 
 
 class FirstSeenEvents:
@@ -91,25 +64,23 @@ class FirstSeenEvents:
     def max_per_upload(self) -> int:
         return self._max_per_upload
 
-    def add(self, devices: Iterable[dict[str, Any]]) -> int:
+    def add(self, devices: Iterable[dict[str, Any]], more: int = 0) -> int:
         """Queue events for one upload's new devices. Return how many were kept.
 
         ``devices`` is what ``ingest_upload_sync(include_new_devices=True)``
         returns: it carries the address and the network name, which are used
-        for the key and then dropped.
+        for the key and then dropped. ``more`` new ones are not among them.
         """
+        named = [device for device in devices if device.get("mac")]
         events = [
             build_device_event_payload(device, device_key_secret=self._key)
-            for device in devices
-            if device.get("mac")
+            for device in named[: self._max_per_upload]
         ]
-        kept = events[: self._max_per_upload]
         with self._lock:
-            room = max(0, MAX_PENDING - len(self._pending))
-            self._pending.extend(kept[:room])
-            dropped = len(events) - min(len(kept), room)
-            self._omitted += dropped
-        return len(events) - dropped
+            kept = events[: max(0, MAX_PENDING - len(self._pending))]
+            self._pending.extend(kept)
+            self._omitted += len(named) + more - len(kept)
+        return len(kept)
 
     def take(self, limit: int = TAKE_LIMIT) -> dict[str, Any]:
         """Hand over and forget up to ``limit`` events, and the omitted count.

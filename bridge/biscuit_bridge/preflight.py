@@ -54,6 +54,8 @@ CLIENT_PAIR_UNUSABLE = "MQTT-07"
 VERIFICATION_DISABLED = "MQTT-08"
 PLAINTEXT_NOT_LOCAL = "MQTT-09"
 SERVICE_UNREADABLE = "MQTT-10"
+# The Supervisor started this app, and it cannot reach the Supervisor.
+CUT_OFF = "HOST-03"
 PROVIDER_NOT_ACCEPTED = "MQTT-11"
 PLAIN_WITH_ANNOUNCED = "MQTT-12"
 
@@ -509,6 +511,27 @@ def static_target(cfg: BridgeConfig) -> Target | None:
     return _tls_target(cfg)
 
 
+_NO_WAY = "Home Assistant's Supervisor gave this app no way to reach it"
+_UPDATE_THE_APP = (
+    "Update the app: this version is older than the Supervisor expects. If there is no "
+    "update, report it with the Supervisor's version"
+)
+
+
+def cut_off(cfg: BridgeConfig, ways: tuple[supervisor.Way, ...]) -> tuple[Finding, ...]:
+    """The finding for an app without a way to the Supervisor; none for a bridge beside it."""
+    if ways or not cfg.addon:
+        return ()
+    return (
+        Finding(
+            CUT_OFF,
+            f"{_NO_WAY}, so the Biscuits in Home Assistant and the pages for administrators "
+            "are out of reach",
+            _UPDATE_THE_APP,
+        ),
+    )
+
+
 def announced_target(
     cfg: BridgeConfig,
     service: Callable[[], supervisor.MqttService],
@@ -538,12 +561,20 @@ def announced_target(
                     rechecked=True,
                 )
             ) from err
+        if err.reason == supervisor.NO_SUPERVISOR and cfg.addon:
+            raise BrokerNotUsable(
+                Finding(
+                    SERVICE_UNREADABLE,
+                    f"{connection} is homeassistant, and {_NO_WAY}",
+                    _UPDATE_THE_APP,
+                )
+            ) from err
         if err.reason == supervisor.NO_SUPERVISOR:
             raise BrokerNotUsable(
                 Finding(
                     SERVICE_UNREADABLE,
                     f"{connection} is homeassistant, which only works in the Home "
-                    "Assistant app: this bridge was given no Supervisor token",
+                    "Assistant app: there is no Supervisor beside this bridge",
                     f"{to_tls[0].upper()}{to_tls[1:]}",
                 )
             ) from err

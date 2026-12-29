@@ -73,7 +73,8 @@ def test_the_page_describes_every_field_and_every_word():
         audit.TERMS_ACCEPTED,
     ]
     code = (REPO / "bridge/biscuit_bridge/runner.py").read_text(encoding="utf-8")
-    code += (REPO / "custom_components/the_cookie_jar/__init__.py").read_text(encoding="utf-8")
+    for name in ("__init__.py", "boards.py", "coordinator.py"):
+        code += (REPO / "custom_components/the_cookie_jar" / name).read_text(encoding="utf-8")
     code += (REPO / "bridge/biscuit_bridge/webui_app/server.py").read_text(encoding="utf-8")
     code += (REPO / "bridge/biscuit_bridge/commands.py").read_text(encoding="utf-8")
     assert named["Why it was not sent"] and all(

@@ -59,7 +59,7 @@ would work, and it is not recommended:
 
 | Capability | Command | Decision |
 | --- | --- | --- |
-| `device.info` | `info` | Possible; prints the board's MAC, which would be hashed |
+| `device.info` | `info` | Used to recognise the board. The MAC that it prints is not kept |
 | Everything else | | Not offered |
 
 Driving the menus with `nav` is rejected: it depends on the layout of the

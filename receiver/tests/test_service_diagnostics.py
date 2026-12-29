@@ -27,7 +27,7 @@ from biscuit_bridge import receiver_diagnostics  # noqa: E402
 from biscuit_bridge.access import WRITE_HEADER  # noqa: E402
 from biscuit_bridge.receiver_admin import ReceiverAdmin  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
-from wardrive_receiver.database import DB_SCHEMA_VERSION  # noqa: E402
+from wardrive_receiver.schema import DB_SCHEMA_VERSION  # noqa: E402
 from wardrive_receiver.service import cli, diagnostics  # noqa: E402
 from wardrive_receiver.service.admin import build_admin_app  # noqa: E402
 from wardrive_receiver.service.receiver import Receiver  # noqa: E402
@@ -57,6 +57,7 @@ TOP_LEVEL = {
     "events",
     "process",
     "nodes",
+    "newer_data",
     "retention",
     "index",
     "quarantine",
@@ -177,18 +178,29 @@ def test_the_shape_is_exactly_this(tmp_path):
     }
     assert document["storage"] == {
         "max_archive_bytes": config.storage.max_archive_bytes,
+        "min_free_bytes": config.storage.min_free_bytes,
         "retention_days": 14,
+        "remember_devices_days": 0,
         "quarantine_days": 14,
     }
-    assert document["events"] == {"first_seen": False, "max_per_upload": 20}
+    assert document["events"] == {
+        "first_seen": False,
+        "max_per_upload": 20,
+        "home_assistant_details": False,
+    }
     assert set(document["process"]) == {
         "uptime_seconds",
         "accepted_since_start",
         "replayed_since_start",
         "archive_bytes",
+        "free_bytes",
+        "refusing_uploads",
     }
     assert document["process"]["accepted_since_start"] == 1
     assert document["process"]["archive_bytes"] > 0
+    assert document["process"]["free_bytes"] > 0
+    assert document["process"]["refusing_uploads"] == "no"
+    assert document["newer_data"] == {"index": 0, "nodes": 0, "searches": 0, "lookups": 0}
     assert set(document["retention"]) == {
         "ran_at",
         "cutoff",
@@ -408,7 +420,7 @@ def test_a_damaged_index_still_yields_a_document_that_says_what_is_missing(
     assert "secret" not in json.dumps(document) and "malformed" not in json.dumps(document)
     assert "secret" not in caplog.text and "malformed" not in caplog.text
     assert "diagnostics: index could not be read (DatabaseError)" in caplog.text
-    assert "audit row not written: action=diagnostics_created error=DatabaseError" in caplog.text
+    assert "audit row not written: action=diagnostics_created target=" in caplog.text
 
 
 def test_an_unreadable_archive_is_reported_and_the_rest_is_kept(tmp_path, monkeypatch):
@@ -521,9 +533,10 @@ def test_the_admin_ui_passes_the_real_document_on_whole_and_adds_nothing(tmp_pat
     for document in (direct, received):
         document.pop("generated_at")
         document["process"].pop("uptime_seconds")
+        document["process"].pop("free_bytes")
         document["files"].pop("index_wal_bytes")
     assert received == json.loads(json.dumps(direct))
-    assert set(downloaded) == {"kind", "app_version", "connection", "receiver"}
+    assert set(downloaded) == {"kind", "app_version", "connection", "supervisor", "receiver"}
     # The bridge's own part names the broker link's kind only: no address.
     assert set(downloaded["connection"]) == {"profile", "tier", "shared_account"}
     for canary in (CANARY_MAC, CANARY_SSID, CANARY_TYPE, NODE_NAME, source_id, token):

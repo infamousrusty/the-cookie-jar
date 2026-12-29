@@ -8,27 +8,32 @@
 #
 # A classic ESP32 (WROOM) is the safe, fully-supported choice for a proxy. Flash
 # this, adopt it in HA, then Biscuits in range appear under Discovered devices.
+# How to: docs/provisioning-ota.md.
 
 substitutions:
   node_id: "bt-proxy-01"
   friendly_name: "BT Proxy 01"
+  chip: "esp32"           # or esp32c5, esp32c6, esp32s3
 
 esphome:
+  # The release that CI checks these files with (requirements-esphome.txt).
+  min_version: 2026.12.0
   name: ${node_id}
   friendly_name: ${friendly_name}
 
 esp32:
-  board: esp32dev
+  variant: ${chip}
   framework:
     type: esp-idf
 
-# Encrypted native API + authenticated OTA (same posture as the recon node).
+# The API, and updates over the air, both encrypted and authenticated with one key. A
+# board that runs firmware with an OTA password gets this once over USB.
 api:
   encryption:
     key: !secret api_encryption_key
 ota:
   - platform: esphome
-    password: !secret ota_password
+    encryption:
 
 logger:
 
@@ -43,11 +48,11 @@ captive_portal:
 
 # The important bits: a BLE tracker + an ACTIVE Bluetooth proxy. Active
 # connections are what let HA (and The Cookie Jar's integration) open a GATT
-# connection to a Biscuit through this node.
+# connection to a Biscuit through this node. How long it listens at a time is left to
+# ESPHome: Wi-Fi is on the same radio, and a longer window than its default makes the
+# node drop off the network.
 esp32_ble_tracker:
   scan_parameters:
-    interval: 1100ms
-    window: 1100ms
     active: true
 
 bluetooth_proxy:

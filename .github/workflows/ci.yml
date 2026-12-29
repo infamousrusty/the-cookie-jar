@@ -20,17 +20,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The one of these names that the rules of dev ask for. It is green when the three jobs
+  # below are, and red in every other case: also when one was cancelled or never ran.
   python:
     name: Python quality & tests
+    needs: [python-app, python-receiver, python-radio]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RESULTS: ${{ join(needs.*.result, ' ') }}
+    steps:
+      - name: All three have passed
+        run: |
+          echo "${RESULTS}"
+          [ "${RESULTS}" = "success success success" ]
+
+  python-app:
+    name: Lint, types and tests of the app
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # The tests that need an MQTT broker or a D-Bus daemon skip when it is not
+      # The tests that need an MQTT broker, a D-Bus daemon or a C compiler skip when it is not
       # installed, which is right on a laptop and wrong here: with these set its
       # absence is a failure, so the suite cannot report green for tests that
       # did not run.
       BRIDGE_REQUIRE_BROKER: "1"
       BRIDGE_REQUIRE_DBUS: "1"
+      BRIDGE_REQUIRE_CC: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,13 +63,13 @@ jobs:
       - name: Install tooling and runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt
+          pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt -r sdr/requirements.txt
 
       - name: Ruff lint
-        run: ruff check addon bridge custom_components scripts receiver tests
+        run: ruff check addon bridge custom_components scripts receiver sdr tests
 
       - name: Ruff format check
-        run: ruff format --check addon bridge custom_components scripts receiver tests
+        run: ruff format --check addon bridge custom_components scripts receiver sdr tests
 
       - name: Type analysis (mypy)
         run: mypy
@@ -90,18 +107,6 @@ jobs:
       - name: Unit tests + coverage
         run: pytest --cov --cov-report=xml --cov-report=term-missing
 
-      # The wardrive receiver (pure-logic core plus the upload service) is a
-      # separate package with its own coverage scope and gate. The floor sits
-      # below the bridge's 85% because database.py and enrichment.py arrived
-      # with thinner tests; it ratchets up as they gain them (the review's P1
-      # item) and must never be lowered.
-      - name: Receiver tests + coverage
-        run: >-
-          pytest receiver/tests
-          --cov=wardrive_receiver
-          --cov-report=term-missing
-          --cov-fail-under=83
-
       - name: Upload coverage report
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -110,3 +115,213 @@ jobs:
           path: coverage.xml
           retention-days: 14
           if-no-files-found: ignore
+
+  python-receiver:
+    name: Tests of the wardrive receiver
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install tooling and runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt -r sdr/requirements.txt
+
+      # The wardrive receiver (pure-logic core plus the upload service) is a
+      # separate package with its own coverage scope and gate. The floor sits
+      # below the bridge's 85% because database.py and enrichment.py arrived
+      # with thinner tests; it ratchets up as they gain them (the review's P1
+      # item) and must never be lowered.
+      - name: Receiver tests + coverage
+        run: >-
+          pytest receiver/tests --numprocesses auto
+          --cov=wardrive_receiver
+          --cov-report=term-missing
+          --cov-fail-under=83
+
+  python-radio:
+    name: Tests of the software radio platform
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install tooling and runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt -r sdr/requirements.txt
+
+      # The tests of its way to MQTT start a broker of their own. Ubuntu confines Mosquitto to
+      # /etc/mosquitto, and it stays confined: see the job of the app.
+      - name: Install the MQTT broker for the tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends mosquitto
+          sudo systemctl disable --now mosquitto.service
+          if [ -f /etc/apparmor.d/mosquitto ]; then
+            echo 'owner /tmp/pytest-of-*/** rwk,' |
+              sudo tee /etc/apparmor.d/local/mosquitto >/dev/null
+            sudo apparmor_parser --replace /etc/apparmor.d/mosquitto
+          fi
+
+      # The SDR platform is a third package. Its published schemas are compared
+      # with the code by its own tests (sdr/tests/test_published_files.py).
+      #
+      # Its drivers are tested with the real radio libraries, on top of USB
+      # sticks that do not exist. The libraries are built from the commits in
+      # sdr/native/sources.txt, and the cache is keyed by them.
+      - name: Radio libraries (cache)
+        id: radio-libraries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/radio-libraries
+          key: radio-libraries-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sdr/native/**') }}
+
+      - name: Radio libraries (build)
+        if: ${{ steps.radio-libraries.outputs.cache-hit != 'true' }}
+        run: |
+          sudo apt-get install --yes --no-install-recommends autoconf automake cmake g++ libtool pkg-config
+          sdr/native/build.sh "${HOME}/radio-libraries"
+
+      # The programs of the decoders get signals that the tests work out from the
+      # published formats.
+      - name: Programs of the decoders (cache)
+        id: decoder-programs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/decoder-programs
+          key: decoder-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sdr/native/**') }}
+
+      - name: Programs of the decoders (build)
+        if: ${{ steps.decoder-programs.outputs.cache-hit != 'true' }}
+        run: |
+          sudo apt-get install --yes --no-install-recommends cmake g++ libzstd-dev pkg-config zlib1g-dev
+          sdr/native/build-decoders.sh "${HOME}/decoder-programs"
+
+      - name: SDR platform tests + coverage
+        run: >-
+          SDR_TEST_NATIVE="${HOME}/radio-libraries"
+          SDR_TEST_DECODERS="${HOME}/decoder-programs"
+          pytest sdr/tests --numprocesses auto --dist loadgroup
+          --cov=cookie_jar_sdr
+          --cov-report=term-missing
+          --cov-fail-under=95
+
+  # What one radio costs a processor, on both kinds that the platform runs on. The
+  # limit is a promise of docs/sdr/DSP_PIPELINE.md, and the figures are in the log. It
+  # is wide enough for a runner that has other work as well.
+  sdr-load:
+    name: SDR platform load (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, most: "15"}
+          # Not limited until its figures are known.
+          - {runner: ubuntu-24.04-arm, most: "100"}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: sdr/requirements.txt
+
+      - name: Install the platform's dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r sdr/requirements.txt
+
+      - name: Measure
+        env:
+          PYTHONPATH: sdr
+          OPENBLAS_NUM_THREADS: "1"
+          MOST: ${{ matrix.most }}
+        run: |
+          set -o pipefail
+          python -m cookie_jar_sdr.dsp.measure --most "${MOST}" | tee measured.txt
+          { echo '```text'; cat measured.txt; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+
+  # The images of the SDR platform: built, started together, tested and scanned, on both
+  # kinds of machine that they are for. A release does the same before it publishes them.
+  sdr-images:
+    name: SDR platform images (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build, test and scan
+        # The definition of the commit that is tested. See the note in home-assistant.yml.
+        uses: ./.github/actions/sdr-images # zizmor: ignore[self-repository]
+        with:
+          revision: ${{ github.sha }}
+
+  # Not required by the rules yet. Java and Android's SDK are the runner's.
+  phone:
+    name: Phone app
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install what the receiver needs
+        run: pip install -r receiver/requirements.txt
+
+      # Maven Central refuses who asks too often, and every run asked for all of it anew.
+      - name: Libraries of the build (cache)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('phone/**/*.gradle.kts', 'phone/gradle/**', 'phone/gradle.properties') }}
+
+      - name: Tests, against a real receiver too
+        run: python phone/tools/test_with_receiver.py
+
+      - name: Android's lint, and the app as it is released
+        working-directory: phone
+        run: ./gradlew --console=plain :app:lintRelease :app:assembleRelease
