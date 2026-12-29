@@ -5,8 +5,8 @@ built. This page compares them and records what they have in common. Upstream
 sources were read in December 2026; nothing on this page has been run
 against hardware.
 
-The adapters for GhostESP, the nRF52840, Evil-M5 and the project's own sniffer
-firmware are written and tested against stand-ins, and boards with them can be added in the
+The adapters for GhostESP, the nRF52840, Evil-M5 and the project's own two
+firmwares are written and tested against stand-ins, and boards with them can be added in the
 app. They run beside the Biscuit, which keeps the code that it had.
 
 **[Commands](commands.md)** lists what is sent to each board, how the app finds out which
@@ -25,6 +25,10 @@ Bluetooth proxy or network, and what each adds.
 | DEV-06 | [Meshtastic](meshtastic.md) | A new kind: LoRa mesh nodes | Yes, but binary | **Yes:** frames, and a new kind | Build after the contract change |
 | DEV-07 | [nRF52840](nrf52840.md) | A new kind: 802.15.4 (Zigbee, Thread) | **Yes.** One frame a line | New kind only | **Adapter written** |
 | DEV-08 | [ESP32-C6 and H2](esp32-c6-h2.md) | 802.15.4 on Espressif chips | **Yes**, with the project's firmware | None beyond DEV-07 | **Firmware written**; the adapter is the one of the nRF52840 |
+
+The project's own [listener](listener.md) for the ESP32-C5, C6 and S3 is not in this table,
+because it is not somebody else's firmware: it hears Wi-Fi, Bluetooth and 802.15.4 at once and
+prints the project's own [device lines](../ingest/device-lines.md), or sends them over Wi-Fi.
 
 DEV-05 (M5PORKCHOP) was dropped by the owner on 23 December 2026; its files can
 still be imported.

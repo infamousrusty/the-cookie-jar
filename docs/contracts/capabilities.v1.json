@@ -47,6 +47,12 @@
     },
     {
       "class": "passive",
+      "description": "Listen on Wi-Fi, Bluetooth Low Energy and 802.15.4 at once",
+      "id": "radio.scan.all",
+      "params": []
+    },
+    {
+      "class": "passive",
       "description": "Scan for drone Remote ID broadcasts",
       "id": "remoteid.scan",
       "params": []
@@ -58,6 +64,12 @@
       "params": [
         "target"
       ]
+    },
+    {
+      "class": "passive",
+      "description": "Listen on Wi-Fi and Bluetooth Low Energy at once",
+      "id": "wifi.ble.scan",
+      "params": []
     },
     {
       "class": "passive",

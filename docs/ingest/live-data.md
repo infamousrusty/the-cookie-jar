@@ -25,7 +25,12 @@ my-scanner | python3 cookie_jar_send.py https://192.0.2.10:8443 \
 - It ends with 0 when all was confirmed, with 1 when lines were lost or are still to send, and
   with 2 when the receiver will not have it: a wrong token, another certificate.
 
-## Without it
+## With a board
+
+The project's own [listener](../devices/listener.md) for the ESP32-C5, C6 and S3 does it by
+itself, over Wi-Fi.
+
+## Without either
 
 ### Opening the link
 

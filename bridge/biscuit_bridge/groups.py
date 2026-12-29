@@ -49,6 +49,14 @@ MENUS: Mapping[str, tuple[Scan, ...]] = MappingProxyType(
         ),
         "evil_m5": (_NETWORKS,),
         "sniffer802154": (Scan("ieee802154.scan", (ZIGBEE,)),),
+        # Hears everything at once, so it never has to take turns.
+        "listener": (
+            _NETWORKS,
+            Scan("ble.scan", ("bluetooth",)),
+            Scan("ieee802154.scan", (ZIGBEE,)),
+            Scan("wifi.ble.scan", ("networks", "bluetooth")),
+            Scan("radio.scan.all", ("networks", "bluetooth", ZIGBEE)),
+        ),
     }
 )
 

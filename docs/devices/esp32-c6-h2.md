@@ -16,8 +16,9 @@ These are chips and not firmwares, and the two need different answers.
   no Wi-Fi. What it can add is 802.15.4, and for that it needs a small firmware
   written here.
 
-A C6 or C5 can run either: GhostESP for Wi-Fi and Bluetooth, or the project's
-firmware for Zigbee and Thread.
+A C6 or C5 can run any of three: GhostESP for Wi-Fi and Bluetooth, this
+firmware for Zigbee and Thread alone, or the project's [listener](listener.md) for all of
+them in turn.
 
 ## 2. Radios
 

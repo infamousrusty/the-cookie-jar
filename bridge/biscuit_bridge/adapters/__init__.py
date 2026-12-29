@@ -8,7 +8,8 @@ together.
 
 ``BiscuitAdapter`` is the reference implementation (ADR-0021, ADR-P13).
 The managed serial adapters: ``MarauderAdapter`` (DEV-01), ``GhostEspAdapter``
-(DEV-02), ``EvilM5Adapter`` (DEV-04) and ``Sniffer802154Adapter`` (DEV-07, DEV-08).
+(DEV-02), ``EvilM5Adapter`` (DEV-04), ``Sniffer802154Adapter`` (DEV-07, DEV-08) and
+``ListenerAdapter`` for the project's own ``firmware/listener``.
 
 ``MANAGED`` is the list of what an operator can choose for a serial device. Two of them
 remember where they are, so each session makes an instance of its own.
@@ -24,13 +25,20 @@ from .biscuit import ADAPTER_NAME, BiscuitAdapter
 from .bruce import BruceAdapter
 from .evil_m5 import EvilM5Adapter
 from .ghostesp import GhostEspAdapter
+from .listener import ListenerAdapter
 from .marauder import MarauderAdapter
 from .sniffer802154 import Sniffer802154Adapter
 
 MANAGED: Mapping[str, Callable[[], Adapter]] = MappingProxyType(
     {
         adapter.name: adapter
-        for adapter in (MarauderAdapter, GhostEspAdapter, EvilM5Adapter, Sniffer802154Adapter)
+        for adapter in (
+            ListenerAdapter,
+            MarauderAdapter,
+            GhostEspAdapter,
+            EvilM5Adapter,
+            Sniffer802154Adapter,
+        )
     }
 )
 
@@ -41,6 +49,7 @@ RECOGNISED: Mapping[str, Callable[[], Adapter]] = MappingProxyType(
     {
         adapter.name: adapter
         for adapter in (
+            ListenerAdapter,
             GhostEspAdapter,
             MarauderAdapter,
             EvilM5Adapter,
@@ -58,6 +67,7 @@ __all__ = [
     "BruceAdapter",
     "EvilM5Adapter",
     "GhostEspAdapter",
+    "ListenerAdapter",
     "MarauderAdapter",
     "Sniffer802154Adapter",
 ]

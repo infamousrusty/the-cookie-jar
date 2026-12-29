@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import pytest
 from boards.board import Bench, Board, on_the_bench
-from boards.firmwares import EvilM5, GhostEsp, Sniffer802154
+from boards.firmwares import EvilM5, GhostEsp, Listener, Sniffer802154
 
 from biscuit_bridge.adapters import MANAGED, sniffer802154
 from biscuit_bridge.adapters.evil_m5 import EvilM5Adapter
 from biscuit_bridge.adapters.ghostesp import GhostEspAdapter
+from biscuit_bridge.adapters.listener import ListenerAdapter
 from biscuit_bridge.adapters.sniffer802154 import CHANNELS, Sniffer802154Adapter
 from biscuit_bridge.platform import session as session_module
 from biscuit_bridge.platform.adapter import Adapter, StoppableAdapter
@@ -37,6 +38,7 @@ def test_every_adapter_that_can_be_chosen_keeps_to_the_contract(name):
 
 
 PAIRS = [
+    (ListenerAdapter, Listener, "radio.scan.all"),
     (GhostEspAdapter, GhostEsp, "wifi.scan.ap"),
     (Sniffer802154Adapter, Sniffer802154, "ieee802154.scan"),
     (EvilM5Adapter, EvilM5, "wifi.scan.ap"),
@@ -73,7 +75,7 @@ class Silent(Board):
     [
         (adapter, wrong)
         for adapter, right, _ in PAIRS
-        for wrong in (GhostEsp, Sniffer802154, EvilM5, Silent)
+        for wrong in (Listener, GhostEsp, Sniffer802154, EvilM5, Silent)
         if wrong is not right
     ],
 )
@@ -107,7 +109,7 @@ def test_a_device_that_was_unplugged_is_asked_again(adapter, board, capability):
         await bench.until(lambda: len([s for s in bench.of("status") if "firmware" in s]) == 2)
         assert {"session": "link_restored"} in bench.of("status")
         # Nothing is started again by itself.
-        assert not {"receive", "scan_wifi"} & set(board.received)
+        assert not {"receive", "scan_wifi", "lines on"} & set(board.received)
         assert not [line for line in board.received if "start" in line]
 
     on_the_bench(adapter(), board, check)

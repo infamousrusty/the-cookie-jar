@@ -45,6 +45,7 @@ firmware is one new adapter, and works by every way that its radio offers.
 | Marauder 1.22 | Yes | No | No |
 | Evil-M5 2.0 | Yes | Not found in what was read | A web page |
 | 802.15.4 sniffers | Yes | No | No |
+| The project's [listener](listener.md) | Yes | No | **Yes**, by itself: it hands its lines to the receiver |
 | MeshCore companion | Yes, binary | With a PIN | **Yes**, binary, in its Wi-Fi builds |
 | Meshtastic | Yes, binary | With a PIN, unless that is switched off | **Yes**, binary, port 4403 |
 

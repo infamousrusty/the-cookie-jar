@@ -45,6 +45,8 @@ _LISTENING = (
     r"sleep",
     r"receive",
     r"channel(?: \d{1,2})?",
+    # The project's own listener. What sets it up is not here: it goes over a cable only.
+    r"lines (?:on|off)",
     # Marauder
     r"scanall|sniffbeacon|sniffprobe|remoteid scan|gpsdata|stopscan",
     r"sniffbt(?: -t (?:airtag|ibeacon|flipper|flock|meta))?",

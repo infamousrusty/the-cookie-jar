@@ -76,6 +76,35 @@ class GhostEsp(Board):
         )
 
 
+class Listener(Board):
+    """This project's own listener. It hears all the time and tells it when it is asked."""
+
+    def __init__(self, *, chip: str = "esp32c6") -> None:
+        super().__init__()
+        self.chip = chip
+        self.tells = False
+
+    def restart(self) -> None:
+        super().restart()
+        self.tells = False
+
+    def command(self, line: str) -> None:
+        if line == "version":
+            self.print(
+                '{"schema":"cookiejar.lines","v":1,"t":"hello","fw":"cookiejar-listener",'
+                f'"ver":"1.0.0","board":"{self.chip}","ms":7965,"session":"33b6f8732623f119"}}'
+            )
+        elif line in ("lines on", "lines off"):
+            self.tells = line == "lines on"
+            self.print("ok")
+        elif line:
+            self.print("error: unknown command, try help")
+
+    def hears(self, line: str) -> None:
+        if self.tells:
+            self.print(line)
+
+
 class Sniffer802154(Board):
     """Nordic's sample, or this project's firmware when it has an ``own`` version."""
 

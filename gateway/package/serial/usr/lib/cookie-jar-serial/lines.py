@@ -18,6 +18,7 @@ _STOPS: Final = (
     r"home",
     r"sleep",
     r"wdstream stop",
+    r"lines off",
 )
 _LISTENS: Final = (
     # Who is there, and what it is doing.
@@ -36,6 +37,8 @@ _LISTENS: Final = (
     # The 802.15.4 sniffers
     r"receive",
     r"channel(?: \d{1,2})?",
+    # The project's own listener
+    r"lines on",
     # Marauder
     r"scanall|sniffbeacon|sniffprobe|remoteid scan|gpsdata",
     r"sniffbt(?: -t (?:airtag|ibeacon|flipper|flock|meta))?",

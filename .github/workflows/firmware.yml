@@ -1,7 +1,7 @@
-# The project's own firmware: the 802.15.4 sniffer for the ESP32-C6, C5 and H2.
-# Built from the toolchain image that is pinned here, without a network, and
-# refused when the result could transmit (firmware/sniffer802154/check_image.py).
-# Its logic is tested against the adapter in ci.yml, with the bridge's tests.
+# The project's own firmwares: the 802.15.4 sniffer for the ESP32-C6, C5 and H2, and the
+# listener for the C5, C6 and S3. Built from the toolchain image that is pinned here,
+# without a network, and refused when the result could send what it must not (the
+# check_image.py of each). Their logic is tested in ci.yml, with the bridge's tests.
 # Runs only when something of it changes, so it is not a required check.
 name: Firmware
 
@@ -9,10 +9,12 @@ on:
   push:
     branches: [main, dev]
     paths:
+      - "firmware/listener/**"
       - "firmware/sniffer802154/**"
       - ".github/workflows/firmware.yml"
   pull_request:
     paths:
+      - "firmware/listener/**"
       - "firmware/sniffer802154/**"
       - ".github/workflows/firmware.yml"
   workflow_dispatch:
@@ -28,14 +30,20 @@ env:
   IDF_IMAGE: espressif/idf:v5.5.7@sha256:aa17bee083eb2dddc80b9e42303da1b37c2339cec539fcb38ebf32c5c3e5cafe
 
 jobs:
-  sniffer802154:
-    name: 802.15.4 sniffer (${{ matrix.chip }})
+  build:
+    name: ${{ matrix.firmware }} (${{ matrix.chip }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        chip: [esp32c6, esp32c5, esp32h2]
+        include:
+          - { firmware: sniffer802154, chip: esp32c6 }
+          - { firmware: sniffer802154, chip: esp32c5 }
+          - { firmware: sniffer802154, chip: esp32h2 }
+          - { firmware: listener, chip: esp32c5 }
+          - { firmware: listener, chip: esp32c6 }
+          - { firmware: listener, chip: esp32s3 }
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,17 +52,18 @@ jobs:
       - name: Build and check
         env:
           CHIP: ${{ matrix.chip }}
+          FIRMWARE: ${{ matrix.firmware }}
         run: |
           docker pull --quiet "${IDF_IMAGE}"
           mkdir -p dist
           docker run --rm --network none --env CHIP \
-            --volume "${PWD}/firmware/sniffer802154:/source:ro" \
+            --volume "${PWD}/firmware/${FIRMWARE}:/source:ro" \
             --volume "${PWD}/dist:/dist" \
             "${IDF_IMAGE}" /source/build.sh "${CHIP}" /dist
       - name: Upload the image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sniffer802154-${{ matrix.chip }}
+          name: ${{ matrix.firmware }}-${{ matrix.chip }}
           path: dist/
           retention-days: 14
           if-no-files-found: error

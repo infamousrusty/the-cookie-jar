@@ -25,7 +25,7 @@ Each one ends whatever was typed before with an empty line.
 
 | Order | Firmware | Sent | Recognised by |
 | --- | --- | --- | --- |
-| 1 | GhostESP | `version` | Its version report |
+| 1 | The project's own listener, GhostESP | `version` | The first line of the [device lines](../ingest/device-lines.md), or GhostESP's version report |
 | 2 | ESP32 Marauder from 1.17.0 | `protocolinfo --machine cookiejar` | The `@MARAUDER:` record with our word in it. Older ones: the banner when they start |
 | 3 | Evil-M5 | `json off`, `version` | Its version line |
 | 4 | Bruce | `info` | `Bruce`, `SDK:` and `Device:` lines |
@@ -40,6 +40,7 @@ not count: only a whole line of its own does, or an answer to our own question.
 
 | Board | To hear | Start | Stop |
 | --- | --- | --- | --- |
+| The project's listener | Networks, Bluetooth, Zigbee and Thread, one of them or all at once | `lines on` | `lines off` |
 | GhostESP | Wi-Fi networks | `stop`, `wdstream stop`, `wdstream start -wifi -ch auto` | `stop`, `wdstream stop` |
 | GhostESP | Wi-Fi clients | `stop`, `wdstream stop`, `scansta` | `stop`, `wdstream stop` |
 | GhostESP | Bluetooth | `stop`, `wdstream stop`, `wdstream start -ble` | `stop`, `wdstream stop` |
@@ -87,7 +88,8 @@ asks for it in the interface. The [Meshtastic design](meshtastic.md) says more.
 
 ## One device or several
 
-Every board does one job at a time. The operator chooses **what** to listen for and
+Every board does one job at a time, except the project's [listener](listener.md), which
+hears everything at once and never takes turns. The operator chooses **what** to listen for and
 **which** devices take part. The app decides who does what:
 
 - **One device** takes turns through what was chosen, 60 seconds each.

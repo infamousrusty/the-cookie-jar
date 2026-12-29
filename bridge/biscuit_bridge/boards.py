@@ -78,6 +78,7 @@ TOPIC_IDS = frozenset(topic.id for topic in TOPICS)
 
 FIRMWARE: Mapping[str, str] = MappingProxyType(
     {
+        "listener": "Cookie Jar listener",
         "ghostesp": "GhostESP",
         "marauder": "ESP32 Marauder",
         "evil_m5": "Evil-M5",

@@ -59,6 +59,7 @@ STOPS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "marauder": ("stopscan",),
         "evil_m5": ("home",),
         "sniffer802154": ("sleep",),
+        "listener": ("lines off",),
     }
 )
 

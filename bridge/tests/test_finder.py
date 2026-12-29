@@ -76,7 +76,10 @@ def test_nothing_is_written_but_the_adapters_questions() -> None:
 
     board = Stranger()
     assert _find(board, answer=0.1) == Finding(Outcome.UNKNOWN)
-    asked = b"".join(make().identify_request() or b"" for make in RECOGNISED.values())
+    # A question that two firmwares understand is asked once.
+    asked = b"".join(
+        dict.fromkeys(make().identify_request() or b"" for make in RECOGNISED.values())
+    )
     assert board.received == [line.strip() for line in asked.decode().split("\n") if line.strip()]
 
 

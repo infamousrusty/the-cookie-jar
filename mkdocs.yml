@@ -65,6 +65,7 @@ nav:
       - Overview and order: devices/README.md
       - Every radio, every way in: devices/transit.md
       - Commands and grouped scans: devices/commands.md
+      - "Listener for the ESP32-C5, C6 and S3": devices/listener.md
       - ESP32 Marauder (DEV-01 design): devices/marauder.md
       - GhostESP (DEV-02): devices/ghostesp.md
       - Bruce (DEV-03 design): devices/bruce.md

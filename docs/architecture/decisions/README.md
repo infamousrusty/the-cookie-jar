@@ -74,6 +74,7 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0084 | [A debug log for a limited time, without personal data](0084-a-debug-log-for-a-limited-time.md) | accepted | 2026-12-28 |
 | 0085 | [Work out a radio's samples on the gateway](0085-work-out-radio-samples-on-the-gateway.md) | accepted | 2026-12-28 |
 | 0086 | [Release the gateway with the app](0086-release-the-gateway-with-the-app.md) | accepted | 2026-12-29 |
+| 0087 | [A firmware of our own that only listens, for the ESP32-C5, C6 and S3](0087-a-firmware-of-our-own-that-only-listens.md) | accepted | 2026-12-29 |
 | 0090 | [A small app that Flock You feeds, and findings of others as weak evidence](0090-a-small-app-that-flock-you-feeds.md) | accepted | 2026-12-28 |
 | 0091 | [The receiver makes its own certificate, and nobody has to have one](0091-the-receiver-makes-its-own-certificate.md) | accepted | 2026-12-29 |
 | 0092 | [Live data arrives in confirmed batches and is stored as files](0092-live-data-in-confirmed-batches.md) | accepted | 2026-12-29 |
