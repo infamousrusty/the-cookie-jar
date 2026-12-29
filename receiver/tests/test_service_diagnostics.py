@@ -180,6 +180,7 @@ def test_the_shape_is_exactly_this(tmp_path):
         "max_archive_bytes": config.storage.max_archive_bytes,
         "min_free_bytes": config.storage.min_free_bytes,
         "retention_days": 14,
+        "remember_devices_days": 0,
         "quarantine_days": 14,
     }
     assert document["events"] == {"first_seen": False, "max_per_upload": 20}

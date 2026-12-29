@@ -7,6 +7,7 @@ asks. How an index of an earlier release gets there is in ``test_released_data.p
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import sqlite3
 
@@ -26,12 +27,16 @@ from wardrive_receiver.schema import (
 
 UPLOAD = "a" * 32
 AREA = Area(54, -32, 55, -31)
+ADDRESS = "02:00:00:00:00:01"
 
 
 @pytest.fixture
 def database(tmp_path) -> WardriveDatabase:
     database = WardriveDatabase(tmp_path / "wardrive.sqlite3")
     database.initialize_sync()
+    rows = [{"Type": "WIFI", "MAC": ADDRESS, "SSID": "Net", "RSSI": -60}]
+    about = {"submission_id": UPLOAD, "format": "json"}
+    database.ingest_upload_sync(json.dumps(rows).encode(), about, "incoming/one")
     return database
 
 
@@ -60,6 +65,10 @@ def _export(**filters):
 
 def _list(**filters):
     return lambda database: database.list_observations_sync(**filters)
+
+
+def _devices(**filters):
+    return lambda database: database.device_profiles_sync(**filters)
 
 
 # For each database index the questions that it is there for.
@@ -93,12 +102,17 @@ QUESTIONS = {
     ],
     "idx_obs_geo": [_list(has_gps=True)],
     "idx_obs_ssid": [_export(honour_opt_out=True)],
-    "idx_obs_device": [lambda database: database.device_profiles_sync(technology="WIFI")],
-    "idx_obs_key": [
-        lambda database: database.device_profiles_sync(),
-        lambda database: database.device_profile_sync("02:00:00:00:00:01"),
-        lambda database: database.device_profile_sync("02:00:00:00:00:01", "WIFI"),
+    "idx_obs_key": [lambda database: database.device_profile_sync(ADDRESS, "WIFI")],
+    "idx_heard_device": [lambda database: database.device_profile_sync(ADDRESS, "WIFI")],
+    "idx_dev_last": [
+        _devices(),
+        _devices(page=7),
+        _devices(query="net"),
+        _devices(since="2026-10-01"),
+        _devices(detection_category="FLOCK"),
     ],
+    "idx_dev_tech_last": [_devices(technology="WIFI"), _devices(technology="BLE", query="x")],
+    "idx_dev_category_last": [_devices(group="cameras")],
     "idx_obs_map_area": [lambda database: database.map_view_sync(AREA, 9, limit=5)],
     "idx_obs_map_drive": [lambda database: database.map_tracks_sync(AREA, limit=5)],
     "idx_obs_key_opted_out": [lambda database: database.map_summary_sync()],
@@ -112,6 +126,8 @@ LISTS = (
     "idx_obs_type_time",
     "idx_obs_category_time",
     "idx_obs_upload_time",
+    "idx_dev_last",
+    "idx_dev_tech_last",
 )
 
 

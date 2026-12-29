@@ -110,6 +110,7 @@ _SECTIONS: dict[str, dict[str, Check]] = {
         "max_archive_bytes": _count,
         "min_free_bytes": _count,
         "retention_days": _count,
+        "remember_devices_days": _count,
         "quarantine_days": _count,
     },
     "events": {"first_seen": _flag, "max_per_upload": _count},

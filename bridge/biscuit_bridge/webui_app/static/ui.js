@@ -171,6 +171,7 @@ export const ERRORS = {
   invalid_page_size: "That page size is not allowed.",
   invalid_query: "Search text must be at most 100 printable characters.",
   invalid_radio_type: "That technology is not a valid filter.",
+  invalid_group: "That kind is not a valid filter.",
   invalid_technology: "That technology is not a valid filter.",
   invalid_detection_category: "That detection category is not a valid filter.",
   invalid_upload_id: "That upload id is not valid.",
@@ -575,6 +576,20 @@ export function select(options, value) {
   el.value = value === undefined || value === null ? "" : String(value);
   return el;
 }
+
+/** What everything heard is sorted into (the receiver's categories.py), what matters first. */
+export const GROUPS = {
+  trackers: "Trackers",
+  cameras: "Cameras and surveillance",
+  tools: "Security tools",
+  trouble: "Radio trouble",
+  air_and_sea: "Aircraft, drones and ships",
+  mesh: "Mesh and amateur radio",
+  home: "Smart home and sensors",
+  personal: "Bluetooth devices",
+  networks: "Networks",
+  unknown: "Unknown",
+};
 
 /** A label for an index value such as BLE or FLOCK_SIGNATURE. */
 export function label(value) {

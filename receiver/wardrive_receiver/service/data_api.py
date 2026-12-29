@@ -31,6 +31,7 @@ from typing import Any
 
 from aiohttp import web
 
+from ..categories import GROUPS
 from ..exchange import PROFILES
 from ..exports import FORMATS
 from ..map_layers import MAX_ZOOM, MIN_ZOOM, Area
@@ -119,6 +120,7 @@ _FILTERS_OBSERVATIONS = frozenset(
         "query",
         "radio_type",
         "detection_category",
+        "group",
         "upload_id",
         "min_rssi",
         "max_rssi",
@@ -133,7 +135,7 @@ SAVED_FILTER_KEYS = _FILTERS_OBSERVATIONS - {"page", "page_size"}
 _FILTERS_MAP = _FILTERS_OBSERVATIONS - {"page", "page_size", "has_gps"}
 _AREA = frozenset({"south", "west", "north", "east"})
 _FILTERS_DEVICES = frozenset(
-    {"page", "page_size", "query", "technology", "detection_category", "since", "until"}
+    {"page", "page_size", "query", "technology", "detection_category", "group", "since", "until"}
 )
 
 
@@ -220,6 +222,14 @@ def parse_label(params: dict[str, str], key: str, *, extra: frozenset[str] = fro
     if value in extra or LABEL.fullmatch(value):
         return value
     raise AdminError(400, f"invalid_{key}")
+
+
+def parse_group(params: dict[str, str]) -> str:
+    """One of the groups that everything heard is sorted into (``categories.py``)."""
+    value = params.get("group", "")
+    if value and value not in GROUPS:
+        raise AdminError(400, "invalid_group")
+    return value
 
 
 def parse_when(params: dict[str, str], key: str) -> str:
@@ -338,7 +348,10 @@ async def get_stats(request: web.Request) -> web.Response:
             ),
             "radio_types": stats["radio_types"],
             "detection_categories": stats["detection_categories"],
+            "groups": stats["groups"],
+            "devices": stats["devices"],
             "retention_days": receiver.config.storage.retention_days,
+            "remember_devices_days": receiver.config.storage.remember_devices_days,
         }
     )
 
@@ -444,6 +457,7 @@ def observation_filter_args(params: dict[str, str]) -> dict[str, Any]:
         "query": parse_text(params, "query"),
         "radio_type": parse_label(params, "radio_type"),
         "detection_category": parse_label(params, "detection_category"),
+        "group": parse_group(params),
         "upload_id": parse_upload_filter(params),
         "min_rssi": min_rssi,
         "max_rssi": max_rssi,
@@ -466,7 +480,15 @@ def canonical_filters(raw: dict[str, str]) -> dict[str, str]:
     args = observation_filter_args(raw)
     has_gps = parse_bool(raw, "has_gps")
     out: dict[str, str] = {}
-    for key in ("query", "radio_type", "detection_category", "upload_id", "since", "until"):
+    for key in (
+        "query",
+        "radio_type",
+        "detection_category",
+        "group",
+        "upload_id",
+        "since",
+        "until",
+    ):
         if args[key]:
             out[key] = args[key]
     for key in ("min_rssi", "max_rssi"):
@@ -601,6 +623,7 @@ async def list_devices(request: web.Request) -> web.Response:
         detection_category=parse_label(
             params, "detection_category", extra=frozenset({"FLOCK_FAMILY"})
         ),
+        group=parse_group(params),
         since=parse_when(params, "since"),
         until=parse_when(params, "until"),
     )

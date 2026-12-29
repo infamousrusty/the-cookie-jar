@@ -62,6 +62,7 @@ DOCUMENT = {
         "max_archive_bytes": 8589934592,
         "min_free_bytes": 2147483648,
         "retention_days": 14,
+        "remember_devices_days": 90,
         "quarantine_days": 14,
     },
     "events": {"first_seen": False, "max_per_upload": 20},

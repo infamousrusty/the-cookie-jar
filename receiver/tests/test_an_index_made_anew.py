@@ -1085,9 +1085,9 @@ def test_an_upload_that_is_being_deleted_is_gone_before_the_index_is_replaced(
     _stored(config, names=1000)
     deletes, asked = WardriveDatabase.delete_rows_sync, threading.Event()
 
-    def delete(self, *args):
+    def delete(self, *args, **more):
         assert asked.wait(10)
-        return deletes(self, *args)
+        return deletes(self, *args, **more)
 
     monkeypatch.setattr(WardriveDatabase, "delete_rows_sync", delete)
 
@@ -1114,11 +1114,11 @@ def test_retention_gives_way_to_a_new_index_and_is_finished_with_it(tmp_path, mo
     _stored(config, names=1000)
     deletes, asked, steps = WardriveDatabase.delete_rows_sync, threading.Event(), []
 
-    def delete(self, *args):
+    def delete(self, *args, **more):
         steps.append(args)
         if len(steps) > 1:
             assert asked.wait(10)
-        return deletes(self, *args)
+        return deletes(self, *args, **more)
 
     monkeypatch.setattr(WardriveDatabase, "delete_rows_sync", delete)
 
@@ -1226,9 +1226,9 @@ def test_a_deletion_of_many_rows_ends_a_look_which_then_begins_again(tmp_path, m
         answers.append("" if stop() else looks(self, full, stop))
         return answers[-1]
 
-    def delete(self, *args):
+    def delete(self, *args, **more):
         sizes.append(log.stat().st_size)
-        return deletes(self, *args)
+        return deletes(self, *args, **more)
 
     monkeypatch.setattr(WardriveDatabase, "look_over_sync", look)
     monkeypatch.setattr(WardriveDatabase, "delete_rows_sync", delete)

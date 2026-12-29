@@ -147,6 +147,8 @@ if ! jq -r --arg data_dir "${data_dir}" --arg socket "${admin_socket}" \
   "[storage]",
   "data_dir = \("\($data_dir)/receiver" | str)",
   "retention_days = \(.receiver_retention_days | int)",
+  # Absent from an options file written before the option existed: not remembered.
+  "remember_devices_days = \(if has("receiver_remember_devices_days") then .receiver_remember_devices_days | int else "0" end)",
   "",
   "[admin]",
   "socket = \($socket | str)",

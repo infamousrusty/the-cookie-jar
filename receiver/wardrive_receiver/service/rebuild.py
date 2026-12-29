@@ -124,7 +124,7 @@ class Rebuild:
                 return False
         return True
 
-    def take_over_sync(self, cutoff: datetime) -> dict[str, int]:
+    def take_over_sync(self, cutoff: datetime, are_devices_kept: bool = False) -> dict[str, int]:
         database = self._begun()
         if not self._index.exists():
             # Nobody can say what was in it.
@@ -135,6 +135,8 @@ class Rebuild:
             filed = {entry.name for entry in written_on if (entry / FILE).is_file()}
             in_doubt = {entry.name for entry in written_on} - filed
             taken = database.take_over_sync(self._index, cutoff, filed, in_doubt)
+            if are_devices_kept and not database.remember_devices_sync(self._index, cutoff):
+                taken["parts_unread"] += 1
         return {**taken, "not_taken_over": taken.get("not_taken_over", 0) + self._unplaced}
 
     def finish_sync(self) -> None:

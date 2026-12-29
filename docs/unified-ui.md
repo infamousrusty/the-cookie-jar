@@ -442,6 +442,15 @@ scan and stops it when the capture ends, also when the page has been closed. The
 answer to `stop` comes when the capture can be reviewed: some seconds later when
 a scan was running. `ending` in the state is true meanwhile.
 
+### Arriving now
+
+**Wardrive data → Arriving now** (`#/data/live`) shows what
+[senders of live data](ingest/live-data.md) hear while they hear it: who sends,
+when each was last heard from, and the last devices with their kind, signal and
+how often. It asks every three seconds and can be paused. The receiver holds
+these in memory for a few minutes; every five minutes the same records become an
+upload and are then under Observations, Device profiles and on the map.
+
 ### Upload nodes
 
 The first `data/*` view, brought forward because the receiver is unusable in
@@ -674,7 +683,7 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
 | --- | --- |
 | Dashboard (`#/data/dashboard`) | Totals, how much of the storage limit is used, counts by radio, detection, upload format and review state, each linking into Observations; index health (`PRAGMA quick_check` and the schema version) and a confirmed Re-index; **Make the index anew** where the index is damaged or the check finds something wrong |
 | Observations (`#/data/observations`) | Search and filters (radio, detection, review state, signal range, dates, upload, with GPS only), kept in the address so a view can be bookmarked; inspect one record with its original row fields; set its review state, note and map exclusion |
-| Device profiles (`#/data/devices`) | Each address seen, with first and last seen, count, average signal and sessions; a profile with every sighting |
+| Device profiles (`#/data/devices`) | Each address seen, with what it is taken for and how sure that is, first and last seen, count, average signal and uploads; a profile with who heard it and its latest 250 sightings. A filter for each of the [ten kinds](architecture/decisions/0094-one-record-for-each-device-and-ten-kinds.md) here, in Observations and on the map |
 | Uploads (`#/data/uploads`) | Each accepted upload with its node, format, size, hash and record count; its observations; the original file; delete |
 | Audit log (`#/data/audit`) | The receiver's audit trail, newest first |
 

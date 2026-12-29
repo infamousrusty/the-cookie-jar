@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import sqlite3
-import string
 import time
 import zlib
 from collections import Counter
@@ -29,6 +28,8 @@ from threading import RLock
 from typing import Any
 
 from . import exchange, json_text, lines, notes, phone
+from .categories import GROUP_OF, count_groups, group_of, level
+from .categories import UNKNOWN as UNKNOWN_GROUP
 from .cells import TECHNOLOGIES, read_cell
 from .classification import (
     SHIPPED_RULES,
@@ -36,6 +37,16 @@ from .classification import (
     classify,
     load_rules,
     normalise_rules,
+)
+from .devices import (
+    OBSERVED,
+    PAST,
+    Devices,
+    forget_past,
+    forget_upload,
+    heard_in,
+    make_anew,
+    remember,
 )
 from .enrichment import OfflineRegistry, get_default_registry
 from .fields import (
@@ -85,40 +96,13 @@ from .schema import (
     DEVICE_KEY_SQL,
     IS_OPTED_OUT_SQL,
     KEY_SQL,
+    device_key,
     prepare,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 _CANDIDATE_KEY_SQL = KEY_SQL.format("?")
-_ASCII_WHITE_SPACE = " \t\n\x0b\x0c\r"
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase, ":-.")
-
-
-def _device_signal_sql(device: str, order: str) -> str:
-    """Constant SQL: the newest (``DESC``) or oldest (``ASC``) signal of one device.
-
-    ``device`` names a row with ``technology`` and ``device_key``. The index is
-    named so that this is one probe for each device: without it every device
-    of a page read every record of its technology.
-    """
-    return (
-        "(SELECT one.rssi FROM observations AS one INDEXED BY idx_obs_key "  # nosec B608 - both arguments are constants of this module
-        f"WHERE one.technology={device}.technology "
-        f"AND {KEY_SQL.format('one.mac')}={device}.device_key AND one.rssi IS NOT NULL "
-        f"ORDER BY COALESCE(one.timestamp,'') {order},one.id {order} LIMIT 1)"
-    )
-
-
-def device_key(mac: str) -> str:
-    """The address as it identifies a device, for use outside a query.
-
-    Mirrors ``DEVICE_KEY_SQL`` as SQLite is normally built: the separators are
-    gone and only ASCII is folded. An address is hexadecimal; anything else in the field is matched
-    as it was received. It is used to tell two rows of one upload apart, never
-    compared with a stored value: that comparison is made by SQLite alone.
-    """
-    return mac.strip(_ASCII_WHITE_SPACE).translate(_ASCII_LOWER)
 
 
 def lookup_fingerprint(
@@ -1012,9 +996,6 @@ def normalise_record(
     return record.as_storage_dict()
 
 
-# So many of its categories are named for a device in a list.
-MAX_DEVICE_CATEGORIES = 20
-
 # So many characters are read for one export. Ten thousand ordinary rows have an eighth of it.
 MAX_EXPORT_TEXT = 32 * 1024 * 1024
 
@@ -1123,11 +1104,45 @@ def _contains(text: str) -> str:
 _NEWEST_FIRST = "ORDER BY timestamp DESC,id DESC"
 
 
+def _in_group(column: str, group: str) -> tuple[str, list[str]]:
+    """The condition for one of ``categories.GROUPS``. What is in none is unknown."""
+    names = [name for name, its in GROUP_OF.items() if its == group or group == UNKNOWN_GROUP]
+    word = "NOT IN" if group == UNKNOWN_GROUP else "IN"
+    return f"{column} {word} ({','.join('?' * len(names))})", names
+
+
+def _device(row: sqlite3.Row) -> dict[str, Any]:
+    """A record of ``devices``, as it is handed out."""
+    first, last = row["first_rssi"], row["last_rssi"]
+    return {
+        "technology": row["technology"],
+        "mac": row["address"],
+        "name": row["name"],
+        "vendor_name": row["vendor"],
+        "detection_category": row["category"],
+        "detection_categories": row["categories"],
+        "group": group_of(row["category"]),
+        "level": level(row["confidence"]),
+        "observations": row["times"],
+        "sessions": row["uploads"],
+        "first_seen": row["first_heard"],
+        "last_seen": row["last_heard"],
+        "average_rssi": row["rssi_sum"] / row["rssi_times"] if row["rssi_times"] else None,
+        "min_rssi": row["rssi_min"],
+        "max_rssi": row["rssi_max"],
+        "first_rssi": first,
+        "latest_rssi": last,
+        "rssi_trend": None if first is None or last is None else round(last - first, 1),
+        "is_lasting": row["lasting"] > 0,
+    }
+
+
 def _observation_where(
     *,
     query: str = "",
     radio_type: str = "",
     detection_category: str = "",
+    group: str = "",
     upload_id: str = "",
     min_rssi: float | None = None,
     max_rssi: float | None = None,
@@ -1153,6 +1168,10 @@ def _observation_where(
     if detection_category and detection_category.lower() != "all":
         clauses.append("detection_category=?")
         args.append(detection_category.upper())
+    if group:
+        condition, names = _in_group("detection_category", group)
+        clauses.append(condition)
+        args.extend(names)
     if upload_id:
         clauses.append("upload_id=?")
         args.append(upload_id)
@@ -1179,6 +1198,7 @@ def _observation_where(
 # The columns that ``normalise_record`` fills, in the order in which rows are stored.
 _OBSERVED = tuple(field.name for field in dataclasses.fields(CanonicalObservation))
 _in_order = itemgetter(*_OBSERVED)
+_of_its_device = itemgetter(*(_OBSERVED.index(name) for name in OBSERVED))
 _INSERT_OBSERVATION = (
     f"INSERT INTO observations ({','.join(_OBSERVED)},lookup_set_id) "  # nosec B608 - constants only
     f"VALUES ({','.join('?' * (len(_OBSERVED) + 1))})"
@@ -1245,17 +1265,9 @@ class NewDevices(list[dict[str, Any]]):
 class _NewDevices:
     """The devices of an upload that the index does not know yet."""
 
-    # Each candidate is one probe of ``idx_obs_key``, so the cost follows the size
-    # of the upload and not of the index (review finding S2). ``INDEXED BY`` makes that
-    # a condition of the statement: if the index could not answer it, it would fail
-    # instead of quietly reading the table. A device whose observations have all been
-    # purged is new again: nothing here outlives retention.
-    # Both interpolated expressions are constants of this module; every value is a bound
-    # parameter.
-    _KNOWN = (
-        "SELECT 1 FROM observations INDEXED BY idx_obs_key "  # nosec B608
-        f"WHERE technology=? AND {DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL} LIMIT 1"
-    )
+    # Each candidate is one probe, so the cost follows the size of the upload and not of
+    # the index (review finding S2). A device that is forgotten is new again.
+    _KNOWN = "SELECT 1 FROM devices WHERE technology=? AND address_key=?"
     # A network that asks not to be mapped makes no event, not even for a record of it
     # that came without the name or under another technology, now or in an earlier upload.
     _ASKED_BEFORE = (
@@ -1287,7 +1299,7 @@ class _NewDevices:
             if identity in self._seen:
                 continue
             self._seen.add(identity)
-            if db.execute(self._KNOWN, (identity[0], stored)).fetchone():  # nosemgrep
+            if db.execute(self._KNOWN, identity).fetchone():  # nosemgrep
                 continue
             if db.execute(self._ASKED_BEFORE, (stored,)).fetchone():  # nosemgrep
                 continue
@@ -1553,115 +1565,99 @@ class WardriveDatabase:
         query: str = "",
         technology: str = "",
         detection_category: str = "all",
+        group: str = "",
         since: str = "",
         until: str = "",
     ) -> dict[str, Any]:
+        """The records of the devices, the one heard last first (``devices.py``).
+
+        ``since`` and ``until`` leave out those that were not heard any more, or not yet.
+        """
         page = max(1, page)
         page_size = min(max(1, page_size), 200)
-        offset = (page - 1) * page_size
-        clauses = ["mac IS NOT NULL", "TRIM(mac)!=''"]
+        clauses: list[str] = []
         args: list[Any] = []
         if technology and technology.lower() != "all":
             clauses.append("technology=?")
             args.append(technology.upper())
         if detection_category and detection_category.lower() != "all":
-            if detection_category.upper() == "FLOCK_FAMILY":
-                clauses.append("detection_category IN (?,?)")
-                args.extend(["FLOCK", "FLOCK_SIGNATURE"])
-            else:
-                clauses.append("detection_category=?")
-                args.append(detection_category.upper())
+            wanted = detection_category.upper()
+            names = ["FLOCK", "FLOCK_SIGNATURE"] if wanted == "FLOCK_FAMILY" else [wanted]
+            is_one = "instr(','||categories||',',','||?||',')"
+            clauses.append(f"({' OR '.join([is_one] * len(names))})")
+            args.extend(names)
+        if group:
+            condition, names = _in_group("category", group)
+            clauses.append(condition)
+            args.extend(names)
         if query.strip():
-            clauses.append(_like_any("mac", "vendor_name", "ssid"))
+            clauses.append(_like_any("address", "vendor", "name"))
             args.extend([_contains(query)] * 3)
         if since:
-            clauses.append("timestamp>=?")
+            clauses.append("last_heard>=?")
             args.append(since[:10] + "T00:00:00" if len(since) == 10 else since[:40])
         if until:
-            clauses.append("timestamp<=?")
+            clauses.append("first_heard<=?")
             args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
-        where = "WHERE " + " AND ".join(clauses)
+        where = "WHERE " + " AND ".join(clauses) if clauses else ""
         with self._read() as db:
-            total = db.execute(  # nosemgrep
-                f"SELECT COUNT(*) FROM (SELECT 1 FROM observations {where} GROUP BY technology,{DEVICE_KEY_SQL})",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
-                args,
-            ).fetchone()[0]
-            # The page of devices first, then two probes for each device on it.
+            total = db.execute(f"SELECT COUNT(*) FROM devices {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
             rows = db.execute(  # nosemgrep
-                f"""SELECT technology,mac,vendor_name,detection_categories,observations,
-                    first_seen,last_seen,average_rssi,min_rssi,max_rssi,
-                    {_device_signal_sql("page", "DESC")} AS latest_rssi,
-                    {_device_signal_sql("page", "ASC")} AS first_rssi,sessions
-                    FROM (SELECT technology,mac,{DEVICE_KEY_SQL} AS device_key,
-                        MAX(vendor_name) AS vendor_name,
-                        GROUP_CONCAT(DISTINCT detection_category) AS detection_categories,
-                        COUNT(*) AS observations,MIN(timestamp) AS first_seen,
-                        MAX(timestamp) AS last_seen,AVG(rssi) AS average_rssi,
-                        MIN(rssi) AS min_rssi,MAX(rssi) AS max_rssi,
-                        COUNT(DISTINCT upload_id) AS sessions
-                        FROM observations {where} GROUP BY technology,device_key
-                        ORDER BY COALESCE(MAX(timestamp),'') DESC,device_key LIMIT ? OFFSET ?
-                    ) AS page ORDER BY COALESCE(last_seen,'') DESC,device_key""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
-                [*args, page_size, offset],
+                f"""SELECT * FROM devices {where}
+                    ORDER BY last_heard DESC,id DESC LIMIT ? OFFSET ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                [*args, page_size, (page - 1) * page_size],
             ).fetchall()
-        items = [dict(row) for row in rows]
-        for item in items:
-            # A file can say another one in each of its records.
-            categories = str(item["detection_categories"] or "").split(",")
-            item["detection_categories"] = ",".join(categories[:MAX_DEVICE_CATEGORIES])
-            first, last = item.get("first_rssi"), item.get("latest_rssi")
-            item["rssi_trend"] = (
-                round(float(last) - float(first), 1)
-                if first is not None and last is not None
-                else None
-            )
         return {
-            "items": items,
+            "items": [_device(row) for row in rows],
             "page": page,
             "page_size": page_size,
             "total": total,
             "pages": (total + page_size - 1) // page_size,
         }
 
-    def device_profile_sync(self, mac: str, technology: str = "") -> dict[str, Any] | None:
-        address = str(mac or "").strip()[:200]
-        if not address:
-            return None
+    def device_profile_sync(self, mac: str, technology: str) -> dict[str, Any] | None:
+        """One device: its record, who heard it, and the latest of what was observed of it."""
+        key = device_key(str(mac or ""))[:200]
         with self._read() as db:
-            clauses = [f"{DEVICE_KEY_SQL}={_CANDIDATE_KEY_SQL}"]
-            args: list[Any] = [address]
-            if technology:
-                clauses.append("technology=?")
-                args.append(technology.upper())
-            where = " AND ".join(clauses)
-            summary = db.execute(  # nosemgrep
-                f"""SELECT technology,mac,vendor_name,observations,first_seen,last_seen,
-                    average_rssi,min_rssi,max_rssi,
-                    {_device_signal_sql("device", "ASC")} AS first_rssi,
-                    {_device_signal_sql("device", "DESC")} AS latest_rssi,sessions
-                    FROM (SELECT technology,mac,{DEVICE_KEY_SQL} AS device_key,
-                        MAX(vendor_name) AS vendor_name,COUNT(*) AS observations,
-                        MIN(timestamp) AS first_seen,MAX(timestamp) AS last_seen,
-                        AVG(rssi) AS average_rssi,MIN(rssi) AS min_rssi,MAX(rssi) AS max_rssi,
-                        COUNT(DISTINCT upload_id) AS sessions
-                        FROM observations WHERE {where} GROUP BY technology,device_key LIMIT 1
-                    ) AS device""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
-                args,
+            row = db.execute(
+                "SELECT * FROM devices WHERE technology=? AND address_key=?",
+                (technology.upper(), key),
             ).fetchone()
-            if not summary:
+            if row is None:
                 return None
+            sources = db.execute(
+                """SELECT source_name AS name,SUM(times) AS observations,
+                    MIN(first_heard) AS first_seen,MAX(last_heard) AS last_seen
+                    FROM heard LEFT JOIN uploads USING(upload_id) WHERE device_id=?
+                    GROUP BY source_id,source_name ORDER BY MAX(last_heard) DESC LIMIT 50""",
+                (row["id"],),
+            ).fetchall()
             history = db.execute(  # nosemgrep
                 f"""SELECT id,upload_id,timestamp,radio_type,detection_category,ssid,rssi,
                     latitude,longitude,vendor_name,review_status FROM observations
-                    WHERE {where} ORDER BY COALESCE(timestamp,'') DESC,id DESC LIMIT 250""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
-                args,
+                    WHERE {DEVICE_KEY_SQL}=? AND technology=?
+                    ORDER BY COALESCE(timestamp,'') DESC,id DESC LIMIT 250""",  # nosec B608 - a constant expression; all user values are bound parameters
+                (key, technology.upper()),
             ).fetchall()
-        summary_dict = dict(summary)
-        first, last = summary_dict.get("first_rssi"), summary_dict.get("latest_rssi")
-        summary_dict["rssi_trend"] = (
-            round(float(last) - float(first), 1) if first is not None and last is not None else None
-        )
-        return {"summary": summary_dict, "history": [dict(row) for row in history]}
+        return {
+            "summary": _device(row),
+            "sources": [dict(source) for source in sources],
+            "history": [dict(one) for one in history],
+        }
+
+    @_serialized_sync_operation
+    def forget_devices_sync(self, cutoff: datetime | None, until: float) -> bool:
+        """Forget devices that are only remembered (``devices.PAST``), until ``time.monotonic()``.
+
+        Those last heard in an upload from before ``cutoff``, or all. Gives whether that is done.
+        """
+        before = None if cutoff is None else _utc_iso(cutoff.isoformat())
+        while True:
+            with self._connect() as db:
+                if forget_past(db, before, DELETE_BLOCK) < DELETE_BLOCK:
+                    return True
+            if time.monotonic() >= until:
+                return False
 
     def map_sessions_sync(self, *, limit: int = 100) -> dict[str, Any]:
         """The newest uploads, and what the map can show of each."""
@@ -1772,11 +1768,16 @@ class WardriveDatabase:
             )
             lookup_set_id = self._lookup_set_id(db, lookup_sha256, lookup_counts)
             new_devices = _NewDevices(rows.opted_out, metadata.get("received_at"))
+            heard = Devices(db, upload_id, _utc_iso(metadata.get("received_at")))
             for block in blocks:
                 some = json.loads(zlib.decompress(block))
                 if include_new_devices:
                     new_devices.look_for(db, some)
                 db.executemany(_INSERT_OBSERVATION, ((*row, lookup_set_id) for row in some))
+                for row in some:
+                    observed = _of_its_device(row)
+                    heard.hear(device_key(str(observed[1] or "")), observed)
+            heard.settle()
             db.execute(
                 "UPDATE uploads SET record_count=? WHERE upload_id=?", (rows.count, upload_id)
             )
@@ -2024,6 +2025,29 @@ class WardriveDatabase:
         with closing(sqlite3.connect(uri, uri=True)) as source, self._connect() as db:
             return take_over(source, db, cutoff, REVIEW_STATES, filed, in_doubt)
 
+    @_serialized_sync_operation
+    def remember_devices_sync(self, other: Path, cutoff: datetime) -> bool:
+        """Take over what another index knows of devices from uploads that are gone.
+
+        Also from those whose time was up before ``cutoff``, if this one does not have them.
+        Return whether all of it could be read.
+        """
+        uri = f"{other.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as source, self._connect() as db:
+            held = {row[0] for row in db.execute("SELECT upload_id FROM uploads")}
+            try:
+                if not source.execute("SELECT 1 FROM sqlite_master WHERE name='heard'").fetchone():
+                    return True
+                expired = source.execute(
+                    "SELECT upload_id FROM uploads WHERE received_at<?",
+                    (_utc_iso(cutoff.isoformat()),),
+                ).fetchall()
+                for upload_id in (PAST, *(row[0] for row in expired if row[0] not in held)):
+                    remember(db, heard_in(source, upload_id))
+            except (sqlite3.DatabaseError, UnicodeDecodeError, ValueError, TypeError):
+                return False
+        return True
+
     def annotated_sync(self) -> int:
         """On how many observations something is written."""
         with self._read() as db:
@@ -2163,6 +2187,7 @@ class WardriveDatabase:
                     "SELECT detection_category,COUNT(*) FROM observations GROUP BY detection_category ORDER BY COUNT(*) DESC"
                 )
             }
+            devices = db.execute("SELECT COUNT(*) FROM devices").fetchone()[0]
             integrity_warnings = db.execute(
                 "SELECT COUNT(*) FROM uploads WHERE integrity_status!='verified'"
             ).fetchone()[0]
@@ -2176,6 +2201,8 @@ class WardriveDatabase:
             # A label is whatever a node sent; a hundred are more than a list can use.
             "radio_types": fold_counts(types, 100),
             "detection_categories": fold_counts(categories, 100),
+            "groups": count_groups(categories),
+            "devices": devices,
         }
 
     def lookup_sets_sync(self) -> list[dict[str, Any]]:
@@ -2247,6 +2274,7 @@ class WardriveDatabase:
         query: str = "",
         radio_type: str = "",
         detection_category: str = "",
+        group: str = "",
         upload_id: str = "",
         min_rssi: float | None = None,
         max_rssi: float | None = None,
@@ -2262,6 +2290,7 @@ class WardriveDatabase:
             query=query,
             radio_type=radio_type,
             detection_category=detection_category,
+            group=group,
             upload_id=upload_id,
             min_rssi=min_rssi,
             max_rssi=max_rssi,
@@ -2483,8 +2512,13 @@ class WardriveDatabase:
         return grown
 
     @_serialized_sync_operation
-    def delete_rows_sync(self, upload_id: str, until: float) -> bool:
+    def delete_rows_sync(
+        self, upload_id: str, until: float, *, is_remembered: bool = False
+    ) -> bool:
         """Delete an upload's observations, a block at a time, until ``time.monotonic()``.
+
+        What it said of its devices goes too, or with ``is_remembered`` to what is
+        remembered of them (:func:`devices.forget_upload`).
 
         Gives whether all are gone. For an upload that is going to be deleted: many rows
         take seconds, and in between somebody else can write. The upload itself stays, so
@@ -2499,12 +2533,15 @@ class WardriveDatabase:
             try:
                 with self._connect() as db:
                     while True:
+                        is_forgotten = forget_upload(
+                            db, upload_id, block, is_remembered=is_remembered
+                        )
                         deleted = db.execute(
                             """DELETE FROM observations WHERE id IN
                                (SELECT id FROM observations WHERE upload_id=? LIMIT ?)""",
                             (upload_id, block),
                         ).rowcount
-                        if deleted < block:
+                        if deleted < block and is_forgotten:
                             return True
                         if time.monotonic() >= until:
                             return False
@@ -2528,6 +2565,8 @@ class WardriveDatabase:
             ).fetchone()
             if not row:
                 return False
+            while not forget_upload(db, upload_id, DELETE_BLOCK):
+                pass
             details = {"sha256": row["sha256"], "record_count": row["record_count"]}
             if actor:
                 details["actor"] = actor
@@ -2555,6 +2594,8 @@ class WardriveDatabase:
                     "UPDATE uploads SET received_at=? WHERE upload_id=?",
                     (_utc_iso(row["received_at"]), row["upload_id"]),
                 )
+            if rows:
+                make_anew(db, device_key)
         return len(rows)
 
     @_serialized_sync_operation
@@ -2575,6 +2616,8 @@ class WardriveDatabase:
                        AND substr(timestamp,-6,1) IN ('+','-')
                        AND in_utc(timestamp)<>timestamp)"""
             )
+            if changed.rowcount:
+                make_anew(db, device_key)
         return changed.rowcount
 
     def upload_ids_sync(self) -> set[str]:
@@ -2685,6 +2728,7 @@ class WardriveDatabase:
         query: str = "",
         radio_type: str = "",
         detection_category: str = "",
+        group: str = "",
         upload_id: str = "",
         min_rssi: float | None = None,
         max_rssi: float | None = None,
@@ -2716,6 +2760,7 @@ class WardriveDatabase:
             query=query,
             radio_type=radio_type,
             detection_category=detection_category,
+            group=group,
             upload_id=upload_id,
             min_rssi=min_rssi,
             max_rssi=max_rssi,

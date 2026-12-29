@@ -449,9 +449,9 @@ def test_a_disk_that_fills_up_while_the_receiver_runs(tmp_path):
             await receiver._looking
             deletes = WardriveDatabase.delete_rows_sync
 
-            def delete(self, *args):
+            def delete(self, *args, **more):
                 _fill(disk / "filler")  # Somebody else takes what the archive gave back.
-                return deletes(self, *args)
+                return deletes(self, *args, **more)
 
             with pytest.MonkeyPatch.context() as patch:
                 patch.setattr(WardriveDatabase, "delete_rows_sync", delete)

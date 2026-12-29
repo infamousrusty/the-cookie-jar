@@ -42,7 +42,7 @@ RECORDS = 500
 # A test that fails here has found more work for each record. If that work is wanted,
 # run `pytest receiver/tests/test_ingest_cost.py`, which names the new number, and write
 # it here with 15% added, and the reason in the commit.
-LIMITS = {"csv": 586, "json": 553, "biscuit_stream": 572}
+LIMITS = {"csv": 681, "json": 661, "biscuit_stream": 688}
 
 
 def _records() -> list[dict[str, Any]]:

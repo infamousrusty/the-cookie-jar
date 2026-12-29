@@ -17,8 +17,10 @@ the last release write a data folder, with which the tests then start (ADR-0043)
 from __future__ import annotations
 
 import sqlite3
+import string
 from collections.abc import Callable
 
+from . import devices
 from .map_layers import MAPPABLE_SQL, OPTED_IN_SQL
 from .notes import ANNOTATED_SQL, say_all_filed
 
@@ -89,6 +91,8 @@ TABLES = {
     # Which lookup data labelled a row. ``lookup_set_id`` is NULL for a row that was
     # labelled before this was recorded; it is never guessed.
     "lookup_sets": _LOOKUP_SETS,
+    # One record for each device (``devices.py``).
+    **devices.TABLES,
 }
 
 # Each is written with every observation and takes up its share of the disk, so each is here
@@ -104,15 +108,10 @@ INDEXES = {
     "idx_obs_geo": "observations(latitude, longitude)",
     # How many observations a file that is meant to be handed on may name.
     "idx_obs_ssid": "observations(ssid)",
-    # One device among all, and the pages of the devices.
-    "idx_obs_device": "observations(technology,mac)",
     # An index whose expression changes gets another name: an older release that is
     # installed again makes its own by name, and could not use this one.
-    # First-seen lookups: one probe per candidate device instead of a
-    # read of every device ever indexed (review finding S2). Not a
-    # partial index: SQLite then needs "mac IS NOT NULL" in the query
-    # to use it, and with that term it prefers a range scan of
-    # idx_obs_device over every address of the technology.
+    # What was observed of one device. Not a partial index: SQLite then
+    # needs "mac IS NOT NULL" in the query to use it.
     "idx_obs_key": f"observations({DEVICE_KEY_SQL}, technology)",
     # The map: what it may show, in the order each question is asked,
     # with the columns its common filters need, so that counting a
@@ -127,6 +126,7 @@ INDEXES = {
     "idx_obs_key_opted_out": f"observations({DEVICE_KEY_SQL}) WHERE {IS_OPTED_OUT_SQL}",
     # What people wrote on the observations of an upload.
     "idx_obs_annotated": f"observations(upload_id) WHERE {ANNOTATED_SQL}",
+    **devices.INDEXES,
 }
 
 
@@ -150,22 +150,40 @@ def _record_lookup_sets(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE observations ADD COLUMN lookup_set_id INTEGER")
 
 
-def _have_notes_filed(db: sqlite3.Connection) -> None:
+def _have_notes_filed_and_devices(db: sqlite3.Connection) -> None:
     """An index with a lower version has things written on observations that are in no file.
 
     Also one that had this version before: an earlier release opens it, makes its own
-    version of it, and writes into the index alone.
+    version of it, and writes into the index alone. Then the records of the devices, which
+    the earlier releases put together when somebody asks for them, are not right any more.
 
     What goes is a table of how far the index of a time before the releases was read again.
     """
     db.execute("DROP TABLE IF EXISTS migration_state")
     say_all_filed(db, False)
+    for name, columns in devices.TABLES.items():
+        db.execute(f"CREATE TABLE IF NOT EXISTS {name} {columns}")
+    devices.make_anew(db, device_key)
+
+
+def device_key(mac: str) -> str:
+    """The address as it identifies a device, for use outside a query.
+
+    Mirrors ``DEVICE_KEY_SQL`` as SQLite is normally built: the separators are gone and only
+    ASCII is folded. An address is hexadecimal; anything else in the field is matched as it
+    was received.
+    """
+    return mac.strip(_ASCII_WHITE_SPACE).translate(_ASCII_LOWER)
+
+
+_ASCII_WHITE_SPACE = " \t\n\x0b\x0c\r"
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase, ":-.")
 
 
 # What brings an index to a version, from the one before it.
 _STEPS: dict[int, Callable[[sqlite3.Connection], None]] = {
     9: _record_lookup_sets,
-    10: _have_notes_filed,
+    10: _have_notes_filed_and_devices,
 }
 
 

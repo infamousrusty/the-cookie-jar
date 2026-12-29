@@ -105,6 +105,7 @@ def configuration(config: ServiceConfig) -> dict[str, dict[str, Any]]:
             "max_archive_bytes": storage.max_archive_bytes,
             "min_free_bytes": storage.min_free_bytes,
             "retention_days": storage.retention_days,
+            "remember_devices_days": storage.remember_devices_days,
             "quarantine_days": storage.quarantine_days,
         },
         "events": {

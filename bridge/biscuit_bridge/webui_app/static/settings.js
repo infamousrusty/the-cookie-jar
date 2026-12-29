@@ -326,6 +326,11 @@ export async function settingsView(main) {
             stats.ok ? formatNumber(stats.data.retention_days) + " days" : "—",
             "How long captured uploads and their observations are kept before they are deleted.",
           ),
+          optionRow(
+            "receiver_remember_devices_days",
+            stats.ok ? (stats.data.remember_devices_days ? formatNumber(stats.data.remember_devices_days) + " days" : "not longer") : "—",
+            "How long a device is remembered after it was last heard, without where, also when its uploads are deleted.",
+          ),
         ],
         "App options",
       ),

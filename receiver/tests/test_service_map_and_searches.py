@@ -614,8 +614,8 @@ def test_the_map_reads_its_own_indexes_and_not_the_records(tmp_path):
     _with_data(tmp_path, body)
 
 
-def test_the_devices_page_probes_an_index_for_each_device(tmp_path):
-    """It read every record of a technology for each device: minutes on a large index."""
+def test_the_devices_page_asks_for_no_observation(tmp_path):
+    """It put the devices together from all of them: a quarter of a minute on a large index."""
 
     async def body(client, receiver):
         signals = [(" 02:00:00:00:00:0a ", -70, 1), ("02:00:00:00:00:0A", -50, 2)]
@@ -634,7 +634,7 @@ def test_the_devices_page_probes_an_index_for_each_device(tmp_path):
         )
         assert (profile["summary"]["observations"], profile["summary"]["rssi_trend"]) == (2, 20)
 
-        def plan():
+        def asked():
             seen = []
             with receiver.database._read() as db:
                 db.set_trace_callback(seen.append)
@@ -642,12 +642,11 @@ def test_the_devices_page_probes_an_index_for_each_device(tmp_path):
                     patch.setattr(receiver.database, "_read", lambda: contextlib.nullcontext(db))
                     receiver.database.device_profiles_sync()
                 db.set_trace_callback(None)
-                (sql,) = [sql for sql in seen if "latest_rssi" in sql]
-                return [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {sql}")]
+            return [sql for sql in seen if sql.startswith("SELECT")]
 
-        probes = [step for step in await receiver.read(plan) if step.startswith("SEARCH one")]
-        assert len(probes) == 2
-        assert all("idx_obs_key (<expr>=? AND technology=?)" in step for step in probes)
+        statements = await receiver.read(asked)
+        assert len(statements) == 2
+        assert not any("observations" in sql for sql in statements)
 
     _with_data(tmp_path, body)
 

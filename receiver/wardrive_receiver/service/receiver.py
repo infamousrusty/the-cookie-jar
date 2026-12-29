@@ -199,6 +199,8 @@ AUDIT_DAYS = 365
 # its parts at once.
 LIVE_SHARE = 0.9
 MAX_ROOM_STEPS = 50
+# What the audit log calls that.
+MADE_ROOM = "live_made_room"
 
 
 def idempotent_upload_id(source_id: str, idempotency_key: str) -> str:
@@ -770,7 +772,7 @@ class Receiver:
                 if not await self._run(self._has_room_sync, 0):
                     raise OSError(errno.ENOSPC, "less is free than the receiver leaves alone")
             cutoff = datetime.now(UTC) - timedelta(days=self.config.storage.retention_days)
-            taken = await self._run(work.take_over_sync, cutoff)
+            taken = await self._run(work.take_over_sync, cutoff, self._is_remembering)
             async with self._hold.change():
                 await self._run(self._let_go_sync)
                 await self._run(work.finish_sync)
@@ -1134,7 +1136,7 @@ class Receiver:
             oldest = await self._run(
                 self._index.oldest_upload_sync, lines.FORMAT, BY_HAND.source_id
             )
-            if oldest is None or not await self.delete_upload(oldest, action="live_made_room"):
+            if oldest is None or not await self.delete_upload(oldest, action=MADE_ROOM):
                 return
 
     async def _store(
@@ -1323,8 +1325,28 @@ class Receiver:
                 is_audit_done = await self._run(
                     self._forget_audit_sync, moment - timedelta(days=AUDIT_DAYS)
                 )
-            complete = complete and tidy and is_audit_done
+            are_devices_done = await self._forget_devices(moment)
+            complete = complete and tidy and is_audit_done and are_devices_done
         return self._purged(moment, cutoff, purged, freed, quarantine_expired, complete)
+
+    async def _forget_devices(self, moment: datetime) -> bool:
+        """Forget the devices that were remembered for long enough. Return whether all are."""
+        days = self.config.storage.remember_devices_days
+        cutoff = moment - timedelta(days=days) if days else None
+        for _ in range(PURGE_MAX_BATCHES):
+            async with self._hold.change():
+                if self._db is None:
+                    return False
+                try:
+                    if await self._run(
+                        self._db.forget_devices_sync, cutoff, time.monotonic() + DELETE_SECONDS
+                    ):
+                        return True
+                except sqlite3.Error as err:
+                    _LOGGER.error("retention left devices: error=%s", type(err).__name__)
+                    return False
+            await self._erased()
+        return False
 
     async def _finish_retention(self) -> None:
         """Do what the last run could not do without an index, now that there is one."""
@@ -1359,6 +1381,10 @@ class Receiver:
             complete,
         )
         return summary
+
+    @property
+    def _is_remembering(self) -> bool:
+        return self.config.storage.remember_devices_days > 0
 
     def _purge_batch_sync(self, cutoff: datetime) -> tuple[int, int, str]:
         """Delete one batch of expired uploads. Return (count, bytes, outcome).
@@ -1406,7 +1432,9 @@ class Receiver:
             self._count_bytes(-released)
             freed += released
             try:
-                if not database.delete_rows_sync(upload_id, until):
+                if not database.delete_rows_sync(
+                    upload_id, until, is_remembered=self._is_remembering
+                ):
                     return purged, freed, "more"
                 database.delete_upload_sync(upload_id, action="retention_purge")
             except sqlite3.Error as err:
@@ -1811,7 +1839,11 @@ class Receiver:
         """Delete some of an upload's rows. Return whether nothing of it is left."""
         database = self._index
         try:
-            if not database.delete_rows_sync(upload_id, time.monotonic() + DELETE_SECONDS):
+            # What somebody deletes is forgotten. What had to go to make room is not.
+            is_remembered = self._is_remembering and action == MADE_ROOM
+            if not database.delete_rows_sync(
+                upload_id, time.monotonic() + DELETE_SECONDS, is_remembered=is_remembered
+            ):
                 return False
             database.delete_upload_sync(upload_id, action=action, actor=actor)
         except sqlite3.Error as err:

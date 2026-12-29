@@ -155,6 +155,7 @@ options:
   receiver_tls_cert: "/ssl/fullchain.pem"
   receiver_tls_key: "/ssl/privkey.pem"
   receiver_retention_days: 14
+  receiver_remember_devices_days: 0
   receiver_trusted_proxies: []
   receiver_first_seen_events: false
   radio_enabled: false
@@ -212,6 +213,7 @@ schema:
   receiver_tls_key: match(^/ssl/.+$)
   # Uploads, and what was indexed from them, are deleted after this many days.
   receiver_retention_days: int(1,365)
+  receiver_remember_devices_days: int(0,3650)
   # Reverse proxies whose X-Forwarded-For is believed, as addresses or CIDR
   # ranges. Leave empty unless one sits in front of the upload port.
   receiver_trusted_proxies:

@@ -279,37 +279,33 @@ def test_each_candidate_is_one_probe_of_the_device_index(tmp_path, monkeypatch):
         {"MAC": "AA:BB:CC:00:00:01", "Type": "BLE"},  # new on another technology
     ]
     assert len(_new(db, rows)) == 2
+    # Three distinct devices in the upload, however much is indexed: for each a look whether
+    # there is a record of it, and for the two new ones whether their network ever asked not
+    # to be mapped.
+    asks = [sql for sql in traced.statements if sql.startswith("SELECT 1 FROM devices")]
     reads = traced.reading_observations()
-    # Three distinct devices in the upload, however much is indexed: one read for
-    # each, and for the two new ones another, whether their network ever asked
-    # not to be mapped.
-    assert len(reads) == 5
+    assert (len(asks), len(reads)) == (3, 2)
     with db._connect() as connection:
-        for statement in reads:
+        for statement in asks + reads:
             plan = " ".join(
                 str(row["detail"]) for row in connection.execute(f"EXPLAIN QUERY PLAN {statement}")
             )
             # Every term is answered by an index: the key and the technology.
             assert (
-                "INDEX idx_obs_key (<expr>=? AND technology=?)" in plan
+                "sqlite_autoindex_devices_1 (technology=? AND address_key=?)" in plan
                 or "INDEX idx_obs_key_opted_out (<expr>=?)" in plan
             ), plan
             assert "SCAN" not in plan.upper(), plan
 
 
-def test_without_its_index_the_lookup_fails_and_never_reads_the_table_instead(tmp_path):
-    """The cost is a condition of the statement, not a hope about the planner."""
+def test_a_device_that_is_remembered_is_not_new(tmp_path):
     db = _database(tmp_path)
-    _ingest(db, [_wifi("AA:BB:CC:00:00:01")])
-    with db._connect() as connection:
-        connection.execute("DROP INDEX idx_obs_key")
-    with pytest.raises(sqlite3.OperationalError):
-        _ingest(db, [_wifi("AA:BB:CC:00:00:02")])
-    # The refused upload left nothing behind, and a start puts the index back.
-    assert _rows(db, "SELECT COUNT(*) FROM uploads")[0][0] == 1
-    assert _rows(db, "SELECT COUNT(*) FROM observations")[0][0] == 1
-    db.initialize_sync()
-    assert _new(db, [_wifi("AA:BB:CC:00:00:02")]) == [("WIFI", "AA:BB:CC:00:00:02")]
+    upload_id, _ = _ingest(db, [_wifi("AA:BB:CC:00:00:01")])
+    assert db.delete_rows_sync(upload_id, float("inf"), is_remembered=True)
+    assert db.delete_upload_sync(upload_id)
+    assert _new(db, [_wifi("AA:BB:CC:00:00:01"), _wifi("AA:BB:CC:00:00:02")]) == [
+        ("WIFI", "AA:BB:CC:00:00:02")
+    ]
 
 
 def test_nothing_reads_the_index_for_devices_unless_asked(tmp_path, monkeypatch):

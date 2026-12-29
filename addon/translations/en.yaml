@@ -163,6 +163,13 @@ configuration:
     description: >-
       Uploads and the observations indexed from them are deleted after this
       many days (1 to 365).
+  receiver_remember_devices_days:
+    name: Remember devices for (days)
+    description: >-
+      0 forgets a device with the last upload that heard it. A higher number
+      remembers it for that many days after it was last heard (up to 3650):
+      its address, name and kind, and when and how often it was heard, but
+      not where.
   receiver_trusted_proxies:
     name: Trusted reverse proxies
     description: >-

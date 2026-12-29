@@ -30,7 +30,7 @@ from math import cos, hypot, radians
 from pathlib import Path
 from typing import Any
 
-from .. import lines
+from .. import categories, lines
 from ..files import fsync_directory
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,6 +59,16 @@ _MAX_THINNED = 20_000
 MAX_SHOWN = 500
 SHOWN_SECONDS = 1800.0
 _SHOWN_AS = {"wifi": "ap", "ble": "bt", "zigbee": "zigbee", "find": "find"}
+# What each kind of line is about (``categories.py``). A detection says itself what it found.
+_GROUPS = {
+    "wifi": categories.NETWORKS,
+    "ble": categories.PERSONAL,
+    "zigbee": categories.HOME,
+    "sensor": categories.HOME,
+    "aircraft": categories.AIR_AND_SEA,
+    "ship": categories.AIR_AND_SEA,
+    "station": categories.MESH,
+}
 
 _SESSION = re.compile(r"[A-Za-z0-9_-]{16,64}")
 _FILE = re.compile(r"([0-9a-f]{16})\.([A-Za-z0-9_-]{16,64})\.(\d{8})\.lines")
@@ -505,6 +515,7 @@ class Live:
             "source_id": session.source_id,
             "kind": _SHOWN_AS.get(kind, kind),
             "what": line.get("found", ""),
+            "group": _GROUPS.get(kind) or categories.group_of(line.get("found", "")),
             "id": line.get("mac") or line.get("id") or "",
             "name": name or line.get("model") or "",
             "detail": line.get("auth") or line.get("addr_type") or "",

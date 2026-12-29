@@ -84,6 +84,10 @@ class StorageConfig:
     # Days an upload is kept, counted from when it was received. After that
     # its raw archive and every observation indexed from it are deleted.
     retention_days: int = 14
+    # Days a device is remembered after it was last heard, also when its uploads are
+    # deleted: what it is, and when and how often it was heard, never where. With 0 it goes
+    # with the last upload that heard it.
+    remember_devices_days: int = 0
     # Days an archive that could not be read or indexed is kept aside for
     # inspection before it is deleted. It may hold capture data, so it is
     # never kept indefinitely; the longest any upload can exist is
@@ -257,7 +261,14 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
     storage = _table(
         raw,
         "storage",
-        {"data_dir", "max_archive_mib", "min_free_mib", "retention_days", "quarantine_days"},
+        {
+            "data_dir",
+            "max_archive_mib",
+            "min_free_mib",
+            "retention_days",
+            "remember_devices_days",
+            "quarantine_days",
+        },
     )
     storage_defaults = StorageConfig()
     storage_config = StorageConfig(
@@ -266,6 +277,14 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
         min_free_bytes=_int(storage, "storage", "min_free_mib", 2048, 0, 102_400) * MIB,
         retention_days=_int(
             storage, "storage", "retention_days", storage_defaults.retention_days, 1, 365
+        ),
+        remember_devices_days=_int(
+            storage,
+            "storage",
+            "remember_devices_days",
+            storage_defaults.remember_devices_days,
+            0,
+            3650,
         ),
         quarantine_days=_int(
             storage, "storage", "quarantine_days", storage_defaults.quarantine_days, 1, 365

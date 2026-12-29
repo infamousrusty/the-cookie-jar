@@ -108,6 +108,7 @@ _KNOWN_ERRORS = frozenset(
         "invalid_radio_type",
         "invalid_detection_category",
         "invalid_technology",
+        "invalid_group",
         "invalid_upload_id",
         "invalid_rssi",
         "invalid_has_gps",
@@ -699,6 +700,12 @@ class ReceiverAdmin:
         return data.project_device(
             await self._read("/v1/data/devices/profile", data.device_key(params))
         )
+
+    async def live(self) -> dict[str, Any]:
+        """Who sends live data now, and what was heard last. Asked every few seconds by an open
+        page, so quiet like :meth:`status`."""
+        limit = _MAX_DATA_RESPONSE_BYTES
+        return data.project_live(await self._call("GET", "/v1/live", limit=limit, quiet=True))
 
     async def sessions(self, params: Mapping[str, str]) -> dict[str, Any]:
         return data.project_sessions(

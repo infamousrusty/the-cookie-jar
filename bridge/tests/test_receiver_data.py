@@ -179,6 +179,9 @@ class FakeData:
                     "max_archive_bytes": 1000,
                     "integrity_warnings": 0,
                     "retention_days": 14,
+                    "remember_devices_days": 0,
+                    "devices": 2,
+                    "groups": {"networks": 1, "personal": 1},
                     "latest_upload": {
                         "upload_id": UPLOAD,
                         "received_at": "t",
@@ -264,6 +267,7 @@ class FakeData:
                         "observations": 1,
                         "raw_json": "{}",
                     },
+                    "sources": [{"name": "Van", "observations": 1, "upload_id": UPLOAD}],
                     "history": [{"id": 7, "rssi": -50.0, "note": "private"}],
                 }
             )
@@ -391,6 +395,7 @@ async def _json(response) -> tuple[int, dict]:
 
 DATA_ROUTES = [
     ("GET", "/app/api/data/stats"),
+    ("GET", "/app/api/data/live"),
     ("GET", "/app/api/data/health"),
     ("POST", "/app/api/data/reindex"),
     ("GET", "/app/api/data/rebuild"),
@@ -584,6 +589,7 @@ def test_answers_are_allow_listed_projections():
     ):
         assert leaked not in text, leaked
     assert out["stats"]["radio_types"] == {"WIFI": 1, "BLE": 1}
+    assert out["stats"]["groups"] == {"networks": 1, "personal": 1}
     assert set(out["stats"]["latest_upload"]) == {
         "upload_id",
         "received_at",
@@ -1034,6 +1040,8 @@ def test_pure_checks():
                         "max_archive_bytes",
                         "integrity_warnings",
                         "retention_days",
+                        "remember_devices_days",
+                        "devices",
                     ),
                     0,
                 ),

@@ -35,7 +35,7 @@ from biscuit_bridge.access import REMOTE_USER_GROUPS_HEADER, REMOTE_USER_ID_HEAD
 from biscuit_bridge.receiver_admin import ReceiverAdmin
 from biscuit_bridge.receiver_entities import ReceiverMonitor
 from biscuit_bridge.webui import build_app
-from wardrive_receiver import exchange, exports, lookup_lists, map_layers, models
+from wardrive_receiver import categories, exchange, exports, lookup_lists, map_layers, models
 from wardrive_receiver.database import RADIO_ALIASES
 from wardrive_receiver.notes import REVIEW_STATES
 from wardrive_receiver.service import archive, data_api, lookups, room, searches
@@ -134,6 +134,16 @@ def test_every_data_view_works_end_to_end(tmp_path):
             f"technology={device['technology']}&address={device['mac'].replace(':', '%3A')}",
         )
         assert profile["summary"]["observations"] == 1
+        assert [source["name"] for source in profile["sources"]] == ["North gate"]
+        # Nothing that the page is given is a field that the receiver does not have.
+        assert None not in (device["group"], device["level"], device["is_lasting"])
+        assert (stats["devices"], stats["remember_devices_days"]) == (2, 0)
+        assert sum(stats["groups"].values()) == 2
+        for path in ("devices", "observations"):
+            of_a_kind = await _get(ui, f"/app/api/data/{path}?group={device['group']}")
+            assert of_a_kind["total"] == stats["groups"][device["group"]]
+            async with ui.get(f"/app/api/data/{path}?group=x", headers=ADMIN) as resp:
+                assert (resp.status, (await resp.json())["error"]) == (400, "invalid_group")
 
         sessions = await _get(ui, "/app/api/data/sessions")
         assert sessions["items"][0]["upload_id"] == upload_id
@@ -183,6 +193,36 @@ def test_every_data_view_works_end_to_end(tmp_path):
             "/app/api/data/stats", headers={REMOTE_USER_GROUPS_HEADER: "system-users"}
         ) as resp:
             assert resp.status == 403
+
+    _with_ui(tmp_path, body)
+
+
+def test_what_arrives_is_shown_before_it_is_stored(tmp_path):
+    async def body(ui, service):
+        nothing = await _get(ui, "/app/api/data/live")
+        assert (nothing["senders"], nothing["items"], nothing["keep_seconds"]) == ([], [], 1800)
+        heard = [
+            {"t": "wifi", "mac": "02:00:00:00:00:01", "ssid_hex": b"Net".hex(), "rssi": -50},
+            {"t": "find", "mac": "02:00:00:00:00:02", "found": "FLOCK", "radio": "ble"},
+            {"t": "aircraft", "id": "400001"},
+        ]
+        admin = ReceiverAdmin(str(service.receiver.config.admin.socket))
+        own = {"kind": "board", "one": "one", "name": "Board", "session": "s" * 16}
+        assert await admin.keep(**own, number=0, lines=heard) == 3
+
+        now = await _get(ui, "/app/api/data/live")
+        (sender,) = now["senders"]
+        assert set(sender) == set(receiver_data.LIVE_SENDER_FIELDS)
+        assert (sender["name"], sender["kept"], None in sender.values()) == ("Board", 3, False)
+        assert [(one["group"], one["kind"], one["id"]) for one in now["items"]] == [
+            ("air_and_sea", "aircraft", "400001"),
+            ("cameras", "find", "02:00:00:00:00:02"),
+            ("networks", "ap", "02:00:00:00:00:01"),
+        ]
+        shown = service.receiver.live.snapshot()["items"]
+        assert all(set(receiver_data.LIVE_ITEM_FIELDS) == set(one) for one in shown)
+        # The file of the scenario, and nothing of this yet.
+        assert (await _get(ui, "/app/api/data/stats"))["uploads"] == 1
 
     _with_ui(tmp_path, body)
 
@@ -477,7 +517,9 @@ def test_every_radio_that_is_stored_can_be_asked_for(tmp_path):
 def _of_the_page(source: str, name: str) -> str:
     """A constant list or table in one of the page's scripts, as it is written there."""
     text = (PAGE_SOURCES / source).read_text(encoding="utf-8")
-    found = re.search(rf"^const {name} = ([\[{{].*?[\]}}]);$", text, re.MULTILINE | re.DOTALL)
+    found = re.search(
+        rf"^(?:export )?const {name} = ([\[{{].*?[\]}}]);$", text, re.MULTILINE | re.DOTALL
+    )
     assert found, f"{name} is not in {source} any more: update this test"
     return found[1]
 
@@ -502,6 +544,9 @@ def test_the_lists_in_the_page_are_the_receivers():
     assert set(devices) == data_api._FILTERS_DEVICES - {"page_size"}
     named = _keys(_of_the_page("data.js", "FILTER_NAMES"))
     assert set(named) == (data_api._FILTERS_OBSERVATIONS | data_api._FILTERS_DEVICES) - paged
+    groups = re.findall(r'(\w+): "([^"]+)"', _of_the_page("ui.js", "GROUPS"))
+    assert dict(groups) == dict(categories.GROUPS)
+    assert tuple(dict(groups)) == tuple(categories.GROUPS) == receiver_data.GROUPS
     states = _first_of_each(_of_the_page("data.js", "REVIEW_STATES"))
     assert set(states) == REVIEW_STATES
     decimals = _first_of_each(_of_the_page("data.js", "DECIMALS"))

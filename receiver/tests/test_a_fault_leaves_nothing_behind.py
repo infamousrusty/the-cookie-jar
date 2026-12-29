@@ -432,8 +432,8 @@ def test_an_upload_is_stored_while_a_large_one_is_being_deleted(tmp_path, monkey
         seen = []
         deletes = WardriveDatabase.delete_rows_sync
 
-        def counted(self, upload_id, until):
-            is_done = deletes(self, upload_id, until)
+        def counted(self, upload_id, until, **more):
+            is_done = deletes(self, upload_id, until, **more)
             seen.append(self.stats_sync()["observations"])
             return is_done
 

@@ -67,6 +67,7 @@ import { settingsView } from "./settings.js";
 import { restarting, setupHint, setupStep } from "./setup.js";
 import { changesView } from "./changes.js";
 import { captureView } from "./capture.js";
+import { arrivingView } from "./arriving.js";
 import { ownDevicesCard } from "./keeping.js";
 import { isRadio, radioIs, radioNav, radioRoute } from "./radio.js";
 
@@ -93,6 +94,7 @@ const NAV = [
     label: "Wardrive data",
     items: [
       { id: "data/dashboard", label: "Dashboard", view: DATA_VIEWS.dashboard },
+      { id: "data/live", label: "Arriving now", view: arrivingView },
       { id: "data/observations", label: "Observations", view: DATA_VIEWS.observations },
       { id: "data/devices", label: "Device profiles", view: DATA_VIEWS.devices },
       { id: "data/uploads", label: "Uploads", view: DATA_VIEWS.uploads },

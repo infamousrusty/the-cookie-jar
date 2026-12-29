@@ -45,6 +45,19 @@ MAX_ZOOM = 19
 MAX_SAVED_SEARCHES = 50
 MAX_SEARCH_NAME = 64
 PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
+# What everything heard is sorted into (the receiver's ``categories.py``).
+GROUPS = (
+    "trackers",
+    "cameras",
+    "tools",
+    "trouble",
+    "air_and_sea",
+    "mesh",
+    "home",
+    "personal",
+    "networks",
+    "unknown",
+)
 REVIEW_STATES = frozenset({"new", "reviewed", "interesting", "ignored"})
 # The payload formats the receiver archives, and the extension each is saved as.
 PAYLOAD_EXTENSIONS = {
@@ -178,8 +191,12 @@ OBSERVATION_FIELDS = (
 DEVICE_FIELDS = (
     "technology",
     "mac",
+    "name",
     "vendor_name",
+    "detection_category",
     "detection_categories",
+    "group",
+    "level",
     "observations",
     "first_seen",
     "last_seen",
@@ -190,7 +207,10 @@ DEVICE_FIELDS = (
     "latest_rssi",
     "rssi_trend",
     "sessions",
+    "is_lasting",
 )
+
+DEVICE_SOURCE_FIELDS = ("name", "observations", "first_seen", "last_seen")
 
 DEVICE_HISTORY_FIELDS = (
     "id",
@@ -205,6 +225,37 @@ DEVICE_HISTORY_FIELDS = (
     "vendor_name",
     "review_status",
 )
+
+# Who sends live data now, and what was heard last (``GET /v1/live``).
+LIVE_SENDER_FIELDS = (
+    "source_id",
+    "name",
+    "is_connected",
+    "since_age",
+    "last_age",
+    "kept",
+    "thinned",
+    "skipped",
+)
+LIVE_ITEM_FIELDS = (
+    "ref",
+    "from",
+    "source_id",
+    "kind",
+    "group",
+    "what",
+    "id",
+    "name",
+    "detail",
+    "channel",
+    "rssi",
+    "best",
+    "seen",
+    "first_age",
+    "last_age",
+)
+MAX_LIVE_SENDERS = 200
+MAX_LIVE_ITEMS = 500
 
 SESSION_FIELDS = (
     "upload_id",
@@ -415,6 +466,7 @@ _SHARED_FILTERS = frozenset(
         "query",
         "radio_type",
         "detection_category",
+        "group",
         "upload_id",
         "min_rssi",
         "max_rssi",
@@ -442,6 +494,7 @@ def _shared(checked: dict[str, str]) -> dict[str, str | None]:
         "query": _text(checked, "query"),
         "radio_type": _label(checked, "radio_type"),
         "detection_category": _label(checked, "detection_category"),
+        "group": _group(checked),
         "upload_id": upload or None,
         "min_rssi": low,
         "max_rssi": high,
@@ -449,6 +502,13 @@ def _shared(checked: dict[str, str]) -> dict[str, str | None]:
         "since": _when(checked, "since"),
         "until": _when(checked, "until"),
     }
+
+
+def _group(checked: dict[str, str]) -> str | None:
+    group = checked.get("group", "")
+    if group and group not in GROUPS:
+        raise _refuse("invalid_group")
+    return group or None
 
 
 def _gps(checked: dict[str, str]) -> str | None:
@@ -533,7 +593,16 @@ def device_filters(params: Mapping[str, str]) -> dict[str, str]:
     checked = _single(
         params,
         frozenset(
-            {"page", "page_size", "query", "technology", "detection_category", "since", "until"}
+            {
+                "page",
+                "page_size",
+                "query",
+                "technology",
+                "detection_category",
+                "group",
+                "since",
+                "until",
+            }
         ),
     )
     return _keep(
@@ -542,6 +611,7 @@ def device_filters(params: Mapping[str, str]) -> dict[str, str]:
         query=_text(checked, "query"),
         technology=_label(checked, "technology"),
         detection_category=_label(checked, "detection_category", extra=frozenset({"FLOCK_FAMILY"})),
+        group=_group(checked),
         since=_when(checked, "since"),
         until=_when(checked, "until"),
     )
@@ -692,6 +762,8 @@ def project_stats(raw: Mapping[str, Any]) -> dict[str, Any]:
                 "max_archive_bytes",
                 "integrity_warnings",
                 "retention_days",
+                "remember_devices_days",
+                "devices",
             )
         },
         "latest_upload": (
@@ -701,6 +773,7 @@ def project_stats(raw: Mapping[str, Any]) -> dict[str, Any]:
         ),
         "radio_types": _counts(raw.get("radio_types")),
         "detection_categories": _counts(raw.get("detection_categories")),
+        "groups": _counts(raw.get("groups")),
     }
 
 
@@ -734,12 +807,25 @@ def project_observation(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def project_device(raw: Mapping[str, Any]) -> dict[str, Any]:
-    history = raw.get("history")
-    if not isinstance(history, list):
+    history, sources = raw.get("history"), raw.get("sources")
+    if not isinstance(history, list) or not isinstance(sources, list):
         raise ReceiverUnavailable("receiver_bad_response")
     return {
         "summary": project_row(raw.get("summary"), DEVICE_FIELDS),
+        "sources": [project_row(entry, DEVICE_SOURCE_FIELDS) for entry in sources[:50]],
         "history": [project_row(entry, DEVICE_HISTORY_FIELDS) for entry in history[:250]],
+    }
+
+
+def project_live(raw: Mapping[str, Any]) -> dict[str, Any]:
+    senders, items = raw.get("sessions"), raw.get("items")
+    if not isinstance(senders, list) or not isinstance(items, list):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "senders": [project_row(one, LIVE_SENDER_FIELDS) for one in senders[:MAX_LIVE_SENDERS]],
+        "items": [project_row(one, LIVE_ITEM_FIELDS) for one in items[:MAX_LIVE_ITEMS]],
+        "keep_seconds": _whole(raw.get("keep_seconds")),
+        "waiting_parts": _whole(raw.get("waiting_parts")),
     }
 
 

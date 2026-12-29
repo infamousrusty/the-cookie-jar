@@ -127,6 +127,9 @@ A device that listens all day would fill the archive. When archive and index rea
 their limit, the **oldest live data** goes to make room. A file that somebody uploaded stays
 until its time is up. The audit log has each one that went (`live_made_room`).
 
+A device can be [remembered](../architecture/decisions/0094-one-record-for-each-device-and-ten-kinds.md)
+for longer than that, without where it was: set `receiver_remember_devices_days` in the app.
+
 ## What is not
 
 - Whatever the format does not name is not stored.

@@ -20,6 +20,7 @@ import {
   formatBytes,
   formatNumber,
   formatTime,
+  GROUPS,
   h,
   label,
   menuOpen,
@@ -48,6 +49,7 @@ const OBSERVATION_FILTERS = [
   "query",
   "radio_type",
   "detection_category",
+  "group",
   "upload_id",
   "min_rssi",
   "max_rssi",
@@ -57,7 +59,7 @@ const OBSERVATION_FILTERS = [
   "until",
   "page",
 ];
-const DEVICE_FILTERS = ["query", "technology", "detection_category", "since", "until", "page"];
+const DEVICE_FILTERS = ["query", "technology", "group", "detection_category", "since", "until", "page"];
 // What a saved search keeps: the observation filters, less paging.
 const SAVED_FILTERS = OBSERVATION_FILTERS.filter((name) => name !== "page");
 // The map shows positioned observations only (mapview.js).
@@ -166,10 +168,15 @@ function labelOptions(counts, anyLabel, extra) {
   return options;
 }
 
+/** The filter for what something is taken for. */
+function kindSelect(params) {
+  return select([["", "Any kind"], ...Object.entries(GROUPS)], params.get("group") || "");
+}
+
 /** The counts used to fill filter lists. A failure leaves the lists short, not broken. */
 export async function loadFacets() {
   const r = await api("GET", "api/data/stats");
-  return r.ok ? r.data : { radio_types: {}, detection_categories: {} };
+  return r.ok ? r.data : { radio_types: {}, detection_categories: {}, groups: {} };
 }
 
 /** A card that explains why there is nothing to show. */
@@ -192,13 +199,13 @@ function details(rows) {
 // Dashboard
 // ---------------------------------------------------------------------------
 
-function countTable(title, counts, filterName, total) {
+function countTable(title, counts, filterName, total, name = label) {
   const entries = Object.entries(counts || {}).sort((a, b) => b[1] - a[1]);
   if (!entries.length) return h("div", { class: "card" }, [h("h2", { class: "card-title", text: title }), placeholder("Nothing indexed yet.")]);
   const rows = entries.map(([key, count]) => [
-    h("a", { href: route("data/observations", new URLSearchParams({ [filterName]: key })), text: label(key) }),
+    h("a", { href: route("data/observations", new URLSearchParams({ [filterName]: key })), text: name(key) }),
     formatNumber(count),
-    h("meter", { attrs: { min: "0", max: String(Math.max(total, 1)), value: String(count), "aria-label": label(key) } }),
+    h("meter", { attrs: { min: "0", max: String(Math.max(total, 1)), value: String(count), "aria-label": name(key) } }),
   ]);
   return h("div", { class: "card" }, [h("h2", { class: "card-title", text: title }), table(["", "Observations", "Share"], rows, title)]);
 }
@@ -349,6 +356,7 @@ async function dashboardView(main, params) {
       h("div", { class: "stat-grid" }, [
         stat("Uploads", formatNumber(s.uploads)),
         stat("Observations", formatNumber(s.observations)),
+        stat("Devices", formatNumber(s.devices)),
         stat("On the map", formatNumber(s.mapped_observations)),
         stat("Storage used", storage(s)),
         stat("Integrity warnings", formatNumber(s.integrity_warnings), s.integrity_warnings ? "warn" : "ok"),
@@ -357,10 +365,11 @@ async function dashboardView(main, params) {
       ]),
     ]),
     h("div", { class: "card-pair" }, [
+      countTable("By kind", s.groups, "group", s.observations, (group) => GROUPS[group] || label(group)),
       countTable("By technology", s.radio_types, "radio_type", s.observations),
-      countTable("By detection", s.detection_categories, "detection_category", s.observations),
     ]),
-    h("p", { class: "notice", text: "Detection categories are search labels from the upload and the receiver's rules, not proof of what a device is. Inspect an observation's evidence and original fields before drawing a conclusion." }),
+    countTable("By detection", s.detection_categories, "detection_category", s.observations),
+    h("p", { class: "notice", text: "Kinds and detections are search labels from the upload and the receiver's rules, not proof of what a device is. Inspect an observation's evidence and original fields before drawing a conclusion." }),
     healthCard(again),
   ]);
 }
@@ -374,6 +383,7 @@ export function observationForm(params, facets, routeId = "data/observations", w
   query.value = params.get("query") || "";
   const tech = select(labelOptions(facets.radio_types, "Any technology"), params.get("radio_type") || "");
   const category = select(labelOptions(facets.detection_categories, "Any detection"), params.get("detection_category") || "");
+  const kind = kindSelect(params);
   const review = select([["", "Any review state"], ...REVIEW_STATES], params.get("review_status") || "");
   const gps = h("input", { attrs: { type: "checkbox" } });
   gps.checked = params.get("has_gps") === "1";
@@ -397,6 +407,7 @@ export function observationForm(params, facets, routeId = "data/observations", w
   const form = h("form", { class: "filters" }, [
     field("Search", query),
     field("Technology", tech),
+    field("Kind", kind),
     field("Detection", category),
     field("Review", review),
     field("Min RSSI (dBm)", minRssi),
@@ -419,6 +430,7 @@ export function observationForm(params, facets, routeId = "data/observations", w
     const set = (name, value) => value !== "" && next.set(name, value);
     set("query", query.value.trim());
     set("radio_type", tech.value);
+    set("group", kind.value);
     set("detection_category", category.value);
     set("review_status", review.value);
     set("min_rssi", minRssi.value);
@@ -598,6 +610,7 @@ const FILTER_NAMES = {
   radio_type: "technology",
   // The same thing, as the device profiles call it.
   technology: "technology",
+  group: "kind",
   detection_category: "detection",
   upload_id: "upload",
   min_rssi: "min dBm",
@@ -641,6 +654,7 @@ export function filterSummary(filters) {
     if (name === "has_gps") parts.push(FILTER_NAMES[name]);
     else if (["radio_type", "technology", "detection_category", "review_status"].includes(name))
       parts.push(FILTER_NAMES[name] + ": " + label(value));
+    else if (name === "group") parts.push(FILTER_NAMES[name] + ": " + (GROUPS[value] || value));
     else if (name === "upload_id") parts.push(FILTER_NAMES[name] + ": " + shortHash(value));
     else if (name === "since" || name === "until") parts.push(FILTER_NAMES[name] + ": " + (dayOf(value) || value));
     else parts.push(FILTER_NAMES[name] + ": " + value);
@@ -722,11 +736,13 @@ function deviceForm(params, facets) {
     labelOptions(facets.detection_categories, "Any detection", [["FLOCK_FAMILY", "Flock (with signatures)"]]),
     params.get("detection_category") || "",
   );
+  const kind = kindSelect(params);
   const since = dayInput(params.get("since"));
   const until = dayInput(params.get("until"));
   const form = h("form", { class: "filters" }, [
     field("Address, vendor or name", query),
     field("Technology", tech),
+    field("Kind", kind),
     field("Detection", category),
     field("From", since),
     field("To", until),
@@ -741,12 +757,33 @@ function deviceForm(params, facets) {
     const set = (name, value) => value !== "" && next.set(name, value);
     set("query", query.value.trim());
     set("technology", tech.value);
+    set("group", kind.value);
     set("detection_category", category.value);
     set("since", dayEdge(since.value));
     set("until", dayEdge(until.value, true));
     go("data/devices", next);
   });
   return h("div", { class: "card" }, [form]);
+}
+
+const LEVELS = {
+  weak: "A guess",
+  moderate: "Likely",
+  strong: "Says so itself, or a known signature",
+  confirmed: "Confirmed",
+};
+
+/** What a device is taken for, by the best reason there is. */
+function kindOf(d) {
+  return (GROUPS[d.group] || "Unknown") + ": " + label(d.detection_category || "UNCLASSIFIED");
+}
+
+/** How long devices are known, for the head of the list. */
+function knownFor(s) {
+  if (!s.retention_days) return "";
+  if (!s.remember_devices_days)
+    return " A device is forgotten with the last upload that heard it (after " + formatNumber(s.retention_days) + " days). To have them remembered for longer, set receiver_remember_devices_days on the app's Configuration tab.";
+  return " A device is remembered for " + formatNumber(s.remember_devices_days) + " days after it was last heard, without where. Addresses that a device makes up anew all the time go with their uploads.";
 }
 
 function trendText(value) {
@@ -768,15 +805,31 @@ async function deviceProfile(main, technology, address) {
     back,
     h("div", { class: "card" }, [
       h("div", { class: "stat-grid" }, [
+        stat("Taken for", kindOf(s)),
+        stat("How sure", LEVELS[s.level] || "—"),
+        stat("Name", s.name || "—"),
         stat("Vendor", s.vendor_name || "Unknown"),
         stat("Observations", formatNumber(s.observations)),
-        stat("Survey sessions", formatNumber(s.sessions)),
+        stat("Uploads", formatNumber(s.sessions)),
         stat("First seen", formatTime(s.first_seen)),
         stat("Last seen", formatTime(s.last_seen)),
         stat("Average signal", typeof s.average_rssi === "number" ? s.average_rssi.toFixed(1) + " dBm" : "—"),
         stat("Signal range", rssiText(s.min_rssi) + " to " + rssiText(s.max_rssi)),
         stat("First to last", trendText(s.rssi_trend)),
       ]),
+    ]),
+    h("div", { class: "card" }, [
+      h("h2", { class: "card-title", text: "Heard by" }),
+      table(
+        ["Source", "Observations", "First seen", "Last seen"],
+        r.data.sources.map((one) => [
+          one.name || "Uploads that are deleted, or without a name",
+          formatNumber(one.observations),
+          formatTime(one.first_seen),
+          formatTime(one.last_seen),
+        ]),
+        "Heard by",
+      ),
     ]),
     h("div", { class: "card" }, [
       h("h2", { class: "card-title", text: "Sightings (latest 250)" }),
@@ -809,7 +862,7 @@ async function devicesView(main, params) {
   const results = h("div", { class: "card" }, [placeholder("Loading…")]);
   const facets = await loadFacets();
   render(main, [
-    ...viewHeader("Device profiles", "Each address seen, with when, how often and how strongly. Records without an address are not grouped here."),
+    ...viewHeader("Device profiles", "Each address seen, with when, how often and how strongly. Records without an address are not grouped here." + knownFor(facets)),
     filterCard(Object.fromEntries(filters), deviceForm(filters, facets)),
     results,
   ]);
@@ -827,11 +880,12 @@ async function devicesView(main, params) {
   }
   render(results, [
     table(
-      ["Technology", "Detection", "Address", "Vendor", "Observations", "First seen", "Last seen", "Average signal", "Sessions", ""],
+      ["Technology", "Taken for", "Address", "Name", "Vendor", "Observations", "First seen", "Last seen", "Average signal", "Uploads", ""],
       r.data.items.map((d) => [
         pill(label(d.technology)),
-        (d.detection_categories || "").split(",").filter(Boolean).map(label).join(", ") || "Unclassified",
+        kindOf(d),
         h("span", { class: "mono", text: d.mac || "—" }),
+        d.name || "—",
         d.vendor_name || "Unknown",
         formatNumber(d.observations),
         formatTime(d.first_seen),

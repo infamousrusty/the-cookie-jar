@@ -26,6 +26,7 @@ Home-Assistant-independent and importable with no network or event loop:
 | `device_lines.py` | The lines that a Biscuit prints: which hold an observation, and what it says |
 | `fields.py` | The names under which sources give an address, a name, a position or a cell |
 | `cells.py` | The cells of mobile networks in WiGLE's CSV, read and written |
+| `devices.py`, `categories.py` | One record for each device, and the ten kinds that everything is sorted into (ADR-0094) |
 | `schema.py` | The tables and database indexes, and how the index of an earlier release gets them |
 | `database.py` | Normalisation, queries, making the index agree with the archive |
 | `notes.py` | What people wrote on an upload: the file beside it, and finding its observations again |
@@ -315,6 +316,10 @@ warning.
   offset, or not readable as a time at all, could otherwise outlive its
   period. Values an older version stored are rewritten at start; one that
   cannot be read becomes "now", never "never".
+- **A device can be remembered.** With `remember_devices_days` above 0, what the upload
+  said of its devices is kept when its time is up: a count, and when and how strongly they
+  were heard. It goes so many days after a device was last heard. An upload that somebody
+  deletes is not remembered (ADR-0094).
 - **Oldest first, and a failure stops the run.** Retention does not step over
   an upload it could not delete; it reports the failure and tries again an
   hour later.
@@ -698,6 +703,7 @@ data_dir = "/data/receiver"
 max_archive_mib = 8192        # 64 to 102400; the archive and its index together
 min_free_mib = 2048           # 0 to 102400; left free on the disk
 retention_days = 14           # 1 to 365; uploads older than this are deleted
+remember_devices_days = 0     # 0 to 3650; devices outlive their uploads, without where
 quarantine_days = 14          # 1 to 365; unreadable archives are deleted after this
 
 [admin]

@@ -490,6 +490,8 @@ def test_the_receiver_is_off_by_default_and_has_no_plain_http_option():
         assert MANIFEST["schema"][name] == "match(^/ssl/.+$)"
         assert MANIFEST["options"][name].startswith("/ssl/")
     assert MANIFEST["schema"]["receiver_retention_days"] == "int(1,365)"
+    assert MANIFEST["schema"]["receiver_remember_devices_days"] == "int(0,3650)"
+    assert MANIFEST["options"]["receiver_remember_devices_days"] == 0
     assert MANIFEST["options"]["receiver_trusted_proxies"] == []
     receiver_options = {name for name in MANIFEST["schema"] if name.startswith("receiver_")}
     assert receiver_options == {
@@ -498,6 +500,7 @@ def test_the_receiver_is_off_by_default_and_has_no_plain_http_option():
         "receiver_tls_cert",
         "receiver_tls_key",
         "receiver_retention_days",
+        "receiver_remember_devices_days",
         "receiver_trusted_proxies",
         "receiver_first_seen_events",
     }
@@ -1157,6 +1160,7 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
         _receiver_options(
             receiver,
             receiver_retention_days=30,
+            receiver_remember_devices_days=400,
             receiver_trusted_proxies=["192.0.2.10", "10.0.0.0/8"],
         )
     )
@@ -1179,6 +1183,7 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
     # State on the persistent volume, in its own directory.
     assert cfg.storage.data_dir == receiver.data / "receiver"
     assert cfg.storage.retention_days == 30
+    assert cfg.storage.remember_devices_days == 400
     # Where run.sh tells the admin UI to look.
     assert str(cfg.admin.socket) == RECEIVER_SOCKET
 
@@ -1353,6 +1358,7 @@ def test_a_certificate_that_was_made_by_half_is_made_again(receiver):
         ("receiver_retention_days", "14"),
         ("receiver_retention_days", 14.5),
         ("receiver_retention_days", None),
+        ("receiver_remember_devices_days", "90"),
         ("receiver_trusted_proxies", "192.0.2.10"),
         ("receiver_trusted_proxies", [1]),
         ("receiver_tls_cert", 5),
