@@ -45,6 +45,7 @@ _HANDED_ON = "IEEE REGISTRATION AUTHORITY"
 
 def _fetch(source: tuple[str, str]) -> bytes:
     url, digest = source
+    # nosemgrep - the addresses are written in this file
     with urllib.request.urlopen(url, timeout=60) as response:  # nosec B310 - https, written above
         data: bytes = response.read(MAX_BYTES + 1)
     if hashlib.sha256(data).hexdigest() != digest:
