@@ -255,7 +255,7 @@ def test_the_app_runs_programs_of_the_image_only():
     run = [(path, perms) for deny, path, perms in _paths(APP) if not deny and "x" in perms]
     assert run == [
         ("/init", "mix"),
-        ("/{run,receiver,radio,this-copy}.sh", "ix"),
+        ("/{run,receiver,radio,backup,this-copy}.sh", "ix"),
         ("/{app,bin,command,lib,package,sbin,usr}/**", "mix"),
         ("/etc/s6-overlay/**", "ix"),
         ("/run/{s6*,service}/**", "ix"),
