@@ -50,6 +50,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .ha_setup import HaSetup
     from .map_tiles import MapSettings
     from .receiver_admin import ReceiverAdmin
+    from .recorder import Recorder
     from .supervisor import Access
     from .webui_app.radio import Radio
 
@@ -113,6 +114,7 @@ def build_app(
     boards: BoardService | None = None,
     radio: Radio | None = None,
     debug: DebugLog | None = None,
+    recorder: Recorder | None = None,
 ) -> web.Application:
     # Order matters: a peer that may not use the interface learns nothing from
     # it, not even its response headers. Everyone else gets the interface's
@@ -147,6 +149,7 @@ def build_app(
             boards=boards,
             radio=radio,
             debug=debug,
+            recorder=recorder,
         ),
     )
     return app
@@ -168,6 +171,7 @@ async def start(
     boards: BoardService | None = None,
     radio: Radio | None = None,
     debug: DebugLog | None = None,
+    recorder: Recorder | None = None,
 ) -> web.AppRunner:
     # The configuration loader has checked this already; a listener is too
     # easy to start from other code to rely on that alone.
@@ -185,6 +189,7 @@ async def start(
         boards=boards,
         radio=radio,
         debug=debug,
+        recorder=recorder,
     )
     # No per-request access log. Every legitimate request comes from the one
     # gateway address, so the log would identify nobody, and it would let a

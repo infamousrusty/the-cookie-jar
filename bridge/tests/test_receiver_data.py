@@ -431,6 +431,8 @@ RECEIVER_ROUTES = [
     ("PATCH", "/app/api/receiver/nodes/0123456789abcdef"),
     ("DELETE", "/app/api/receiver/nodes/0123456789abcdef"),
     ("POST", "/app/api/receiver/diagnostics"),
+    ("GET", "/app/api/receiver/own"),
+    ("POST", "/app/api/receiver/own"),
 ]
 
 

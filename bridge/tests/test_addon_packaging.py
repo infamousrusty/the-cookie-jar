@@ -969,7 +969,9 @@ def test_the_admin_ui_is_told_where_the_receiver_is_only_when_it_runs(launch, mo
 
     proc, started = launch(_options(receiver_enabled=True))
     assert proc.returncode == 0, proc.stderr
-    assert _load(launch, started, monkeypatch).receiver.admin_socket == RECEIVER_SOCKET
+    receiver = _load(launch, started, monkeypatch).receiver
+    assert receiver.admin_socket == RECEIVER_SOCKET
+    assert receiver.keeping.endswith("/keeping.json")
 
 
 def test_the_radio_is_offered_and_answers_only_when_it_is_on(launch, monkeypatch):

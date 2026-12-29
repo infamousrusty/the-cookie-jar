@@ -262,26 +262,30 @@ It
 - has no field that is not listed there. The same goes for what a Biscuit reports of
   its own state.
 
+An administrator can have it kept, for one device at a time (**Upload nodes**). What is kept
+is what is shown, less what the column says, and stays on this machine until it is deleted by
+age ([ADR-0093](architecture/decisions/0093-what-the-apps-own-devices-hear-can-be-kept.md)).
+
 A test works this table out from the code. The columns `raw`, `hashed` and
 `truncated` say what stands for the device in each mode.
 
-| What a Biscuit hears | `raw` | `hashed` | `truncated` | Live results | MQTT | Entity |
-|---|---|---|---|---|---|---|
-| A Bluetooth device | its address | a pseudonym | the vendor's part | yes | yes | yes |
-| A tracker | its address | a pseudonym | the vendor's part | yes | yes | yes |
-| An iBeacon | its address | a pseudonym | the vendor's part | yes | yes | yes |
-| A Wi-Fi client on a network | its address | a pseudonym | the vendor's part | yes | yes | no |
-| A Wi-Fi client asking for a network | its address | a pseudonym | the vendor's part | yes | no | no |
-| An access point | its address | its address | its address | yes | yes | yes |
-| One of an access point's beacons | its address | its address | its address | yes | no | yes |
-| A network telling a device to leave | its address | its address | its address | yes | no | no |
-| A device leaving a network | its address | a pseudonym | the vendor's part | yes | no | no |
-| A Pineapple, which is an access point | its address | its address | its address | yes | no | no |
-| A Pwnagotchi | its address | a pseudonym | the vendor's part | yes | no | no |
-| A Flock camera | its address | a pseudonym | the vendor's part | yes | no | no |
-| Meta glasses | its address | a pseudonym | the vendor's part | yes | no | no |
-| A nyanBOX badge | its address | a pseudonym | the vendor's part | yes | no | no |
-| Another Biscuit | its address | a pseudonym | the vendor's part | yes | no | no |
+| What a Biscuit hears | `raw` | `hashed` | `truncated` | Live results | MQTT | Entity | Can be kept |
+|---|---|---|---|---|---|---|---|
+| A Bluetooth device | its address | a pseudonym | the vendor's part | yes | yes | yes | yes |
+| A tracker | its address | a pseudonym | the vendor's part | yes | yes | yes | yes |
+| An iBeacon | its address | a pseudonym | the vendor's part | yes | yes | yes | yes |
+| A Wi-Fi client on a network | its address | a pseudonym | the vendor's part | yes | yes | no | no |
+| A Wi-Fi client asking for a network | its address | a pseudonym | the vendor's part | yes | no | no | no |
+| An access point | its address | its address | its address | yes | yes | yes | yes |
+| One of an access point's beacons | its address | its address | its address | yes | no | yes | yes |
+| A network telling a device to leave | its address | its address | its address | yes | no | no | yes |
+| A device leaving a network | its address | a pseudonym | the vendor's part | yes | no | no | no |
+| A Pineapple, which is an access point | its address | its address | its address | yes | no | no | yes |
+| A Pwnagotchi | its address | a pseudonym | the vendor's part | yes | no | no | yes |
+| A Flock camera | its address | a pseudonym | the vendor's part | yes | no | no | yes |
+| Meta glasses | its address | a pseudonym | the vendor's part | yes | no | no | yes |
+| A nyanBOX badge | its address | a pseudonym | the vendor's part | yes | no | no | yes |
+| Another Biscuit | its address | a pseudonym | the vendor's part | yes | no | no | yes |
 
 An access point is shown by its address in every mode, and so is the network that a
 client was heard with. A name is what the device announces: it can still say whose it

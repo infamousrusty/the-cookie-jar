@@ -477,6 +477,11 @@ options takes effect when the app restarts. Its archive, index and node
 credentials (stored as digests) are in `/data/receiver`, so they are part of
 Home Assistant backups.
 
+**What your own devices hear** can be kept as well: this app's Biscuit, those in Home
+Assistant, the boards and the decoders of the radio. Each has a switch under **Upload nodes**,
+and all are off. It lies in the same archive and is deleted at the same age. Wi-Fi clients,
+key fobs and tyre sensors are never kept.
+
 **While a backup copies the app's files, uploads are refused** (`503 backup_running`), so that
 what is in the backup belongs together. Nodes send again a minute later. That takes as long as
 copying the files does. After a restore, the uploads received since the backup are gone, and

@@ -63,8 +63,8 @@ moment.
 | `event` | What became of it, below |
 | `node` | The app's node id. Empty when the Biscuit is one that Home Assistant is connected to |
 | `device` | The Bluetooth address of the Biscuit. For a command that did not reach Home Assistant, the id that the device has there. For another board, and for `board.open` and `board.send`, its address or serial port |
-| `command` | The key in the [command catalogue](command-catalogue.md), or `capture.start`, `capture.read`, `capture.stop`, `capture.clear`, `board.open`, `board.send`, `debug_log.on`, `debug_log.off`, `debug_log.download`. For another board the name of what it was asked for, such as `net.port.scan` |
-| `class` | `active`, `managing`, `attack`, `passive` (a scan that captures), `capture` or `debug` |
+| `command` | The key in the [command catalogue](command-catalogue.md), or `capture.start`, `capture.read`, `capture.stop`, `capture.clear`, `board.open`, `board.send`, `debug_log.on`, `debug_log.off`, `debug_log.download`, `keep.on`, `keep.off`. For another board the name of what it was asked for, such as `net.port.scan` |
+| `class` | `active`, `managing`, `attack`, `passive` (a scan that captures), `capture`, `debug` or `receiver` |
 | `source` | Who asked, below |
 | `user` | The id that Home Assistant gives the user, or `null` |
 | `frame` | What the Biscuit was sent. For another board what it was asked for, with the settings: each firmware has its own words |

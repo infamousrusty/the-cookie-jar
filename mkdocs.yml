@@ -163,3 +163,4 @@ nav:
       - 0090 A small app that Flock You feeds: architecture/decisions/0090-a-small-app-that-flock-you-feeds.md
       - 0091 The receiver makes its own certificate: architecture/decisions/0091-the-receiver-makes-its-own-certificate.md
       - 0092 Live data in confirmed batches: architecture/decisions/0092-live-data-in-confirmed-batches.md
+      - 0093 What the app's own devices hear can be kept: architecture/decisions/0093-what-the-apps-own-devices-hear-can-be-kept.md

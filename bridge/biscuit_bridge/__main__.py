@@ -133,6 +133,16 @@ async def _amain(cfg) -> int:
         if cfg.radio.socket and await asyncio.to_thread(sticks.begin):
             threading.Thread(target=sticks.restart, daemon=True).start()
 
+    # What the app's own devices hear goes to the receiver, for those that somebody has
+    # switched on (ADR-0093).
+    recorder = None
+    if receiver_admin is not None and cfg.receiver.keeping:
+        from .recorder import Recorder, origins
+
+        listed = origins(runner, ha_devices, boards, cfg.radio.socket)
+        recorder = Recorder(Path(cfg.receiver.keeping), receiver_admin, listed)
+        runner.look_after("keeping what the app's own devices hear", recorder.run)
+
     from .debug_log import DebugLog
 
     def facts():
@@ -166,6 +176,7 @@ async def _amain(cfg) -> int:
                 boards=boards,
                 radio=radio,
                 debug=debug,
+                recorder=recorder,
             )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)

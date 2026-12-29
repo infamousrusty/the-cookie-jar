@@ -17,10 +17,12 @@ import sqlite3
 import ssl
 import subprocess
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import aiohttp
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from service_helpers import (
     CSV_UPLOAD,
@@ -30,6 +32,7 @@ from service_helpers import (
     make_config,
     run,
     short_directory,
+    with_ingest,
 )
 
 from biscuit_bridge import receiver_admin, receiver_diagnostics, receiver_errors
@@ -41,7 +44,7 @@ from biscuit_bridge.receiver_entities import (
     SENSORS,
     ReceiverMonitor,
 )
-from biscuit_bridge.receiver_errors import DATA_FROM_NEWER_RELEASE
+from biscuit_bridge.receiver_errors import DATA_FROM_NEWER_RELEASE, ReceiverError
 from biscuit_bridge.webui import build_app
 from wardrive_receiver import security
 from wardrive_receiver.schema import DB_SCHEMA_VERSION
@@ -573,6 +576,44 @@ def test_the_ways_to_check_the_certificate_are_as_documented(tmp_path):
 
     try:
         run(scenario())
+    finally:
+        cleanup(root)
+
+
+def test_what_the_bridge_keeps_is_an_upload_like_any_other(tmp_path):
+    """Its client against the real receiver: stored once, and refused with a reason."""
+
+    async def body(client, receiver):
+        socket = str(receiver.config.admin.socket)
+        runner = web.AppRunner(receiver_api.build_admin_app(receiver))
+        await runner.setup()
+        await web.UnixSite(runner, socket).start()
+        keep = partial(ReceiverAdmin(socket).keep, kind="board", one="d_1", session="s" * 32)
+        line = {"t": "wifi", "mac": "02:00:00:00:00:01", "rssi": -50}
+        try:
+            assert await keep(name="Garage\n", number=0, lines=[line, line]) == 1
+            assert await keep(name="Garage", number=0, lines=[line, line]) == 0
+            with pytest.raises(ReceiverError) as refused:
+                await keep(name="Garage", number=7, lines=[line])
+            assert refused.value.status == 409
+            with pytest.raises(ReceiverError) as refused:
+                await keep(name="Garage", number=1, lines=[line] * 501)
+            assert (refused.value.status, refused.value.code) == (400, "invalid_batch")
+            await receiver.begin_backup()
+            with pytest.raises(ReceiverError) as refused:
+                await keep(name="Garage", number=1, lines=[line])
+            assert refused.value.status >= 500
+            receiver.end_backup()
+            await receiver.live.tidy(everything=True)
+            (upload,) = receiver.database.list_uploads_sync()["items"]
+            assert (upload["source_name"], upload["record_count"]) == ("Garage", 1)
+        finally:
+            await runner.cleanup()
+
+    root = short_directory()
+    config = replace(make_config(tmp_path), admin=AdminConfig(socket=root / "admin.sock"))
+    try:
+        run(with_ingest(config, body))
     finally:
         cleanup(root)
 

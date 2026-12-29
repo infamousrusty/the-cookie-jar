@@ -95,6 +95,9 @@ class ReceiverConfig:
     # admin UI can register upload nodes and issue their tokens. Unset, the UI
     # says the receiver is not enabled and offers nothing.
     admin_socket: str | None = None
+    # Where the app remembers which of its own devices are to be kept there
+    # (recorder.py, ADR-0093). Empty: none can be.
+    keeping: str = ""
 
 
 @dataclass
@@ -349,7 +352,10 @@ def load(path: str | None = None) -> BridgeConfig:
     admin_socket = r.get("admin_socket")
     if admin_socket is not None and (not isinstance(admin_socket, str) or not admin_socket):
         raise ValueError("receiver.admin_socket must be a non-empty path")
-    cfg.receiver = ReceiverConfig(admin_socket=admin_socket)
+    keeping = r.get("keeping", "")
+    if not isinstance(keeping, str) or (keeping and not Path(keeping).is_absolute()):
+        raise ValueError("receiver.keeping must be an absolute path")
+    cfg.receiver = ReceiverConfig(admin_socket=admin_socket, keeping=keeping)
 
     radio = data.get("radio", {})
     offered = radio.get("offered", False)

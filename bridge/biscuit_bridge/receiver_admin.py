@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -500,6 +500,31 @@ class ReceiverAdmin:
         it. Polled, so quiet like :meth:`status`.
         """
         return await self._call("POST", "/v1/events/first-seen/take", quiet=True)
+
+    async def keep(
+        self,
+        *,
+        kind: str,
+        one: str,
+        name: str,
+        session: str,
+        number: int,
+        lines: Sequence[dict[str, Any]],
+    ) -> int:
+        """Hand over what a device of this app heard (``recorder.py``): how many of the lines
+        were stored. Asked all the time, so quiet like :meth:`status`."""
+        body = {
+            "kind": kind,
+            "id": one,
+            "name": " ".join("".join(c if c.isprintable() else " " for c in name).split())[
+                :MAX_NAME_LENGTH
+            ]
+            or kind,
+            "session": session,
+            "n": number,
+            "lines": list(lines),
+        }
+        return _int((await self._call("POST", "/v1/live", body, quiet=True)).get("kept")) or 0
 
     async def add(self, name: object, quota_per_hour: object = None) -> dict[str, str]:
         body: dict[str, Any] = {"name": clean_name(name)}

@@ -470,6 +470,10 @@ the receiver's command line.
   rotated it, with `Cache-Control: no-store`. It is held in one form field
   until the operator dismisses it, is never written to the log, and cannot be
   read back: a lost token is replaced by rotating it.
+- **This app's own devices** (`GET` and `POST api/receiver/own`, `{"key", "on"}`): which of
+  its Biscuits, boards and radios are kept in the archive, with a switch each
+  ([ADR-0093](architecture/decisions/0093-what-the-apps-own-devices-hear-can-be-kept.md)).
+  The body names one of the devices that the app has listed, and nothing else.
 - **Destructive actions ask twice.** Rotating (the old token stops working at
   once) and revoking need a second press.
 - **Support diagnostics.** A button downloads the receiver's support

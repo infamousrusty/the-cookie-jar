@@ -100,6 +100,7 @@ from ..scan_rota import HomeAssistantLine, Line, LocalLine, ScanError, ScanRota
 from ..scans import TOPIC_IDS, TOPICS, turns
 from ..supervisor import ServiceUnavailable
 from . import debug as debug_routes
+from . import keeping
 from .boards import BoardRoutes
 from .changes import Changelog
 
@@ -109,6 +110,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..boards import BoardService
     from ..debug_log import DebugLog
     from ..ha_setup import HaSetup
+    from ..recorder import Recorder
     from ..runner import Runner
     from ..supervisor import Access
     from .radio import Radio
@@ -1547,6 +1549,7 @@ def build_shell_app(
     boards: BoardService | None = None,
     radio: Radio | None = None,
     debug: DebugLog | None = None,
+    recorder: Recorder | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -1569,7 +1572,8 @@ def build_shell_app(
     ``boards`` are the boards other than a Biscuit, or ``None`` where there is no
     place to keep their list (ADR-0070). ``radio`` is the way to the software radio
     beside the bridge, or ``None`` where there is none to be had (ADR-0060).
-    ``debug`` is the debug log with its switch (ADR-0084).
+    ``debug`` is the debug log with its switch (ADR-0084). ``recorder`` keeps what the
+    app's own devices hear, or is ``None`` where there is no receiver (ADR-0093).
     """
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
@@ -1630,6 +1634,12 @@ def build_shell_app(
                 not_admin=_not_admin,
                 json_object=_json_object,
                 download_policy=_DOWNLOAD_CSP,
+            ),
+            *keeping.routes(
+                recorder,
+                lambda *about: runner.note(*about),
+                not_admin=_not_admin,
+                json_object=_json_object,
             ),
             *([] if radio is None else radio.routes(_not_admin)),
             # Static assets under a dedicated, non-root prefix so they never

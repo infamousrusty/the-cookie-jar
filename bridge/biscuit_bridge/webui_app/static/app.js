@@ -67,6 +67,7 @@ import { settingsView } from "./settings.js";
 import { restarting, setupHint, setupStep } from "./setup.js";
 import { changesView } from "./changes.js";
 import { captureView } from "./capture.js";
+import { ownDevicesCard } from "./keeping.js";
 import { isRadio, radioIs, radioNav, radioRoute } from "./radio.js";
 
 // ---------------------------------------------------------------------------
@@ -479,6 +480,7 @@ async function nodesView(main) {
   const message = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
   const listCard = h("div", { class: "card" });
   const formCard = h("div", { class: "card" });
+  const own = ownDevicesCard();
   const supportCard = diagnosticsCard();
   supportCard.hidden = true;
   render(main, [
@@ -487,6 +489,7 @@ async function nodesView(main) {
     tokenSlot,
     formCard,
     listCard,
+    own.card,
     supportCard,
   ]);
 
@@ -652,6 +655,7 @@ async function nodesView(main) {
     // The form is always here. What it needs is said above it, not found out by its absence.
     formCard.hidden = false;
     lockForm(!s.enabled ? "Switch the receiver on first." : !s.reachable ? "The receiver has to run first." : "");
+    if (s.enabled) own.load();
     if (!s.enabled) {
       render(statusCard, switchOn(s));
       listCard.hidden = true;

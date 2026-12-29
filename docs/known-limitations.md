@@ -59,7 +59,9 @@ reported [in private](https://github.com/infamousrusty/the-cookie-jar/blob/main/
 ## Live results
 
 - **They are in memory only**: the last half hour, gone with a restart of the app.
-  Nothing of them is kept, and they are not on the map or in an export.
+  With the upload receiver on, what a device hears can be kept as well: an administrator
+  switches that on for each under **Upload nodes**. It is then under **Data** and in
+  exports, without a position, because these devices do not know where they are.
 - **Turns end** when Home Assistant restarts, and when the app does.
 - **There is room for 500 devices.** Where there are more, those heard longest ago
   make way, and the page says so ([live results](unified-ui.md#live-results)).

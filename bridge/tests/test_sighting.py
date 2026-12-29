@@ -34,6 +34,7 @@ from biscuit_bridge.parser import (
     Telemetry,
     parse_line,
 )
+from biscuit_bridge.recorder import as_line
 from biscuit_bridge.runner import Runner
 from biscuit_bridge.sighting import (
     OBSERVATIONS,
@@ -336,18 +337,27 @@ def _published(line: str) -> bool:
     return bool(bridge.sent)
 
 
+def _kept(line: str) -> str:
+    bridge = Leaving(MacMode.HASHED)
+    bridge.hears(line)
+    [item] = bridge.listed
+    return "yes" if as_line(item, 1, 0) is not None else "no"
+
+
 def table() -> list[str]:
     """The table of docs/security.md, worked out from the code."""
     rows = [
-        f"{BEGIN} `raw` | `hashed` | `truncated` | Live results | MQTT | Entity |",
-        "|---|---|---|---|---|---|---|",
+        f"{BEGIN} `raw` | `hashed` | `truncated` | Live results | MQTT | Entity | Can be kept |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for name, line in SAMPLES["records"].items():
         shown = " | ".join(_shown_as(line, mode) for mode in MODES)
         # Entities are the integration's: tests/ha_integration/test_connection.py.
         entity = "yes" if name in SAMPLES["entities"] else "no"
         mqtt = "yes" if _published(line) else "no"
-        rows.append(f"| {SAMPLES['titles'][name]} | {shown} | yes | {mqtt} | {entity} |")
+        rows.append(
+            f"| {SAMPLES['titles'][name]} | {shown} | yes | {mqtt} | {entity} | {_kept(line)} |"
+        )
     return rows
 
 
