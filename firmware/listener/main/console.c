@@ -123,7 +123,9 @@ static bool set_country(struct console *console, char *value)
 static bool set_hear(struct console *console, char *value)
 {
     bool wifi = false, ble = false, ieee802154 = false;
-    for (char *word = strtok(value, ","); word != NULL; word = strtok(NULL, ",")) {
+    char *rest = NULL;
+    for (char *word = strtok_r(value, ",", &rest); word != NULL;
+         word = strtok_r(NULL, ",", &rest)) {
         if (strcmp(word, "wifi") == 0) {
             wifi = true;
         } else if (strcmp(word, "ble") == 0) {
