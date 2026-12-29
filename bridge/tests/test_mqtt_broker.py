@@ -905,7 +905,7 @@ def test_the_receivers_numbers_are_retained_and_restated_when_the_broker_comes_b
         assert state["uploads"] == 41 and state["nodes"] == 2
         assert state["archive_used_percent"] == 24.4
         announced = [topic for topic in retained if "/receiver_" in topic]
-        assert len(announced) == 10
+        assert len(announced) == 12
         for topic in announced:
             assert topic.startswith("homeassistant/") and "/biscuit_node-01/" in topic
             assert json.loads(retained[topic])["device"]["via_device"] == "biscuit_node-01"
@@ -948,7 +948,7 @@ def test_switching_the_receiver_off_withdraws_everything_it_had_retained(broker,
     publisher.publish_receiver_state({"uploads": 41})
     try:
         # Connected comes before the announcements: asked again until they are there.
-        _eventually(lambda: len(about_the_receiver()) == 10 + 2, message="the announcements")
+        _eventually(lambda: len(about_the_receiver()) == 12 + 2, message="the announcements")
     finally:
         publisher.disconnect()
 
