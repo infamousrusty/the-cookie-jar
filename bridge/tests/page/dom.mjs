@@ -23,6 +23,7 @@ export class Element {
     this.attributes = new Map();
     this.listeners = new Map();
     this.dataset = {};
+    this.style = {};
     this.changes = []; // what its text was set to, one after another
     for (const name of MIRRORED) this[name] = false;
     const classes = () => this.className.split(" ").filter(Boolean);
@@ -100,6 +101,11 @@ export class Element {
   addEventListener(type, listener) {
     this.listeners.set(type, [...(this.listeners.get(type) || []), listener]);
   }
+  removeEventListener(type, listener) {
+    this.listeners.set(type, (this.listeners.get(type) || []).filter((one) => one !== listener));
+  }
+  // Nothing is drawn, so nothing has a size.
+  getBoundingClientRect() { return { width: 0, height: 0 }; }
   /** True unless a listener has asked for the browser not to do what it does by itself. */
   fire(type, more = {}) {
     let goesOn = true;
@@ -185,6 +191,8 @@ export function choose(el, value) {
 globalThis.Node = Element;
 globalThis.document = {
   hidden: false,
+  addEventListener: (type, listener) => document.body.addEventListener(type, listener),
+  removeEventListener: (type, listener) => document.body.removeEventListener(type, listener),
   createElement: (tag) => new Element(tag),
   getElementById: (id) => all(document.body, (el) => el.id === id)[0] || null,
   querySelector: (selector) => document.body.querySelector(selector),

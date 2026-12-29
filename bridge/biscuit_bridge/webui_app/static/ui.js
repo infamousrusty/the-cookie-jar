@@ -386,6 +386,28 @@ function askAloud(text) {
 }
 
 /**
+ * Keep the size of an element until the key or the mouse button that is down now
+ * is up again. A press that takes a question back must still meet what it was
+ * aimed at: if the words became shorter at once, everything beside them would
+ * move away from under the pointer, and there would be no click.
+ */
+function holdStill(el) {
+  const { width, height } = el.getBoundingClientRect();
+  el.style.minWidth = width + "px";
+  el.style.minHeight = height + "px";
+  const ends = ["pointerup", "pointercancel", "keyup"];
+  const release = () => {
+    for (const end of ends) document.removeEventListener(end, release, true);
+    // The click comes right after the end of the press.
+    setTimeout(() => {
+      el.style.minWidth = "";
+      el.style.minHeight = "";
+    }, 0);
+  };
+  for (const end of ends) document.addEventListener(end, release, true);
+}
+
+/**
  * A button that asks once more before it acts: the first click arms it, the
  * second runs `onConfirm`. Every run takes its own two clicks: the button is
  * back to its first state before `onConfirm` starts, whatever comes of it.
@@ -426,7 +448,10 @@ export function confirmButton(label, confirmLabel, onConfirm, cls) {
     el.classList.remove("armed");
     askAloud("");
   };
-  el.addEventListener("blur", () => el.disarm());
+  el.addEventListener("blur", () => {
+    if (armed) holdStill(el);
+    el.disarm();
+  });
   // Safari takes the focus from a button that is pressed, and gives it to what
   // is around it. That is no leaving: it would end the question that is being
   // answered, before the click arrives.
