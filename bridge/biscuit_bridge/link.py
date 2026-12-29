@@ -17,7 +17,7 @@ import json
 import logging
 import random
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from enum import StrEnum
 from pathlib import Path
 
@@ -31,6 +31,9 @@ log = logging.getLogger("biscuit_bridge.link")
 
 # How long a release leaves the Biscuit to somebody else.
 RELEASE_SECONDS = 600.0
+# Whoever has it keeps it silent. One that this many searches in a row did not find has
+# been taken, and is taken back as soon as a search finds it again.
+MISSED_WHEN_TAKEN = 2
 
 
 class LinkState(StrEnum):
@@ -39,7 +42,7 @@ class LinkState(StrEnum):
     DISCONNECTED = "disconnected"
     CONNECTED = "connected"
     RECONNECTING = "reconnecting"
-    RELEASED = "released"
+    PENDING = "pending"  # released, and not back yet
 
 
 class RememberedLink:
@@ -101,6 +104,8 @@ class LinkKeeper:
         self._connected_at = -SOUND_AFTER
         self._fresh = False  # the next attempt is the first since the start
         self._released_until = 0.0
+        self._missed = 0  # searches in a row that did not find the released Biscuit
+        self._returned = asyncio.Event()
         self._attempts = 0  # since the link was last sound
         # Set while there is a link to restore; what `run` waits for.
         self._wanted = asyncio.Event()
@@ -109,7 +114,7 @@ class LinkKeeper:
     @property
     def released_for(self) -> float:
         """How many seconds the Biscuit is still left to somebody else."""
-        if self.state is not LinkState.RELEASED:
+        if self.state is not LinkState.PENDING:
             return 0.0
         return max(0.0, self._released_until - self._clock())
 
@@ -153,13 +158,31 @@ class LinkKeeper:
         self._enter(LinkState.DISCONNECTED)
 
     async def release(self, address: str) -> None:
-        """Leave the Biscuit to somebody else for a while, then take it back."""
+        """Leave the Biscuit to somebody else for a while, then take it back.
+
+        It is pending until there is a link again, however long that takes.
+        """
         await self.close()
         self._attempts = 0
         self.address = address
         self._released_until = self._clock() + RELEASE_SECONDS
-        self._enter(LinkState.RELEASED)
+        self._missed = 0
+        self._returned.clear()
+        self._enter(LinkState.PENDING)
         self._wanted.set()
+
+    def searched(self, found: Collection[str]) -> None:
+        """A search has found these addresses: is a released Biscuit back?"""
+        if not self.released_for:
+            return
+        if self.address.upper() not in {address.upper() for address in found}:
+            self._missed += 1
+        elif self._missed >= MISSED_WHEN_TAKEN:
+            log.info("the released Biscuit is back; connecting to it")
+            self._released_until = self._clock()
+            self._returned.set()
+        else:
+            self._missed = 0
 
     async def close(self) -> None:
         """End an attempt that is going on, and wait until it has let go."""
@@ -191,8 +214,9 @@ class LinkKeeper:
 
     async def _restore_link(self) -> None:
         failing = ""  # the cause last logged
-        if self.state is LinkState.RELEASED:
-            pause = self.released_for
+        if self.state is LinkState.PENDING:
+            await self._until_it_is_back(self.released_for)
+            pause = 0.0
         elif self._fresh:
             pause = 0.0
         else:
@@ -200,8 +224,6 @@ class LinkKeeper:
         self._fresh = False
         while True:
             await self._sleep(pause)
-            if self.state is LinkState.RELEASED:
-                self._enter(LinkState.RECONNECTING)
             try:
                 await self._connect(self.address)
             except BluetoothError as exc:
@@ -218,6 +240,17 @@ class LinkKeeper:
                 log.info("the link to the Biscuit is restored")
                 return
             pause = self._next_pause()
+
+    async def _until_it_is_back(self, most: float) -> None:
+        waits = [asyncio.ensure_future(self._sleep(most)), asyncio.ensure_future(self._back())]
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiting in waits:
+                waiting.cancel()
+
+    async def _back(self) -> None:
+        await self._returned.wait()
 
     def _next_pause(self) -> float:
         pause = pause_before(self._attempts, self._chance())

@@ -59,6 +59,7 @@ import aiohttp
 
 from . import __version__, handshake
 from .catalogue import INDEX, STOP_COMMANDS
+from .health import read_health
 from .heard import FINDS, MAX_ASKS, PLACES
 from .scan_state import IDLE, NOTHING_TOLD
 from .scans import TOPIC_IDS
@@ -238,6 +239,13 @@ def _scan_details(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _health(value: object) -> dict[str, str]:
+    """What the Biscuit says about itself, by the same rules as over the app's own link."""
+    if not isinstance(value, dict):
+        return {}
+    return read_health(json.dumps(value).encode("utf-8"))
+
+
 def _device(raw: object) -> dict[str, Any] | None:
     """One device, reduced to known fields of known types, or ``None``."""
     if not isinstance(raw, dict):
@@ -267,6 +275,9 @@ def _device(raw: object) -> dict[str, Any] | None:
         "seconds_since_seen": since,
         # For how long Home Assistant leaves it to whoever wants it (ADR-0038).
         "released_for": _count(raw.get("released_for")),
+        # Released and not back yet; an integration from before that knows the time only.
+        "pending": raw.get("pending") is True or _count(raw.get("released_for")) > 0,
+        "health": _health(raw.get("health")),
         # "" when that is not known, which is not idle.
         "scan_state": _text(raw.get("scan_state")) if scan["scan_known"] else "",
         **scan,

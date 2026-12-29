@@ -39,6 +39,7 @@ from .ble_transport import (
 from .catalogue import INDEX, STOP_COMMANDS
 from .commands import OTHER_BISCUIT, CommandError, catalogue_entry, normalised, plan
 from .config import BridgeConfig
+from .health import READ_SECONDS, read_health
 from .heard import EXPIRE_EVERY_SECONDS, HeardTable
 from .identity import device_words
 from .link import RELEASE_SECONDS, LinkKeeper, RememberedLink
@@ -207,11 +208,13 @@ class Runner:
         # live state (surfaced to the web UI and MQTT)
         self.devices: list[DiscoveredDevice] = []
         self.connected: str = ""
+        # What the connected Biscuit said about itself when it came back (health.py).
+        self.health: dict[str, str] = {}
         self.scan = ScanState()
         self.stops = OwedStops()  # for one Biscuit, also while it has no link
         self._stops_for = ""
         self.link = LinkKeeper(
-            self._open,
+            self._reopen,
             self._link_changed,
             remembered=RememberedLink(cfg.ble.link_state),
             restore=cfg.ble.auto_reconnect,
@@ -320,6 +323,7 @@ class Runner:
                 "released_for": round(self.link.released_for),
                 "restores": self.cfg.ble.auto_reconnect,
             },
+            "health": dict(self.health),
             "scan_state": self.scan.key,
             "min_rssi": self.min_rssi,
             "counts": dict(self.counts),
@@ -482,6 +486,7 @@ class Runner:
     async def _look(self) -> None:
         async with self._radio:
             self.devices = await discover(self.cfg.ble.discover_timeout)
+        self.link.searched([d.address for d in self.devices])
         self._search_worked()
         self.pub.publish_devices([d.as_dict() for d in self.devices])
 
@@ -779,6 +784,7 @@ class Runner:
             self._list_for(address)
             self._on_line(line)
 
+        self.health = {}  # it was another link's, perhaps another Biscuit's
         client = BiscuitBleClient(address, on_line=on_line, on_lost=self._link_lost)
         async with self._radio:
             try:
@@ -803,6 +809,21 @@ class Runner:
         self.connected = address
         self.pub.publish_connected(address)
         self.link.up(address)
+
+    async def _reopen(self, address: str) -> None:
+        """Have a link back, and read what the Biscuit says about itself."""
+        await self._open(address)
+        client = self._ble
+        if client is None:  # it ended in the same moment
+            return
+        try:
+            async with asyncio.timeout(READ_SECONDS):
+                told = read_health(await client.read_status())
+        except (BluetoothError, TimeoutError) as exc:
+            log.debug("the Biscuit's status could not be read: %s", exc)
+            return
+        if client is self._ble:
+            self.health = told
 
     def _link_lost(self) -> None:
         """The connected Biscuit has gone, or has let go of the link."""

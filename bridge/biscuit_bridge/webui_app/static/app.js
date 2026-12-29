@@ -963,6 +963,16 @@ function remoteShape(remote, catalogue) {
   ]);
 }
 
+/** What a Biscuit said about itself when it came back, in its own words; null when it said nothing. */
+function healthTable(health) {
+  const rows = Object.entries(health || {});
+  if (!rows.length) return null;
+  return h("div", {}, [
+    h("p", { class: "muted", text: "What the Biscuit said about itself when it came back:" }),
+    h("dl", { class: "details" }, rows.flatMap(([name, value]) => [h("dt", { text: name }), h("dd", { text: value })])),
+  ]);
+}
+
 /** The figures of one Biscuit behind Home Assistant, redrawn on every refresh. */
 function remoteFigures(d) {
   const link = linkState(d);
@@ -973,6 +983,8 @@ function remoteFigures(d) {
       stat("Scan", scanLabel(d.scan_state), isScanning(d.scan_state) ? "ok" : ""),
       ...countStats(d.counts),
     ]),
+    d.pending && !d.connected ? h("p", { class: "notice", text: d.name + " " + pendingText(d.released_for) }) : null,
+    healthTable(d.health),
     h("div", { class: "muted mono", text: d.address + (d.firmware ? " · firmware " + d.firmware : "") }),
     h("div", { class: "muted", text: (PATH_LABELS[d.connection_path] || PATH_LABELS.unknown) + (d.proxy ? " (" + d.proxy + ")" : "") }),
   ];
@@ -1095,10 +1107,7 @@ function waitingText(link) {
   if (link.state === "reconnecting") {
     return "Connecting to " + link.address + " again. The app keeps trying by itself, at least once a minute.";
   }
-  if (link.state === "released") {
-    const minutes = Math.max(1, Math.ceil(link.released_for / 60));
-    return link.address + " is released, so that the Biscuit's phone app or another program can use it. This app takes it back in " + (minutes === 1 ? "a minute" : minutes + " minutes") + ".";
-  }
+  if (link.state === "pending") return link.address + " " + pendingText(link.released_for);
   return "";
 }
 
@@ -1171,7 +1180,7 @@ function localCard(local, catalogue, refresh, notes, kept) {
   }
   const waiting = h("p", { class: "notice", attrs: { role: "status" } });
   if (!local.connected && local.link.address) {
-    const released = local.link.state === "released";
+    const released = local.link.state === "pending";
     children.push(waiting, h("div", { class: "row" }, [
       released ? linkButton("Connect now", { command: "connect", address: local.link.address }) : null,
       linkButton(released ? "Do not take it back" : "Stop trying", { command: "disconnect" }),
@@ -1193,11 +1202,14 @@ function localCard(local, catalogue, refresh, notes, kept) {
       // A question about a Biscuit that has gone is not one any more.
       if (next.connected !== local.connected) for (const each of el.querySelectorAll(".armed")) each.disarm();
       render(live, next.connected === local.connected
-        ? h("div", { class: "stat-grid" }, [
-          stat("Connected to", next.connected, "ok"),
-          stat("Scan", scanLabel(next.scan_state), isScanning(next.scan_state) ? "ok" : ""),
-          ...countStats(next.counts),
-        ])
+        ? [
+          h("div", { class: "stat-grid" }, [
+            stat("Connected to", next.connected, "ok"),
+            stat("Scan", scanLabel(next.scan_state), isScanning(next.scan_state) ? "ok" : ""),
+            ...countStats(next.counts),
+          ]),
+          healthTable(next.health),
+        ]
         // Only while a rebuild is held back: never leave old figures standing.
         : h("p", { class: "notice", text: "No longer connected to " + local.connected + "." }));
     }

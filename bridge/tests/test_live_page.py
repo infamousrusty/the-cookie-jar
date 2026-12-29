@@ -905,8 +905,8 @@ def test_a_stop_without_an_answer_is_not_said_to_have_failed(page):
         ({"connected": True, "available": False}, "connected"),
         ({"connected": False, "available": True, "released_for": 0}, "connection lost"),
         ({"connected": False, "available": False}, "not connected"),
-        ({"connected": False, "available": False, "released_for": 541}, "released for 10 min"),
-        ({"connected": False, "available": False, "released_for": 1}, "released for 1 min"),
+        ({"connected": False, "available": False, "pending": True, "released_for": 541}, "pending"),
+        ({"connected": False, "available": False, "pending": True, "released_for": 0}, "pending"),
     ],
 )
 def test_the_state_of_the_link_in_words(page, link, shown):

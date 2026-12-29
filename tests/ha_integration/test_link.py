@@ -32,6 +32,7 @@ from custom_components.the_cookie_jar.const import (
     OPT_KEEP_CONNECTED,
     OPT_MIN_RSSI,
     RELEASE_SECONDS,
+    STATUS_CHAR,
 )
 from custom_components.the_cookie_jar.core import pauses
 from custom_components.the_cookie_jar.link import LinkKeeper, Unreachable
@@ -259,6 +260,51 @@ async def test_it_can_be_left_to_somebody_else_for_a_while(radio):
     await radio.pass_time(10)
     assert radio.tried[1:] == [at + RELEASE_SECONDS + SETTLE]
     assert radio.keeper.held_off_for == 0
+
+
+async def test_it_is_pending_until_there_is_a_link_again(radio):
+    radio.up()
+    assert not radio.keeper.pending
+    radio.keeper.hold_off(RELEASE_SECONDS)
+    radio.keeper.ended(asked=True)
+    await radio.pass_time(RELEASE_SECONDS + 300)  # it never came back
+    assert (radio.keeper.held_off_for, radio.keeper.pending, radio.tried) == (0, True, [])
+    radio.advertises = True
+    await radio.pass_time(10)
+    assert (len(radio.tried), radio.keeper.pending) == (1, False)
+
+
+async def test_one_that_was_taken_is_connected_to_when_it_is_let_go_of(radio):
+    radio.up()
+    radio.keeper.hold_off(RELEASE_SECONDS)
+    radio.keeper.ended(asked=True)
+    radio.advertises = True
+    await radio.pass_time(15)  # the time to open the phone app
+    radio.advertises = False  # which has it now
+    await radio.pass_time(int(keeper.TAKEN_AFTER) + 30)
+    radio.advertises = True  # for a moment only: the phone app connects anew
+    await radio.pass_time(int(keeper.BACK_AFTER) - 2)
+    radio.advertises = False
+    await radio.pass_time(60)
+    assert radio.tried == []
+    radio.advertises, at = True, radio.now
+    await radio.pass_time(20)
+    assert len(radio.tried) == 1
+    assert keeper.BACK_AFTER <= radio.tried[0] - at <= keeper.BACK_AFTER + SETTLE + 2
+
+
+async def test_one_that_is_missed_for_a_moment_has_not_been_taken(radio):
+    radio.up()
+    radio.keeper.hold_off(RELEASE_SECONDS)
+    radio.keeper.ended(asked=True)
+    at = radio.now
+    for _ in range(10):
+        radio.advertises = True
+        await radio.pass_time(20)
+        radio.advertises = False
+        await radio.pass_time(int(keeper.TAKEN_AFTER) - 5)
+    assert radio.now - at < RELEASE_SECONDS
+    assert radio.tried == []
 
 
 async def test_that_ends_an_attempt_that_is_going_on(radio):
@@ -521,7 +567,7 @@ async def test_release_leaves_the_biscuit_alone_for_ten_minutes(hass, link, cloc
     conn.set_scan_state("sniffbt", "all")
     await press(hass, "release")
     assert (link.client.closed, link.client.writes) == (True, [])
-    assert state_of(hass, "sensor", "link") == "disconnected"
+    assert state_of(hass, "sensor", "link") == "pending"
     assert state_of(hass, "binary_sensor", "connectivity") == "off"  # at once
     told = device_summary(hass, entry)
     # The app's scans that take turns end with it: the next one would take it back.
@@ -530,6 +576,7 @@ async def test_release_leaves_the_biscuit_alone_for_ten_minutes(hass, link, cloc
     assert (len(link.clients), device_summary(hass, entry)["released_for"]) == (1, 10)
     await pass_time(hass, clock, 20)
     assert (len(link.clients), device_summary(hass, entry)["released_for"]) == (2, 0)
+    assert device_summary(hass, entry)["pending"] is False
     assert conn.connected is True
 
 
@@ -585,7 +632,7 @@ async def test_an_automation_that_is_stopped_does_not_leave_a_release_half_done(
     link.hold_closing.set()
     await turns()
     await pass_time(hass, clock, 5)
-    assert state_of(hass, "sensor", "link") == "disconnected"
+    assert state_of(hass, "sensor", "link") == "pending"
     assert state_of(hass, "binary_sensor", "connectivity") == "off"
     assert entry.runtime_data.released_for == RELEASE_SECONDS - 5
     await pass_time(hass, clock, RELEASE_SECONDS)
@@ -819,3 +866,17 @@ async def test_a_stop_is_not_overtaken_by_what_it_is_to_stop(hass, link):
     assert client.writes == [b"CMD:sniffprobe:", b"CMD:stopscan:"]
     assert client.closed is True and not conn.stops
     assert isinstance(late.exception(), RuntimeError)
+
+
+@pytest.mark.usefixtures("looks_all_the_time")
+async def test_what_it_says_about_itself_is_read_when_it_is_back(hass, link, clock):
+    entry = await set_up(hass)
+    assert device_summary(hass, entry)["health"] == {}  # it says nothing here
+    link.readable[STATUS_CHAR] = b'{"uptime": 61, "sd": true}'
+    await press(hass, "release")
+    assert device_summary(hass, entry)["pending"] is True
+    await pass_time(hass, clock, RELEASE_SECONDS + 10)
+    assert device_summary(hass, entry)["health"] == {"uptime": "61", "sd": "yes"}
+    # It is for the app's page: no entity has it.
+    assert not any("uptime" in str(state.as_dict()) for state in hass.states.async_all())
+    assert link.client.writes == []  # nothing is sent to it for that

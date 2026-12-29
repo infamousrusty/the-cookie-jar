@@ -86,7 +86,7 @@ export function isScanning(state) {
 /** How a Biscuit behind Home Assistant is doing, as [words, pill class]. */
 export function linkState(d) {
   if (d.connected) return ["connected", "ok"];
-  if (d.released_for > 0) return ["released for " + Math.ceil(d.released_for / 60) + " min", "warn"];
+  if (d.pending) return ["pending", "warn"];
   // For a short while after a loss the integration still counts it as there. Whether
   // it connects again by itself is an option.
   return [d.available ? "connection lost" : "not connected", "warn"];
@@ -96,8 +96,16 @@ export function linkState(d) {
 const LINK_STATES = {
   connected: ["connected", "ok"],
   reconnecting: ["reconnecting", "warn"],
-  released: ["released for now", "warn"],
+  pending: ["pending", "warn"],
 };
+
+/** What a released Biscuit is waited for, after its name. `seconds`: how long it is still left alone. */
+export function pendingText(seconds) {
+  const minutes = Math.ceil(seconds / 60);
+  return "is released, so that its phone app or another program can use it. " + (minutes > 0
+    ? "It is connected again as soon as whoever takes it lets go of it, or in " + (minutes === 1 ? "a minute." : minutes + " minutes.")
+    : "It has not come back yet, and is connected as soon as it is heard.");
+}
 
 /** How this app's own link is doing, as [words, pill class]. */
 export function ownLink(state) {

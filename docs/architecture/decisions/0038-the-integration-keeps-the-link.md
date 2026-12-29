@@ -75,7 +75,9 @@ a connection that the host already has. After a crash of Home Assistant its own 
 still there and belongs to nobody, and it has to take that one up again.
 
 **Release for 10 minutes** is a button on the device. It ends the connection and
-leaves the Biscuit alone for that time, so that the phone app can have it. When the
+leaves the Biscuit alone for that time, so that the phone app can have it. One that has
+been silent for half a minute was taken, and one that is then heard for ten seconds is back:
+it is connected again without waiting for the rest. *Link* is `pending` until then. When the
 phone still has it after ten minutes the Biscuit is silent, and nothing happens until
 it is let go. A command that is sent to it meanwhile takes it back, one from the app
 included: whoever acts last decides. One that was still connecting when the release was

@@ -553,8 +553,9 @@ takes.
   search and every catalogue `run` go through the runner's queue and planner,
   like every other command; the route runs only `run`, `connect`, `disconnect`,
   `release` and `discover`, and connects only to an address the bridge has found
-  or is going back to. While a lost link is being restored, or a Biscuit is
-  released for 10 minutes, the card says so and offers to stop that. The
+  or is going back to. While a lost link is being restored, or a released
+  Biscuit is pending, the card says so and offers to stop that. When a link comes back by
+  itself, the card shows what the Biscuit says about itself in its Status characteristic. The
   bridge searches by itself every `ble_discover_interval` seconds; **Search
   now** (`discover`, on a Bluetooth bridge only) asks for a search at once. A
   search runs beside the queue, one at a time and shared by whoever asks for

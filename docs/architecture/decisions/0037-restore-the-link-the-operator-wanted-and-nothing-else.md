@@ -49,7 +49,8 @@ Chosen option: 1.
   link was lost, also when it is back by then. One press starts the same choice
   again.
 - **Release for 10 minutes** leaves the Biscuit to another program and then takes
-  it back. Disconnect lets go of it for good.
+  it back: sooner if two searches in a row did not find it, so that somebody has had it,
+  and a later one does. The link is `pending` until it is back. Disconnect lets go of it for good.
 - `release` is taken wherever `disconnect` is, over MQTT too
   ([ADR-0036](0036-decide-by-class-who-may-use-a-command.md)): it sends nothing to
   the Biscuit, and the worst it does is to let go of it.

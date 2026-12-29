@@ -399,6 +399,7 @@ async def test_a_lost_link_is_said_at_once_and_restored_without_the_scan(bench, 
     # The clock was set again, and nothing else was started.
     assert [c[:10] for c in bench.biscuit.commands[sent:]] == ["TIME:SYNC:"]
     assert runner.scan.key == "idle"
+    await until(lambda: runner.state_snapshot()["health"] == {"status": "idle"})
 
     await runner.submit_command({"command": "disconnect"})
     await until(lambda: not bench.biscuit.connected)
@@ -434,7 +435,8 @@ async def test_what_runs_is_stopped_before_the_link_is_closed(bench, tmp_path, c
     else:
         await runner.submit_command({"command": closing, "address": ADDRESS})
         if closing == "disconnect":
-            await until(lambda: runner.link.state is LinkState.DISCONNECTED)
+            # The state is the operator's wish, and is there before the link has ended.
+            await until(lambda: not runner.connected)
         else:
             await until(lambda: runner.scan.key == "idle" and runner.connected)
     assert bench.biscuit.commands[sent] == "CMD:stopscan:"
@@ -553,7 +555,7 @@ async def test_a_released_biscuit_can_be_used_by_somebody_else(bench, tmp_path):
     await runner.submit_command({"command": "release"})
     await runner.submit_command({"command": "connect", "address": ADDRESS})
     await runner.submit_command({"command": "release"})
-    await until(lambda: runner.link.state is LinkState.RELEASED)
+    await until(lambda: runner.link.state is LinkState.PENDING)
     results = [c[1] for c in runner.pub.calls if c[0] == "publish_command_result"]
     assert results == [
         {"ok": False, "command": "release", "error": "not_connected"},
@@ -561,7 +563,7 @@ async def test_a_released_biscuit_can_be_used_by_somebody_else(bench, tmp_path):
         {"ok": True, "command": "release", "seconds": 600},
     ]
     assert runner.state_snapshot()["link"] == {
-        "state": "released",
+        "state": "pending",
         "address": ADDRESS,
         "released_for": 600,
         "restores": True,

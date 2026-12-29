@@ -7,7 +7,7 @@
 # module; a test (bridge/tests/test_core_sync.py) fails if the copies drift.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for f in audit.py board_links.py parser.py catalogue.py commands.py handshake.py heard.py identity.py legal.py onboarding.py pauses.py scans.py scan_state.py sighting.py stops.py stream.py; do
+for f in audit.py board_links.py parser.py catalogue.py commands.py handshake.py health.py heard.py identity.py legal.py onboarding.py pauses.py scans.py scan_state.py sighting.py stops.py stream.py; do
   cp "bridge/biscuit_bridge/$f" "custom_components/the_cookie_jar/core/$f"
 done
 echo "core synced to custom_components/the_cookie_jar/core/"

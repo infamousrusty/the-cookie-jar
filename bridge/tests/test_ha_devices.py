@@ -68,6 +68,8 @@ def biscuit(**overrides: Any) -> dict[str, Any]:
         "reachability": "connectable",
         "seconds_since_seen": 4.2,
         "released_for": 0,
+        "pending": False,
+        "health": {},
         "scan_state": "idle",
         "scan_known": True,
         "scan_told": "idle",
@@ -583,7 +585,7 @@ def test_for_how_long_a_biscuit_is_released_gets_through():
     async def scenario(fake, client, _server):
         fake.devices = [biscuit(released_for=541)]
         [device] = await client.devices()
-        assert device["released_for"] == 541
+        assert (device["released_for"], device["pending"]) == (541, True)
 
     run(scenario)
 
@@ -599,6 +601,8 @@ def test_devices_are_reduced_to_known_fields_of_known_types():
                 connection_path="teleport",
                 seconds_since_seen="soon",
                 released_for="ten minutes",
+                pending="yes",
+                health={"up": 3, "nested": {"a": 1}},
                 counts={"bt": -1, "ap": True, "sta": 2, "other": 9},
                 connected="yes",
                 attacks_enabled="on",  # only a real ``True`` enables it
@@ -614,7 +618,8 @@ def test_devices_are_reduced_to_known_fields_of_known_types():
         assert device["address"] == ""
         assert device["connection_path"] == "unknown"
         assert device["seconds_since_seen"] is None
-        assert device["released_for"] == 0
+        assert (device["released_for"], device["pending"]) == (0, False)
+        assert device["health"] == {"up": "3"}
         assert device["counts"] == {"bt": 0, "ap": 0, "sta": 2}
         assert device["connected"] is False
         assert device["attacks_enabled"] is False
@@ -1619,7 +1624,7 @@ class StubRunner:
             "devices": [{"address": "11:22:33:44:55:66", "name": "Local", "rssi": -60}],
             "connected": "",
             "link": {
-                "state": "released",
+                "state": "pending",
                 "address": "11:22:33:44:55:77",
                 "released_for": 599,
                 "restores": True,
@@ -1663,7 +1668,7 @@ def test_the_view_lists_both_paths_and_the_catalogue():
         ]
         assert body["local"]["problem"] == "discover: No Bluetooth adapters found."
         assert body["local"]["link"] == {
-            "state": "released",
+            "state": "pending",
             "address": "11:22:33:44:55:77",
             "released_for": 599,
             "restores": True,

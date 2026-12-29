@@ -212,6 +212,8 @@ def device_summary(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any] | 
         "seconds_since_seen": round(since, 1) if since is not None else None,
         # For how long it is still left to the phone app, or whoever wants it.
         "released_for": round(conn.released_for),
+        "pending": conn.pending,
+        "health": dict(conn.health),
         "scan_state": _text(conn.scan.key) or "idle",
         **_scan_details(conn),
         "counts": {kind: int(conn.counts.get(kind, 0)) for kind in ("bt", "ap", "sta")},

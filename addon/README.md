@@ -411,7 +411,7 @@ restart of the app.
   lost until you connect again.
 
 An automation can follow the **Biscuit link** entity: `connected`,
-`reconnecting`, `released` or `disconnected`.
+`reconnecting`, `pending` (released, and not back yet) or `disconnected`.
 
 ### If the app stops straight after starting
 

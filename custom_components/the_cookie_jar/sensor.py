@@ -67,7 +67,10 @@ class BiscuitLinkSensor(_BiscuitSensor):
 
     @property
     def native_value(self) -> str:
-        return "connected" if self._conn.connected else "disconnected"
+        if self._conn.connected:
+            return "connected"
+        # Released, and not back yet.
+        return "pending" if self._conn.pending else "disconnected"
 
 
 class BiscuitScanStateSensor(_BiscuitSensor):

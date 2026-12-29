@@ -14,7 +14,7 @@ Authoritative topic layout for the fleet. All topics are rooted at
 | `biscuit/<node_id>/observation/sta` | node→HA | 0 | no | JSON: one Wi-Fi station observation |
 | `biscuit/<node_id>/devices` | node→HA | 1 | yes | JSON: Biscuit devices discovered in range |
 | `biscuit/<node_id>/connected` | node→HA | 1 | yes | BLE address of the connected Biscuit (or empty) |
-| `biscuit/<node_id>/link` | node→HA | 1 | yes | the link to the Biscuit: `disconnected` / `connected` / `reconnecting` / `released` |
+| `biscuit/<node_id>/link` | node→HA | 1 | yes | the link to the Biscuit: `disconnected` / `connected` / `reconnecting` / `pending` |
 | `biscuit/<node_id>/scan` | node→HA | 1 | yes | scan state: `idle` / `wifi` / `bt`, or a catalogue key (see below) |
 | `biscuit/<node_id>/connection` | node→HA | 1 | yes | how this node's broker connection is protected: `tls-mutual` (verified TLS with a client certificate), `tls` (verified TLS), `local` (plain MQTT that stays inside the Home Assistant host, or on the bridge's own machine) or `plain` (plain MQTT across the local network, by the operator's opt-in) |
 | `biscuit/<node_id>/cmd` | HA→node | 1 | no | JSON command (see below) |
@@ -99,7 +99,9 @@ shown in the app's Live results only, and so is every single beacon of
     `connected` is empty meanwhile. How soon a loss is noticed is up to
     Bluetooth: at once when the Biscuit ends the link, and after the link's
     supervision timeout (some seconds) when it is switched off or out of range.
-  - `released`: a `release` left the Biscuit to another program for 10 minutes.
+  - `pending`: a `release` left the Biscuit to another program, and it is not back yet.
+    It is connected again after 10 minutes, or as soon as it has been gone and is found
+    again. It stays `pending` for as long as that takes.
   - `disconnected`: no link is wanted.
 - `scan`: `idle`; `wifi` or `bt` after `start_wifi_scan` or `start_bt_scan`; or the
   catalogue key of a scan started with `run` or from the app's interface, such as
