@@ -105,7 +105,7 @@ if [ "${wanted}" = auto ]; then
   # is better than an app whose pages are gone as well. The page says so.
   [ "${wanted}/${in_ssl}" != ssl/no ] || wanted=ssl_missing
 fi
-own_cert= own_key=
+own_cert="" own_key=""
 case "${wanted}" in
   ssl) ;;
   own | ssl_missing) own_cert="${own}/certificate.pem" own_key="${own}/key.pem" ;;
