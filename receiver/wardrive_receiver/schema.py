@@ -162,7 +162,7 @@ def _have_notes_filed_and_devices(db: sqlite3.Connection) -> None:
     db.execute("DROP TABLE IF EXISTS migration_state")
     say_all_filed(db, False)
     for name, columns in devices.TABLES.items():
-        db.execute(f"CREATE TABLE IF NOT EXISTS {name} {columns}")
+        db.execute(f"CREATE TABLE IF NOT EXISTS {name} {columns}")  # nosemgrep - constants
     devices.make_anew(db, device_key)
 
 
