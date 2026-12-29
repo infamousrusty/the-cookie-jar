@@ -710,7 +710,8 @@ class Live {
     if (!capabilities && this.radio.capabilities && this.goHome(this.radio.capabilities)) {
       await this.moveRadio(this.channel.hz);
     }
-    const { settings } = this.control;
+    // From the answer: the stream can still say that the radio is closed.
+    const { known: settings } = this.control;
     if (settings && !heard(passband(this.channel), { centre: settings.centre_hz, rate: settings.sample_rate_sps })) {
       this.fail({ message: "This radio does not receive " + formatFrequency(this.channel.hz) + "." });
     }

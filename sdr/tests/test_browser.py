@@ -246,10 +246,24 @@ def test_a_browser_that_keeps_no_cookie_is_told_so():
     run(check())
 
 
-def test_a_first_start_that_is_refused_is_made_with_what_the_radio_takes():
+def _late(delay_s):
+    """What the stream says comes later than the answer to a request that was made after it."""
+
+    def connect(ours):
+        theirs = ours.connect_to_server()
+        loop = asyncio.get_running_loop()
+        theirs.on_message(lambda message: loop.call_later(delay_s, ours.send, message))
+
+    return connect
+
+
+@pytest.mark.parametrize("delay_s", [0, 0.7])
+def test_a_first_start_that_is_refused_is_made_with_what_the_radio_takes(delay_s):
     async def check():
         async with console() as (_, desk, visit):
             person = await visit()
+            if delay_s:
+                await person.page.route_web_socket(re.compile("/stream$"), _late(delay_s))
             await person.open("alex", "#/console/" + desk.places["device_id"])
             frequency = person.field("Frequency (MHz)")
             await frequency.fill("2400")

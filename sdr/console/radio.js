@@ -303,7 +303,8 @@ export class Control {
       const part = this.wanted;
       this.wanted = null;
       const again = present !== null;
-      present ??= this.settings;
+      // Just after it was opened, the stream can still say that it is closed.
+      present ??= this.settings ?? this.known;
       if (!present) throw new Refused("not_running");
       try {
         const { run, revision } = present;

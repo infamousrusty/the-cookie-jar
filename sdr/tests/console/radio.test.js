@@ -153,6 +153,19 @@ test("a radio that was never open is asked what it takes, once", async (t) => {
   assert.equal(second.sent.length, 2);
 });
 
+test("a radio that was opened a moment ago can be tuned before the stream has said so", async (t) => {
+  const record = { capabilities: STICK, lease: null, status: {} };
+  const { control, sent } = page(t, record, { lease_id: "l_1" }, { configuration: { run: 1, revision: 1 } }, { run: 1, revision: 2 }, {});
+  await assert.rejects(control.change({ centre_hz: 5 }), { code: "not_running" });
+  await control.start({});
+  assert.equal(control.settings, null);
+  await control.change({ centre_hz: 145_000_000 });
+  assert.deepEqual(sent.at(-1)[2], { run: 1, revision: 1, centre_hz: 145_000_000 });
+  // After Stop it is closed, whatever the stream says.
+  await control.stop();
+  await assert.rejects(control.change({ centre_hz: 5 }), { code: "not_running" });
+});
+
 test("a slider that is dragged sends its last place, not every one on the way", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const record = running();
