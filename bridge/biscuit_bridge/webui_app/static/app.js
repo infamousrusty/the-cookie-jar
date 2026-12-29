@@ -6,8 +6,9 @@
 //     so `require-trusted-types-for 'script'` never trips.
 //   * No eval / new Function / inline handlers. The only scripts are this
 //     module and the modules it imports (ui.js, biscuits.js, live.js, data.js,
-//     mapview.js, map.js, settings.js, setup.js, changes.js, capture.js), served
-//     same-origin.
+//     mapview.js, map.js, settings.js, setup.js, changes.js, capture.js, radio.js),
+//     served same-origin. The radio's own pages are modules too, fetched from this
+//     app when one of them is opened (radio.js).
 //   * External navigation is scheme-checked before any href is set.
 //
 //   * Every write carries a custom header (see `api`), which the server
@@ -23,7 +24,8 @@
 // ADR-0028) is in live.js, and what is left to set up in Home Assistant
 // (ADR-0034) in setup.js. Settings are in settings.js, the release notes
 // ("What's new", ADR-0017) in changes.js, and recording a Biscuit's lines for
-// decoder development (ADR-0027) in capture.js.
+// decoder development (ADR-0027) in capture.js. The software radio beside the
+// bridge (ADR-0060) has a group of the menu to itself, in radio.js.
 
 import {
   api,
@@ -65,6 +67,7 @@ import { settingsView } from "./settings.js";
 import { restarting, setupHint, setupStep } from "./setup.js";
 import { changesView } from "./changes.js";
 import { captureView } from "./capture.js";
+import { isRadio, radioIs, radioNav, radioRoute } from "./radio.js";
 
 // ---------------------------------------------------------------------------
 // Information architecture (one nav; control/* + data/* + system)
@@ -113,6 +116,8 @@ for (const group of NAV) {
   for (const item of group.items) ROUTES.set(item.id, item);
 }
 const DEFAULT_ROUTE = "overview";
+// The radio's group comes after Control, where there is a radio.
+const groups = () => [...NAV.slice(0, 2), ...radioNav(), ...NAV.slice(2)];
 const NO_BISCUIT = "Home Assistant has no Biscuit set up. Add one there under Settings, Devices and services, The Cookie Jar.";
 
 // ---------------------------------------------------------------------------
@@ -1197,7 +1202,7 @@ async function devicesView(main) {
 // ---------------------------------------------------------------------------
 
 function buildNav(navEl, activeId) {
-  const groups = NAV.map((group) => {
+  const built = groups().map((group) => {
     const children = [];
     if (group.label) children.push(h("div", { class: "nav-group-label", text: group.label }));
     for (const item of group.items) {
@@ -1211,16 +1216,20 @@ function buildNav(navEl, activeId) {
     }
     return h("div", { class: "nav-group" }, children);
   });
-  render(navEl, groups);
+  render(navEl, built);
 }
 
-/** The route and its parameters: "#/data/observations?radio_type=BLE". */
+/**
+ * The route and its parameters: "#/data/observations?radio_type=BLE". `id` is the route's
+ * place in the menu, which for a page of the radio is not all of its address.
+ */
 function currentRoute() {
   const raw = (location.hash || "").replace(/^#\/?/, "");
   const cut = raw.indexOf("?");
   const id = cut < 0 ? raw : raw.slice(0, cut);
   const params = new URLSearchParams(cut < 0 ? "" : raw.slice(cut + 1));
-  return ROUTES.has(id) ? { id, params } : { id: DEFAULT_ROUTE, params: new URLSearchParams() };
+  const route = ROUTES.get(id) || radioRoute(id);
+  return route ? { id: route.id, route, params } : { id: DEFAULT_ROUTE, route: ROUTES.get(DEFAULT_ROUTE), params: new URLSearchParams() };
 }
 
 /**
@@ -1242,10 +1251,11 @@ function receiverOffView(label) {
 }
 
 let navigations = 0;
+// What the page that is shown has to end when it is left, if it said so.
+let leavePage = null;
 
 async function routeTo(main, navEl) {
-  const { id, params } = currentRoute();
-  const route = ROUTES.get(id);
+  const { id, route, params } = currentRoute();
   const mine = ++navigations;
   const current = () => mine === navigations;
   buildNav(navEl, id);
@@ -1259,8 +1269,13 @@ async function routeTo(main, navEl) {
     if (!current()) return;
     if (receiver.ok && receiver.data.enabled === false) view = () => receiverOffView(route.label);
   }
+  if (leavePage) leavePage();
+  leavePage = null;
   render(main, page);
-  const result = view(page, params);
+  // A page that keeps something going says how it ends. If it says so after it was left,
+  // that is now.
+  const visit = { onLeave: (end) => (current() ? (leavePage = end) : end()) };
+  const result = view(page, params, visit);
   // A view either renders into the page itself (async, live) or returns nodes.
   if (result && result.then) {
     await result;
@@ -1273,14 +1288,16 @@ async function routeTo(main, navEl) {
   document.title = "The Cookie Jar — " + route.label;
 }
 
+/** What the app says about itself when the page opens: its name, and whether it has a radio. */
 async function loadNodeName(statusEl) {
-  // Not fatal when it fails: the header label is cosmetic.
+  // Not fatal when it fails: the header label is cosmetic, and the radio's pages are missing.
   const r = await api("GET", "api/overview");
-  if (!r.ok) return;
+  if (!r.ok) return false;
   const s = r.data;
   statusEl.textContent = [s.name || "node", s.transport, s.version ? "version " + s.version : ""]
     .filter(Boolean)
     .join(" · ");
+  return radioIs(s.radio);
 }
 
 // ---------------------------------------------------------------------------
@@ -1291,7 +1308,7 @@ function main() {
   const view = document.getElementById("view");
   const nav = document.getElementById("nav");
   const status = document.getElementById("node-status");
-  loadNodeName(status);
+  const known = loadNodeName(status);
   // With large text the name takes two lines. What keeps clear of it asks for
   // the height it has.
   const header = document.querySelector(".app-header");
@@ -1334,7 +1351,10 @@ function main() {
     view.focus();
   });
   if (!location.hash) location.replace("#/" + DEFAULT_ROUTE);
-  go();
+  // An address of the radio means nothing before the app has said whether it has one. Every
+  // other page is shown at once, and the menu gets the radio's group when that is known.
+  if (isRadio(location.hash.replace(/^#\/?/, ""))) known.then(go);
+  else go().then(() => known).then((radio) => radio && buildNav(nav, currentRoute().id));
 }
 
 main();

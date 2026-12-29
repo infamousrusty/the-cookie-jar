@@ -699,6 +699,20 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
 - **Bigger answers.** Data calls may return up to 2 MiB (the other admin
   calls stay at 256 KiB).
 
+### Radio
+
+The group **Radio** is there where the app can be given a USB stick. **Set up** lists the
+sticks and switches the radio on and off, which starts the app again
+(`GET api/radio`, `POST api/radio/use`, `POST api/radio/off`). With the radio on, the
+group also has the pages of the [software radio](sdr/README.md#the-console): Receivers,
+Scanner, Activity, Bookmarks, Band plans and Hardware.
+
+These pages are the platform's own modules (`sdr/console/`), which the app serves and loads
+when one of them is opened. They talk to `api/radio/v1/…`, which the app passes on to the
+radio, and to one WebSocket. All of it is for administrators only. A page of the radio cannot
+bring down the rest of the interface: if it cannot be loaded, it says so in its own place.
+[The radio in the app](sdr/IN_THE_APP.md) has the rest.
+
 ### Map and saved searches
 
 Stage 2, second part.

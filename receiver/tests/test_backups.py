@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shlex
 import sqlite3
 import threading
 import time
@@ -494,10 +493,11 @@ def test_the_app_names_these_commands_to_the_supervisor(monkeypatch):
     assert manifest.get("backup", "hot") == "hot"
     asked = []
     monkeypatch.setattr(cli, "_hook", lambda command, socket: asked.append((command, socket)) or 0)
-    for hook in ("backup_pre", "backup_post"):
-        program, *arguments = shlex.split(manifest[hook])
-        assert f" /{program.lstrip('/')}" in (addon / "Dockerfile").read_text(encoding="utf-8")
-        assert main(arguments) == 0
+    script = (addon / "backup.sh").read_text(encoding="utf-8")
+    for hook, side in (("backup_pre", "begin"), ("backup_post", "end")):
+        assert manifest[hook] == f"/backup.sh {side}"
+        assert f'"${{programs}}/wardrive-receiver" backup-{side}\n' in script.replace(" ;;", "")
+        assert main([f"backup-{side}"]) == 0
     assert asked == [("backup-begin", AdminConfig().socket), ("backup-end", AdminConfig().socket)]
 
 

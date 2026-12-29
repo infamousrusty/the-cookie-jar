@@ -12,6 +12,7 @@ from msgspec import Meta
 
 from ..contracts import ContractError, Part, decode, encode
 from ..contracts.base import PLAIN, Code, Private
+from ..contracts.base import whole as pattern_of
 from ..interface import accounts as a
 from ..interface.operations import Operation
 
@@ -94,12 +95,33 @@ class Status(Part, frozen=True, kw_only=True):
     administrators: int
 
 
+class BackupWish(Private, frozen=True, kw_only=True):
+    """A backup that something asks for again and again."""
+
+    #: How many of the backups that were asked for stay, the new one among them. 0: all.
+    keep: Annotated[int, Meta(ge=0, le=100)] = 0
+
+
 class BackupFile(Part, frozen=True, kw_only=True):
     """Where a backup lies."""
 
     path: str
 
 
+class Person(Private, frozen=True, kw_only=True):
+    """Somebody who has signed in to Home Assistant."""
+
+    #: The id that they have there.
+    person_id: Annotated[str, Meta(pattern=pattern_of(r"[A-Za-z0-9_-]{1,64}"))]
+    #: The name that they have there, for people to read.
+    name: Annotated[str, Meta(max_length=200, pattern=PLAIN)] = ""
+
+
+#: By this ``api`` gets a sign-in for somebody whom the app has let in. No request from
+#: outside leads to it.
+ENTER: Final = Operation(
+    "house.enter", "POST", "", "Come in from Home Assistant", None, takes=Person, gives=a.Me
+)
 #: What only ``sdrctl`` on the machine can ask, over a socket of its own.
 LOCAL_OPERATIONS: Final[dict[str, Operation]] = {
     operation.name: operation
@@ -114,7 +136,15 @@ LOCAL_OPERATIONS: Final[dict[str, Operation]] = {
             takes=NewAdministrator,
             gives=a.User,
         ),
-        Operation("local.backup", "POST", "", "Back the database up", None, gives=BackupFile),
+        Operation(
+            "local.backup",
+            "POST",
+            "",
+            "Back the database up",
+            None,
+            takes=BackupWish,
+            gives=BackupFile,
+        ),
     )
 }
 

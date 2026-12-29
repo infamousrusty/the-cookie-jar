@@ -1100,8 +1100,9 @@ def test_the_spectra_of_a_machine_elsewhere(tmp_path):
                 node_id=node_id,
                 key=secret,
             )
-            (tmp_path / "shed").mkdir()
-            with another_machine(tmp_path / "shed") as paths:
+            # A short name: the path of a socket has 107 characters at the most.
+            (tmp_path / "s").mkdir()
+            with another_machine(tmp_path / "s") as paths:
                 async with Machine(paths, key) as machine, page(p, admin) as one:
                     machine.plug(**SIGNAL)
                     seen = await one.told(stream.RadioNow)

@@ -1,10 +1,11 @@
 """How this app reaches the Home Assistant Supervisor, and what it asks of it.
 
-It asks three things: the MQTT service it announces (``mqtt_service``), its version
-(``installed_version``, on which rests whether the interface knows who is an
-administrator), and, once for each installation, an entry for this app in Home
-Assistant's sidebar (``offer_sidebar_entry``). The Supervisor also passes the app's
-connection to Home Assistant on (``ha_devices.py``), which takes the same ways.
+It asks for the MQTT service that the Supervisor announces (``mqtt_service``); for its
+version (``installed_version``, on which rests whether the interface knows who is an
+administrator); once for each installation, for an entry for this app in Home Assistant's
+sidebar (``offer_sidebar_entry``); and, where somebody wants the radio, for the stick that
+goes with it (``radio_sticks.py``). The Supervisor also passes the app's connection to Home
+Assistant on (``ha_devices.py``), which takes the same ways.
 
 A broker app that provides MQTT on a Home Assistant host registers its
 address and a shared account with the Supervisor; apps that declare the
@@ -196,7 +197,7 @@ def mqtt_service(access: Access, *, timeout: float = TIMEOUT) -> MqttService:
     """Return the announced MQTT service, or raise :class:`ServiceUnavailable`."""
     if not access.ways:
         raise ServiceUnavailable(NO_SUPERVISOR)
-    status, body = _exchange(access, "GET", SERVICE_PATH, timeout)
+    status, body = ask(access, "GET", SERVICE_PATH, timeout)
     if status in (401, 403):
         raise ServiceUnavailable(FORBIDDEN, f"HTTP {status}")
     if status == 400:
@@ -216,7 +217,7 @@ def installed_version(access: Access, *, timeout: float = TIMEOUT) -> tuple[int,
     """
     if not access.ways:
         raise ServiceUnavailable(NO_SUPERVISOR)
-    status, body = _exchange(access, "GET", INFO_PATH, timeout)
+    status, body = ask(access, "GET", INFO_PATH, timeout)
     if status != 200:
         raise ServiceUnavailable(UNREACHABLE, f"HTTP {status}")
     found = _VERSION.match(str(_entry(body).get("supervisor")))
@@ -300,7 +301,7 @@ def offer_sidebar_entry(access: Access, done: Path, *, timeout: float = TIMEOUT)
         log.warning("sidebar entry not switched on: cannot write %s (%s)", done, err.strerror)
         return False
     try:
-        status, _ = _exchange(access, "POST", OWN_OPTIONS_PATH, timeout, {"ingress_panel": True})
+        status, _ = ask(access, "POST", OWN_OPTIONS_PATH, timeout, {"ingress_panel": True})
         problem = "" if status == 200 else f"HTTP {status}"
     except NotAsked as err:
         problem = str(err)
@@ -356,8 +357,14 @@ def _connect(access: Access, timeout: float) -> tuple[http.client.HTTPConnection
     raise NotAsked(UNREACHABLE, failed)
 
 
-def _exchange(
-    access: Access, method: str, path: str, timeout: float, body: dict | None = None
+def ask(
+    access: Access,
+    method: str,
+    path: str,
+    timeout: float,
+    body: dict | None = None,
+    *,
+    limit: int = MAX_RESPONSE_BYTES,
 ) -> tuple[int, bytes]:
     """One request to the Supervisor: the answer's status, and the start of its body."""
     connection, way = _connect(access, timeout)
@@ -372,7 +379,7 @@ def _exchange(
         connection.request(method, path, body=payload, headers=headers)
         response = connection.getresponse()
         try:
-            return response.status, response.read(MAX_RESPONSE_BYTES + 1)
+            return response.status, response.read(limit + 1)
         finally:
             # A capped read can stop short of the end, and an answer without
             # a length hands the socket to the response: close it here, not

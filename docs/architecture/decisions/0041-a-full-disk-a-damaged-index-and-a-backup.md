@@ -99,7 +99,7 @@ for on a nearly full disk, and gives the lock back in between. If the disk has n
 step, the step gets smaller, down to one observation.
 
 **During a backup nothing is written** (`service/hold.py`). `backup_pre` runs
-`wardrive-receiver backup-begin` in the app's container. It lets the upload that is being
+`wardrive-receiver backup-begin` in the app's container (`addon/backup.sh`). It lets the upload that is being
 stored finish, empties the write-ahead log and holds every change until `backup_post` runs
 `backup-end`. Uploads get `503 backup_running` and are sent again by the node. Reading goes
 on. A change of several steps is in the backup as a whole or not at all. Two rules keep the hold from doing harm:

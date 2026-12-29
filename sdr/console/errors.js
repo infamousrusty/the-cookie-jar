@@ -5,6 +5,8 @@
 
 "use strict";
 
+import { place } from "./place.js";
+
 const ERRORS = {
   bad_frame: "The platform sent something that this page does not understand. Load the page again.",
   bad_record: "That was not understood. Check what you have typed.",
@@ -52,6 +54,17 @@ const ERRORS = {
   not_renewed: "Nobody held on to this radio, so it was closed.",
 };
 
+/** The same in the app of Home Assistant, where that is something else. */
+const IN_HOUSE = {
+  not_signed_in: "Home Assistant has not said who you are. Open the app from its sidebar again.",
+  not_allowed: "The radio is for administrators of Home Assistant.",
+  password_needed: "This was not confirmed.",
+  held_by_system: "Another program or driver of this machine has this radio. Stop the other app that uses it, or plug the stick in again.",
+  no_permission: "Home Assistant has not opened this stick to the app. Choose it again under Set up.",
+  not_enabled: "Put this radio into service first, under Hardware.",
+  notice_needed: "Somebody has to accept the notice about listening first. It is under Band plans.",
+};
+
 /** What says more than the code does. */
 const DETAILS = {
   "not_for_everyone correction_ppm":
@@ -62,5 +75,6 @@ const DETAILS = {
 export function errorText(code, detail = "") {
   const more = code + " " + detail;
   if (Object.hasOwn(DETAILS, more)) return DETAILS[more];
+  if (place.inHouse && Object.hasOwn(IN_HOUSE, code)) return IN_HOUSE[code];
   return Object.hasOwn(ERRORS, code) ? ERRORS[code] : "The platform refused this.";
 }

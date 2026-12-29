@@ -457,7 +457,8 @@ is in [ADR-0043](../docs/architecture/decisions/0043-what-people-wrote-lies-besi
 ### Backups
 
 The app is backed up while it runs. The Supervisor runs `backup-begin` in it before it copies
-the files and `backup-end` after that (`backup_pre` and `backup_post` in `addon/config.yaml`).
+the files and `backup-end` after that (`addon/backup.sh`, which `backup_pre` and `backup_post` in
+`addon/config.yaml` name).
 In between the receiver writes nothing, so the index in the backup is whole, and the archive
 and the list of nodes are of the same moment. An upload that is being stored is finished
 first, for up to a minute. Reading goes on, and everything that would change something gets

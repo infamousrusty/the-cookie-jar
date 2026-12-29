@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import os
 import resource
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -32,7 +33,7 @@ from cookie_jar_sdr.store import (
     notices,
     signals,
 )
-from cookie_jar_sdr.store.database import restore
+from cookie_jar_sdr.store.database import is_sound, restore, settle
 from cookie_jar_sdr.store.migrate import MIGRATIONS, MigrationError, statements
 from cookie_jar_sdr.store.times import now_us
 
@@ -204,6 +205,21 @@ def test_no_backup_and_no_change_without_a_migration(tmp_path):
     with_database(tmp_path, lambda store: store.run(names))
     assert not (tmp_path / "backups").exists()
     assert (tmp_path / "sdr.db").read_bytes() == filled_at
+
+
+@pytest.mark.parametrize(("keep", "left"), [(0, 4), (1, 1), (2, 2), (9, 4)])
+def test_of_the_backups_that_something_asks_for_again_and_again_few_stay(tmp_path, keep, left):
+    async def again_and_again(store):
+        made = [await store.backup() for _ in range(3)]
+        for number, path in enumerate(made):
+            os.utime(path, (number, number))
+        other = made[0].with_name("before-v1-x.db")
+        other.touch()
+        return [*made, await store.backup(keep)], other
+
+    made, other = with_database(tmp_path, again_and_again)
+    assert [path for path in made if path.exists()] == made[-left:]
+    assert other.exists()
 
 
 def test_three_backups_of_migrations_are_kept_and_all_made_by_hand(tmp_path):
@@ -398,6 +414,153 @@ def test_after_a_restore_every_machine_needs_a_yes_again(tmp_path):
     )
 
 
+HERE, ELSEWHERE = "a" * 32, "b" * 32
+
+
+def _trusting(folder: Path, name: str = "Shed") -> None:
+    """A machine that is let in, a token, a notice that is accepted, and a sign-in."""
+
+    async def fill(store):
+        def add(connection):
+            user_id = add_alex(connection) if not accounts.users(connection) else None
+            node = nodes.add_remote(
+                connection, name, name.encode() * 8, software="", machine="", now_us=now_us()
+            )
+            nodes.admit(connection, node.node_id)
+            if user_id:
+                connection.execute(
+                    "INSERT INTO notices VALUES ('listening', 1, ?, ?, 'alex')", (now_us(), user_id)
+                )
+
+        await store.run(add)
+
+    with_database(folder, fill)
+
+
+def _trust(folder: Path) -> tuple[dict[str, str], int, int, int]:
+    def state(connection):
+        machines = {row.name: row.admission.value for row in nodes.rows(connection)}
+        count = [
+            connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            for table in ("notices", "sign_ins")
+        ]
+        restores = connection.execute(
+            "SELECT count(*) FROM audit WHERE action = 'store.restore'"
+        ).fetchone()[0]
+        return machines, *count, restores
+
+    return with_database(folder, lambda store: store.run(state))
+
+
+def _put_back(folder: Path, backup: Path, *, settled: bool = True) -> None:
+    """As the Supervisor does it: everything is deleted, and then copied from the backup."""
+    shutil.rmtree(folder)
+    shutil.copytree(backup, folder)
+    if not settled:
+        (folder / "settled").unlink(missing_ok=True)
+
+
+def test_a_backup_that_somebody_else_puts_back_is_noticed_once(tmp_path):
+    """A machine that was shut out since would be let in again, and nobody would know."""
+    live, backup = tmp_path / "live", tmp_path / "backup"
+    settle(live, HERE, None)
+    _trusting(live)
+    before = _trust(live)
+    assert before == ({"Shed": "admitted"}, 1, 1, 0)
+    # Each start, and an update, which keeps the data.
+    settle(live, HERE, None)
+    settle(live, HERE, None)
+    assert _trust(live) == before
+    shutil.copytree(live, backup)
+
+    _put_back(live, backup)
+    settle(live, ELSEWHERE, None)
+    after = ({"Shed": "pending"}, 0, 0, 1)
+    assert _trust(live) == after
+    # What an administrator decides now holds.
+    _trusting(live, "Roof")
+    settle(live, ELSEWHERE, None)
+    assert _trust(live)[0] == {"Shed": "pending", "Roof": "admitted"}
+
+
+def test_a_database_that_never_settled_is_doubted(tmp_path):
+    _trusting(tmp_path)
+    settle(tmp_path, HERE, None)
+    assert _trust(tmp_path) == ({"Shed": "pending"}, 0, 0, 1)
+
+
+@pytest.mark.parametrize("content", [b"", b"\xff\xfe", b"a" * 31])
+def test_a_mark_that_is_damaged_counts_as_none(tmp_path, content):
+    settle(tmp_path, HERE, None)
+    _trusting(tmp_path)
+    (tmp_path / "settled").write_bytes(content)
+    settle(tmp_path, HERE, None)
+    assert _trust(tmp_path)[0] == {"Shed": "pending"}
+    assert (tmp_path / "settled").read_text() == HERE
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_a_copy_takes_the_place_of_a_damaged_database_and_is_doubted_too(tmp_path, missing):
+    _trusting(tmp_path)
+    copy = with_database(tmp_path, lambda store: store.backup())
+    settle(tmp_path, HERE, copy)
+    assert _trust(tmp_path)[3] == 1
+    if missing:
+        (tmp_path / "sdr.db").unlink()
+    else:
+        (tmp_path / "sdr.db").write_bytes(b"x" * 9000)
+    replaced = settle(tmp_path, HERE, copy)
+    assert (replaced is None) == missing
+    assert _trust(tmp_path) == ({"Shed": "pending"}, 0, 0, 1)
+
+
+@pytest.mark.parametrize("step", ["disk", "rename"])
+def test_what_stops_half_way_is_done_again_at_the_next_start(tmp_path, monkeypatch, step):
+    _trusting(tmp_path)
+    if step == "disk":
+        monkeypatch.setattr(database.audit, "add_local", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            settle(tmp_path, HERE, None)
+        monkeypatch.undo()
+        # All of it or nothing, and no mark that says that it was done.
+        assert _trust(tmp_path) == ({"Shed": "admitted"}, 1, 1, 0)
+    else:
+
+        def stop(*_: object) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(Path, "replace", stop)
+        with pytest.raises(StoreError, match="No space left"):
+            settle(tmp_path, HERE, None)
+        monkeypatch.undo()
+        assert _trust(tmp_path)[0] == {"Shed": "pending"}
+    assert not (tmp_path / "settled").exists()
+    settle(tmp_path, HERE, None)
+    assert _trust(tmp_path)[0] == {"Shed": "pending"}
+    assert (tmp_path / "settled").read_text() == HERE
+
+
+def test_nothing_settles_beside_a_controller_or_in_what_cannot_be_read(tmp_path):
+    async def meanwhile(_):
+        with pytest.raises(StoreError, match="another process"):
+            settle(tmp_path, HERE, None)
+
+    with_database(tmp_path, meanwhile)
+    (tmp_path / "sdr.db").write_bytes(b"x" * 9000)
+    with pytest.raises(StoreError):
+        settle(tmp_path, HERE, None)
+    assert not (tmp_path / "settled").exists()
+
+
+def test_a_database_of_a_newer_program_is_not_touched(tmp_path):
+    _trusting(tmp_path)
+    with contextlib.closing(sqlite3.connect(tmp_path / "sdr.db")) as newer:
+        newer.execute("PRAGMA user_version = 99")
+    with pytest.raises(StoreError, match="version 99"):
+        settle(tmp_path, HERE, None)
+    assert not (tmp_path / "settled").exists()
+
+
 @pytest.mark.parametrize("damaged", [False, True])
 def test_a_log_of_the_old_database_does_not_reach_the_restored_one(tmp_path, damaged):
     """After a crash the last changes are in a file beside the database."""
@@ -425,6 +588,43 @@ def test_a_log_of_the_old_database_does_not_reach_the_restored_one(tmp_path, dam
     if not damaged:
         with contextlib.closing(sqlite3.connect(replaced)) as connection:
             assert connection.execute("SELECT count(*) FROM theirs").fetchone() == (0,)
+
+
+def test_whether_a_database_is_whole(tmp_path):
+    """Files that were copied while a program wrote to them may not belong together."""
+    folder, path = tmp_path / "state", tmp_path / "state" / "sdr.db"
+    folder.mkdir()
+    assert not is_sound(folder)
+    path.touch()
+    assert not is_sound(folder)
+    path.unlink()
+
+    async def while_it_is_open(store):
+        await store.run(lambda c: add_alex(c))
+        assert (folder / "sdr.db-wal").stat().st_size > 0
+        return is_sound(folder)
+
+    assert with_database(folder, while_it_is_open)
+    assert is_sound(folder)
+    whole = path.read_bytes()
+
+    def after(change: Callable[[sqlite3.Connection], object]) -> bool:
+        path.write_bytes(whole)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            connection.execute("PRAGMA ignore_check_constraints = ON")
+            change(connection)
+            connection.commit()
+        return is_sound(folder)
+
+    assert after(lambda c: c.execute("PRAGMA user_version = 99"))  # of a newer program
+    assert not after(lambda c: c.execute("PRAGMA application_id = 1"))
+    assert not after(lambda c: c.execute("UPDATE users SET role = 'king'"))
+    assert not after(lambda c: c.execute("DELETE FROM users"))  # what belonged to them stays
+    path.write_bytes(whole[: 4096 * 3])
+    assert not is_sound(folder)
+    path.write_bytes(b"no database at all" * 1000)
+    assert not is_sound(folder)
+    assert [file.name for file in folder.iterdir() if "partial" in file.name] == []
 
 
 def test_what_cannot_be_restored_changes_nothing(tmp_path):

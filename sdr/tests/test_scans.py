@@ -596,7 +596,7 @@ def test_only_the_scanner_gets_to_its_socket(monkeypatch, caplog):
                     await way.connect(path=link.SCANNER_PATH)
 
     run(check())
-    assert "refused user 12345 at controller.sock" in caplog.text
+    assert "refused user 12345 at scanner/controller.sock" in caplog.text
 
 
 def test_the_scanner_can_do_nothing_but_its_work(caplog):

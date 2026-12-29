@@ -56,9 +56,10 @@ notice about listening, the choice of a band plan and every change of the one in
 | A page of another site that uses the open sign-in | *Now*: the cookie stays with this site, and a request that changes something, or opens the stream, must come from a page of the console. Only the names and addresses of the machine itself are answered, so no page can point its own name here | |
 | Text that becomes part of the page, such as the name of a radio | *Now*: the page is built from text and never from markup, and the browser is told to run nothing but the files of the console, to load nothing from elsewhere and to show the page in no other one | |
 | A file with bookmarks that comes from somebody else | *Now*: read by the console, checked by the platform like every other request, taken as a whole or not at all. It is not even read for anybody but an operator, or an administrator for band plans, has at most 8 MiB, and is checked beside the other work, one at a time. In tables that are saved, whatever a spreadsheet would run at the beginning of a cell has a `'` before it, also after a semicolon, where many countries begin a new cell ([CWE-1236](https://cwe.mitre.org/data/definitions/1236.html)) | A name or note can still mislead a person. Whoever tells a spreadsheet to divide a table at some other sign can make it run what follows that sign |
-| A stolen database or backup | *Now*: passwords as scrypt, sign-ins and tokens as SHA-256 of 256 random bits; no sign-ins in a backup, and no tokens and no accepted notices after a restore | Names, roles and the log can be read. A restore brings back accounts and passwords of that time |
+| A stolen database or backup | *Now*: passwords as scrypt, sign-ins and tokens as SHA-256 of 256 random bits; no sign-ins in a backup, and no tokens and no accepted notices after a restore, also after one by Home Assistant | Names, roles and the log can be read. A restore brings back accounts and passwords of that time |
 | Flooding with requests | *Now*: a pace for each address, 64 KiB and ten seconds for a body, more only for whoever is signed in and two at a time, two password hashes at a time, 20 refusals of strangers in the audit log in a minute. Limits for the streams, the views and the points in a second of each person, so nobody can take a radio's spectrum away from the others. No more frames than a page has drawn. A node that sends what nobody asked for is slowed down | Without `web` in front nothing limits the number of open connections |
 | Reading the log of a service | *Now*: what the HTTP library says about a broken request is left out, because it can hold a cookie | |
+| The key of a machine near the antenna is stolen | *Now*: `uplink` alone can read it. It has no radio and no samples, and what works on them has no key and no network | Whoever has it speaks for this machine until an administrator shuts it out |
 | Somebody with the right of root on the machine | None. They have the database | Everything |
 | A full disk | *Now*: reading goes on, changes are refused, and `/health` says so. Limits by age and size; recording stops first | |
 
@@ -82,7 +83,7 @@ forgotten. Everybody who may sign in can read it.
 the password, and a band plan says which bands are meant for everybody. What the plan calls
 private or unsettled, or does not name, is silent
 ([ADR-0058](../architecture/decisions/0058-let-people-hear-and-keep-only-what-is-meant-for-everyone.md)).
-No plan comes with the platform yet, so an administrator has to make one. Sound is never
+The plan for the United Kingdom comes with the platform, and an administrator has to choose it. Sound is never
 stored: it goes to whoever listens and is gone. The audit log says who began to listen to
 which radio, and not to what frequency.
 
@@ -102,3 +103,33 @@ the addressee of a message that one is not meant to receive, and about disclosin
 How it applies to aircraft, ships, sensors and pagers **is not settled here**. It
 belongs to the project's [legal review](../ROADMAP.md) before the first beta, with
 the data protection assessment.
+
+## 6. Inside the app
+
+*Now*: in [The Cookie Jar app](IN_THE_APP.md) the services share a container with the
+bridge, which holds the credentials for Home Assistant and the broker. These walls stand
+between them, and each holds without the others:
+
+| Wall | What it does | Tested by |
+| --- | --- | --- |
+| Users | Each service has a user of its own, no right of root and no capability. `/run`, with the app's own connections in it, is closed to them. Only the controller's user can read the radio's database | the start-up test of the image |
+| AppArmor | One profile for four services, another for `agent` and a third for `gate`. Unix sockets only, and for `agent` the messages of the kernel about USB, for `gate` its port. None of the app's files, options or keys, no Home Assistant folder, no other program, so no shell | rule by rule in `test_addon_apparmor.py`, and the start-up test |
+| Seccomp | A service gives up every kind of socket that it does not need, before it does anything else. That holds on a system without AppArmor too | `test_confine.py` |
+| Environment | Empty but for its own settings. It holds no token | the start-up test |
+| USB | The Supervisor opens one device to the container, and only `agent` has the group for it | needs a real stick |
+
+| Threat | Answer | What remains |
+| --- | --- | --- |
+| A hostile stick, or a signal, takes over a library in `agent` or `dsp` | The walls above. It reaches the other services of the radio by their messages only | A fault in the kernel, which every container of the host shares |
+| Somebody who is no administrator | The app refuses every route of the radio before it passes anything on | |
+| A page that says it is somebody else | The names come from the Supervisor. What a browser puts into those headers is thrown away | Whoever takes over the app itself can speak for every administrator |
+| A page of another site opens the stream | A ticket, which only a page of the app can ask for | |
+| Another app of the host asks the radio | It has no address on the network, unless the port for other machines is open. The app's interface answers to Home Assistant alone | |
+| Somebody in the network calls the port for other machines | It is closed until an administrator opens it. `gate` speaks TLS 1.3 only and offers three paths: a stranger can give a code or a key there, and nothing else. A code has 256 random bits, works once and for a quarter of an hour. 160 connections at a time, 24 of one address, ten seconds for the handshake, and a pace for each address | They can keep other machines away while they fill it. The rest of the app goes on |
+| `gate` is taken over | The walls above. After its start it cannot open a connection to anybody, and the controller answers it three questions only | It sees the keys of the machines that call, and can send false results in their names, until they are shut out |
+| Another machine pretends to be the app | A machine that joins takes the certificate from its text and no other, whatever name or authority a false one has | Whoever has a backup of the app has the key of the certificate. Protect backups with a password. After a theft, delete `/data/radio-gate`, start the app again and let every machine join again |
+| A stick is chosen that is something else | Only devices with the numbers of an RTL-SDR stick are offered, and the app checks that again before it writes the option | A stick that lies about its numbers |
+
+A password again is not possible here, because nobody has one. What needs it elsewhere asks
+for a second press instead. That protects from a slip, and not from somebody at an unlocked
+computer.

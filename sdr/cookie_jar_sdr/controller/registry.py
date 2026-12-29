@@ -128,9 +128,15 @@ class LiveRadio:
 class Registry:
     """The nodes, the radios, and the orders that they get."""
 
-    def __init__(self, database: Database, clock: Callable[[], float]) -> None:
+    def __init__(
+        self, database: Database, clock: Callable[[], float], *, serve_own: bool = False
+    ) -> None:
         self._database = database
         self._clock = clock
+        #: Whether a radio of this machine is in service from the moment it is found. In the
+        #: app of Home Assistant somebody has chosen the one stick that can be found at all,
+        #: and that was the decision. They can still take it out of service.
+        self._serve_own = serve_own
         self.leases = Leases(clock)
         self._term = 0
         #: Nodes that go by a later term than the others: see :meth:`_agree_on_term`.
@@ -654,7 +660,12 @@ class Registry:
             def store(connection: sqlite3.Connection) -> list[DeviceRow | None]:
                 at_us = now_us()
                 forgotten[:] = devices.make_room(connection, spare)
-                added = [_new_row(link.node_id, radio, at_us) for radio in new]
+                service = (
+                    Service.ENABLED
+                    if self._serve_own and link.node_id == self.local_id
+                    else Service.FOUND
+                )
+                added = [_new_row(link.node_id, radio, at_us, service) for radio in new]
                 for row in added:
                     devices.add(connection, row)
                 return [
@@ -860,12 +871,12 @@ def _spare(known: Iterable[LiveRadio], here: Container[str]) -> list[str]:
     return [device_id for _, _, device_id in sorted(gone)]
 
 
-def _new_row(node_id: str, found: FoundRadio, at_us: int) -> DeviceRow:
+def _new_row(node_id: str, found: FoundRadio, at_us: int, service: Service) -> DeviceRow:
     return DeviceRow(
         device_id=new_id(IdKind.DEVICE),
         node_id=node_id,
         found=found,
-        service=Service.FOUND,
+        service=service,
         driver=found.drivers[0],
         name=found.model or found.chip or found.drivers[0],
         model="",

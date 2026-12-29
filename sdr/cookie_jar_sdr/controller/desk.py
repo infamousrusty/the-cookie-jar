@@ -14,10 +14,10 @@ from typing import Any, Final, NamedTuple
 import msgspec
 
 from ..contracts import ContractError, IdKind, Outcome, as_data, from_mapping, ids
-from ..interface import OPERATIONS
 from ..interface.accounts import PlatformSettings
-from ..interface.operations import Operation
+from ..interface.operations import HOUSE_OPERATIONS, OPERATIONS, Operation
 from ..link import LOCAL_OPERATIONS, Allowed, Answer, Call, Caller, Problem, network_of
+from ..link.calls import ENTER
 from ..store import Database, StoreError, audit, settings
 from ..store.times import now_us
 from . import access
@@ -31,8 +31,13 @@ NOBODY: Final = "nobody"
 _NOTED: Final = frozenset({"sign_in_failed", "too_many_attempts", "not_allowed", "join_refused"})
 #: A change of one of these can take a right from somebody.
 _ABOUT_RIGHTS: Final = frozenset(
-    {"account", "users", "tokens", "settings", "local", "notices", "band_plans", "catalogue"}
+    {
+        *("account", "users", "tokens", "house", "local"),
+        *("settings", "notices", "band_plans", "catalogue"),
+    }
 )
+#: All that a service can ask for. Which of it there is on this platform the handlers say.
+_KNOWN: Final = {**OPERATIONS, **HOUSE_OPERATIONS, ENTER.name: ENTER}
 _NOTE_AGAIN_S: Final = 60.0
 #: Refusals of strangers that are written down within a minute. A flood would
 #: otherwise fill the disk.
@@ -140,8 +145,8 @@ class Desk:
 
     async def answer(self, call: Call, *, local: bool = False) -> Answer:
         """Do what was asked, or say why not. Never raises for what a client sent."""
-        operation = (LOCAL_OPERATIONS if local else OPERATIONS).get(call.operation)
-        if operation is None:
+        operation = (LOCAL_OPERATIONS if local else _KNOWN).get(call.operation)
+        if operation is None or operation.name not in self._handlers:
             return _refusal(ContractError("not_found", "no such operation"))
         try:
             if call.only_asks:

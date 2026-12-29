@@ -32,6 +32,9 @@ class Invitation(Private, frozen=True, kw_only=True):
     url: ServerUrl
     #: Certificates in PEM. Empty where a public authority vouches for the server.
     authority: Annotated[str, Meta(max_length=32_768)] = ""
+    #: Whether that is the certificate of the server itself. Then it is known by its key, and
+    #: it does not matter under which name or number somebody reaches it.
+    pinned: bool = False
     code: Annotated[str, Meta(max_length=80, pattern=PLAIN)]
 
 
@@ -58,6 +61,7 @@ class NodeKey(Private, frozen=True, kw_only=True):
 
     url: ServerUrl
     authority: Annotated[str, Meta(max_length=32_768)] = ""
+    pinned: bool = False
     node_id: NodeId
     key: Annotated[str, Meta(max_length=80, pattern=PLAIN)]
 

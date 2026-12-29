@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
-from pathlib import Path
+from collections.abc import Awaitable, Mapping
 from typing import Final
 
 import aiohttp
 
-from ..contracts import ContractError
-from ..link.joining import NodeKey
 from ..link.media import MEDIA_DOWN, MEDIA_PATH, FrameWire
 from ..link.nodes import DOWN, NODE_PATH, UP
-from ..link.ways import Connecting, Local, Remote, keep_connected
+from ..link.ways import Local, keep_connected
 from ..link.wire import Wire
 from ..runtime import ConfigError, Paths, work_until_stopped
 from .listening import Listening
@@ -26,8 +23,12 @@ log = logging.getLogger(__name__)
 AGENTS: Final = ("agent", "agent-net")
 
 
-async def relay(paths: Paths, agents: tuple[str, ...], key: NodeKey | None) -> None:
-    """Connect everything, and go on until cancelled."""
+async def relay(paths: Paths, agents: tuple[str, ...]) -> None:
+    """Connect everything, and go on until cancelled.
+
+    On a machine that has joined another one, ``uplink`` stands where the controller is
+    here, and nothing else is different.
+    """
     clock = asyncio.get_running_loop().time
     listening = Listening(paths, clock)
     middle = Relay(agents, clock, listening)
@@ -38,8 +39,9 @@ async def relay(paths: Paths, agents: tuple[str, ...], key: NodeKey | None) -> N
                 name, agent.connect, lambda s: middle.serve_agent(name, Wire(s, UP, name))
             )
 
-    async def keep_both(who: str, connect: Callable[[str], Connecting]) -> None:
+    async def keep_controller() -> None:
         """One connection for what must arrive, and one for what may be left out."""
+        who = "the controller"
 
         def orders(socket: aiohttp.ClientWebSocketResponse) -> Awaitable[None]:
             return middle.serve_controller(Wire(socket, DOWN, who))
@@ -47,19 +49,15 @@ async def relay(paths: Paths, agents: tuple[str, ...], key: NodeKey | None) -> N
         def spectra(socket: aiohttp.ClientWebSocketResponse) -> Awaitable[None]:
             return listening.serve(FrameWire(socket, MEDIA_DOWN, who))
 
-        async with asyncio.TaskGroup() as both:
-            both.create_task(keep_connected(who, lambda: connect(NODE_PATH), orders))
+        async with Local(paths.node_socket) as controller, asyncio.TaskGroup() as both:
             both.create_task(
-                keep_connected(f"{who} for spectra", lambda: connect(MEDIA_PATH), spectra)
+                keep_connected(who, lambda: controller.connect(path=NODE_PATH), orders)
             )
-
-    async def keep_controller() -> None:
-        if key is None:
-            async with Local(paths.node_socket) as controller:
-                await keep_both("the controller", lambda path: controller.connect(path=path))
-        else:
-            async with Remote(key.url, key.authority) as platform:
-                await keep_both("the platform", lambda path: platform.connect(key.key, path=path))
+            both.create_task(
+                keep_connected(
+                    f"{who} for spectra", lambda: controller.connect(path=MEDIA_PATH), spectra
+                )
+            )
 
     try:
         async with asyncio.TaskGroup() as tasks:
@@ -78,25 +76,9 @@ def _agents(environment: Mapping[str, str]) -> tuple[str, ...]:
     return agents
 
 
-def _key(environment: Mapping[str, str]) -> NodeKey | None:
-    """What a remote machine got when it joined. Without it this is the machine of the
-    platform itself."""
-    text = environment.get("SDR_NODE_FILE")
-    if not text:
-        return None
-    try:
-        return NodeKey.load(Path(text))
-    except FileNotFoundError:
-        raise ConfigError(
-            f"{text} is missing: this machine has not joined, see sdrctl join"
-        ) from None
-    except (OSError, ContractError) as exc:
-        raise ConfigError(f"{text} cannot be read: {exc}") from None
-
-
 async def serve(environment: Mapping[str, str]) -> None:
     """Run until the process is told to stop."""
     keep_memory()
-    work = relay(Paths.read(environment), _agents(environment), _key(environment))
+    work = relay(Paths.read(environment), _agents(environment))
     log.info("ready")
     await work_until_stopped(work)

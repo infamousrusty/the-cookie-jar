@@ -55,9 +55,9 @@ _HIDDEN: Final = (
 PLAIN: Final = whole(f"[^{_HIDDEN}]*")
 
 
-def as_plain(text: str, longest: int = 80) -> str:
+def as_plain(text: str, longest: int = 80, *, instead: str = "?") -> str:
     """The text as a record can hold it. For names from devices, servers and libraries."""
-    return re.sub(f"[{_HIDDEN}]", "?", text)[:longest]
+    return re.sub(f"[{_HIDDEN}]", instead, text)[:longest]
 
 
 Name = Annotated[str, Meta(min_length=1, max_length=80, pattern=PLAIN)]

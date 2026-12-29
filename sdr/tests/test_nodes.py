@@ -46,6 +46,7 @@ from cookie_jar_sdr.link.nodes import (
 )
 from cookie_jar_sdr.runtime import Paths
 from cookie_jar_sdr.store import nodes
+from cookie_jar_sdr.store.devices import Service
 
 SETTINGS = {"centre_hz": 100_000_000, "sample_rate_sps": 1_000_000}
 
@@ -70,10 +71,15 @@ def certificates(tmp_path_factory):
 # --- joining ---
 
 
+#: The interpreter of the other machine, which can have older libraries: a gateway takes those
+#: of Debian. See docs/sdr/TESTING.md.
+NODE_PYTHON = os.environ.get("SDR_TEST_NODE_PYTHON", sys.executable)
+
+
 async def sdrctl_join(file, text):
     """As somebody does it on the other machine."""
     process = await asyncio.create_subprocess_exec(
-        *(sys.executable, "-m", "cookie_jar_sdr.sdrctl", "join", "--file", str(file)),
+        *(NODE_PYTHON, "-m", "cookie_jar_sdr.sdrctl", "join", "--file", str(file)),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -86,7 +92,8 @@ async def sdrctl_join(file, text):
 @contextlib.contextmanager
 def another_machine(folder):
     paths = Paths(state=folder, run=folder)
-    (folder / "agent").mkdir()
+    for name in ("agent", "node"):
+        (folder / name).mkdir()
     yield paths
 
 
@@ -428,7 +435,7 @@ def test_a_node_cannot_speak_about_the_radios_of_another():
                 lambda c: nodes.add_remote(c, "Shed", b"k" * 32, software="", machine="", now_us=1)
             )
             known.node_changed(other)
-            row = registry._new_row(other.node_id, stick("9-9"), 1)
+            row = registry._new_row(other.node_id, stick("9-9"), 1, Service.FOUND)
             known.refresh(row)
             # One that nobody knows was perhaps removed a moment ago. It must not run.
             gone = new_id(IdKind.DEVICE)
@@ -1081,7 +1088,7 @@ def test_a_long_text_can_be_pasted_into_a_terminal(tmp_path, certificates):
                 time.sleep(0.02)
             os.write(ours_end, b"\r")
             _, said = process.communicate(timeout=20)
-        assert process.returncode == 1
+        assert process.returncode == os.EX_TEMPFAIL
         assert "there is no connection" in said
         os.set_blocking(ours_end, False)
         with contextlib.suppress(BlockingIOError):

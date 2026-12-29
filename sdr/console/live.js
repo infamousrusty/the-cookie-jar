@@ -12,6 +12,7 @@ import { button, confirmButton, field, h, once, render, select, setText, stat, t
 import { MODES, RECEPTION, WIDTHS, bandAt, channelText, found, modeChoices } from "./catalogue.js";
 import { PERHAPS, choose, number, radioControls, replace, tick, toggle, unanswered, why } from "./controls.js";
 import { between, oneOf, orNull, recall, remember } from "./notes.js";
+import { toPage } from "./place.js";
 import { nearestCentre } from "./radio.js";
 import { wantedOf } from "./sound.js";
 import {
@@ -469,7 +470,7 @@ class Live {
     if (!this.app.stream.complete) await new Promise((known) => (this.known = known));
     if (this.gone) return;
     // Once is enough: whoever loads the page again wants to be where they were then.
-    history.replaceState(null, "", "#/console/" + this.id);
+    history.replaceState(null, "", toPage("console", this.id));
     const one = this.bookmarks.find(({ bookmark_id: id }) => id === wanted);
     if (/^\d+$/.test(wanted)) this.tune(Number(wanted));
     else if (one) this.use(one);
@@ -553,14 +554,17 @@ class Live {
       setText(this.who, holderOf(lease, this.app.me, this.here));
     }
 
+    let blank = false;
     if (capabilities && JSON.stringify(capabilities) !== this.offered) {
+      blank = true;
       this.offered = JSON.stringify(capabilities);
       this.fields = radioControls(capabilities, (part) => this.set(part));
       render(this.radioFields, [h("legend", { class: "sr-only", text: "Settings of the radio" }), ...this.fields.rows]);
       render(this.limits, capabilities.limitations.map((text) => h("li", { text })));
     }
     const { settings } = this.control;
-    if (this.fields && settings) this.fields.show(settings);
+    // What somebody has just chosen stays as it is until the platform has answered to all of it.
+    if (this.fields && settings && (blank || !this.control.busy)) this.fields.show(settings);
     this.radioFields.disabled = this.middle.disabled = !up || !this.here || !settings;
     const facts = [device.model, device.chip, settings && "tuned to " + formatFrequency(settings.centre_hz)];
     if (status.locked === false) facts.push("the tuner does not hold its frequency");

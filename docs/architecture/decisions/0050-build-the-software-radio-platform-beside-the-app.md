@@ -53,3 +53,5 @@ This amends 0032: the separate part is ours. The rest of 0032 stands. The app ha
 ## More information
 
 - [Architecture](../../sdr/ARCHITECTURE.md)
+- Amended by [0060](0060-put-the-radio-into-the-app-with-one-usb-stick.md): the platform
+  also runs inside the app, which gets one USB device and not all of them

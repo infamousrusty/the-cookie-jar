@@ -39,6 +39,10 @@ class Unreachable(Exception):
     """Nobody is there, or whoever answers is not the one that was meant."""
 
 
+class WrongServer(Unreachable):
+    """Somebody is there, and has not the certificate that was meant. To try again is no use."""
+
+
 async def keep_connected(
     name: str, connect: Connect, work: Callable[[aiohttp.ClientWebSocketResponse], Awaitable[None]]
 ) -> None:
@@ -83,7 +87,7 @@ async def _open(
             raise Unreachable(f"it answers with status {exc.status}") from None
         raise ContractError(code) from None
     except (TimeoutError, aiohttp.ClientError, OSError) as exc:
-        raise Unreachable(_why(exc)) from None
+        raise _nobody(exc) from None
 
 
 class Local:
@@ -113,14 +117,19 @@ class Local:
 class Remote:
     """The platform at an address, checked with its certificate."""
 
-    def __init__(self, url: str, authority: str) -> None:
+    def __init__(self, url: str, authority: str, *, pinned: bool = False) -> None:
         self._url = url
+        if pinned and not authority:
+            # Any server at all would do then.
+            raise ContractError("bad_record", "the certificate of the server is missing")
         # With an authority given, no other one counts: not even a public one.
         try:
             trust = ssl.create_default_context(cadata=authority or None)
         except ssl.SSLError:
             raise ContractError("bad_record", "the certificate of the authority") from None
         trust.minimum_version = ssl.TLSVersion.TLSv1_2
+        # The one certificate that counts is the server's own, whatever name is in it.
+        trust.check_hostname = not pinned
         self._session = aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(ssl=trust),
             timeout=_PATIENCE,
@@ -146,7 +155,7 @@ class Remote:
                 raw = await whole(response.content, _LARGEST_ANSWER)
                 status = response.status
         except (TimeoutError, aiohttp.ClientError, OSError) as exc:
-            raise Unreachable(_why(exc)) from None
+            raise _nobody(exc) from None
         try:
             data: Any = msgspec.json.decode(raw)
         except (msgspec.DecodeError, UnicodeDecodeError, RecursionError):
@@ -162,13 +171,15 @@ class Remote:
         )
 
 
-def _why(exc: BaseException) -> str:
+def _nobody(exc: BaseException) -> Unreachable:
     """The reason in words, without the address that the message would repeat."""
-    if isinstance(exc, aiohttp.ClientConnectorCertificateError | aiohttp.ClientConnectorSSLError):
-        return "its certificate is not one of the expected authority"
+    if isinstance(exc, aiohttp.ClientConnectorCertificateError):
+        return WrongServer("its certificate is not one of the expected authority")
+    if isinstance(exc, aiohttp.ClientConnectorSSLError):
+        return Unreachable("it does not speak HTTPS as expected")
     if isinstance(exc, TimeoutError):
-        return "it does not answer"
-    return "there is no connection"
+        return Unreachable("it does not answer")
+    return Unreachable("there is no connection")
 
 
 def _code(data: Any) -> str:

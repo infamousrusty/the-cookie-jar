@@ -35,6 +35,12 @@ minutes: at the sign-in, or with `POST /me/proof`. No token can do these things.
 | operator | also use the radios |
 | administrator | also manage accounts, tokens and settings, and read the audit log |
 
+**In The Cookie Jar app** Home Assistant has signed people in already, and the app passes on
+who they are ([how](IN_THE_APP.md#8-how-it-is-built)). There everybody who gets through is an
+administrator. The operations for sign-in, passwords, accounts and tokens do
+not exist there, machines can join only while [the port for them](IN_THE_APP.md#3-radios-on-other-machines) is open, and `POST /me/confirmation` takes the place of the password: whoever sends it
+says that they mean it, for the next five minutes.
+
 ## 2. Requests and answers
 
 - Bodies are JSON with `Content-Type: application/json`, 64 KiB at most. A band plan may
@@ -122,9 +128,11 @@ minutes: at the sign-in, or with `POST /me/proof`. No token can do these things.
 for signals 1,000) and `before`, the id that the answer before gave as `next`. The last three
 also take `device_id`.
 
-Three connections are not in the table, because they are WebSockets. `GET /stream` is for
-pages and programs, and has [a section of its own](#6-the-stream). `GET /node` and
-`GET /node/media` are for another machine, and open with the key of that machine only.
+Four connections are not in the table, because they are WebSockets. `GET /stream` is for
+pages and programs, and has [a section of its own](#6-the-stream). `GET /node`,
+`GET /node/media` and `GET /node/serial` are for another machine, and open with the key of that
+machine only. The last one is for a gateway with serial devices and is refused with
+`not_offered` until something here works with them.
 
 ## 4. Using a radio
 
@@ -171,16 +179,22 @@ many came less than the clock says. A loss of less than a tenth of a second is n
 The machine of the platform is there from the start. Another one joins like this:
 
 1. An administrator sends `POST /enrolments` with a name and the address of the
-   platform, and gets a text. It works once and for 15 minutes. It holds a secret, so it
+   platform, as the other machine reaches it, and gets a text. It works once and for 15 minutes. It holds a secret, so it
    goes to the other machine on a safe way.
 2. On the other machine, `sdrctl join` asks for the text. It checks the certificate of
-   the platform before it sends the code, and keeps a key in a file.
+   the platform before it sends the code (`POST /node/join`), and keeps a key in a file.
 3. The administrator lets the machine in: `{"admitted": true}`.
+
+On that machine `uplink` has the key and the network. It passes the connections of `dsp` on
+and knows nothing of what is in them. [`sdr/compose.node.yaml`](https://github.com/infamousrusty/the-cookie-jar/blob/main/sdr/compose.node.yaml)
+starts the three services that such a machine needs. On a gateway with serial devices the guard
+of these calls `uplink` too, at a socket of its own (`SDR_SERIAL_SOCKET`), and reaches
+`/node/serial` there and nothing else.
 
 `{"admitted": false}` shuts a machine out at once and for good. Its radios are closed
 and its key is worth nothing any more. To come back it joins again: remove the old
 entry, move the old key file on that machine away, run `sdrctl join` with a new text,
-and start `dsp` there again, because it reads the key at its start.
+and start `uplink` there again, because it reads the key at its start.
 
 If the line breaks, the machine calls again by itself. Its radios play on for as long
 as their reservation holds, half a minute at most. A line that carries nothing any more
@@ -396,9 +410,11 @@ start.
 | --- | --- |
 | `sdrctl status` | Says whether the controller answers |
 | `sdrctl administrator NAME` | Adds an administrator, or lets one in again with a new password |
-| `sdrctl backup` | Writes a backup now, without sign-ins, and says where |
-| `sdrctl restore FILE` | Puts a backup in place. Stop the controller first. What was there is kept beside it as `replaced-….db` |
-| `sdrctl join` | On another machine: joins a platform with the text from there. `--file` says where the key is kept |
+| `sdrctl backup` | Writes a backup now, without sign-ins, and says where. With `--keep N`, for something that asks again and again, only the newest N of these backups stay |
+| `sdrctl restore FILE` | Puts a backup in place. Stop the controller first. What was there is kept beside it as `replaced-….db`. |
+| `sdrctl settle --mark MARK` | Before each start where something else makes the backups, as Home Assistant does. `MARK` is 32 digits from 0 to 9 and a to f, and another one in each copy of the data. If it is new, the database is treated as after `restore`. With `--copy FILE`, that backup takes the place of a missing or damaged database. If this fails, do not start the controller |
+| `sdrctl join` | On another machine: joins a platform with the text from there. `--file` says where the key is kept. It ends with 0 if the machine has joined, with 75 if the platform is not reachable or too busy and it is worth another try with the same text, and with anything else if it is not |
+| `sdrctl invitation` | Prints the host and the port that such a text is for, and asks nobody |
 | `sdrctl probe` | Where the agent runs: [tests a radio](DRIVER_ADAPTERS.md#5-test-a-radio-of-yours) and writes a report |
 
 The first administrator is made this way. There is no first password.
@@ -483,13 +499,19 @@ service `web` stands in front.
 | `SDR_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING` or `ERROR` | `INFO` |
 | `SDR_API_LISTEN` | Address and port of `api`, without `web` | the socket for `web` |
 | `SDR_CONSOLE` | For `api`: the folders with the files of the console, with colons between them. It shares two files with the app | no console, only the interface |
-| `SDR_CA_FILE` | For `controller`: the certificate of your own authority, if `web` has one from it. New machines get it with the text and then trust no other | public authorities count |
+| `SDR_CA_FILE` | For `controller`: the certificate of your own authority, if `web` has one from it. New machines get it with the text and then trust no other. In the app: the certificate of `gate` itself | public authorities count. In the app no machine can join |
 | `SDR_DRIVERS` | For `agent`: the [drivers](DRIVER_ADAPTERS.md), with commas between them, the first choice first | the agent does not start |
 | `SDR_RTLTCP` | For the driver `rtltcp`: addresses with a port, such as `192.0.2.5:1234`, with semicolons between them | no such radio |
 | `SDR_SOAPY` | For the driver `soapy`: radios besides sticks, as SoapySDR writes them, such as `driver=remote,remote=tcp://192.0.2.5:55132`, with semicolons between them | sticks only |
 | `SDR_NATIVE_DIR` | For `agent`: the folder with the libraries that `sdr/native/build.sh` has built | those of the system |
 | `SDR_SYSFS_DIR` | For `agent`: where Linux describes its devices. For tests | `/sys` |
+| `SDR_SIGN_IN` | For `api` and `controller`: `home-assistant` where the app stands in front and says who somebody is. `api` then has no port and takes nobody but root at its socket | accounts with passwords |
+| `SDR_USB_PLACE` | For `agent`: the one stick that it uses, by its USB socket (`1-1.4`), by its folder (`/sys/devices/…/1-1.4`) or by its node (`/dev/bus/usb/001/007`). For a container that may open one stick only | every stick of the machine |
 | `SDR_AGENT` | For `agent`: `agent` or `agent-net`, which of the two it is. `agent-net` leaves the sticks of the machine alone | `agent` |
 | `SDR_AGENTS` | For `dsp`: the agents of this machine | `agent` |
-| `SDR_NODE_FILE` | For `dsp` on another machine: the file that `sdrctl join` has written | this is the machine of the platform |
+| `SDR_NODE_FILE` | For `uplink`, on another machine: the file that `sdrctl join` has written | `uplink` does not start |
+| `SDR_SERIAL_SOCKET` | For `uplink`, on a gateway: the whole path of the socket where the guard of the serial devices calls, with the user number 7109 | no such socket |
+| `SDR_GATE_LISTEN` | For `gate`, in the app: the IPv4 address and the port where other machines call | `gate` does not start |
+| `SDR_GATE_CERTIFICATE` | For `gate`: the file with its certificate | `gate` does not start |
+| `SDR_GATE_KEY` | For `gate`: the file with the key of that certificate | `gate` does not start |
 | `SDR_SIMULATED` | For the driver `simulated`: a folder in which each file is a radio | the driver does not load |

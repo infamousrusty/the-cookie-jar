@@ -30,8 +30,11 @@ _CERTIFICATE: Final = re.compile(
 class Joining:
     """The two handlers, and the certificate that new machines shall trust."""
 
-    def __init__(self, authority: Path | None, registry: Registry) -> None:
+    def __init__(self, authority: Path | None, registry: Registry, *, gate: bool = False) -> None:
         self._authority = authority
+        #: Whether machines come in through ``gate``, which has a certificate of its own. Without
+        #: one it does not run.
+        self._gate = gate
         self._registry = registry
 
     def handlers(self) -> dict[str, Handler]:
@@ -39,6 +42,8 @@ class Joining:
 
     def _certificates(self) -> str:
         if self._authority is None:
+            if self._gate:
+                raise ContractError("not_offered", "machines elsewhere are not let in here")
             return ""
         try:
             found = _CERTIFICATE.findall(self._authority.read_text("utf-8"))
@@ -51,7 +56,14 @@ class Joining:
 
     async def invite(self, desk: Desk, request: Request) -> Reply:
         code = access.new_secret(CODE_PREFIX)
-        text = as_text(Invitation(url=request.body.url, authority=self._certificates(), code=code))
+        text = as_text(
+            Invitation(
+                url=request.body.url,
+                authority=self._certificates(),
+                pinned=self._gate,
+                code=code,
+            )
+        )
 
         def add(on: Work) -> int:
             nodes.forget_enrolments(on.connection, on.now_us)

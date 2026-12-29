@@ -4,13 +4,18 @@
 
     sdrctl status                    whether the controller answers
     sdrctl administrator NAME        add an administrator, or set a new password
-    sdrctl backup                    write a backup now
+    sdrctl backup [--keep N]         write a backup now
     sdrctl restore FILE              put a backup in place; stop the controller first
     sdrctl join                      on another machine: join a platform
+    sdrctl invitation                on another machine: which server that would be
     sdrctl probe                     beside the agent: try out a radio, step by step
 
 The password and the text to join are asked for. From a program, give them on
 standard input.
+
+It ends with 0 if all went well, and with 1 if a setting or a file is wrong or if
+something was refused. "join" ends with 75 where the platform was not there, or had no time:
+then the same text may still work in a moment.
 """
 
 from __future__ import annotations
@@ -19,11 +24,13 @@ import argparse
 import asyncio
 import getpass
 import os
+import re
 import sys
 import termios
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
+from urllib.parse import urlsplit
 
 import msgspec
 
@@ -31,12 +38,15 @@ from . import __version__
 from .contracts import ERROR_CODES, ContractError, as_data
 from .interface import Joined, JoinRequest, User
 from .link import Call, CallClient, NewAdministrator
-from .link.calls import BackupFile, Status, result_of
+from .link.calls import BackupFile, BackupWish, Status, result_of
 from .link.joining import NodeKey, from_text
-from .link.ways import Remote, Unreachable
+from .link.ways import Remote, Unreachable, WrongServer
 from .runtime import ConfigError, Paths, machine_name
 from .store import StoreError
-from .store.database import restore
+from .store.database import restore, settle
+
+#: Refusals that end by themselves.
+_LATER: Final = frozenset({"unavailable", "too_many_requests"})
 
 
 def _password() -> str:
@@ -92,8 +102,9 @@ def _administrator(paths: Paths, arguments: argparse.Namespace) -> None:
     print(f"{user.name} is an administrator and can sign in with the new password")
 
 
-def _backup(paths: Paths, _: argparse.Namespace) -> None:
-    made: BackupFile = asyncio.run(_ask(paths, "local.backup", BackupFile))
+def _backup(paths: Paths, arguments: argparse.Namespace) -> None:
+    wish = BackupWish(keep=arguments.keep)
+    made: BackupFile = asyncio.run(_ask(paths, "local.backup", BackupFile, wish))
     print(made.path)
 
 
@@ -105,6 +116,19 @@ def _restore(paths: Paths, arguments: argparse.Namespace) -> None:
     print("the notice about listening has to be accepted again; look at the band plan in use")
     if replaced is not None:
         print(f"the database that was there before: {replaced}")
+
+
+def _settle(paths: Paths, arguments: argparse.Namespace) -> None:
+    if not re.fullmatch(r"[0-9a-f]{32}", arguments.mark):
+        raise ConfigError("a mark is 32 digits from 0 to 9 and a to f")
+    replaced = settle(paths.state, arguments.mark, arguments.copy)
+    if replaced is not None:
+        print(f"the database was damaged and lies at {replaced}; the copy has taken its place")
+
+
+def _invitation(_: Paths, __: argparse.Namespace) -> None:
+    address = urlsplit(from_text(_pasted()).url)
+    print(address.hostname, address.port or 443)
 
 
 def _join(paths: Paths, arguments: argparse.Namespace) -> None:
@@ -119,14 +143,20 @@ def _join(paths: Paths, arguments: argparse.Namespace) -> None:
     invitation = from_text(_pasted())
 
     async def join() -> Joined:
-        async with Remote(invitation.url, invitation.authority) as platform:
+        async with Remote(
+            invitation.url, invitation.authority, pinned=invitation.pinned
+        ) as platform:
             return await platform.join(
                 JoinRequest(code=invitation.code, software=__version__, machine=machine_name())
             )
 
     joined = asyncio.run(join())
     NodeKey(
-        url=invitation.url, authority=invitation.authority, node_id=joined.node_id, key=joined.key
+        url=invitation.url,
+        authority=invitation.authority,
+        pinned=invitation.pinned,
+        node_id=joined.node_id,
+        key=joined.key,
     ).save(file)
     print(f"joined as {joined.node_id}; the key is in {file}")
     print("An administrator has to let this machine in, in the console under Machines.")
@@ -157,13 +187,34 @@ def _parser() -> argparse.ArgumentParser:
     )
     administrator.add_argument("name")
     administrator.set_defaults(do=_administrator)
-    commands.add_parser("backup", help="write a backup now").set_defaults(do=_backup)
+    backup = commands.add_parser("backup", help="write a backup now")
+    backup.add_argument(
+        "--keep",
+        type=int,
+        default=0,
+        metavar="N",
+        help="delete the backups that were written like this but the newest N (all stay)",
+    )
+    backup.set_defaults(do=_backup)
     back = commands.add_parser("restore", help="put a backup in place; stop the controller first")
     back.add_argument("file", type=Path)
     back.set_defaults(do=_restore)
+    calm = commands.add_parser(
+        "settle",
+        help="before each start where something else makes the backups: notice that one was "
+        "put back, and trust nobody then until an administrator has looked",
+    )
+    calm.add_argument("--mark", required=True, help="another one in each copy of the data")
+    calm.add_argument(
+        "--copy", type=Path, help="what takes the place of a missing or damaged database"
+    )
+    calm.set_defaults(do=_settle)
     join = commands.add_parser("join", help="on another machine: join a platform")
     join.add_argument("--file", type=Path, help="where to keep the key of this machine")
     join.set_defaults(do=_join)
+    commands.add_parser(
+        "invitation", help="which server and port a text to join is for; asks nobody"
+    ).set_defaults(do=_invitation)
     probe = commands.add_parser(
         "probe", help="beside the agent: try out a radio that nothing else uses, step by step"
     )
@@ -186,10 +237,11 @@ def main(argv: list[str] | None = None, environment: Mapping[str, str] = os.envi
     except ContractError as exc:
         detail = "" if str(exc) == exc.code else f" ({exc})"
         print(f"sdrctl: {ERROR_CODES[exc.code]}{detail}", file=sys.stderr)
-        return 1
+        later = arguments.command == "join" and exc.code in _LATER
+        return os.EX_TEMPFAIL if later else 1
     except Unreachable as exc:
         print(f"sdrctl: the platform cannot be reached: {exc}", file=sys.stderr)
-        return 1
+        return 1 if isinstance(exc, WrongServer) else os.EX_TEMPFAIL
     except (ConfigError, StoreError, OSError) as exc:
         print(f"sdrctl: {exc}", file=sys.stderr)
         return 1

@@ -7,6 +7,7 @@ import { Unreadable, channelText, found, modeChoices, MODES, readTags, wrongTag 
 import { keyIn, keyed, rewriting, seenAs, sheet, why, withKey } from "./controls.js";
 import { filesCard } from "./files.js";
 import { recall, remember } from "./notes.js";
+import { toPage } from "./place.js";
 import { formatFrequency, megahertz, readFrequency } from "./scale.js";
 
 const ON_A_PAGE = 50;
@@ -160,7 +161,7 @@ class Bookmarks {
   row(one) {
     const id = one.bookmark_id;
     const acts = [];
-    if (this.radio) acts.push(h("a", { class: "btn secondary", text: "Tune", href: "#/console/" + this.radio + "/" + id }));
+    if (this.radio) acts.push(h("a", { class: "btn secondary", text: "Tune", href: toPage("console", this.radio, id) }));
     if (this.operator) {
       acts.push(button("Edit", () => this.edit(one), "secondary"));
       acts.push(confirmButton("Remove", "Remove it", () => this.attempt(() => this.app.ask("DELETE", "/bookmarks/" + id + seenAs(one))), "danger"));

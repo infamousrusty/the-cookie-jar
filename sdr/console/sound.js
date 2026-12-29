@@ -12,6 +12,7 @@ import { why } from "./controls.js";
 import { errorText } from "./errors.js";
 import { readNotice } from "./legal.js";
 import { between, recall, remember } from "./notes.js";
+import { toPage } from "./place.js";
 import { formatFrequency, formatLevel, rounded } from "./scale.js";
 import { missingBetween } from "./stream.js";
 
@@ -287,7 +288,7 @@ export class Sound {
     const hz = this.channel && (jobId ? rounded(this.channel.frequency_hz, 100) : this.channel.frequency_hz);
     const what = this.channel ? formatFrequency(hz) + ", " + MODES[this.channel.mode][0] : "";
     setText(this.what, [jobId && "Scan", what, name].filter(Boolean).join(", "));
-    this.what.setAttribute("href", jobId ? "#/scanner" : "#/console/" + deviceId);
+    this.what.setAttribute("href", jobId ? toPage("scanner") : toPage("console", deviceId));
     const { text, help = "", trouble = false, heard = false, begins = false } = this.how();
     setText(this.state, text);
     this.say(begins ? "" : text, trouble);

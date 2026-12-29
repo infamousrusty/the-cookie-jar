@@ -4,6 +4,7 @@
 
 import { button, formatNumber, formatTime, h, once, placeholder, render, setText, viewHeader } from "./ui.js";
 import { errorText } from "./errors.js";
+import { toPage } from "./place.js";
 import { decidesGain } from "./radio.js";
 import { formatFrequency, formatLevel, formatWidth } from "./scale.js";
 
@@ -93,7 +94,7 @@ function card(id, app) {
   const simulated = h("span", { class: "pill warn", text: "simulated" });
   const trouble = h("p", { class: "form-message" });
   const about = facts(FACTS);
-  const open = h("a", { class: "btn", text: "Open the console", href: "#/console/" + id });
+  const open = h("a", { class: "btn", text: "Open the console", href: toPage("console", id) });
   let failure = "";
   // One that this tab has started goes on while another page is open, so it can be stopped here.
   const stop = button("Stop", () => once(stop, async () => {

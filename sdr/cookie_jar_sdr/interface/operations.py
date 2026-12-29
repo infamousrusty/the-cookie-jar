@@ -293,7 +293,7 @@ _ALL: Final = (
         takes=r.EnrolmentRequest,
         gives=r.Enrolment,
         proof=True,
-        refuses=("too_many",),
+        refuses=("not_offered", "too_many"),
     ),
     Operation(
         "nodes.join",
@@ -593,6 +593,30 @@ _ALL: Final = (
 )
 
 OPERATIONS: Final[dict[str, Operation]] = {operation.name: operation for operation in _ALL}
+
+#: What needs the passwords and the accounts of the platform itself, or comes from a machine
+#: and not from a person.
+_NOT_IN_THE_HOUSE: Final = frozenset(
+    {
+        *("account.sign_in", "account.sign_out", "account.prove", "account.password"),
+        *("users.list", "users.create", "users.change", "users.remove"),
+        *("tokens.list", "tokens.create", "tokens.remove", "nodes.join"),
+    }
+)
+#: The operations where the platform lies inside the app of Home Assistant. People have signed
+#: in there already, and nobody has a password here.
+HOUSE_OPERATIONS: Final[dict[str, Operation]] = {
+    **{name: one for name, one in OPERATIONS.items() if name not in _NOT_IN_THE_HOUSE},
+    "account.confirm": Operation(
+        "account.confirm",
+        "POST",
+        "/me/confirmation",
+        "Say that I mean it, for the powerful actions of the next five minutes",
+        a.Role.VIEWER,
+        gives=a.Me,
+        token=False,
+    ),
+}
 #: Not a request with an answer, but a connection: see :mod:`.stream`.
 STREAM: Final = Operation(
     "stream.open", "GET", "/stream", "Spectra, sound, and how the radios are, as it happens", _VIEW

@@ -64,8 +64,9 @@ PUBLISHED_IMAGE = "ghcr.io/infamousrusty/the-cookie-jar-addon"
 
 
 def test_base_image_is_named_and_pinned_by_digest():
-    froms = re.findall(r"^FROM\s+(\S+)", DOCKERFILE, flags=re.MULTILINE)
-    assert len(froms) == 1
+    # The stage that compiles the radio's libraries has the same one, on the machine that builds.
+    froms = re.findall(r"^FROM (?:--platform=\S+ )?(\S+)", DOCKERFILE, flags=re.MULTILINE)
+    assert len(froms) == 2 and len(set(froms)) == 1
     assert re.fullmatch(
         r"ghcr\.io/home-assistant/base-python:[\w.\-]+@sha256:[0-9a-f]{64}", froms[0]
     ), froms[0]
@@ -97,7 +98,7 @@ def test_dependencies_install_from_wheels_only_and_pip_is_removed():
 # -- the dependency lock ---------------------------------------------------------
 
 LOCK = ADDON / "requirements.txt"
-RANGE_FILES = (REPO / "bridge" / "requirements.txt", REPO / "receiver" / "requirements.txt")
+RANGE_FILES = tuple(REPO / part / "requirements.txt" for part in ("bridge", "receiver", "sdr"))
 
 
 def _logical_lines(text: str) -> list[str]:
@@ -133,9 +134,12 @@ def _ranges() -> list[Requirement]:
 
 
 def test_the_image_installs_the_lock_and_nothing_else():
-    # One pip run, from one file: both programs share one interpreter, and a
-    # second run could leave one program's floor unmet.
-    installs = re.findall(r"pip3 install[^&]*", DOCKERFILE)
+    # One pip run, from one file: all programs share one interpreter, and a
+    # second run could leave one program's floor unmet. What compiles the radio's
+    # libraries is another stage, of which only their folder is taken over.
+    _, app = DOCKERFILE.split("\nFROM ghcr.io/")
+    assert re.findall(r"COPY --from=radio (\S+)", app) == ["/out/lib/", "/out/sources/"]
+    installs = re.findall(r"pip3 install[^&]*", app)
     assert len(installs) == 1
     install = " ".join(installs[0].replace("\\", " ").split())
     assert re.findall(r"-r (\S+)", install) == ["requirements.txt"]
@@ -174,7 +178,7 @@ def test_the_lock_names_no_index_no_path_and_no_url():
         assert "://" not in line and " @ " not in line, line
 
 
-def test_the_lock_satisfies_both_programs_version_ranges():
+def test_the_lock_satisfies_every_programs_version_ranges():
     """A range raised in either requirements file must be followed by the lock.
 
     This is what fails when a floor moves (for instance the receiver's aiohttp
@@ -182,7 +186,13 @@ def test_the_lock_satisfies_both_programs_version_ranges():
     """
     pins = _locked()
     ranges = _ranges()
-    assert {canonicalize_name(r.name) for r in ranges} >= {"aiohttp", "bleak", "paho-mqtt"}
+    assert {canonicalize_name(r.name) for r in ranges} >= {
+        "aiohttp",
+        "bleak",
+        "msgspec",
+        "numpy",
+        "paho-mqtt",
+    }
     for requirement in ranges:
         key = canonicalize_name(requirement.name)
         assert key in pins, f"{requirement.name} is required but not locked"
@@ -191,9 +201,9 @@ def test_the_lock_satisfies_both_programs_version_ranges():
             f"the lock has {requirement.name} {version}, outside {requirement.specifier}: "
             "run scripts/lock_addon.sh"
         )
-    # Both floors for the one package the two programs share are met at once.
+    # All floors for the one package that the programs share are met at once.
     shared = [r for r in ranges if canonicalize_name(r.name) == "aiohttp"]
-    assert len(shared) == 2 and all(r.specifier.contains(pins["aiohttp"][0]) for r in shared)
+    assert len(shared) == 3 and all(r.specifier.contains(pins["aiohttp"][0]) for r in shared)
 
 
 def test_the_lock_was_compiled_for_the_images_python():
@@ -206,9 +216,9 @@ def test_the_lock_was_compiled_for_the_images_python():
     assert header.group(1) == base.group(1), "recompile the lock: scripts/lock_addon.sh"
 
 
-def test_the_lock_is_compiled_from_the_two_range_files_and_nothing_else():
+def test_the_lock_is_compiled_from_the_range_files_and_nothing_else():
     source = _logical_lines((ADDON / "requirements.in").read_text(encoding="utf-8"))
-    assert source == ["-r ../bridge/requirements.txt", "-r ../receiver/requirements.txt"]
+    assert source == [f"-r ../{path.relative_to(REPO)}" for path in RANGE_FILES]
 
 
 def test_the_lock_script_keeps_to_pypi_a_cooldown_and_the_pinned_tool():
@@ -251,7 +261,7 @@ def test_the_bridge_stays_the_main_program_and_the_receiver_is_a_service():
     assert re.search(r'^CMD \["/run\.sh"\]$', DOCKERFILE, flags=re.MULTILINE)
     assert "ENTRYPOINT" not in DOCKERFILE  # the base image's s6 init
     assert "COPY rootfs/wardrive_receiver/ ./wardrive_receiver/" in DOCKERFILE
-    assert "COPY run.sh receiver.sh /" in DOCKERFILE
+    assert "COPY run.sh receiver.sh radio.sh backup.sh this-copy.sh /" in DOCKERFILE
     assert "COPY start_receiver.py /usr/local/bin/wardrive-receiver\n" in DOCKERFILE
     assert "COPY s6-overlay/ /etc/s6-overlay/" in DOCKERFILE
 
@@ -270,7 +280,9 @@ def test_the_service_definition_is_complete():
     # under s6-rc.d still works but is deprecated and warns on every start.
     assert (S6 / "user-bundles.d" / "user" / "contents.d" / "receiver").exists()
     assert not (S6 / "s6-rc.d" / "user").exists()
-    everything = sorted(str(p.relative_to(S6)) for p in S6.rglob("*") if p.is_file())
+    # The radio's services are test_addon_radio.py's.
+    files = sorted(str(p.relative_to(S6)) for p in S6.rglob("*") if p.is_file())
+    everything = [name for name in files if "/radio-" not in name]
     assert everything == [
         "s6-rc.d/receiver/dependencies.d/base",
         "s6-rc.d/receiver/finish",
@@ -458,10 +470,10 @@ def test_the_image_carries_the_integration_and_its_installer():
     assert "/usr/local/bin/install-integration" in RUN_SH.read_text(encoding="utf-8")
 
 
-def test_the_only_port_is_the_upload_receiver_and_it_is_not_published():
-    # The UI is ingress only. The receiver's port exists so an operator can
-    # give it a host port; until they do, nothing outside the host reaches it.
-    assert MANIFEST["ports"] == {"8443/tcp": None}
+def test_the_ports_are_for_uploads_and_radios_and_none_is_published():
+    # The UI is ingress only. These two exist so that somebody can give them a
+    # host port; until they do, nothing outside the host reaches them.
+    assert MANIFEST["ports"] == {"8443/tcp": None, "8444/tcp": None}
     assert set(MANIFEST["ports_description"]) == set(MANIFEST["ports"])
 
 
@@ -954,6 +966,26 @@ def test_the_admin_ui_is_told_where_the_receiver_is_only_when_it_runs(launch, mo
     assert _load(launch, started, monkeypatch).receiver.admin_socket == RECEIVER_SOCKET
 
 
+def test_the_radio_is_offered_and_answers_only_when_it_is_on(launch, monkeypatch):
+    stick = "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1.4"
+    before = {k: v for k, v in _options().items() if not k.startswith("radio_")}
+    for options, socket, chosen in (
+        (before, "", ""),
+        (_options(), "", ""),
+        (_options(radio_stick=stick), "", stick),
+        (_options(radio_enabled=True), "/srv/radio/run/api/web.sock", ""),
+        (_options(radio_enabled=True, radio_stick=stick), "/srv/radio/run/api/web.sock", stick),
+        (_options(radio_enabled="true"), "", ""),
+    ):
+        proc, started = launch(options)
+        assert proc.returncode == 0, proc.stderr
+        radio = _load(launch, started, monkeypatch).radio
+        assert radio.offered is True
+        assert (radio.socket, radio.stick) == (socket, chosen)
+        assert radio.pages == "/app/radio_console"
+        assert radio.remembered == str(launch.data / "radio-stick")
+
+
 def test_the_app_shows_the_biscuits_home_assistant_reaches(launch, monkeypatch):
     """ADR-0016: the launcher turns it on, the manifest grants the Core API."""
     proc, started = launch(_options())
@@ -1113,7 +1145,7 @@ def test_an_enabled_receiver_starts_with_a_configuration_its_loader_accepts(rece
 
     cfg = receiver_settings.load(rendered)
     assert str(cfg.ingest.host) == "0.0.0.0"
-    assert [f"{cfg.ingest.port}/tcp"] == list(MANIFEST["ports"])
+    assert f"{cfg.ingest.port}/tcp" == next(iter(MANIFEST["ports"]))
     assert (cfg.ingest.tls_cert, cfg.ingest.tls_key) == (receiver.cert, receiver.key)
     assert cfg.ingest.require_https is True
     assert [str(network) for network in cfg.ingest.trusted_proxies] == [
@@ -1368,6 +1400,17 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "s6-overlay/s6-rc.d/receiver/type",
         "s6-overlay/s6-rc.d/receiver/dependencies.d/base",
         "s6-overlay/user-bundles.d/user/contents.d/receiver",
+        "radio.sh",
+        "backup.sh",
+        "this-copy.sh",
+        "start_radio.py",
+        "radio/build.sh",
+        "radio/compiler.txt",
+        "rootfs/cookie_jar_sdr/controller/__main__.py",
+        "rootfs/radio_console/desk.js",
+        "s6-overlay/s6-rc.d/radio-agent/type",
+        "s6-overlay/s6-rc.d/radio-agent/dependencies.d/base",
+        "s6-overlay/user-bundles.d/user/contents.d/radio-agent",
     ):
         assert f"{slug}/{needed}" in names, needed
     # The changelog travels as a file, never as the repository's link: outside
@@ -1391,6 +1434,12 @@ def test_release_bundle_is_reproducible_and_self_contained(tmp_path):
         "receiver.sh",
         "s6-overlay/s6-rc.d/receiver/run",
         "s6-overlay/s6-rc.d/receiver/finish",
+        "radio.sh",
+        "backup.sh",
+        "this-copy.sh",
+        "radio/build.sh",
+        "s6-overlay/s6-rc.d/radio-agent/run",
+        "s6-overlay/s6-rc.d/radio-agent/finish",
     ):
         assert modes[f"{slug}/{script}"] & 0o111, script
     assert not any("__pycache__" in n or n.endswith((".pyc", ".pyo")) for n in names)

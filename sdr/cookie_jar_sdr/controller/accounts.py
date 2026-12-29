@@ -20,7 +20,7 @@ MOST_TOKENS: Final = 100
 MOST_SIGN_INS: Final = 20
 
 
-def _me(principal: access.Principal) -> Me:
+def me(principal: access.Principal) -> Me:
     ends = principal.proof_ends_us
     return Me(
         user=principal.user,
@@ -29,6 +29,11 @@ def _me(principal: access.Principal) -> Me:
         expires_at=as_time(principal.expires_us),
         verified_until=None if ends is None else as_time(ends),
     )
+
+
+async def who_i_am(desk: Desk, request: Request) -> Reply:
+    """The account behind the key of this request."""
+    return Reply(me(await desk.look(request, lambda on: on.person)))
 
 
 def _account(on: Work, user_id: str) -> store.Account:
@@ -55,7 +60,7 @@ class Accounts:
         return {
             "account.sign_in": self.sign_in,
             "account.sign_out": self.sign_out,
-            "account.read": self.read,
+            "account.read": who_i_am,
             "account.prove": self.prove,
             "account.password": self.change_password,
             "users.list": self.users,
@@ -139,9 +144,9 @@ class Accounts:
                 most=MOST_SIGN_INS,
             )
             on.actor = known.user.user_id
-            return _identified(on, secret)
+            return identified(on, secret)
 
-        return Reply(_me(await desk.act(request, enter)), secret=secret)
+        return Reply(me(await desk.act(request, enter)), secret=secret)
 
     async def sign_out(self, desk: Desk, request: Request) -> Reply:
         def leave(on: Work) -> None:
@@ -150,9 +155,6 @@ class Accounts:
         await desk.act(request, leave)
         return Reply(ended=True)
 
-    async def read(self, desk: Desk, request: Request) -> Reply:
-        return Reply(_me(await desk.look(request, lambda on: on.person)))
-
     async def prove(self, desk: Desk, request: Request) -> Reply:
         mine = await desk.look(request, lambda on: _account(on, on.person.user.user_id))
         await self._check(request, mine.user.user_id, request.body.password, mine.password)
@@ -160,9 +162,9 @@ class Accounts:
         def renew(on: Work) -> access.Principal:
             _same_password(on, mine)
             store.prove_sign_in(on.connection, on.person.sign_in_id or "", on.now_us)
-            return _identified(on, request.secret)
+            return identified(on, request.secret)
 
-        return Reply(_me(await desk.act(request, renew)))
+        return Reply(me(await desk.act(request, renew)))
 
     async def change_password(self, desk: Desk, request: Request) -> Reply:
         mine = await desk.look(request, lambda on: _account(on, on.person.user.user_id))
@@ -189,7 +191,7 @@ class Accounts:
         hashed = await self._hash_new(request.body.password, request.body.name)
         return Reply(
             await desk.act(
-                request, lambda on: _add_user(on, request.body.name, request.body.role, hashed)
+                request, lambda on: add_user(on, request.body.name, request.body.role, hashed)
             )
         )
 
@@ -284,7 +286,7 @@ class Accounts:
         def put(on: Work) -> User:
             known = store.by_name(on.connection, wanted.name)
             if known is None:
-                return _add_user(on, wanted.name, Role.ADMINISTRATOR, hashed)
+                return add_user(on, wanted.name, Role.ADMINISTRATOR, hashed)
             user_id = on.object_id = known.user.user_id
             store.set_role(on.connection, user_id, Role.ADMINISTRATOR)
             store.set_disabled(on.connection, user_id, False)
@@ -295,7 +297,7 @@ class Accounts:
         return Reply(await desk.act(request, put))
 
 
-def _identified(on: Work, secret: str | None) -> access.Principal:
+def identified(on: Work, secret: str | None) -> access.Principal:
     """The caller as the database has them after the change."""
     found = access.identify(
         on.connection, secret, now_us=on.now_us, idle_hours=on.settings.idle_hours
@@ -311,7 +313,7 @@ def _same_password(on: Work, before: store.Account) -> None:
         raise ContractError("sign_in_failed")
 
 
-def _add_user(on: Work, name: str, role: Role, hashed: str) -> User:
+def add_user(on: Work, name: str, role: Role, hashed: str) -> User:
     if store.count(on.connection)[0] >= MOST_USERS:
         raise ContractError("too_many")
     if store.by_name(on.connection, name) is not None:

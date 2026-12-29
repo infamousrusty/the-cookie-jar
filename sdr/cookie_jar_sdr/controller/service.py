@@ -19,11 +19,11 @@ from ..interface.operations import OPERATIONS, STREAM, status_of
 from ..link import Answer, Call, Problem, Service, UnixListener, connects_as, expected_uid
 from ..link.calls import ADDRESS_HEADER, CALL_PATH, SECRET_HEADER, STREAM_PATH, Caller
 from ..link.media import MEDIA_PATH
-from ..link.nodes import HEARTBEAT_S, KEY_HEADER, NODE_PATH
+from ..link.nodes import HEARTBEAT_S, KEY_HEADER, NODE_PATH, SERIAL_PATH
 from ..link.scans import SCANNER_PATH
 from ..link.ways import REFUSED_HEADER
 from ..link.wire import new_socket
-from ..runtime import Paths, until_stopped
+from ..runtime import Paths, in_home_assistant, until_stopped
 from ..store import (
     Database,
     History,
@@ -42,6 +42,7 @@ from .attempts import Attempts
 from .catalogue import HANDLERS as CATALOGUE
 from .desk import Desk
 from .feeds import Feeds
+from .house import HANDLERS as HOUSE
 from .joining import Joining
 from .links import NodeLink
 from .notices import HANDLERS as NOTICES
@@ -64,16 +65,23 @@ _TICK_S: Final = 0.5
 #: And the scanner hears within this time that somebody has taken its radio.
 _OFTEN_S: Final = 0.25
 _ROOT: Final = 0
+_Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+#: All that a machine elsewhere can ask for before it has a key.
+_FOR_MACHINES: Final = frozenset(name for name, one in OPERATIONS.items() if one.by_machine)
 
 
 class Controller:
     """Open between :meth:`start` and :meth:`stop`."""
 
-    def __init__(self, paths: Paths, authority: Path | None = None) -> None:
+    def __init__(
+        self, paths: Paths, authority: Path | None = None, *, in_house: bool = False
+    ) -> None:
         self._paths = paths
+        #: Whether people come in through Home Assistant.
+        self._in_house = in_house
         self._database = Database(paths.state)
         self._passwords = Passwords()
-        self.registry = Registry(self._database, time.monotonic)
+        self.registry = Registry(self._database, time.monotonic, serve_own=in_house)
         self.feeds = Feeds(self.registry, time.monotonic)
         self._history = History(paths.state)
         self.signals = Signals(self._history, time.monotonic)
@@ -84,9 +92,9 @@ class Controller:
                 **HANDLERS,
                 **CATALOGUE,
                 **NOTICES,
-                **Accounts(self._passwords, Attempts()).handlers(),
+                **(HOUSE if in_house else Accounts(self._passwords, Attempts()).handlers()),
                 **Radios(self.registry).handlers(),
-                **Joining(authority, self.registry).handlers(),
+                **Joining(authority, self.registry, gate=in_house).handlers(),
                 **self.scans.handlers(),
                 **self.signals.handlers(),
             },
@@ -106,15 +114,18 @@ class Controller:
             await self.scans.load()
             await self.streams.load()
             api = expected_uid(Service.API, listener=Service.CONTROLLER)
-            await self._listen(self._paths.controller_socket, {api}, mode=0o660, local=False)
+            await self._listen(self._paths.controller_socket, {api}, self._for_api)
+            if self._in_house:
+                gate = expected_uid(Service.GATE, listener=Service.CONTROLLER)
+                await self._listen(self._paths.gate_socket, {gate}, self._for_machines)
             dsp = expected_uid(Service.DSP, listener=Service.CONTROLLER)
-            await self._listen_for_node(self._paths.node_socket, dsp)
+            await self._listen(self._paths.node_socket, {dsp}, self._for_dsp)
             scanner = expected_uid(Service.SCANNER, listener=Service.CONTROLLER)
-            await self._listen_for_scanner(self._paths.scanner_socket, scanner)
+            await self._listen(self._paths.scanner_socket, {scanner}, self._for_scanner)
             # Whoever may become this user or root on the machine has the
             # database anyway, so this socket gives nothing away.
             own = {os.getuid(), _ROOT}
-            await self._listen(self._paths.local_socket, own, mode=0o600, local=True)
+            await self._listen(self._paths.local_socket, own, self._for_sdrctl, mode=0o600)
         except BaseException:
             await self.stop()
             raise
@@ -126,7 +137,7 @@ class Controller:
             asyncio.create_task(self.streams.run()),
         ]
         total, administrators = await self._database.run(accounts.count)
-        if administrators == 0:
+        if administrators == 0 and not self._in_house:
             log.warning("there is no administrator yet; add one with: sdrctl administrator NAME")
         log.info("ready, with %d account(s)", total)
 
@@ -149,77 +160,99 @@ class Controller:
         await self._history.close()
         await self._database.close()
 
-    async def _listen(self, path: Path, users: set[int], *, mode: int, local: bool) -> None:
-        async def take(request: web.Request) -> web.Response:
+    async def _listen(
+        self,
+        path: Path,
+        users: set[int],
+        offer: Callable[[web.UrlDispatcher], None],
+        *,
+        mode: int = 0o660,
+    ) -> None:
+        """Answer these users, and nobody else, at a socket of their own."""
+        name = f"{path.parent.name}/{path.name}"
+
+        @web.middleware
+        async def known(request: web.Request, handler: _Handler) -> web.StreamResponse:
             if connects_as(request) not in users:
-                log.warning("refused user %s at %s", connects_as(request), path.name)
+                log.warning("refused user %s at %s", connects_as(request), name)
                 raise web.HTTPForbidden
+            return await handler(request)
+
+        app = web.Application(client_max_size=_LARGEST_CALL, middlewares=[known])
+        offer(app.router)
+        await self._serve(app, path, mode)
+
+    def _for_sdrctl(self, router: web.UrlDispatcher) -> None:
+        router.add_post(CALL_PATH, self._asked(local=True))
+
+    def _for_api(self, router: web.UrlDispatcher) -> None:
+        router.add_post(CALL_PATH, self._asked())
+        router.add_get(STREAM_PATH, self._page)
+        self._for_nodes(router)
+
+    def _for_machines(self, router: web.UrlDispatcher) -> None:
+        """What ``gate`` passes on comes from a network. If it is ever taken over, it can say
+        only what any machine out there could, and nothing in the name of a person."""
+        router.add_post(CALL_PATH, self._asked(_FOR_MACHINES))
+        self._for_nodes(router)
+
+    def _for_nodes(self, router: web.UrlDispatcher) -> None:
+        for path in (NODE_PATH, MEDIA_PATH, SERIAL_PATH):
+            router.add_get(path, self._remote_node)
+
+    def _asked(self, only: frozenset[str] | None = None, *, local: bool = False) -> _Handler:
+        async def take(request: web.Request) -> web.Response:
             try:
                 call = decode(Call, await request.read())
             except ContractError as exc:
                 return _json(Answer(problem=Problem(code=exc.code)))
+            if only is not None and call.operation not in only:
+                return _json(Answer(problem=Problem(code="not_found")))
             return _json(await self.desk.answer(call, local=local))
 
-        async def remote_node(request: web.Request) -> web.StreamResponse:
-            if connects_as(request) not in users:
-                raise web.HTTPForbidden
-            key = request.headers.get(KEY_HEADER, "")
-            row = await self._database.run(lambda c: nodes.by_secret(c, digest(key)))
-            if row is None:
-                return _refused("not_signed_in")
-            if row.admission is not nodes.Admission.ADMITTED:
-                return _refused("node_not_admitted")
-            return await self._node(request, row.node_id)
+        return take
 
-        async def page(request: web.Request) -> web.StreamResponse:
-            if connects_as(request) not in users:
-                raise web.HTTPForbidden
-            caller = Caller(
-                secret=request.headers.get(SECRET_HEADER),
-                address=request.headers.get(ADDRESS_HEADER, ""),
-            )
-            try:
-                principal = await self.desk.let_in(STREAM, caller)
-            except ContractError as exc:
-                return _refused(exc.code)
-            socket = new_socket(HEARTBEAT_S, _LARGEST_FROM_A_PAGE)
-            await socket.prepare(request)
-            await self.streams.serve_page(PageStream(socket, principal, caller, time.monotonic))
-            return socket
+    async def _remote_node(self, request: web.Request) -> web.StreamResponse:
+        key = request.headers.get(KEY_HEADER, "")
+        row = await self._database.run(lambda c: nodes.by_secret(c, digest(key)))
+        if row is None:
+            return _refused("not_signed_in")
+        if row.admission is not nodes.Admission.ADMITTED:
+            return _refused("node_not_admitted")
+        if request.path == SERIAL_PATH:
+            # Nothing here works with serial devices yet, and saying so is better than silence.
+            return _refused("not_offered")
+        return await self._node(request, row.node_id)
 
-        app = web.Application(client_max_size=_LARGEST_CALL)
-        app.router.add_post(CALL_PATH, take)
-        if not local:
-            app.router.add_get(NODE_PATH, remote_node)
-            app.router.add_get(MEDIA_PATH, remote_node)
-            app.router.add_get(STREAM_PATH, page)
-        await self._serve(app, path, mode)
+    async def _page(self, request: web.Request) -> web.StreamResponse:
+        caller = Caller(
+            secret=request.headers.get(SECRET_HEADER),
+            address=request.headers.get(ADDRESS_HEADER, ""),
+        )
+        try:
+            principal = await self.desk.let_in(STREAM, caller)
+        except ContractError as exc:
+            return _refused(exc.code)
+        socket = new_socket(HEARTBEAT_S, _LARGEST_FROM_A_PAGE)
+        await socket.prepare(request)
+        await self.streams.serve_page(PageStream(socket, principal, caller, time.monotonic))
+        return socket
 
-    async def _listen_for_node(self, path: Path, user: int) -> None:
+    def _for_dsp(self, router: web.UrlDispatcher) -> None:
         async def local_node(request: web.Request) -> web.StreamResponse:
-            if connects_as(request) != user:
-                log.warning("refused user %s at %s", connects_as(request), path.name)
-                raise web.HTTPForbidden
             return await self._node(request, self.registry.local_id)
 
-        app = web.Application()
-        app.router.add_get(NODE_PATH, local_node)
-        app.router.add_get(MEDIA_PATH, local_node)
-        await self._serve(app, path, 0o660)
+        for path in (NODE_PATH, MEDIA_PATH):
+            router.add_get(path, local_node)
 
-    async def _listen_for_scanner(self, path: Path, user: int) -> None:
+    def _for_scanner(self, router: web.UrlDispatcher) -> None:
         async def scanner(request: web.Request) -> web.StreamResponse:
-            if connects_as(request) != user:
-                log.warning("refused user %s at %s", connects_as(request), path.name)
-                raise web.HTTPForbidden
             socket = new_socket(HEARTBEAT_S)
             await socket.prepare(request)
             await self.scans.serve(socket)
             return socket
 
-        app = web.Application()
-        app.router.add_get(SCANNER_PATH, scanner)
-        await self._serve(app, path, 0o660)
+        router.add_get(SCANNER_PATH, scanner)
 
     async def _serve(self, app: web.Application, path: Path, mode: int) -> None:
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=10)
@@ -292,7 +325,11 @@ def _refused(code: str) -> web.Response:
 async def serve(environment: Mapping[str, str]) -> None:
     """Run until the process is told to stop."""
     authority = environment.get("SDR_CA_FILE")
-    controller = Controller(Paths.read(environment), Path(authority) if authority else None)
+    controller = Controller(
+        Paths.read(environment),
+        Path(authority) if authority else None,
+        in_house=in_home_assistant(environment),
+    )
     await controller.start()
     try:
         await until_stopped()

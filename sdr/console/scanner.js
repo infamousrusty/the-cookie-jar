@@ -8,6 +8,7 @@
 import { button, confirmButton, field, formatNumber, h, once, placeholder, render, select, setText, table, viewHeader } from "./ui.js";
 import { number, keyIn, keyed, radioControls, rewriting, seenAs, sheet, toggle, why, withKey } from "./controls.js";
 import { recall, remember } from "./notes.js";
+import { toPage } from "./place.js";
 import { profileFields } from "./profile.js";
 import { ratesOf, settingsFor, waysOf } from "./radio.js";
 import { OLD, facts } from "./receivers.js";
@@ -151,7 +152,7 @@ class Scanner {
     const { sound } = this.app;
     const listen = toggle("Listen", false, (wanted) => (wanted ? sound.along(present) : sound.stop()));
     const listens = () => listen.setAttribute("aria-pressed", String(sound.plays(present.device_id, id)));
-    const heard = h("a", { class: "btn secondary", text: "Its signals", href: "#/activity/" + id });
+    const heard = h("a", { class: "btn secondary", text: "Its signals", href: toPage("activity", id) });
     const buttons = this.operator ? [listen, pause, on, out, stop, heard] : [heard];
     const el = h("section", { class: "card receiver" }, [
       h("div", { class: "row spread" }, [title, pill]), trouble, reason, about.list, h("div", { class: "row" }, buttons), news,
@@ -209,7 +210,7 @@ class Scanner {
       job.name, this.radio(job.device_id), formatMoment(job.started_at),
       formatDuration((Date.parse(job.ended_at) - Date.parse(job.started_at)) / 1000),
       formatNumber(job.rounds), formatNumber(job.signals), scanReason(job) || "Went through once.",
-      keyed([h("a", { class: "btn secondary", text: "Its signals", href: "#/activity/" + job.job_id })], job.job_id, job.name)[0],
+      keyed([h("a", { class: "btn secondary", text: "Its signals", href: toPage("activity", job.job_id) })], job.job_id, job.name)[0],
     ];
     const key = keyIn(this.earlier);
     render(this.earlier, over.length ? table(["Scan", "Radio", "Began", "Lasted", "Rounds", "Signals", "End", ""], over.map(row), "Earlier scans") : placeholder("None yet."));

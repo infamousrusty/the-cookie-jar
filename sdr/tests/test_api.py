@@ -232,7 +232,7 @@ def test_without_the_controller_every_answer_is_unavailable(tmp_path):
     async def check() -> None:
         path = tmp_path / "none.sock"
         async with CallClient(path) as client, Local(path) as nodes:
-            runner = web.AppRunner(Api(client, nodes, web_uid=None).app)
+            runner = web.AppRunner(Api(client, nodes, front_uid=None).app)
             await runner.setup()
             await web.TCPSite(runner, "127.0.0.1", 0).start()
             host, port = runner.addresses[0]
@@ -251,7 +251,7 @@ def test_behind_web_only_web_is_let_in_and_its_word_on_the_address_counts(monkey
     async def check(web_uid: int, expected: str | None) -> None:
         async with platform() as p:
             path = p.paths.api_socket
-            runner = web.AppRunner(Api(p.link, p.nodes, web_uid=web_uid).app)
+            runner = web.AppRunner(Api(p.link, p.nodes, front_uid=web_uid).app)
             await runner.setup()
             await web.SockSite(runner, UnixListener(path).open()).start()
             async with (
@@ -443,9 +443,26 @@ def test_a_name_that_somebody_points_to_this_machine_is_refused(host, good):
 
 
 def test_the_pace_counts_a_customer_with_ipv6_once():
-    pace = Pace(burst=2, per_second=0.001)
-    pace.take("2001:db8::1")
-    pace.take("2001:db8::2")
-    with pytest.raises(ContractError, match="too_many_requests"):
-        pace.take("2001:db8::3")
-    pace.take("2001:db8:0:1::1")
+    async def check() -> None:
+        async with platform() as p:
+            api = Api(p.link, p.nodes, front_uid=os.getuid(), pace=Pace(burst=2, per_second=0.001))
+            runner = api.runner()
+            await runner.setup()
+            path = str(p.paths.api_socket)
+            await web.UnixSite(runner, path).start()
+
+            async def code_for(address: str) -> str | None:
+                headers = {"X-Forwarded-For": address}
+                async with http.get("http://web/api/v1/health", headers=headers) as response:
+                    return response.headers.get("X-Sdr-Refused")
+
+            async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path)) as http:
+                assert [await code_for(f"2001:db8::{n}") for n in (1, 2, 3)] == [
+                    None,
+                    None,
+                    "too_many_requests",
+                ]
+                assert await code_for("2001:db8:0:1::1") is None
+            await runner.cleanup()
+
+    run(check())

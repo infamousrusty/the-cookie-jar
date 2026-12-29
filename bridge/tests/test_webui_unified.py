@@ -25,6 +25,8 @@ import biscuit_bridge.webui_app as webui_app  # noqa: E402
 from biscuit_bridge.webui import build_app  # noqa: E402
 
 _STATIC = Path(webui_app.__file__).parent / "static"
+#: The radio's pages, which the image has beside the app (scripts/stage_addon.sh).
+_CONSOLE = Path(__file__).resolve().parents[2] / "sdr" / "console"
 
 
 class StubRunner:
@@ -178,10 +180,12 @@ def test_overview_projection_is_allowlisted():
             "mqtt_connected",
             "setup",
             "connection",
+            "radio",
             "attacks_enabled",
             "counts",
         }
         assert data["mqtt_connected"] is True
+        assert data["radio"] == "none"
         assert data["version"] == biscuit_bridge.__version__
         assert data["setup"] == [
             {
@@ -250,8 +254,13 @@ def test_frontend_modules_load_only_from_this_origin():
         # Import statements only: ``import ... from "x";`` on one line, or the
         # closing ``} from "x";`` of one that spans several.
         targets = re.findall(r'(?m)^(?:import\s[^;]*?|\}\s*)from\s+"([^"]+)";', source)
-        # No module is loaded any other way.
-        assert "import(" not in source, path.name
+        # No module is loaded any other way, but for the radio's pages. They are fetched when
+        # somebody opens one, by addresses that are written out.
+        loaded = re.findall(r'\bimport\("\./radio/([a-z]+\.js)"\)', source)
+        assert source.count("import(") == len(loaded), path.name
+        assert bool(loaded) is (path.name == "radio.js"), path.name
+        for name in loaded:
+            assert (_CONSOLE / name).is_file(), name
         found += len(targets)
         for target in targets:
             assert target.startswith("./") and target.endswith(".js"), (path.name, target)

@@ -286,8 +286,8 @@ def test_a_connection_that_does_not_last_is_tried_less_and_less(monkeypatch, cap
 
 
 def test_why_a_server_cannot_be_reached():
-    assert ways._why(TimeoutError()) == "it does not answer"
-    assert ways._why(aiohttp.ClientError("https://secret")) == "there is no connection"
+    assert str(ways._nobody(TimeoutError())) == "it does not answer"
+    assert str(ways._nobody(aiohttp.ClientError("https://secret"))) == "there is no connection"
     for answer in ({"error": {"code": "join_refused"}}, {"error": {"code": "other"}}, [], {}):
         expected = "join_refused" if "join_refused" in str(answer) else "unavailable"
         assert ways._code(answer) == expected

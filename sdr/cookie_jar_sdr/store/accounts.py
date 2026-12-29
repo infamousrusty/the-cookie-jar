@@ -84,6 +84,22 @@ def add_user(
     )
 
 
+def user_of_person(connection: sqlite3.Connection, person_id: str) -> str | None:
+    """The account of somebody whom Home Assistant knows by this id."""
+    row = connection.execute(
+        "SELECT user_id FROM people WHERE person_id = ?", (person_id,)
+    ).fetchone()
+    return None if row is None else str(row["user_id"])
+
+
+def add_person(connection: sqlite3.Connection, person_id: str, user_id: str) -> None:
+    connection.execute("INSERT INTO people VALUES (?, ?)", (person_id, user_id))
+
+
+def set_name(connection: sqlite3.Connection, user_id: str, name: str) -> None:
+    connection.execute("UPDATE users SET name = ? WHERE user_id = ?", (name, user_id))
+
+
 def set_role(connection: sqlite3.Connection, user_id: str, role: Role) -> None:
     connection.execute("UPDATE users SET role = ? WHERE user_id = ?", (role.value, user_id))
 
@@ -134,15 +150,17 @@ def add_sign_in(
     now_us: int,
     expires_us: int,
     most: int,
+    proved: bool = True,
 ) -> None:
-    """Add a sign-in. The oldest of the account end if there are too many.
+    """Add a sign-in. The oldest of the account end if there are too many. ``proved`` says
+    whether somebody has just given their password for it.
 
     The new one stays whatever the clock says, or a clock that was ahead for a while
     would let nobody in afterwards.
     """
     connection.execute(
         "INSERT INTO sign_ins VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (sign_in_id, user_id, secret, now_us, now_us, expires_us, now_us),
+        (sign_in_id, user_id, secret, now_us, now_us, expires_us, now_us if proved else 0),
     )
     connection.execute(
         "DELETE FROM sign_ins WHERE user_id = :user AND sign_in_id NOT IN (SELECT sign_in_id "

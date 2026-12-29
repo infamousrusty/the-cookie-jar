@@ -64,5 +64,7 @@ later as another way in. Option 3 has no roles, and nobody can be shut out alone
 
 ## More information
 
+- Amended by [0060](0060-put-the-radio-into-the-app-with-one-usb-stick.md): in the app
+  Home Assistant says who somebody is, and nobody has a password
 - [Who may do what](../../sdr/API_REFERENCE.md#3-operations)
 - [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html), [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)

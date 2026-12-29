@@ -41,6 +41,7 @@ class Running(Platform):
         self.port = free_port()
         self.address = f"http://localhost:{self.port}"
         self.sockets = Sockets(folder / "usb")
+        self.in_house = False
         self._http = None
         extra = folder / "extra.json"
         extra.write_text(

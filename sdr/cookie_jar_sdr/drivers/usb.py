@@ -22,6 +22,33 @@ from .native import Function, declare
 #: The devices themselves have such names. ``1-1.4:1.0`` is a part of one, ``usb1`` a bus.
 _SOCKET: Final = re.compile(r"\d+-\d+(\.\d+)*\Z")
 _LONGEST: Final = 80
+#: A device as its node says it: the numbers that it has on the bus for now.
+_NODE: Final = re.compile(r"/dev/bus/usb/(\d{3})/(\d{3})\Z")
+#: Where the folder of a device is, whatever leads to it. Its last part is the socket.
+_FOLDERS: Final = "/sys/"
+
+
+def only_place(environment: Mapping[str, str]) -> str:
+    """The setting for the one stick that this agent uses, or nothing if it uses them all.
+
+    Linux shows every stick of the machine in every container, also where the container may
+    open one of them only. Those it may not open would be found, and fail one after the other.
+
+    The stick is named by its socket (``1-1.4``), by the folder that Linux has for it
+    (``/sys/devices/…/1-1.4``), or by its node (``/dev/bus/usb/001/007``), which is what a
+    container is told. ``ValueError`` if the setting is none of these.
+    """
+    wish = environment.get("SDR_USB_PLACE", "")
+    if wish and not (_SOCKET.match(_named(wish)) or _NODE.match(wish)):
+        raise ValueError(
+            "SDR_USB_PLACE is a USB socket such as 1-1.4, its folder in /sys or a node in /dev"
+        )
+    return wish
+
+
+def _named(wish: str) -> str:
+    """The socket that a name or a folder means."""
+    return wish.rpartition("/")[2] if wish.startswith(_FOLDERS) else wish
 
 
 class Stick(NamedTuple):
@@ -56,6 +83,7 @@ class Usb:
         # Linux shows the sticks of the machine in every container, also in the one for
         # radios in the network, which could open none of them.
         self._reachable = environment.get("SDR_AGENT") != "agent-net"
+        self._only = only_place(environment)
 
     def sticks(self, products: frozenset[str]) -> list[Stick]:
         """Those with one of these numbers, in the order of their places."""
@@ -65,6 +93,8 @@ class Usb:
             names = sorted(name for name in os.listdir(self._folder) if _SOCKET.match(name))
         except OSError:
             return []
+        if self._only:
+            names = [name for name in names if name == self._the_one(names)]
         found = []
         for name in names:
             folder = self._folder / name
@@ -84,6 +114,19 @@ class Usb:
                     )
                 )
         return found
+
+    def _the_one(self, names: list[str]) -> str:
+        """The socket of the one stick that may be used, or nothing if that stick is gone. The
+        numbers of a node are new each time a stick is plugged in, so they are looked up now."""
+        node = _NODE.match(self._only)
+        if node is None:
+            return _named(self._only)
+        numbers = (str(int(node[1])), str(int(node[2])))
+        for name in names:
+            folder = self._folder / name
+            if (_word(folder, "busnum"), _word(folder, "devnum")) == numbers:
+                return name
+        return ""
 
     def there(self, place: str) -> bool:
         """Whether something is still in this socket."""

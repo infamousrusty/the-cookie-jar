@@ -1,0 +1,71 @@
+# A machine near the antenna. It has the radios and works their samples out, and a platform
+# elsewhere has everything else: the console, the accounts and the database.
+#
+#   sudo sdr/host/install.sh                      once: the rights for the USB stick
+#   docker compose -f sdr/compose.node.yaml build
+#   docker compose -f sdr/compose.node.yaml run --rm uplink sdrctl join
+#   docker compose -f sdr/compose.node.yaml up --detach
+#
+# "join" asks for the text that the console of the platform makes under Hardware, "Add a
+# machine". It works once. Then an administrator lets this machine in at the same place.
+#
+# Nobody can call this machine: no port is open here. Only "uplink" calls out, to the one
+# platform that is named in the text, and by HTTPS with the certificate from the text.
+name: cookie-jar-sdr-node
+
+services:
+  agent:
+    extends: {file: compose.yaml, service: agent}
+
+  # For radios in the network of this machine, as in compose.yaml.
+  agent-net:
+    extends: {file: compose.yaml, service: agent-net}
+
+  dsp:
+    extends: {file: compose.yaml, service: dsp}
+
+  # It has the key of this machine and the network, and knows neither radios nor samples.
+  uplink:
+    image: cookie-jar-sdr:local
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: service
+      additional_contexts:
+        app: ../bridge/biscuit_bridge/webui_app/static
+    pull_policy: build
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+    stop_grace_period: 15s
+    user: "7108:7108"
+    networks: [platform]
+    command: [python, -m, cookie_jar_sdr.uplink]
+    environment:
+      SDR_LOG_LEVEL: ${SDR_LOG_LEVEL:-INFO}
+      SDR_STATE_DIR: /var/lib/sdr-node
+      SDR_NODE_FILE: /var/lib/sdr-node/node.json
+    volumes:
+      - key:/var/lib/sdr-node
+      - run-node:/run/sdr/node
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+
+networks:
+  platform:
+  radios:
+
+volumes:
+  # The key of this machine. Whoever has it can speak for this machine and nothing more.
+  key:
+  # As in compose.yaml: the owner listens, the group calls.
+  run-node:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7108,gid=7103,mode=2750"}
+  run-agent:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7104,gid=7103,mode=2750"}
+  run-agent-net:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=7105,gid=7103,mode=2750"}

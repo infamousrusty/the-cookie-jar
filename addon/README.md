@@ -103,6 +103,9 @@ proxy.
   certificates to make, or any broker reached over verified TLS. Which one is
   the first thing the app asks; see the next section.
 
+- An **RTL-SDR stick**, for the software radio. It is off by default; see
+  [The radio](#the-radio).
+
 ## The Home Assistant integration
 
 Home Assistant lets only an integration connect through its Bluetooth proxies, so
@@ -158,6 +161,10 @@ kernel:
   came of it.
 - Of the host's system bus, which the app has for the host's Bluetooth adapter,
   the profile allows Bluetooth and no other service.
+- The radio, once you switch it on, has three profiles of its own. None of its programs
+  reaches the app's options, keys or token, this folder, or a program other than itself. Only
+  the one that opens the stick reaches USB, and only the one at the port for other machines
+  the network.
 - The upload receiver, once you switch it on, has rules of its own. Of the app's
   files it reaches its own settings and archive: not the options, not the key for
   hashed addresses and not the token for Home Assistant. Once it runs it can open no
@@ -326,6 +333,8 @@ update moves an install to plain MQTT.
 | `receiver_retention_days` | Uploads and what was indexed from them are deleted after this many days (1 to 365, default 14) |
 | `receiver_trusted_proxies` | Addresses or CIDR ranges of reverse proxies in front of the upload port. Only their `X-Forwarded-For` is believed. Empty by default |
 | `receiver_first_seen_events` | Off by default. When on, each upload's devices the receiver has not seen before become events of a "New device seen" entity in Home Assistant, at most 20 per upload. An event carries a pseudonymous device key (an HMAC under a key kept in the app's data), the radio, detection category, vendor, signal and time: never the address, network name, position or uploading node. A network whose name asks not to be mapped (`_nomap`, `_optout`) makes no event. **Home Assistant's recorder keeps these events for its own history period, outside the receiver's retention**: the receiver deleting an upload does not delete the events it caused |
+| `radio_enabled` / `radio_stick` | The software radio, off by default, and the one USB device that the app may open for it. Choose the stick in the app under **Radio → Set up**, which sets both. If the app does not start because this device is missing, plug it in or clear `radio_stick`. See below |
+| `radio_machines` | Off by default. Lets radios on other machines into the app, at the port `8444/tcp` under Network. Open and close it in the app under **Radio → Set up**, which sets the option and the port together |
 | `map_tile_url` | The map's tile server, as a template with `{z}`, `{x}` and `{y}`, and optionally `{r}` where the server's name for a tile of twice the detail has `@2x` (`{y}{r}.png`): the map asks for those on a high-density screen. Unset by default: the map draws its points on a plain grid and fetches nothing, because every tile request tells the tile server which area you are looking at. `https`, or `http` to a private or loopback IP address only. A template the app does not accept is not used, and the map says why |
 | `map_tile_attribution` | The credit line the tile provider asks for, shown on the map |
 
@@ -478,6 +487,26 @@ rates, but it has no limit on the number of simultaneous connections: for an
 internet-facing port, put a reverse proxy in front and list it in
 `receiver_trusted_proxies`.
 
+### The radio
+
+With an RTL-SDR stick in the machine that runs Home Assistant, the app shows the spectrum
+and a waterfall, scans, and plays FM radio. It only receives. Choose the stick under
+**Radio → Set up** in the app; everything else is described in
+[the radio in the app](../docs/sdr/IN_THE_APP.md). No real stick has been tried yet.
+
+- The app may open that one USB device and no other. It has no `usb` in its manifest.
+- A small computer near the antenna can
+  [bring its radios](../docs/sdr/IN_THE_APP.md#3-radios-on-other-machines) into the app. The
+  port for that is closed until you open it. Nobody gets in without a text that works
+  once, and your yes.
+- The radio is six programs beside the bridge. Each has a user of its own, no
+  token, and a security profile that keeps it away from the app's files and from Home
+  Assistant's. The one with that port runs only while it is open, and the others have no network.
+- If the stick is missing when the app is started, Home Assistant does not start the app.
+  The app therefore takes a missing stick out of the option when it stops.
+- Its settings are in `/data/radio` and in backups, and so is the key of its certificate for
+  other machines (`/data/radio-gate`). What scans have heard is left out.
+
 ### Secrets and state
 
 - The Supervisor stores options, including the two masked ones, in
@@ -522,7 +551,8 @@ internet-facing port, put a reverse proxy in front and list it in
 Every pull request builds the image for `amd64` and `aarch64`, runs the bridge
 and receiver test suites on the image's own interpreter, starts the app against
 a real mutual-TLS broker, switches the receiver on and uploads to it with a
-token issued through the UI, starts it as a first install and as a stock
+token issued through the UI, switches the radio on without a stick and looks at the user,
+the profile and the environment of each of its programs, lets another machine join it, starts it as a first install and as a stock
 install (the `homeassistant` profile against a plain broker announced by a
 stand-in Supervisor, over the network with a token and over a socket without
 one), has it install and remove the integration in a stand-in configuration

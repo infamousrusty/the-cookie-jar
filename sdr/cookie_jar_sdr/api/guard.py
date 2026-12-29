@@ -12,7 +12,6 @@ from typing import Final, NamedTuple
 from aiohttp import web
 
 from ..contracts import ContractError
-from ..link import network_of
 
 #: ``__Host-`` makes the browser refuse the cookie unless it came over HTTPS (or
 #: from the machine itself), for this host alone and for the whole of it.
@@ -106,7 +105,7 @@ def address_of(request: web.Request, *, behind_web: bool) -> str:
 
 
 class Pace:
-    """How many requests an address may send: a burst, then a steady rate."""
+    """How many requests somebody may send: a burst, then a steady rate."""
 
     def __init__(
         self,
@@ -122,14 +121,14 @@ class Pace:
         self._clock = clock
         self._left: OrderedDict[str, tuple[float, float]] = OrderedDict()
 
-    def take(self, address: str) -> None:
-        """Count a request, or refuse it."""
-        address, moment = network_of(address), self._clock()
-        left, since = self._left.get(address, (self._burst, moment))
+    def take(self, whose: str) -> None:
+        """Count a request of this address or person, or refuse it."""
+        moment = self._clock()
+        left, since = self._left.get(whose, (self._burst, moment))
         left = min(self._burst, left + (moment - since) * self._rate)
         if left < 1:
             raise ContractError("too_many_requests", wait_s=1)
-        self._left[address] = (left - 1, moment)
-        self._left.move_to_end(address)
+        self._left[whose] = (left - 1, moment)
+        self._left.move_to_end(whose)
         if len(self._left) > self._remembered:
             self._left.popitem(last=False)

@@ -6,7 +6,8 @@
 # build context, named "app" (compose.yaml).
 #
 # Three images come out of it. "agent" has the radio libraries and nothing else that
-# the others need. "service" runs the controller, the api and the signal processing.
+# the others need. "service" runs the controller, the api, the signal processing and, on a
+# machine that has joined a platform elsewhere, the way to it (compose.node.yaml).
 # "web" is the web server in front. Every service has a user of its own, whose number
 # is in cookie_jar_sdr/link/sockets.py: the kernel tells a service by it who calls.
 #
@@ -67,9 +68,10 @@ FROM base AS service
 COPY --from=packages /out/service/ /opt/sdr/packages/
 COPY console/ /opt/sdr/console/
 COPY --from=app app.css ui.js /opt/sdr/console/
-# An empty volume that is put here gets this owner.
+# An empty volume that is put at one of these folders gets its owner.
 RUN python -m compileall -q /opt/sdr/app /opt/sdr/packages \
-  && install -d -o 7102 -g 7102 -m 0700 /var/lib/sdr
+  && install -d -o 7102 -g 7102 -m 0700 /var/lib/sdr \
+  && install -d -o 7108 -g 7108 -m 0700 /var/lib/sdr-node
 # Without this NumPy starts a thread for each core of the machine that has nothing to do.
 ENV OPENBLAS_NUM_THREADS=1 \
     SDR_CONSOLE=/opt/sdr/console

@@ -22,6 +22,8 @@ _BACKLOG: Final = 64
 class Service(IntEnum):
     """The user id under which each service runs in its image."""
 
+    #: The app of Home Assistant, where the platform lies inside of it.
+    APP = 0
     WEB = 7100
     API = 7101
     CONTROLLER = 7102
@@ -29,6 +31,10 @@ class Service(IntEnum):
     AGENT = 7104
     AGENT_NET = 7105
     SCANNER = 7106
+    GATE = 7107
+    UPLINK = 7108
+    #: Not a part of the platform: what decides on the gateway what a serial device is sent.
+    GUARD = 7109
 
 
 def expected_uid(service: Service, *, listener: Service) -> int:

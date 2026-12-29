@@ -5,6 +5,7 @@
 import { button, field, h, once, placeholder, render, select, setText, table, viewHeader } from "./ui.js";
 import { newBookmark } from "./bookmarks.js";
 import { keyIn, keyed, why, withKey } from "./controls.js";
+import { toPage } from "./place.js";
 import { megahertz, readFrequency } from "./scale.js";
 import { formatMoment, isWanted, signalText } from "./scanning.js";
 
@@ -267,7 +268,7 @@ class Activity {
     const scan = this.jobs.get(event.job_id)?.name;
     const acts = [];
     if (radio && !["found", "disabled"].includes(radio.state)) {
-      acts.push(h("a", { class: "btn secondary", text: "Tune", href: "#/console/" + event.device_id + "/" + event.frequency_hz }));
+      acts.push(h("a", { class: "btn secondary", text: "Tune", href: toPage("console", event.device_id, event.frequency_hz) }));
     }
     if (this.operator) acts.push(button("Bookmark", () => this.mark(event), "secondary"));
     keyed(acts, event.event_id, text.frequency);

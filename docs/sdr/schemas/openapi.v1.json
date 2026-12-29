@@ -2176,7 +2176,7 @@
             }
           },
           "409": {
-            "description": "Refused: too_many",
+            "description": "Refused: not_offered, too_many",
             "content": {
               "application/json": {
                 "schema": {

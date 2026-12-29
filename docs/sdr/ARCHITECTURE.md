@@ -3,7 +3,9 @@
 !!! info "Status: seven of the processes run"
     `api`, `controller`, `scanner`, `agent`, `agent-net` and `dsp` exist, from finding a
     radio to showing its spectrum, playing it and scanning with it, and `web` in front of them without
-    HTTPS. Everything else arrives with the pull requests of the
+    HTTPS. Five of them also run [inside The Cookie Jar app](IN_THE_APP.md#8-how-it-is-built),
+    in one container and without `web`, with `gate` for machines elsewhere. `uplink` runs on
+    those. Everything else arrives with the pull requests of the
     [roadmap](DEVELOPMENT_ROADMAP.md).
 
 ## 1. The parts
@@ -16,7 +18,9 @@
 | `api` | HTTP and WebSocket, the files of the console, input checks, rate limits, also for remote nodes | no | none |
 | `controller` | Radios, leases, sign-in, roles, audit, history, recordings. The only one that opens the database | no | none |
 | `scanner` | Runs scan jobs, with or without a page open | no | none |
-| `dsp` | Spectrum, demodulation, samples for decoders. The one link between a node and the controller | no | none; on a remote node outgoing HTTPS only |
+| `dsp` | Spectrum, demodulation, samples for decoders. The one link between a node and the controller | no | none |
+| `uplink`, on a remote node only | Passes the connections of `dsp`, and on a gateway those of its serial devices, on to the platform, and has the key of the node | no | outgoing HTTPS only |
+| `gate`, in the app only | The way in for remote nodes, and for nobody else | no | the one port for them; it cannot call anybody |
 | `agent` | USB and serial radios | **yes** | **none** |
 | `agent-net` | The same program for radios on the network | no | yes; it calls listed addresses only |
 | `decoder-*` | One external decoder each | no | none |
@@ -39,7 +43,9 @@ has a socket of its own, and what it can ask for is not reachable from `api`.
 `agent` and `controller` talk through `dsp`, over one connection with short messages in
 JSON. The agent says which radios are there and how each open one is, once a second.
 The controller says who has a radio, and gives orders. A remote machine sends the same
-messages to `/node` through `api`; `dsp` calls there, and nobody calls the machine.
+messages to `/node`. There `dsp` calls `uplink`, which has the key of the machine, calls the
+platform and passes the messages on, so that `dsp` has no network anywhere. On the side of the
+platform `api` takes them, or `gate` in the app. Nobody calls the machine.
 Spectra and sound have a second connection beside it, `/node/media`. They are many, and an
 order must not wait behind them. The controller decides who may hear what before it asks
 `dsp` for sound, so a machine is never asked for what nobody may hear.
@@ -92,6 +98,9 @@ that of an ordinary user, and a limit on memory and processes.
 - The folder of each socket is a volume in memory. It belongs to the service that
   listens there, and only the group of the one that calls can enter it.
 - `state` is the only volume that lasts.
+
+`sdr/compose.node.yaml` is for a machine near the antenna. It starts `agent`, `dsp` and
+`uplink`, with the same limits, and opens no port.
 
 `web` answers to `localhost`, `127.0.0.1` and `[::1]` only. A page that points a name of
 its own to this machine gets nothing.

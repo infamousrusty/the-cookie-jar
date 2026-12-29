@@ -1,6 +1,13 @@
 # Software radio (SDR)
 
-!!! info "Status: design, not yet implemented"
+!!! warning "Status: replaced in part"
+    The first design. Since then the project has its own
+    [radio in the app](../sdr/IN_THE_APP.md), and its decoders for aircraft and sensors
+    come next ([roadmap](../sdr/DEVELOPMENT_ROADMAP.md)). Section 2 no longer holds: the app
+    may open one USB device, not all of them
+    ([ADR-0060](../architecture/decisions/0060-put-the-radio-into-the-app-with-one-usb-stick.md)).
+    What is left of this page is the way to read the output of a decoder app that somebody
+    else wrote, and the rules for privacy.
     Read from the sources of Home Assistant, readsb, rtl_433 and two community
     apps on 25 December 2026. Nothing here has been run with a stick.
 
@@ -13,23 +20,17 @@ A receive-only USB stick adds two kinds of data the ESP32 boards cannot hear:
 | 1090 MHz | readsb | Aircraft: ADS-B and Mode S |
 | 433 or 868 MHz | rtl_433 | Weather sensors, meters, tyre sensors and similar |
 
-!!! info "A platform of the project's own is being built"
-    This page is about reading the output of a decoder app that somebody else
-    wrote, which stays possible. The [software radio platform](../sdr/README.md)
-    is the project's own console for several receivers. It is separate from the
-    app too.
-
 **One stick receives one band at a time.** Both at once need two sticks.
 
-**Recommendation:** the stick belongs to a separate decoder app. The Cookie Jar
-reads that app's output and gets no USB access.
+A stick can also belong to one program only: either to the radio in the app or to a
+decoder app.
 
 The stick stays at the Home Assistant host, in one place. The
 [gateway firmware](bluetooth-gateway.md) has no SDR function, and none is planned. For
 433 or 868 MHz it can later take a [simple receiver chip](bluetooth-gateway.md#sub-ghz-receiver-later),
 which leaves the stick free for aircraft.
 
-## 2. Why a separate app
+## 2. Why a separate app, as it was seen then
 
 Home Assistant gives an app USB devices with one switch, `usb: true`. It opens
 **every** USB device of the host to that app, Bluetooth adapter and Zigbee stick

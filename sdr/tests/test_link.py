@@ -96,7 +96,7 @@ def test_a_user_that_is_not_expected_is_refused():
     async def check() -> None:
         async with platform() as p:
             path = p.paths.run / "other.sock"
-            await p.controller._listen(path, {os.getuid() + 1}, mode=0o660, local=True)
+            await p.controller._listen(path, {os.getuid() + 1}, p.controller._for_sdrctl)
             async with CallClient(path) as client:
                 got = await client.call(Call(operation="local.status"))
                 assert got.problem and got.problem.code == "unavailable"

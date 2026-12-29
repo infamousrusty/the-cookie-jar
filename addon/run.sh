@@ -59,6 +59,10 @@ ingress_gateway="172.30.32.2"
 # administration. Only the admin UI uses it, and only when the receiver is
 # enabled; receiver.sh renders the same path, and a test keeps the two equal.
 receiver_socket="/run/wardrive-receiver/admin.sock"
+# The radio (radio.sh, six more s6 services): where its interface answers, which
+# a test compares with radio.sh, and the files of its pages in the image.
+radio_socket="/srv/radio/run/api/web.sock"
+radio_pages="/app/radio_console"
 
 # -- non-secret configuration -------------------------------------------------
 # @json yields a double-quoted, escaped string, which is also a valid TOML basic
@@ -68,7 +72,8 @@ tmp="$(mktemp "${config}.XXXXXX")"
 trap 'rm -f "${tmp}"' EXIT
 jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   --arg receiver_socket "${receiver_socket}" \
-  --arg integration_status "${integration_status}" '
+  --arg integration_status "${integration_status}" \
+  --arg radio_socket "${radio_socket}" --arg radio_pages "${radio_pages}" '
   def str: if type == "string" then @json | gsub("\u007f"; "\\u007f")
            else error("expected a string, got \(type)") end;
   def opt: if . == null or . == "" then empty else str end;
@@ -142,7 +147,17 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "name = \(.name | str)",
   (if (.receiver_enabled | bool) == "true"
    then "", "[receiver]", "admin_socket = \($receiver_socket | str)"
-   else empty end)
+   else empty end),
+  "",
+  "[radio]",
+  # The app can switch it on by itself, so it is offered while it is off. Absent
+  # in options saved before the options existed: off, and no stick.
+  "offered = true",
+  "pages = \($radio_pages | str)",
+  "remembered = \("\($data_dir)/radio-stick" | str)",
+  (.radio_stick | opt | "stick = \(.)"),
+  (if .radio_enabled == true then "socket = \($radio_socket | str)" else empty end),
+  "machines = \(.radio_enabled == true and .radio_machines == true)"
 ' "${options}" >"${tmp}"
 mv "${tmp}" "${config}"
 trap - EXIT

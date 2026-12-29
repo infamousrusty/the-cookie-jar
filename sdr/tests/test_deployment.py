@@ -15,6 +15,9 @@ from cookie_jar_sdr.link.sockets import Service
 SDR = Path(__file__).resolve().parents[1]
 COMPOSE = yaml.safe_load((SDR / "compose.yaml").read_text(encoding="utf-8"))
 SERVICES = COMPOSE["services"]
+#: The machine near the antenna.
+NODE = yaml.safe_load((SDR / "compose.node.yaml").read_text(encoding="utf-8"))
+OURS = {**SERVICES, "uplink": NODE["services"]["uplink"]}
 DOCKERFILE = (SDR / "docker" / "Dockerfile").read_text(encoding="utf-8")
 DOCKER_SOCKET = "docker.sock"
 
@@ -23,9 +26,9 @@ def number(name: str) -> int:
     return int(Service[name.upper().replace("-", "_")])
 
 
-@pytest.mark.parametrize("name", SERVICES)
+@pytest.mark.parametrize("name", OURS)
 def test_every_service_has_only_what_it_needs(name):
-    service = SERVICES[name]
+    service = OURS[name]
     assert service["user"] == f"{number(name)}:{number(name)}"
     assert service["read_only"] is True
     assert service["cap_drop"] == ["ALL"]
@@ -87,6 +90,31 @@ def test_a_folder_of_sockets_belongs_to_who_listens_there_and_to_who_calls():
         assert {name for v, name in mounted if v == volume} == {listens, calls}
     # The database is for the controller alone.
     assert {name for v, name in mounted if v == "state"} == {"controller"}
+
+
+def test_a_machine_elsewhere_has_the_radios_and_one_way_out():
+    services = dict(NODE["services"])
+    uplink = services.pop("uplink")
+    # They are the same services, to the letter.
+    assert services == {
+        name: {"extends": {"file": "compose.yaml", "service": name}}
+        for name in ("agent", "agent-net", "dsp")
+    }
+    # The key is for one service, which has no port and none of the radios' sockets.
+    assert "ports" not in uplink
+    assert uplink["networks"] == ["platform"]
+    assert "platform" not in str(SERVICES)
+    assert uplink["volumes"] == ["key:/var/lib/sdr-node", "run-node:/run/sdr/node"]
+    assert uplink["environment"]["SDR_NODE_FILE"] == "/var/lib/sdr-node/node.json"
+    assert uplink["environment"]["SDR_STATE_DIR"] == "/var/lib/sdr-node"
+    owner = f"-o {number('uplink')} -g {number('uplink')} -m 0700 /var/lib/sdr-node"
+    assert owner in DOCKERFILE
+    # In place of the controller it listens for the signal processing.
+    folders = NODE["volumes"]
+    assert folders.pop("key") is None
+    way = f"size=1m,uid={number('uplink')},gid={number('dsp')},mode=2750"
+    assert folders.pop("run-node")["driver_opts"]["o"] == way
+    assert folders == {name: COMPOSE["volumes"][name] for name in ("run-agent", "run-agent-net")}
 
 
 def test_the_images_are_fixed_and_know_the_users():

@@ -20,6 +20,7 @@ own estate, a documented security engagement, or permitted research. Read
 addon/                the app: image, options, security profile, and the installer of the integration
 bridge/               the app's main program: interface, Bluetooth, MQTT bridge (Python, tested)
 receiver/             the app's upload receiver for wardrives
+sdr/                  the software radio: in the app, or with Docker Compose on a machine of its own
 custom_components/    the integration, which the app installs into Home Assistant
 docs/                 architecture, BLE protocol ref, command catalogue, MQTT schema, provisioning/OTA, security, compliance
 homeassistant/        Mosquitto and EMQX (TLS) setup + ACLs, HA config/package, dashboard

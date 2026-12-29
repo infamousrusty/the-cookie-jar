@@ -170,6 +170,26 @@ configuration:
       address, network name or position. Home Assistant's recorder keeps
       these events for its own history period, which the receiver's retention
       does not shorten or delete.
+  radio_enabled:
+    name: Switch the radio on
+    description: >-
+      Off by default. Receive with an RTL-SDR stick in a USB socket of this
+      machine: spectrum, waterfall, scanner and FM radio, under "Radio" in the
+      app. Choose the stick there; the app then sets this option and the next
+      one by itself. The radio only receives.
+  radio_stick:
+    name: The radio's USB stick
+    description: >-
+      The one USB device that the app may open. Easier to choose under "Radio"
+      in the app, which lists the sticks that it can use. If the app does not
+      start because this device is missing, plug it in or clear this option.
+  radio_machines:
+    name: Radios on other machines
+    description: >-
+      Off by default. Let another machine, such as a small computer near the
+      antenna, bring its radios into this app over an encrypted connection. Easier
+      to open under "Radio" in the app, which also gives it a port. Each machine
+      joins with a text that works once, and you let it in.
   map_tile_url:
     name: Map tile server
     description: >-

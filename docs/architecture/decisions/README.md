@@ -39,7 +39,7 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0029 | [Show everything recorded on the map, one area at a time](0029-show-everything-recorded-on-the-map.md) | accepted | 2026-12-25 |
 | 0030 | [Reach boards through a Bluetooth gateway firmware of our own](0030-reach-boards-through-a-bluetooth-gateway-firmware-of-our-own.md) | proposed | 2026-12-25 |
 | 0031 | [Sign exported data, and recognise duplicates by a keyed record identifier](0031-sign-exported-data-and-recognise-duplicates-by-a-keyed-record-identifier.md) | proposed | 2026-12-25 |
-| 0032 | [Keep software radio in a separate app and read its output](0032-keep-software-radio-in-a-separate-app-and-read-its-output.md) | proposed | 2026-12-25 |
+| 0032 | [Keep software radio in a separate app and read its output](0032-keep-software-radio-in-a-separate-app-and-read-its-output.md) | superseded | 2026-12-25 |
 | 0033 | [One interface that fits every screen, asked by each part of the page](0033-one-layout-for-every-screen.md) | accepted | 2026-12-25 |
 | 0034 | [One product: the app installs its Home Assistant integration](0034-one-product-the-app-installs-its-integration.md) | accepted | 2026-12-25 |
 | 0035 | [Listen for several things in turns, run by the app](0035-listen-for-several-things-in-turns.md) | accepted | 2026-12-25 |
@@ -61,5 +61,7 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0057 | [Build the radio libraries from fixed commits and keep each in a process of its own](0057-build-the-radio-libraries-and-keep-them-apart.md) | proposed | 2026-12-27 |
 | 0058 | [Let people hear and keep only what is meant for everyone](0058-let-people-hear-and-keep-only-what-is-meant-for-everyone.md) | proposed | 2026-12-27 |
 | 0059 | [Give the radio platform accounts and roles of its own](0059-give-the-radio-platform-accounts-and-roles-of-its-own.md) | proposed | 2026-12-27 |
+| 0060 | [Put the radio into the app, with one USB stick](0060-put-the-radio-into-the-app-with-one-usb-stick.md) | accepted | 2026-12-27 |
+| 0061 | [Let other machines into the app through a gate of its own](0061-let-other-machines-into-the-app-through-a-gate.md) | accepted | 2026-12-28 |
 | 0070 | [Boards say who they are, and each kind of radio has its own record](0070-boards-that-say-who-they-are-and-what-they-hear.md) | proposed | 2026-12-27 |
 | 0090 | [A small app that Flock You feeds, and findings of others as weak evidence](0090-a-small-app-that-flock-you-feeds.md) | proposed | 2026-12-28 |

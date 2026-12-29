@@ -59,3 +59,5 @@ was chosen over client certificates, which would need an authority that renews t
 ## More information
 
 - [Architecture](../../sdr/ARCHITECTURE.md), [security](../../sdr/SECURITY.md)
+- Amended by [0060](0060-put-the-radio-into-the-app-with-one-usb-stick.md): in the app
+  the processes share one container, and other walls stand between them

@@ -24,6 +24,8 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
   Biscuit control (``api/receiver``, ``api/data``, ``api/control``) also refuse
   a signed-in user whom the Supervisor names as not an administrator
   (``access.admin_refusal``).
+* **The radio** (``api/radio``, in :mod:`.radio`) is a platform with an interface of its
+  own. What administrators ask of it is passed on, and it checks that itself.
 * **Narrow feature surface.** The shell, a read-only overview, the release
   notes of the running version (``api/changes``, from the changelog shipped in
   the image; public information, so not administrator-only), management of
@@ -97,6 +99,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..ha_setup import HaSetup
     from ..runner import Runner
     from ..supervisor import Access
+    from .radio import Radio
 
 log = logging.getLogger("biscuit_bridge.webui_app")
 
@@ -1475,6 +1478,7 @@ def build_shell_app(
     names_groups: Callable[[], Awaitable[bool]] | None = None,
     access: Access | None = None,
     boards: BoardService | None = None,
+    radio: Radio | None = None,
 ) -> web.Application:
     """Build the unified-UI sub-app with its own security middleware.
 
@@ -1495,7 +1499,8 @@ def build_shell_app(
     (``supervisor.GroupsFromSupervisor``); without it nobody who comes through
     ingress is an administrator. ``access`` is how the app reaches the Supervisor.
     ``boards`` are the boards other than a Biscuit, or ``None`` where there is no
-    place to keep their list (ADR-0070).
+    place to keep their list (ADR-0070). ``radio`` is the way to the software radio
+    beside the bridge, or ``None`` where there is none to be had (ADR-0060).
     """
     settings = map_settings or MapSettings()
     notes = changelog if changelog is not None else Changelog()
@@ -1517,7 +1522,8 @@ def build_shell_app(
         )
 
     async def overview(request: web.Request) -> web.StreamResponse:
-        shown = _overview_snapshot(runner)
+        about = {"radio": "none" if radio is None else radio.state}
+        shown = _overview_snapshot(runner) | about
         without_a_way = any(found["code"] == CUT_OFF for found in shown["setup"])
         if request[_ROLE_REFUSAL] == ROLE_UNKNOWN and not without_a_way:
             # Every other view is closed to this person, so the reason stands here. An app
@@ -1548,6 +1554,7 @@ def build_shell_app(
             *BoardRoutes(boards, not_admin=_not_admin, json_object=_json_object).routes(),
             *_data_routes(receiver_admin),
             *_capture_routes(capture, ha_devices, rota),
+            *([] if radio is None else radio.routes(_not_admin)),
             # Static assets under a dedicated, non-root prefix so they never
             # shadow the explicit routes above. index.html references them as
             # ``assets/app.css`` / ``assets/app.js`` (relative to /app/).
@@ -1565,4 +1572,7 @@ def build_shell_app(
         await rota.aclose()
 
     app.on_cleanup.append(end_turns)
+    if radio is not None:
+        app.on_shutdown.append(radio.shut)
+        app.on_cleanup.append(radio.close)
     return app

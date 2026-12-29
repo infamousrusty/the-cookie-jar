@@ -35,6 +35,9 @@ from ..contracts.devices import DeviceId
 log = logging.getLogger(__name__)
 
 NODE_PATH: Final = "/node"
+#: Where a gateway brings its serial devices. They are no radios, and nothing here reads what is
+#: said about them (``docs/gateway/serial-messages.md``).
+SERIAL_PATH: Final = "/node/serial"
 #: By this ``api`` tells the controller which remote node it speaks for.
 KEY_HEADER: Final = "X-Sdr-Node-Key"
 PROTOCOL: Final = 1

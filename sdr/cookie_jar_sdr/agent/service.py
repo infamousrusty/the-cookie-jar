@@ -8,6 +8,7 @@ import logging
 import secrets
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
+from socket import AF_INET, AF_INET6, AF_NETLINK
 from typing import Any, Final
 
 from aiohttp import web
@@ -15,6 +16,7 @@ from aiohttp import web
 from .. import __version__
 from ..contracts import ContractError, FoundRadio, Transport
 from ..drivers import chosen
+from ..drivers.usb import only_place
 from ..link import Service, UnixListener, connects_as, expected_uid
 from ..link.nodes import (
     DOWN,
@@ -216,11 +218,24 @@ class Agent:
         return self._run
 
 
+def other_sockets(environment: Mapping[str, str]) -> tuple[int, ...]:
+    """By netlink the USB library hears what is plugged in. Radios behind a network need more,
+    and are there only with these settings. It holds for the child processes as well."""
+    remote = environment.get("SDR_RTLTCP") or environment.get("SDR_SOAPY")
+    network = (AF_INET, AF_INET6) if remote else ()
+    return (AF_NETLINK, *network)
+
+
 async def serve(environment: Mapping[str, str]) -> None:
     """Run until the process is told to stop."""
     name = environment.get("SDR_AGENT", "agent")
     if name not in ("agent", "agent-net"):
         raise ConfigError("SDR_AGENT is agent or agent-net")
+    try:
+        # Here, or each search would fail for it and the agent would find nothing.
+        only_place(environment)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
     try:
         # Only the names. The drivers are loaded in the child processes.
         agent = Agent(Paths.read(environment), name, environment)

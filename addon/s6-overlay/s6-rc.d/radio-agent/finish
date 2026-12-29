@@ -1,0 +1,5 @@
+#!/bin/sh
+# Decide whether s6 starts it again after it exits.
+#   $1  its exit code, or 256 if a signal killed it
+#   $2  the signal number, when $1 is 256
+exec /radio.sh finish agent "$1" "$2"

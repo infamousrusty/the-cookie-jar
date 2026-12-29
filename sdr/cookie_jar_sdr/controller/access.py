@@ -80,7 +80,7 @@ def identify(
         role=found.user.role,
         expires_us=found.expires_us,
         sign_in_id=found.sign_in_id,
-        proved_us=found.proved_us,
+        proved_us=found.proved_us or None,
         used_us=found.used_us,
     )
 

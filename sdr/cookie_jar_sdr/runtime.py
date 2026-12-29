@@ -7,10 +7,13 @@ import logging
 import os
 import platform
 import signal
+import socket
 import sys
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Final, NamedTuple
+
+from .confine import only_sockets
 
 _LEVELS: Final = ("DEBUG", "INFO", "WARNING", "ERROR")
 
@@ -54,13 +57,19 @@ class Paths(NamedTuple):
 
     @property
     def node_socket(self) -> Path:
-        """Where ``dsp`` of this machine reaches the controller."""
+        """Where ``dsp`` reaches the controller. On a machine that has joined another one,
+        ``uplink`` listens there in its place."""
         return self.run / "node" / "controller.sock"
 
     @property
     def scanner_socket(self) -> Path:
         """Where ``scanner`` reaches the controller."""
         return self.run / "scanner" / "controller.sock"
+
+    @property
+    def gate_socket(self) -> Path:
+        """Where ``gate`` reaches the controller."""
+        return self.run / "gate" / "controller.sock"
 
     def agent_socket(self, agent: str) -> Path:
         """Where ``dsp`` reaches an agent."""
@@ -69,6 +78,15 @@ class Paths(NamedTuple):
     def samples_socket(self, agent: str, run: int) -> Path:
         """Where ``dsp`` gets the samples of a radio, as long as it is open."""
         return self.run / agent / f"samples-{run}.sock"
+
+
+def in_home_assistant(environment: Mapping[str, str]) -> bool:
+    """Whether the platform lies inside the app of Home Assistant. People have signed in there,
+    and nobody gives a password here."""
+    how = environment.get("SDR_SIGN_IN", "password")
+    if how not in ("password", "home-assistant"):
+        raise ConfigError("SDR_SIGN_IN is not one of password, home-assistant")
+    return how == "home-assistant"
 
 
 def machine_name() -> str:
@@ -114,13 +132,24 @@ async def work_until_stopped(work: Coroutine[Any, Any, None]) -> None:
         raise done[0]
 
 
-def run(name: str, service: Callable[[Mapping[str, str]], Awaitable[None]]) -> int:
-    """Run a service to its end. 0 after a stop, 1 after a failure, 2 if misconfigured."""
+def run(
+    name: str,
+    service: Callable[[Mapping[str, str]], Awaitable[None]],
+    *,
+    others: Callable[[Mapping[str, str]], Iterable[int]] = lambda _: (),
+) -> int:
+    """Run a service to its end. 0 after a stop, 1 after a failure, 2 if misconfigured.
+
+    Every service opens Unix sockets. ``others`` says which kinds of sockets this one needs
+    besides, with these settings. No other kind can be opened from here on.
+    """
     log = logging.getLogger(name)
     try:
         configure_log(os.environ)
         # What a service creates is for its own user unless it says otherwise.
         os.umask(0o077)
+        if not only_sockets(socket.AF_UNIX, *others(os.environ)):
+            log.warning("this machine does not limit the sockets of a program")
         asyncio.run(_as_coroutine(service))
     except ConfigError as exc:
         print(f"{name}: {exc}", file=sys.stderr)

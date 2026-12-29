@@ -218,7 +218,7 @@ export function sheet(title, rows, label, save, back) {
     trouble,
     h("div", { class: "row" }, [go, button("Cancel", () => dialog.close(), "secondary")]),
   ]);
-  const dialog = h("dialog", { class: "card sheet", attrs: { "aria-labelledby": id } }, [h("h2", { class: "card-title", id, text: title }), form]);
+  const dialog = h("dialog", { class: "card sheet sdr", attrs: { "aria-labelledby": id } }, [h("h2", { class: "card-title", id, text: title }), form]);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     once(go, async () => {

@@ -114,6 +114,17 @@ async def _amain(cfg) -> int:
             put_on_record=runner.put_on_record,
         )
         runner.look_after("looking after the boards", boards.run)
+    # The software radio beside the bridge (ADR-0060). The stick that it uses is an option of
+    # the add-on, which is put right before anything else is asked about it.
+    radio = sticks = None
+    if cfg.radio.offered and access.ways:
+        from .radio_sticks import Sticks
+        from .webui_app.radio import Radio
+
+        sticks = Sticks(access, cfg.radio.stick, Path(cfg.radio.remembered))
+        radio = Radio(cfg.radio.socket, cfg.radio.pages, sticks, machines=cfg.radio.machines)
+        if cfg.radio.socket and await asyncio.to_thread(sticks.begin):
+            threading.Thread(target=sticks.restart, daemon=True).start()
 
     # Optional web UI (add-on device management view).
     aiorunner = None
@@ -136,6 +147,7 @@ async def _amain(cfg) -> int:
                 ),
                 access=access,
                 boards=boards,
+                radio=radio,
             )
         except Exception as exc:  # web UI is best-effort, not critical
             log.warning("web UI failed to start: %s", exc)
@@ -162,6 +174,7 @@ async def _amain(cfg) -> int:
             daemon=True,
         ).start()
 
+    watching = None if sticks is None else asyncio.create_task(_watch(sticks))
     loop = asyncio.get_running_loop()
 
     def _shutdown():
@@ -177,6 +190,10 @@ async def _amain(cfg) -> int:
     try:
         return await runner.run()
     finally:
+        if watching is not None:
+            watching.cancel()
+        if sticks is not None:
+            await asyncio.to_thread(sticks.end)
         if reminding is not None:
             reminding.cancel()
         if aiorunner is not None:
@@ -185,6 +202,13 @@ async def _amain(cfg) -> int:
             await capture.aclose()
         if ha_devices is not None:
             await ha_devices.close()
+
+
+async def _watch(sticks) -> None:
+    """Let go of the radio's stick when it stays away (radio_sticks.py)."""
+    while True:
+        await asyncio.sleep(10)
+        await asyncio.to_thread(sticks.look)
 
 
 def main(argv=None) -> int:

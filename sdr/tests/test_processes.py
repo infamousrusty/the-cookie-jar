@@ -32,7 +32,7 @@ class Machine:
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
-        for name in ("controller", "local", "api", "node", "agent", "scanner"):
+        for name in ("controller", "local", "api", "node", "agent", "scanner", "gate"):
             (folder / "run" / name).mkdir(parents=True)
         self.environment = {
             "PATH": os.environ["PATH"],
@@ -299,10 +299,24 @@ def test_a_killed_controller_starts_again(machine):
         ("agent", {"SDR_AGENT": "other", "SDR_DRIVERS": "simulated"}),
         ("agent", {"SDR_DRIVERS": ""}),
         ("agent", {"SDR_DRIVERS": "simulated,other"}),
+        ("agent", {"SDR_DRIVERS": "simulated", "SDR_USB_PLACE": "1-1:1.0"}),
         ("scanner", {"SDR_RUN_DIR": "relative"}),
         ("dsp", {"SDR_AGENTS": "agent,other"}),
-        ("dsp", {"SDR_NODE_FILE": "/nowhere/node.json"}),
-        ("dsp", {"SDR_NODE_FILE": __file__}),
+        ("uplink", {}),
+        ("uplink", {"SDR_NODE_FILE": "/nowhere/node.json"}),
+        ("uplink", {"SDR_NODE_FILE": __file__}),
+        ("gate", {}),
+        ("gate", {"SDR_GATE_LISTEN": "everywhere:8444"}),
+        ("gate", {"SDR_GATE_LISTEN": "0.0.0.0:99999"}),
+        ("gate", {"SDR_GATE_LISTEN": "127.0.0.1:0"}),
+        (
+            "gate",
+            {
+                "SDR_GATE_LISTEN": "127.0.0.1:0",
+                "SDR_GATE_CERTIFICATE": __file__,
+                "SDR_GATE_KEY": __file__,
+            },
+        ),
     ],
 )
 def test_a_wrong_setting_stops_the_start_and_is_named(machine, name, settings):
@@ -356,8 +370,13 @@ def test_a_service_that_fails_says_so_and_is_not_a_success(caplog, monkeypatch):
 
     monkeypatch.setattr(runtime, "configure_log", lambda _: None)
     monkeypatch.setattr(os, "umask", lambda _: 0)
+    # The real one cannot be taken off again, and every later test in here needs a network.
+    kinds = []
+    monkeypatch.setattr(runtime, "only_sockets", lambda *families: kinds.append(families))
     assert runtime.run("x", broken) == 1
     assert "the reason" in caplog.text
     assert runtime.run("x", misconfigured) == 2
     assert runtime.run("x", interrupted) == 0
     assert runtime.run("x", good) == 0
+    assert runtime.run("x", good, others=lambda _: [socket.AF_INET]) == 0
+    assert kinds == [(socket.AF_UNIX,)] * 4 + [(socket.AF_UNIX, socket.AF_INET)]

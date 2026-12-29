@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import ipaddress
 import logging
+import socket
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Final
 
@@ -15,7 +15,7 @@ from aiohttp import HttpVersion11, web
 from aiohttp.http_exceptions import HttpProcessingError
 
 from ..contracts import ContractError, from_mapping
-from ..interface.operations import OPERATIONS, STREAM, Operation, status_of
+from ..interface.operations import HOUSE_OPERATIONS, OPERATIONS, STREAM, Operation, status_of
 from ..interface.stream import Ended
 from ..link import (
     Allowed,
@@ -28,17 +28,21 @@ from ..link import (
     UnixListener,
     connects_as,
     expected_uid,
+    network_of,
 )
+from ..link.between import pass_on
 from ..link.calls import ADDRESS_HEADER, SECRET_HEADER, STREAM_PATH, result_of, whole
 from ..link.media import MEDIA_PATH
-from ..link.nodes import HEARTBEAT_S, KEY_HEADER, NODE_PATH, write
+from ..link.nodes import HEARTBEAT_S, KEY_HEADER, NODE_PATH, SERIAL_PATH, write
 from ..link.ways import API as BASE
 from ..link.ways import REFUSED_HEADER, Local, Unreachable
 from ..link.wire import new_socket
-from ..runtime import ConfigError, Paths, until_stopped
+from ..runtime import ConfigError, Paths, in_home_assistant, until_stopped
 from .console import Console
+from .door import House, person_of
 from .guard import (
     COOKIE,
+    Key,
     Pace,
     address_of,
     key_of,
@@ -83,15 +87,21 @@ class Api:
         client: CallClient,
         controller: Local,
         *,
-        web_uid: int | None,
+        front_uid: int | None,
+        in_house: bool = False,
+        for_machines: bool = False,
         pace: Pace | None = None,
         console: Console | None = None,
     ) -> None:
         self._client = client
         self._controller = controller
-        #: The user that ``web`` runs as, or ``None`` when listening on a port of
-        #: this machine without ``web`` in front.
-        self._web_uid = web_uid
+        #: The user that ``web`` runs as, or the app of Home Assistant. ``None`` when
+        #: listening on a port of this machine with nobody in front.
+        self._front_uid = front_uid
+        #: Whether other machines call here, and nobody else.
+        self._for_machines = for_machines
+        #: The people whom that app has let in. Without it they sign in here.
+        self._house = House(client) if in_house else None
         self._pace = pace or Pace()
         self._sign_ins = 0
         #: One long body is checked and passed on at a time, because each takes much memory.
@@ -101,10 +111,15 @@ class Api:
         self._stopping = asyncio.Event()
         self.app = web.Application(middlewares=[self._around])
         self.app.on_shutdown.append(self._stop)
-        for path in (NODE_PATH, MEDIA_PATH):
-            self.app.router.add_get(BASE + path, self._node)
-        self.app.router.add_get(BASE + STREAM.path, self._stream)
-        for operation in OPERATIONS.values():
+        if not in_house:
+            for path in (NODE_PATH, MEDIA_PATH, SERIAL_PATH):
+                self.app.router.add_get(BASE + path, self._node)
+        if not for_machines:
+            self.app.router.add_get(BASE + STREAM.path, self._stream)
+        offered = HOUSE_OPERATIONS if in_house else OPERATIONS
+        for operation in offered.values():
+            if for_machines and not operation.by_machine:
+                continue
             self.app.router.add_route(
                 operation.method,
                 BASE + operation.path,
@@ -142,12 +157,14 @@ class Api:
     async def _around(self, request: web.Request, handler: _Handler) -> web.StreamResponse:
         """Every answer has the same form and the same headers, errors included."""
         try:
-            if self._web_uid is not None and connects_as(request) != self._web_uid:
+            if self._front_uid is not None and connects_as(request) != self._front_uid:
                 log.warning("refused user %s", connects_as(request))
                 raise web.HTTPForbidden
-            if request.path not in self._pages:
-                self._pace.take(address_of(request, behind_web=self._web_uid is not None))
-            if self._web_uid is None:
+            if self._house is not None:
+                self._pace.take(person_of(request).person_id)
+            elif request.path not in self._pages:
+                self._pace.take(network_of(self._address_of(request)))
+            if self._front_uid is None and not self._for_machines:
                 refuse_foreign_name(request)
             response = await handler(request)
         except ContractError as exc:
@@ -170,6 +187,9 @@ class Api:
             response.headers.setdefault(name, value)
         return response
 
+    def _address_of(self, request: web.Request) -> str:
+        return address_of(request, behind_web=self._front_uid is not None)
+
     async def _node(self, request: web.Request) -> web.StreamResponse:
         """The connection of a remote machine, passed on to the controller.
 
@@ -177,59 +197,61 @@ class Api:
         else gets a connection that lasts.
         """
         key = node_key_of(request)
-        path = request.path.removeprefix(BASE)
-        return await self._pass_on(request, path, {KEY_HEADER: key}, new_socket(HEARTBEAT_S), None)
+        inner = await self._connect(request, request.path.removeprefix(BASE), {KEY_HEADER: key})
+        return await pass_on(request, inner, new_socket(HEARTBEAT_S), self._stopping)
 
     async def _stream(self, request: web.Request) -> web.StreamResponse:
         """The connection of a page. A page of another site can open one as well, with
         the cookie of whoever sits there, and could read everything that comes."""
-        key = key_of(request)
-        if key.from_cookie:
-            refuse_foreign(request)
-        headers = {ADDRESS_HEADER: address_of(request, behind_web=self._web_uid is not None)}
-        if key.secret is not None:
-            headers[SECRET_HEADER] = key.secret
+        if self._house is not None:
+            inner = await self._connect_in_house(self._house, request)
+        else:
+            key = key_of(request)
+            if key.from_cookie:
+                refuse_foreign(request)
+            headers = {ADDRESS_HEADER: self._address_of(request)}
+            if key.secret is not None:
+                headers[SECRET_HEADER] = key.secret
+            inner = await self._connect(request, STREAM_PATH, headers)
         outer = new_socket(HEARTBEAT_S, _LARGEST_FROM_A_PAGE)
-        return await self._pass_on(
-            request, STREAM_PATH, headers, outer, write(Ended(code="unavailable"))
-        )
+        last_words = write(Ended(code="unavailable"))
+        return await pass_on(request, inner, outer, self._stopping, last_words)
 
-    async def _pass_on(
-        self,
-        request: web.Request,
-        path: str,
-        headers: dict[str, str],
-        outer: web.WebSocketResponse,
-        last_words: str | None,
-    ) -> web.StreamResponse:
-        """Join the client with the controller, once the controller has let it in. The last
-        words are for the client, if it is this service that ends."""
+    async def _connect_in_house(
+        self, house: House, request: web.Request
+    ) -> aiohttp.ClientWebSocketResponse:
+        """The app has seen to it that this comes from its own page."""
+        person = person_of(request)
+        secret = await house.secret_of(person)
+        try:
+            return await self._connect(request, STREAM_PATH, {SECRET_HEADER: secret})
+        except ContractError as exc:
+            if exc.code != "not_signed_in":
+                raise
+        house.forget(person, secret)
+        secret = await house.secret_of(person)
+        return await self._connect(request, STREAM_PATH, {SECRET_HEADER: secret})
+
+    async def _connect(
+        self, request: web.Request, path: str, headers: dict[str, str]
+    ) -> aiohttp.ClientWebSocketResponse:
+        """Ask the controller to let a client in."""
         if request.headers.get("Upgrade", "").lower() != "websocket":
             raise ContractError("bad_record", "this is for a WebSocket")
         try:
-            inner = await self._controller.connect(headers, path=path)
+            return await self._controller.connect(headers, path=path)
         except Unreachable:
             raise ContractError("unavailable") from None
-        try:
-            await outer.prepare(request)
-            await _join(outer, inner, self._stopping, last_words)
-        finally:
-            await inner.close()
-        return outer
 
     def _route(self, operation: Operation) -> _Handler:
         async def handle(request: web.Request) -> web.StreamResponse:
-            key = key_of(request)
+            # In the app of Home Assistant that has done both, and there is no key.
+            key = Key(None, from_cookie=False) if self._house else key_of(request)
             if operation.writes and key.from_cookie and not operation.by_machine:
                 refuse_foreign(request)
-            caller = Caller(
-                secret=key.secret,
-                address=address_of(request, behind_web=self._web_uid is not None),
-            )
-
             call = Call(
                 operation=operation.name,
-                caller=caller,
+                caller=Caller(secret=key.secret, address=self._address_of(request)),
                 places={name: request.match_info[name][:40] for name in operation.places},
                 query=_query(operation, request),
             )
@@ -237,7 +259,7 @@ class Api:
                 answer = await self._ask_much(operation, call, request)
             else:
                 body = _checked(operation, request, await _received(operation, request))
-                answer = await self._ask(msgspec.structs.replace(call, body=body))
+                answer = await self._ask(request, msgspec.structs.replace(call, body=body))
             if answer.problem is not None:
                 response = _refused(answer.problem)
                 if answer.problem.code == "not_signed_in" and key.from_cookie and key.secret:
@@ -259,7 +281,7 @@ class Api:
         """Ask for something with a long body. Nobody reads that for a stranger, or for
         somebody who may not do this, and each person sends one at a time."""
         asked = Call(operation=call.operation, caller=call.caller, only_asks=True)
-        answer = await self._ask(asked)
+        answer = await self._ask(request, asked)
         if answer.problem is not None:
             return answer
         user_id = result_of(answer, Allowed).user_id
@@ -272,11 +294,13 @@ class Api:
             async with self._file:
                 # The service goes on with other work while a long file is checked.
                 body = await asyncio.to_thread(_checked, operation, request, raw)
-                return await self._ask(msgspec.structs.replace(call, body=body))
+                return await self._ask(request, msgspec.structs.replace(call, body=body))
         finally:
             self._sending.discard(user_id)
 
-    async def _ask(self, call: Call) -> Answer:
+    async def _ask(self, request: web.Request, call: Call) -> Answer:
+        if self._house is not None:
+            return await self._house.ask(person_of(request), call)
         if call.operation != "account.sign_in":
             return await self._client.call(call)
         if self._sign_ins >= _SIGN_INS:
@@ -312,49 +336,6 @@ def http_log() -> logging.Logger:
     found = logging.getLogger(f"{__name__}.http")
     found.addFilter(_without_contents)
     return found
-
-
-async def _join(
-    outer: web.WebSocketResponse,
-    inner: aiohttp.ClientWebSocketResponse,
-    stopping: asyncio.Event,
-    last_words: str | None,
-) -> None:
-    """Pass messages on in both directions until either end has had enough. Whoever is
-    slow makes the other end wait, so nothing piles up here."""
-
-    async def copy(
-        source: web.WebSocketResponse | aiohttp.ClientWebSocketResponse,
-        target: web.WebSocketResponse | aiohttp.ClientWebSocketResponse,
-    ) -> None:
-        with contextlib.suppress(ConnectionError, RuntimeError):
-            while True:
-                message = await source.receive()
-                if message.type is aiohttp.WSMsgType.TEXT:
-                    await target.send_str(message.data)
-                elif message.type is aiohttp.WSMsgType.BINARY:
-                    await target.send_bytes(message.data)
-                else:
-                    return
-
-    ways = {
-        asyncio.create_task(copy(outer, inner)),
-        asyncio.create_task(copy(inner, outer)),
-        asyncio.create_task(_until(stopping)),
-    }
-    await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
-    if stopping.is_set() and last_words is not None:
-        with contextlib.suppress(ConnectionError, RuntimeError):
-            await outer.send_str(last_words)
-    await inner.close()
-    await outer.close()
-    for way in ways:
-        way.cancel()
-    await asyncio.gather(*ways, return_exceptions=True)
-
-
-async def _until(event: asyncio.Event) -> None:
-    await event.wait()
 
 
 def _forget(response: web.Response) -> None:
@@ -437,13 +418,29 @@ def _port(environment: Mapping[str, str]) -> tuple[str, int] | None:
     return str(address), number
 
 
+def other_sockets(environment: Mapping[str, str]) -> tuple[int, ...]:
+    """It has a port of its own only where nobody is in front."""
+    return (socket.AF_INET, socket.AF_INET6) if environment.get("SDR_API_LISTEN") else ()
+
+
 async def serve(environment: Mapping[str, str]) -> None:
     """Run until the process is told to stop."""
     paths, port = Paths.read(environment), _port(environment)
-    web_uid = expected_uid(Service.WEB, listener=Service.API) if port is None else None
+    in_house = in_home_assistant(environment)
+    if in_house and port is not None:
+        # Whoever can reach that port could say that they are anybody.
+        raise ConfigError("SDR_API_LISTEN and SDR_SIGN_IN=home-assistant exclude each other")
+    front = Service.APP if in_house else Service.WEB
+    front_uid = expected_uid(front, listener=Service.API) if port is None else None
     path = paths.controller_socket
     async with CallClient(path) as client, Local(path) as controller:
-        api = Api(client, controller, web_uid=web_uid, console=Console.configured(environment))
+        api = Api(
+            client,
+            controller,
+            front_uid=front_uid,
+            in_house=in_house,
+            console=Console.configured(environment),
+        )
         runner = api.runner()
         await runner.setup()
         site: web.BaseSite

@@ -95,6 +95,24 @@ class ReceiverConfig:
 
 
 @dataclass
+class RadioConfig:
+    """The software radio that runs beside the bridge in the add-on (ADR-0060)."""
+
+    # Whether there is one to be had here at all. The add-on says so.
+    offered: bool = False
+    # Where it answers, if it is switched on. The interface passes requests on to there.
+    socket: str = ""
+    # The files of its pages.
+    pages: str = ""
+    # The add-on's option: the USB stick that this container may open.
+    stick: str = ""
+    # The add-on's option: whether radios on other machines may join (ADR-0061).
+    machines: bool = False
+    # Where a choice is remembered whose stick is not plugged in (radio_sticks.py).
+    remembered: str = ""
+
+
+@dataclass
 class HomeAssistantConfig:
     # Show and drive the Biscuits Home Assistant reaches through its Bluetooth
     # proxies (ADR-0016). Needs a Supervisor: the add-on turns it on, and its
@@ -209,6 +227,7 @@ class BridgeConfig:
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     boards: BoardsConfig = field(default_factory=BoardsConfig)
     receiver: ReceiverConfig = field(default_factory=ReceiverConfig)
+    radio: RadioConfig = field(default_factory=RadioConfig)
     homeassistant: HomeAssistantConfig = field(default_factory=HomeAssistantConfig)
     attacks: AttacksConfig = field(default_factory=AttacksConfig)
     legal: LegalConfig = field(default_factory=LegalConfig)
@@ -238,6 +257,12 @@ class BridgeConfig:
         socket_path = self.receiver.admin_socket
         if socket_path is not None and not Path(socket_path).is_absolute():
             raise ValueError("receiver.admin_socket must be an absolute path")
+        for name in ("socket", "pages", "remembered"):
+            path = getattr(self.radio, name)
+            if path and not Path(path).is_absolute():
+                raise ValueError(f"radio.{name} must be an absolute path")
+        if self.radio.offered and not self.radio.remembered:
+            raise ValueError("radio.offered needs radio.remembered")
 
 
 def _coerce_key(value: str) -> bytes:
@@ -319,6 +344,19 @@ def load(path: str | None = None) -> BridgeConfig:
     if admin_socket is not None and (not isinstance(admin_socket, str) or not admin_socket):
         raise ValueError("receiver.admin_socket must be a non-empty path")
     cfg.receiver = ReceiverConfig(admin_socket=admin_socket)
+
+    radio = data.get("radio", {})
+    offered = radio.get("offered", False)
+    if not isinstance(offered, bool):
+        raise ValueError("radio.offered must be true or false")
+    machines = radio.get("machines", False)
+    if not isinstance(machines, bool):
+        raise ValueError("radio.machines must be true or false")
+    texts = {name: radio.get(name, "") for name in ("socket", "pages", "stick", "remembered")}
+    for name, text in texts.items():
+        if not isinstance(text, str):
+            raise ValueError(f"radio.{name} must be text")
+    cfg.radio = RadioConfig(offered=offered, machines=machines, **texts)
 
     ha = data.get("homeassistant", {})
     ha_devices = ha.get("devices", False)

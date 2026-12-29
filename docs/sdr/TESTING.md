@@ -31,7 +31,7 @@ tests are left out, but never on GitHub.
 | Requests from other sites | The headers by which a browser says where a request came from, also where they contradict each other, and names that do not belong to the machine |
 | Broken requests | Half a body, headers that are too long or damaged: closed in time, and nothing of them in the log |
 | Audit log | One line for each change and none without it; no password or typed name in it; a flood does not fill it |
-| Database | A process killed while it writes or migrates, a newer, a foreign and a damaged file, a full disk, a clock that is wrong, a restore that stops at each step |
+| Database | A process killed while it writes or migrates, a newer, a foreign and a damaged file, a full disk, a clock that is wrong, a restore that stops at each step, a backup of the whole folder that something else has put back |
 | Sockets | A user that is not expected, for which the test becomes another user when it runs as root; a file or a second process in the place of the socket |
 | Programs | All of them as processes, from the first start to a restored backup; an agent that is killed while a radio is open |
 | Reservations | Two people and one radio, a takeover, a late order, a holder who is gone, a clock that jumps, a database from the past |
@@ -57,6 +57,10 @@ tests are left out, but never on GitHub.
 | The scanner, whole | All programs with a simulated radio: frequency, begin and end of a signal in the history; a person who takes the radio, and a scan that takes it from nobody; a second radio that plays on; the scanner, the controller or the radio gone and back; a scanner that hangs, asks for what is not its business, says far too much or changes what others have heard; a pause and a stop that nobody can lose; a full disk; a power cut |
 | The history | Every way to ask for signals; age, number and radios that are gone, and that nothing of them is left in any file; a file that is damaged, foreign or from a newer version |
 | The simulated radio | Frequency, level, noise and crystal error of its signals, measured |
+| In the app, the platform's half | People that somebody else has signed in: their names, a right that ends, two at the same time, and that there is no other way in; the sockets that a service gives up, on the kernel the test runs on; one stick among several |
+| In the app, the app's half | Who gets through, what of a request goes on and what comes back, tickets, a radio that does not answer; choosing a stick, one that goes and comes back, and a Supervisor that refuses, is slow or is not there; Chromium in front of both halves |
+| In the app, other machines | The gate and the uplink as programs, with a radio at the far end: joining, a yes, spectrum and sound, a machine that is shut out, the gate gone and back; serial messages of a gateway, passed on byte for byte, and refused while nothing takes them; a false certificate; strangers, too many of them, and slow ones; what the gate offers and what the controller answers it; opening and closing the port in Chromium, and a port that something else has |
+| In the app, its image | Every service with its user, its profile and its environment; what the profiles refuse; another container that joins; the backup, and that machines wait again after one is put back; a service that is killed. On GitHub without a stick |
 | Pages | The tables of chips, frame fields, operations and error codes say what the code says |
 
 The tests of accounts and requests run the real services over real sockets. Only the

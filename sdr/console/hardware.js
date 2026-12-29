@@ -8,6 +8,7 @@
 import { button, collapsible, confirmButton, field, formatTime, h, once, placeholder, render, select, setText, table, viewHeader } from "./ui.js";
 import { replace } from "./controls.js";
 import { errorText } from "./errors.js";
+import { place, toPage } from "./place.js";
 import { ratesOf, waysOf } from "./radio.js";
 import { OLD, facts, stateOf } from "./receivers.js";
 import { formatFrequency, formatLevel, formatWidth } from "./scale.js";
@@ -181,9 +182,17 @@ class Hardware {
   }
 
   joining() {
+    if (!place.joins) {
+      return h("p", { class: "muted" }, [
+        "A machine near the antenna can bring its radios here too, once there is a port for it. ",
+        h("a", { href: toPage("setup"), text: "Open one under Set up" }),
+        ".",
+      ]);
+    }
     const name = h("input", { attrs: { type: "text", maxlength: 64, autocomplete: "off" } });
     const url = h("input", { attrs: { type: "url", autocomplete: "off", placeholder: "https://…" } });
-    if (location.protocol === "https:") url.value = location.origin;
+    if (place.address) url.value = place.address;
+    else if (location.protocol === "https:") url.value = location.origin;
     const text = h("textarea", { class: "mono", attrs: { rows: 4, readonly: true, "aria-label": "Text for the new machine" } });
     const given = h("div", { attrs: { hidden: true } }, [
       h("p", { text: "On the other machine, run sdrctl join and paste this. It works once and for a quarter of an hour. It holds a secret, so send it on a safe way." }),
@@ -197,7 +206,7 @@ class Hardware {
       text.select();
     }, "");
     return collapsible("Add a machine", h("div", { class: "stack" }, [
-      h("p", { class: "muted", text: "For radios at another place. It calls this platform over HTTPS, and nothing has to be opened there." }),
+      h("p", { class: "muted", text: "For radios at another place. It calls this platform over HTTPS, and nothing has to be opened there. Give the address as that machine reaches it." }),
       h("div", { class: "filters" }, [field("Its name", name), field("Address of this platform", url)]),
       h("div", { class: "row" }, [make]),
       given,

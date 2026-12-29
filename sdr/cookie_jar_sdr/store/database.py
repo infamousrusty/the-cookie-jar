@@ -41,6 +41,8 @@ log = logging.getLogger(__name__)
 DATABASE: Final = "sdr.db"
 HISTORY: Final = "history.db"
 BACKUPS: Final = "backups"
+#: Which copy of the data the database has settled in, if somebody else makes its backups.
+SETTLED: Final = "settled"
 #: Files beside a database that can hold changes of it.
 _LOGS: Final = ("-wal", "-journal")
 #: Backups made before a migration. Those made by hand are never deleted here.
@@ -182,9 +184,17 @@ class Database:
         """Do ``work`` as one transaction. It counts once this returns."""
         return await self._on_thread(lambda: self._transaction(work))
 
-    async def backup(self) -> Path:
-        """Write a backup now, and say where it lies."""
-        return await self._on_thread(lambda: self._backup("manual"))
+    async def backup(self, keep: int = 0) -> Path:
+        """Write a backup now, and say where it lies. Of those that were asked for like this,
+        ``keep`` stay, the new one among them. 0 keeps them all."""
+
+        def write() -> Path:
+            made = self._backup("manual")
+            if keep:
+                self._forget_backups("manual-*.db", made, keep)
+            return made
+
+        return await self._on_thread(write)
 
     async def check(self) -> None:
         """``StoreError`` if nothing can be written. Costs nothing while all is well."""
@@ -277,7 +287,7 @@ class Database:
         _write_copy(self._open_connection(), target, "the database is damaged; restore a backup")
         return target
 
-    def _forget_backups(self, names: str, made: Path) -> None:
+    def _forget_backups(self, names: str, made: Path, kept: int = _KEPT) -> None:
         """Keep the one just made and the newest others. The version counts before the
         time, because the clock of a small computer may be wrong."""
 
@@ -288,7 +298,7 @@ class Database:
         others = sorted(
             (path for path in (self.folder / BACKUPS).glob(names) if path != made), key=age
         )
-        for path in others[: -(_KEPT - 1)]:
+        for path in others[: max(0, len(others) - (kept - 1))]:
             path.unlink()
 
 
@@ -303,11 +313,32 @@ class History(Database):
     def __init__(self, folder: Path) -> None:
         super().__init__(folder, HISTORY_MIGRATIONS)
 
-    async def backup(self) -> Path:
+    async def backup(self, keep: int = 0) -> Path:
         raise StoreError("the history has no backup")
 
     def _migrate(self, connection: sqlite3.Connection, present: int) -> None:
         migrate(connection, present, self._migrations, self._application)
+
+
+def is_sound(folder: Path) -> bool:
+    """Whether there is a database in this folder, and it is whole.
+
+    It is looked at in a copy, because SQLite leaves a part of the check out for a file that
+    was opened for reading only. A database of a newer program is whole as well.
+    """
+    path = (folder / DATABASE).resolve()
+    with contextlib.closing(sqlite3.connect(":memory:")) as copy:
+        try:
+            source = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+            with contextlib.closing(source):
+                source.backup(copy)
+            return (
+                version_of(copy) > 0
+                and copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                and copy.execute("PRAGMA foreign_key_check").fetchone() is None
+            )
+        except (sqlite3.Error, MigrationError):
+            return False
 
 
 def restore(folder: Path, backup: Path) -> Path | None:
@@ -329,6 +360,66 @@ def restore(folder: Path, backup: Path) -> Path | None:
             lock.release()
     except (sqlite3.Error, OSError, MigrationError) as exc:
         raise StoreError(f"{type(exc).__name__}: {exc}") from exc
+
+
+def settle(folder: Path, mark: str, copy: Path | None) -> Path | None:
+    """Before each start where somebody else copies this whole folder into backups and back.
+
+    ``mark`` is another one in each copy of the data that was put in place. The first time
+    that it is new, the database is treated like one that ``restore`` has put here. Only then
+    the mark is written down, so an interruption repeats this and leaves nothing out.
+
+    The folder is copied while the controller writes. If the database is missing or damaged,
+    ``copy`` takes its place. Returns where the damaged one lies.
+    """
+    restored = copy is not None and not is_sound(folder)
+    replaced = restore(folder, copy) if copy is not None and restored else None
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = _Lock(folder)
+        try:
+            settled = folder / SETTLED
+            if restored or not settled.exists() or settled.read_bytes() != mark.encode():
+                if not restored:
+                    _doubt(folder / DATABASE)
+                _keep_mark(settled, mark)
+        finally:
+            lock.release()
+    except (sqlite3.Error, OSError, MigrationError) as exc:
+        raise StoreError(f"{type(exc).__name__}: {exc}") from exc
+    return replaced
+
+
+def _doubt(present: Path) -> None:
+    """What ``_after_restore`` does, in the database that lies here, all of it or nothing."""
+    if not present.exists():
+        return
+    connection = _connect(present)
+    try:
+        connection.execute("PRAGMA synchronous = FULL")
+        connection.execute("BEGIN IMMEDIATE")
+        version = version_of(connection)
+        if version > len(MIGRATIONS):
+            raise StoreError(f"the database has version {version}, and this program knows others")
+        if version:
+            connection.execute("DELETE FROM sign_ins")
+            _after_restore(connection)
+        connection.execute("COMMIT")
+    finally:
+        # Without the COMMIT nothing of it holds.
+        connection.close()
+
+
+def _keep_mark(settled: Path, mark: str) -> None:
+    fresh = settled.with_name(settled.name + ".partial")
+    fresh.unlink(missing_ok=True)
+    handle = os.open(fresh, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o600)
+    with open(handle, "w", encoding="ascii") as file:
+        file.write(mark)
+    _own(settled.parent, fresh)
+    _sync_file(fresh)
+    fresh.replace(settled)
+    _sync_folder(settled.parent)
 
 
 def _after_restore(copy: sqlite3.Connection) -> None:

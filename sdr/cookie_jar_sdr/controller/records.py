@@ -73,7 +73,7 @@ async def status(desk: Desk, request: Request) -> Reply:
 
 
 async def backup(desk: Desk, request: Request) -> Reply:
-    path = await desk.database.backup()
+    path = await desk.database.backup(request.body.keep)
 
     def note(on: Work) -> None:
         on.object_id = path.name

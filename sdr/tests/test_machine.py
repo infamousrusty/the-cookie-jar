@@ -72,15 +72,35 @@ def test_each_command_of_the_machine(capsys, monkeypatch):
             assert (code, said) == (1, "")
             assert "another process has the database open" in wrong
 
+            code, said, _ = await ask("backup", "--keep", "1")
+            assert code == 0
+            assert list(made.parent.iterdir()) == [Path(said.strip())]
+            made = Path(said.strip())
+            code, said, wrong = await ask("backup", "--keep", "101")
+            assert (code, said) == (1, "")
+            assert list(made.parent.iterdir()) == [made]
+
             log = await p.log(await p.sign_in("alex"))
             assert [(e["action"], e["actor"], e["outcome"]) for e in log] == [
                 ("account.sign_in", log[0]["actor"], "done"),
+                ("local.backup", "sdrctl", "done"),
                 ("local.backup", "sdrctl", "done"),
                 ("local.administrator", "sdrctl", "done"),
             ]
             assert log[1]["object_id"] == made.name
 
             await p.controller.stop()
+            code, said, wrong = await ask("settle", "--mark", "../x")
+            assert (code, said) == (1, "")
+            assert "a mark is 32 digits" in wrong
+            code, said, _ = await ask("settle", "--mark", "0" * 32, "--copy", str(made))
+            assert (code, said) == (0, "")
+            assert (p.paths.state / "settled").read_text() == "0" * 32
+            assert not list(p.paths.state.glob("replaced-*"))
+            (p.paths.state / "sdr.db").write_bytes(b"x" * 9000)
+            code, said, _ = await ask("settle", "--mark", "0" * 32, "--copy", str(made))
+            assert code == 0
+            assert "the database was damaged and lies at" in said
             code, said, _ = await ask("restore", str(made))
             assert code == 0
             assert "everybody has to sign in again" in said
@@ -270,8 +290,6 @@ def test_agent_and_dsp_run_until_they_are_told_to_stop(environment, serve, setti
         (agent_service.serve, {"SDR_AGENT": "other"}, "SDR_AGENT is"),
         (agent_service.serve, {}, "SDR_DRIVERS: choose from"),
         (dsp_service.serve, {"SDR_AGENTS": ""}, "SDR_AGENTS: choose from"),
-        (dsp_service.serve, {"SDR_NODE_FILE": "/nowhere"}, "has not joined, see sdrctl join"),
-        (dsp_service.serve, {"SDR_NODE_FILE": __file__}, "cannot be read"),
     ],
 )
 def test_agent_and_dsp_name_a_wrong_setting(environment, serve, settings, said):
@@ -324,10 +342,26 @@ def test_what_can_go_wrong_when_a_machine_joins(capsys, monkeypatch, tmp_path):
             gone = Invitation(url="https://localhost:1", authority=nobody.authority, code="x")
             code, _, err = await join(as_text(gone))
             assert (code, err) == (
-                1,
+                os.EX_TEMPFAIL,
                 "sdrctl: the platform cannot be reached: there is no connection\n",
             )
             assert not file.exists()
+
+            # Which server that is can be read without asking anybody.
+            for url, address in (
+                (front.url, front.url.removeprefix("https://").replace(":", " ")),
+                ("https://radio.example", "radio.example 443"),
+                ("https://[2001:db8::7]:8444", "2001:db8::7 8444"),
+            ):
+                known = Invitation(url=url, code="a-secret")
+                asked = await _sdrctl(
+                    p.paths, capsys, monkeypatch, "invitation", text=as_text(known)
+                )
+                assert asked == (0, address + "\n", "")
+            code, out, err = await _sdrctl(
+                p.paths, capsys, monkeypatch, "invitation", text="nonsense"
+            )
+            assert (code, out) == (1, "")
 
     run(check())
 

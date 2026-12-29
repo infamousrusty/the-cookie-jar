@@ -4,7 +4,8 @@ The app is given Home Assistant's whole configuration folder, passwords and
 sign-in tokens included, because the Supervisor maps it whole or not at all.
 ``addon/apparmor.txt`` closes it again to every process but the integration's
 installer, and opens three paths to that one. The upload receiver, which reads
-files from the network, has a profile of its own as well. These tests read the
+files from the network, has a profile of its own as well, and the radio's
+processes have two (ADR-0060). These tests read the
 rules, so that a change which widens them has to change a test too. That a
 kernel holds the app to them is checked on the built image
 (``scripts/addon_smoke.sh``).
@@ -32,9 +33,13 @@ def _rules(text: str) -> list[str]:
 
 
 _main, _, _children = TEXT.partition("  profile integration ")
-_installer, _, _receiver = _children.partition("  profile receiver ")
+_installer, _, _children = _children.partition("  profile receiver ")
+_receiver, _, _children = _children.partition("  profile radio ")
+_radio, _, _children = _children.partition("  profile radio_gate ")
+_gate, _, _agent = _children.partition("  profile radio_agent ")
 APP, INSTALLER, RECEIVER = _rules(_main), _rules(_installer), _rules(_receiver)
-_PATH_RULE = re.compile(r"(deny )?((?:/|@\{PROC\})\S*) ([rwaklmixCUPcup]+)(?: -> \S+)?$")
+RADIO, GATE, AGENT = _rules(_radio), _rules(_gate), _rules(_agent)
+_PATH_RULE = re.compile(r"(deny )?(?:owner )?((?:/|@\{PROC\})\S*) ([rwaklmixCUPcup]+)(?: -> \S+)?$")
 
 
 def _paths(rules: list[str]) -> list[tuple[bool, str, str]]:
@@ -48,18 +53,25 @@ def test_there_is_one_profile_with_the_apps_name():
     # one line that begins with "profile".
     top_level = re.findall(r"^profile (\S+)", TEXT, flags=re.MULTILINE)
     assert top_level == [SLUG]
-    assert re.findall(r"^ +profile (\S+)", TEXT, flags=re.MULTILINE) == ["integration", "receiver"]
+    assert re.findall(r"^ +profile (\S+)", TEXT, flags=re.MULTILINE) == [
+        "integration",
+        "receiver",
+        "radio",
+        "radio_gate",
+        "radio_agent",
+    ]
 
 
 def test_every_line_is_understood_here():
     # Otherwise the tests below would pass by not seeing a rule.
     other = re.compile(
         r"abi <abi/3\.0>$|#include|network$|network (?:inet6?|unix) (?:stream|dgram)$|"
+        r"network netlink raw$|"
         r"unix(?: \([a-z, ]+\))?$|dbus \(|"
         r"capability \w+$|signal \(|ptrace \(read|deny mount$|"
         r"profile the_cookie_jar |flags=|\}$"
     )
-    for rule in APP + INSTALLER + RECEIVER:
+    for rule in APP + INSTALLER + RECEIVER + RADIO + GATE + AGENT:
         assert _PATH_RULE.match(rule) or other.match(rule), rule
 
 
@@ -120,8 +132,109 @@ def test_the_receivers_profile_is_this_and_no_more():
         "/ssl/{,**} r",
         "/run/wardrive-receiver/{,**} rw",
         "}",
+    ]
+
+
+def test_the_radios_profile_is_this_and_no_more():
+    assert RADIO == [
+        "flags=(attach_disconnected,mediate_deleted) {",
+        "#include <abstractions/base>",
+        "network unix stream",
+        "unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, "
+        "setopt, shutdown)",
+        "signal (receive) peer=unconfined",
+        "signal (receive) peer={runc,crun}",
+        "signal (receive) peer=*the_cookie_jar",
+        "ptrace (readby) peer=*the_cookie_jar",
+        "/usr/local/bin/radio-{controller,api,scanner,dsp,sdrctl} r",
+        "/usr/local/bin/python3* rmix",
+        "/{,usr/,usr/local/}lib/{,**} rm",
+        "/etc/ld-musl-*.path r",
+        "/etc/ssl/{,**} r",
+        "/app/ r",
+        "/app/cookie_jar_sdr/{,**} r",
+        "deny /{app,usr}/**/__pycache__/{,**} w",
+        "/srv/radio/run/{,**} rw",
+        "owner /data/radio/{,**} rwk",
+        "/data/radio-gate/certificate.pem r",
         "}",
     ]
+
+
+def test_the_profile_of_the_radios_gate_is_this_and_no_more():
+    assert GATE == [
+        "flags=(attach_disconnected,mediate_deleted) {",
+        "#include <abstractions/base>",
+        "network inet stream",
+        "network unix stream",
+        "unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, "
+        "setopt, shutdown)",
+        "signal (receive) peer=unconfined",
+        "signal (receive) peer={runc,crun}",
+        "signal (receive) peer=*the_cookie_jar",
+        "ptrace (readby) peer=*the_cookie_jar",
+        "/usr/local/bin/radio-gate r",
+        "/usr/local/bin/python3* rmix",
+        "/{,usr/,usr/local/}lib/{,**} rm",
+        "/etc/ld-musl-*.path r",
+        "/etc/ssl/{,**} r",
+        "/app/ r",
+        "/app/cookie_jar_sdr/{,**} r",
+        "deny /{app,usr}/**/__pycache__/{,**} w",
+        "/data/radio-gate/{certificate,key}.pem r",
+        "/srv/radio/run/gate/{,**} rw",
+        "}",
+    ]
+
+
+def test_the_profile_of_the_radios_agent_is_this_and_no_more():
+    assert AGENT == [
+        "flags=(attach_disconnected,mediate_deleted) {",
+        "#include <abstractions/base>",
+        "network unix stream",
+        "network netlink raw",
+        "unix (create, bind, listen, accept, connect, send, receive, getattr, setattr, getopt, "
+        "setopt, shutdown)",
+        "signal (send, receive) peer=*the_cookie_jar//radio_agent",
+        "signal (receive) peer=unconfined",
+        "signal (receive) peer={runc,crun}",
+        "signal (receive) peer=*the_cookie_jar",
+        "ptrace (readby) peer=*the_cookie_jar",
+        "/usr/local/bin/radio-agent r",
+        "/usr/local/bin/python3* rmix",
+        "/{,usr/,usr/local/}lib/{,**} rm",
+        "/etc/ld-musl-*.path r",
+        "/etc/ssl/{,**} r",
+        "/app/ r",
+        "/app/cookie_jar_sdr/{,**} r",
+        "@{PROC}/@{pid}/stat r",
+        "@{PROC}/@{pid}/fd/ r",
+        "deny /{app,usr}/**/__pycache__/{,**} w",
+        "deny @{PROC}/@{pid}/mounts r",
+        "/srv/radio/run/{agent,node}/{,**} rw",
+        "/dev/bus/usb/{,**} rw",
+        "/sys/bus/usb/devices/ r",
+        "/sys/devices/**/usb[0-9]*/{,**} r",
+        "}",
+        "}",
+    ]
+
+
+def test_the_radio_has_no_network_and_nothing_of_the_apps():
+    for rules in (RADIO, GATE, AGENT):
+        allowed = [path for deny, path, _ in _paths(rules) if not deny]
+        assert not [path for path in allowed if path.startswith(("/run", "/ssl", "/home"))]
+        assert not [path for path in allowed if "options" in path or path.startswith("/{,**}")]
+        # One of them has a port, and nothing else of what the others do without.
+        assert [
+            rule for rule in rules if rule.startswith(("network inet", "dbus", "capability"))
+        ] == (["network inet stream"] if rules is GATE else [])
+        assert [path for deny, path, perms in _paths(rules) if "x" in perms and not deny] == [
+            "/usr/local/bin/python3*"
+        ]
+    # Its settings are for the one that writes them, and USB for the one that opens the stick.
+    assert [path for _, path, _ in _paths(AGENT) if path.startswith("/data")] == []
+    assert not [path for _, path, _ in _paths(RADIO) if path.startswith(("/dev", "/sys"))]
 
 
 def test_the_apps_own_profile_is_enforced_and_brings_in_nothing_else():
@@ -142,21 +255,25 @@ def test_the_app_runs_programs_of_the_image_only():
     run = [(path, perms) for deny, path, perms in _paths(APP) if not deny and "x" in perms]
     assert run == [
         ("/init", "mix"),
-        ("/{run,receiver}.sh", "ix"),
+        ("/{run,receiver,radio,this-copy}.sh", "ix"),
         ("/{app,bin,command,lib,package,sbin,usr}/**", "mix"),
         ("/etc/s6-overlay/**", "ix"),
         ("/run/{s6*,service}/**", "ix"),
         ("/usr/local/bin/install-integration", "Cx"),
         ("/usr/local/bin/wardrive-receiver", "Cx"),
+        ("/usr/local/bin/radio-{controller,api,scanner,dsp,sdrctl}", "Cx"),
+        ("/usr/local/bin/radio-agent", "Cx"),
+        ("/usr/local/bin/radio-gate", "Cx"),
     ]
 
 
 def test_the_app_signals_and_traces_only_itself():
+    everything = "*the_cookie_jar{,//integration,//receiver,//radio,//radio_agent,//radio_gate}"
     assert [rule for rule in APP if rule.startswith(("signal", "ptrace"))] == [
         "signal (receive) peer=unconfined",
         "signal (receive) peer={runc,crun}",
-        "signal (send, receive) peer=*the_cookie_jar{,//integration,//receiver}",
-        "ptrace (read, readby) peer=*the_cookie_jar{,//integration,//receiver}",
+        f"signal (send, receive) peer={everything}",
+        f"ptrace (read, readby) peer={everything}",
     ]
 
 
@@ -194,6 +311,8 @@ def test_the_app_cannot_change_what_the_installer_installs():
         "/var/tmp/{,**}",
         "/dev/{,**}",
         "@{PROC}/@{pid}/{fd,task}/**",
+        "@{PROC}/@{pid}/oom_score_adj",
+        "/srv/radio/run/api/web.sock",
     }
 
 
@@ -246,8 +365,15 @@ def test_only_a_programs_own_path_leads_to_its_profile():
     assert entries == [
         "/usr/local/bin/install-integration Cx -> integration",
         "/usr/local/bin/wardrive-receiver Cx -> receiver",
+        "/usr/local/bin/radio-{controller,api,scanner,dsp,sdrctl} Cx -> radio",
+        "/usr/local/bin/radio-agent Cx -> radio_agent",
+        "/usr/local/bin/radio-gate Cx -> radio_gate",
     ]
-    assert not [rule for rule in APP + INSTALLER + RECEIVER if "change_profile" in rule]
+    assert not [
+        rule
+        for rule in APP + INSTALLER + RECEIVER + RADIO + GATE + AGENT
+        if "change_profile" in rule
+    ]
     assert not [perms for deny, _, perms in _paths(APP) if not deny and set(perms) & set("uUpP")]
 
 
@@ -294,4 +420,7 @@ def test_the_profile_compiles():
         check=False,
     )
     assert compiled.returncode == 0, compiled.stderr
-    assert compiled.stdout.split() == [SLUG, f"{SLUG}//integration", f"{SLUG}//receiver"]
+    children = ("integration", "receiver", "radio", "radio_gate", "radio_agent")
+    assert sorted(compiled.stdout.split()) == sorted(
+        [SLUG, *(f"{SLUG}//{child}" for child in children)]
+    )

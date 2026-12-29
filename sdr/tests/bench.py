@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
+from urllib.parse import quote
 
 import aiohttp
 import export_sdr_schemas as export
@@ -27,12 +28,14 @@ from aiohttp import WSMsgType, web
 
 from cookie_jar_sdr.agent.service import Agent
 from cookie_jar_sdr.api.console import Console
+from cookie_jar_sdr.api.door import NAME_HEADER, PERSON_HEADER
 from cookie_jar_sdr.api.guard import COOKIE, Pace
 from cookie_jar_sdr.api.service import BASE, Api
 from cookie_jar_sdr.controller import passwords
 from cookie_jar_sdr.controller.service import Controller
 from cookie_jar_sdr.dsp.service import relay
 from cookie_jar_sdr.interface import OPERATIONS
+from cookie_jar_sdr.interface.operations import HOUSE_OPERATIONS
 from cookie_jar_sdr.link import Call, CallClient
 from cookie_jar_sdr.link.joining import NodeKey
 from cookie_jar_sdr.link.nodes import DOWN, KEY_HEADER, NODE_PATH, Report, write
@@ -41,6 +44,7 @@ from cookie_jar_sdr.link.ways import Local
 from cookie_jar_sdr.link.wire import Wire
 from cookie_jar_sdr.runtime import Paths
 from cookie_jar_sdr.scanner.service import scan
+from cookie_jar_sdr.uplink.service import relay as uplink
 
 ROOT = Path(__file__).resolve().parents[1]
 PASSWORD = "correct horse battery staple"
@@ -88,14 +92,21 @@ class Platform:
     """Controller and api, with the address of the api."""
 
     def __init__(
-        self, folder: Path, authority: Path | None = None, console: Console | None = None
+        self,
+        folder: Path,
+        authority: Path | None = None,
+        console: Console | None = None,
+        *,
+        in_house: bool = False,
     ) -> None:
         self.authority = authority
+        #: Whether it lies inside the app of Home Assistant.
+        self.in_house = in_house
         self.console = console
         self.paths = Paths(state=folder / "state", run=folder / "run")
-        for name in ("controller", "local", "api", "node", "agent", "scanner"):
+        for name in ("controller", "local", "api", "node", "agent", "scanner", "gate"):
             (self.paths.run / name).mkdir(parents=True, exist_ok=True)
-        self.controller = Controller(self.paths, authority)
+        self.controller = Controller(self.paths, authority, in_house=in_house)
         self.pace = Pace(burst=100_000)
         self.address = ""
         self._http: aiohttp.ClientSession | None = None
@@ -108,13 +119,25 @@ class Platform:
         await self.controller.start()
         await self.link.__aenter__()
         await self.local.__aenter__()
-        api = Api(self.link, self.nodes, web_uid=None, pace=self.pace, console=self.console)
+        api = Api(
+            self.link,
+            self.nodes,
+            front_uid=os.getuid() if self.in_house else None,
+            in_house=self.in_house,
+            pace=self.pace,
+            console=self.console,
+        )
         self._runner = api.runner()
         await self._runner.setup()
-        site = web.TCPSite(self._runner, "127.0.0.1", 0)
-        await site.start()
-        self.address = "http://{}:{}".format(*self._runner.addresses[0])
-        self._http = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+        way: aiohttp.BaseConnector | None = None
+        if self.in_house:
+            path = str(self.paths.api_socket)
+            await web.UnixSite(self._runner, path).start()
+            self.address, way = "http://sdr", aiohttp.UnixConnector(path)
+        else:
+            await web.TCPSite(self._runner, "127.0.0.1", 0).start()
+            self.address = "http://{}:{}".format(*self._runner.addresses[0])
+        self._http = aiohttp.ClientSession(connector=way, cookie_jar=aiohttp.DummyCookieJar())
 
     async def stop(self) -> None:
         assert self._http and self._runner
@@ -133,7 +156,7 @@ class Platform:
     async def restart_controller(self) -> None:
         """A new controller on the same folder, as after a new start."""
         await self.controller.stop()
-        self.controller = Controller(self.paths, self.authority)
+        self.controller = Controller(self.paths, self.authority, in_house=self.in_house)
         await self.controller.start()
 
     async def raw(self, method: str, path: str, **options: Any) -> Answered:
@@ -167,14 +190,18 @@ class Platform:
         places: dict[str, str] | None = None,
         query: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        person: tuple[str, str] | None = None,
     ) -> Answered:
-        """One operation as the console would send it."""
-        operation = OPERATIONS[name]
+        """One operation as the console would send it. ``person`` is an id and a name, as the
+        app of Home Assistant gives them."""
+        operation = (HOUSE_OPERATIONS if self.in_house else OPERATIONS)[name]
         sent = {"Origin": self.address, **(headers or {})}
         if cookie:
             sent["Cookie"] = f"{COOKIE}={cookie}"
         if token:
             sent["Authorization"] = f"Bearer {token}"
+        if person:
+            sent[PERSON_HEADER], sent[NAME_HEADER] = person[0], quote(person[1])
         path = operation.path.format(**(places or {}))
         answered = await self.raw(
             operation.method, path, json=body, params=query, headers=sent, allow_redirects=False
@@ -322,11 +349,15 @@ class FakeScanner(FakeNode):
 
 
 class Machine:
-    """Agent and dsp of one machine, with a folder of simulated radios."""
+    """Agent and dsp of one machine, with a folder of simulated radios. With a key it is a
+    machine that has joined a platform, and has an uplink too."""
 
-    def __init__(self, paths: Paths, key: NodeKey | None = None) -> None:
+    def __init__(
+        self, paths: Paths, key: NodeKey | None = None, serial: Path | None = None
+    ) -> None:
         self.paths = paths
         self.key = key
+        self.serial = serial
         self.folder = paths.run / "radios"
         self.folder.mkdir(exist_ok=True)
         self.environment = {
@@ -337,6 +368,8 @@ class Machine:
         }
         self.agent: Agent | None = None
         self.relay: asyncio.Task[None] | None = None
+        #: The way to the platform, if this machine has joined one.
+        self.uplink: asyncio.Task[None] | None = None
 
     def plug(self, name: str = "one", **description: Any) -> None:
         """Connect a radio. It is there at once and whole."""
@@ -357,13 +390,15 @@ class Machine:
             self.agent = None
 
     def start_relay(self) -> None:
-        self.relay = asyncio.create_task(relay(self.paths, ("agent",), self.key))
+        if self.key is not None:
+            self.uplink = asyncio.create_task(uplink(self.paths, self.key, self.serial))
+        self.relay = asyncio.create_task(relay(self.paths, ("agent",)))
 
     async def stop_relay(self) -> None:
-        if self.relay is not None:
-            self.relay.cancel()
-            await asyncio.gather(self.relay, return_exceptions=True)
-            self.relay = None
+        for one in filter(None, (self.relay, self.uplink)):
+            one.cancel()
+            await asyncio.gather(one, return_exceptions=True)
+        self.relay = self.uplink = None
 
     async def __aenter__(self) -> Machine:
         await self.start_agent()
@@ -411,6 +446,14 @@ class Certificates:
             *(self.key, self.server, "localhost", "CA:FALSE", "subjectAltName=DNS:localhost"),
             *("-CA", str(self.authority), "-CAkey", str(own_key)),
         )
+
+    @property
+    def alone(self) -> tuple[Path, Path]:
+        """A certificate that vouches for nothing but itself, as the app makes it, and its key."""
+        key, out = self.key.with_name("alone.key"), self.key.with_name("alone.pem")
+        if not out.exists():
+            self._make(key, out, "The Cookie Jar", "CA:FALSE", "extendedKeyUsage=serverAuth")
+        return out, key
 
     @staticmethod
     def _make(key: Path, out: Path, name: str, basic: str, more: str, *signed_by: str) -> None:
@@ -537,12 +580,12 @@ async def until(what: Callable[[], Any], patience_s: float = 10.0) -> Any:
 
 @contextlib.asynccontextmanager
 async def platform(
-    authority: Path | None = None, console: Console | None = None
+    authority: Path | None = None, console: Console | None = None, *, in_house: bool = False
 ) -> AsyncIterator[Platform]:
     # The path of a Unix socket has 107 characters at most, and the folders that
     # pytest makes can be longer.
     folder = Path(tempfile.mkdtemp(prefix="sdr-"))
-    services = Platform(folder, authority, console)
+    services = Platform(folder, authority, console, in_house=in_house)
     try:
         await services.start()
         yield services

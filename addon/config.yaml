@@ -80,8 +80,12 @@ homeassistant_api: true
 # of ingress: nodes authenticate with their own bearer tokens.
 ports:
   8443/tcp: null
+  # The radio's gate, for radios on other machines (radio_machines). Closed in the
+  # same way, and opened under Radio in the app, which sets both.
+  8444/tcp: null
 ports_description:
   8443/tcp: Wardrive upload receiver (HTTPS). Only used when the receiver is enabled.
+  8444/tcp: Radios on other machines (HTTPS). Only used when they are let in under Radio.
 
 # The app may read the MQTT service a broker app announces to the Supervisor;
 # without this declaration the Supervisor refuses that read. It is used by the
@@ -94,6 +98,7 @@ services:
 # shared SSL store is mapped read-only for the broker CA certificate, with
 # mutual TLS this node's client certificate and key, and the receiver's server
 # certificate and key.
+# The radio's database is there as well, in /data/radio.
 #
 # Home Assistant's configuration folder is mapped so that the app can install
 # its integration there and update it, which makes the app the only thing to
@@ -108,11 +113,20 @@ map:
   - type: homeassistant_config
     read_only: false
 # A backup is made while the app runs. The Supervisor runs these two commands in it
-# before and after it copies /data, and the upload receiver writes nothing in between:
-# its index would be copied half before and half after a change. Both always succeed,
-# also where the receiver is off, because the backup is given up if one fails.
-backup_pre: "/usr/local/bin/wardrive-receiver backup-begin"
-backup_post: "/usr/local/bin/wardrive-receiver backup-end"
+# before and after it copies /data (backup.sh). The radio puts a whole copy of its
+# settings beside the database, which may be copied in the middle of a change; the next
+# start takes that copy if it has to. The upload receiver writes nothing in between: its
+# index would be copied half before and half after a change. Both always succeed, also
+# where a part is off, because the backup is given up if one fails.
+backup_pre: "/backup.sh begin"
+backup_post: "/backup.sh end"
+# What the radio has heard is left out: it is large, and says when it was heard what
+# nobody asked to keep for longer. It is forgotten after some time in the app too.
+# The mark of this copy of the data is left out so that a backup that was put back
+# is noticed (this-copy.sh).
+backup_exclude:
+  - "radio/history.db*"
+  - "this-copy"
 # The oldest Home Assistant the integration is tested on, at each change
 # (requirements-ha-test-min.txt; hacs.json says the same).
 homeassistant: "2026.3.0"
@@ -142,6 +156,8 @@ options:
   receiver_retention_days: 14
   receiver_trusted_proxies: []
   receiver_first_seen_events: false
+  radio_enabled: false
+  radio_machines: false
 schema:
   node_id: match(^[A-Za-z0-9_-]{1,64}$)
   name: str
@@ -200,6 +216,15 @@ schema:
   # receiver has not seen before. Off by default: the recorder keeps events
   # for its own retention, outside the receiver's.
   receiver_first_seen_events: bool
+  # The software radio: receives with an RTL-SDR stick, and never sends. The app
+  # writes these options itself, when an administrator chooses under Radio.
+  radio_enabled: bool
+  # The stick, and the only USB device that this container may open: the
+  # Supervisor gives it that one and no other (`usb: true` would give it all).
+  radio_stick: device(subsystem=usb)?
+  # Radios on other machines: opens the gate (port 8444). A machine joins with a text
+  # that works once, and an administrator lets it in.
+  radio_machines: bool
   # The map's tile server. Unset: the map fetches no tiles and draws its
   # points on a plain grid. The bridge checks the template again and shows
   # on the map why one is not used.

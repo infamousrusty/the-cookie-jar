@@ -29,12 +29,16 @@ MAY_IMPORT: dict[str, set[str]] = {
     "plans": {"contracts"},
     "controller": {"contracts", "interface", "link", "plans", "store", "runtime"},
     "api": {"contracts", "interface", "link", "runtime"},
+    # It is the api with next to nothing on offer.
+    "gate": {"api", "confine", "link", "runtime"},
+    "uplink": {"contracts", "interface", "link", "runtime"},
     # It sees spectra, and never a radio or the database.
     "scanner": {"contracts", "interface", "link", "runtime"},
     "drivers": {"contracts", "hardware"},
     "agent": {"contracts", "drivers", "link", "runtime"},
     "dsp": {"contracts", "link", "runtime"},
-    "runtime": set(),
+    "runtime": {"confine"},
+    "confine": set(),
     # The probe is a part of the agent, and is loaded only when it is asked for.
     "sdrctl": {"agent", "contracts", "interface", "link", "store", "runtime"},
 }
@@ -48,12 +52,15 @@ LIBRARIES: dict[str, set[str]] = {
     "plans": set(),
     "controller": {"aiohttp", "msgspec"},
     "api": {"aiohttp", "msgspec"},
+    "gate": {"aiohttp"},
+    "uplink": {"aiohttp"},
     "scanner": {"aiohttp", "msgspec"},
     # Each driver may need a library of its own, and only its image has it.
     "drivers": {"msgspec", "numpy"},
     "agent": {"aiohttp", "msgspec"},
     "dsp": {"aiohttp", "msgspec", "numpy"},
     "runtime": set(),
+    "confine": set(),
     "sdrctl": {"msgspec"},
 }
 

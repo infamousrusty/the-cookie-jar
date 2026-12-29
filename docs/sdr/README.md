@@ -4,7 +4,7 @@
     This page describes what is being built. So far the repository holds the formats,
     accounts and rights, the drivers for RTL-SDR sticks, the part that finds, reserves
     and opens radios, the one that works out their spectrum and their sound, a scanner, and
-    a console for all of it. It starts with Docker Compose. No real stick has been tested,
+    a console for all of it. It starts with Docker Compose, or inside The Cookie Jar app. No real stick has been tested,
     and nothing is decoded or recorded yet. The [roadmap](DEVELOPMENT_ROADMAP.md) says what is done, partly done and
     outstanding.
 
@@ -12,12 +12,18 @@ One web console for several radio receivers: USB sticks, ESP32 boards and
 receivers on the network. It shows spectrum and waterfall, plays audio, scans and keeps a
 history of signals, and will decode them. It is **receive-only**.
 
-It is a set of small services of its own in `sdr/`, beside The Cookie Jar app.
-The app needs none of it, gets no USB access from it and contains none of its code
-([ADR-0050](../architecture/decisions/0050-build-the-software-radio-platform-beside-the-app.md)).
+It is a set of small services of its own in `sdr/`. There are two ways to run them:
+
+- **Inside The Cookie Jar app**, for a stick in the machine that runs Home Assistant and for
+  radios on [other machines](IN_THE_APP.md#3-radios-on-other-machines). It is off until you
+  switch it on ([how](IN_THE_APP.md)).
+- **With Docker Compose** on a machine of its own, without Home Assistant
+  ([how](API_REFERENCE.md#11-start-it-with-docker)). The rest of this page is about that
+  one; the pages of the console are the same in both.
 
 | Page | What it says |
 | --- | --- |
+| [In the app](IN_THE_APP.md) | How to switch the radio on in The Cookie Jar, and what is different there |
 | [Architecture](ARCHITECTURE.md) | The processes, what each may do, and how data flows |
 | [Hardware support](HARDWARE_SUPPORT.md) | What each radio can do, and which were tested |
 | [Drivers](DRIVER_ADAPTERS.md) | How a radio is reached, and how to test yours |

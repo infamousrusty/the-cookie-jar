@@ -104,6 +104,37 @@ def test_the_agent_for_the_network_finds_no_sticks(name, sockets):
 
 
 @pytest.mark.parametrize("name", LOCAL)
+def test_an_agent_that_is_given_one_socket_finds_the_stick_in_it_only(name, sockets):
+    """A container may be allowed one stick, and it sees them all."""
+    for place in ("1-1", "1-1.4", "2-1"):
+        sockets.plug(place, serial=place)
+    number = (sockets.folder / "sys/bus/usb/devices/1-1.4/devnum").read_text("utf-8")
+    node = f"/dev/bus/usb/001/{int(number):03}"
+    for wish in ("1-1.4", "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1.4", node):
+        only = load(name, {**sockets.environment, "SDR_USB_PLACE": wish})
+        assert [radio.place for radio in only.find()] == ["1-1.4"], wish
+    sockets.pull("1-1.4")
+    assert only.find() == []
+    # Another stick in that socket has other numbers, and the node meant the first one.
+    sockets.plug("1-1.4", serial="another")
+    assert only.find() == []
+    assert len(load(name, {**sockets.environment, "SDR_USB_PLACE": ""}).find()) == 3
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        *("1", "usb1", "1-1:1.0", "../1-1", "1-1 ", "1-1\n", "*"),
+        *("/sys/devices/usb1/1-1:1.0", "/sys/devices/usb1", "/sys/", "/data/1-1"),
+        *("/dev/bus/usb/1/7", "/dev/bus/usb/001/0007", "/dev/bus/usb/001/007/", "/dev/ttyUSB0"),
+    ],
+)
+def test_a_socket_that_is_none(place, sockets):
+    with pytest.raises(ValueError, match="SDR_USB_PLACE"):
+        load("rtlsdr", {**sockets.environment, "SDR_USB_PLACE": place})
+
+
+@pytest.mark.parametrize("name", LOCAL)
 def test_each_of_several_sticks_is_itself(name, sockets):
     """The library knows them by numbers that change whenever one is plugged in."""
     signals = {"1-1": 100_100_000, "1-2": 100_200_000, "2-1.3": 100_300_000}
