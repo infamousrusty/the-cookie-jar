@@ -74,6 +74,12 @@ def _person(request: web.Request) -> tuple[str, str]:
     return found if _PERSON.match(found) else _SOMEBODY, next(filter(None, names), "")[:200]
 
 
+def _who(request: web.Request) -> str:
+    """The id that Home Assistant gives a user, for the log, and never a name."""
+    who = audit.user_id(request.headers.get(REMOTE_USER_ID_HEADER)) or "somebody"
+    return who.replace("\r", "").replace("\n", "")
+
+
 def _headers(request: web.Request) -> dict[str, str]:
     person, name = _person(request)
     # As it is written in an address, because a header has no letters beyond ASCII.
@@ -192,9 +198,11 @@ class Radio:
             return _own(400, "bad_request")
         answer = await self._start_again(lambda sticks: sticks.use(place))
         if answer.status == 202:
-            # The id that Home Assistant gives a user, and never a name.
-            who = audit.user_id(request.headers.get(REMOTE_USER_ID_HEADER)) or "somebody"
-            log.info("the radio gets the stick in USB socket %s, chosen by %s", place, who)
+            log.info(
+                "the radio gets the stick in USB socket %s, chosen by %s",
+                place.replace("\r", "").replace("\n", ""),
+                _who(request),
+            )
         return answer
 
     @staticmethod
@@ -213,8 +221,7 @@ class Radio:
             return _own(400, "bad_request")
         answer = await self._start_again(lambda sticks: sticks.open_gate(port))
         if answer.status == 202:
-            who = audit.user_id(request.headers.get(REMOTE_USER_ID_HEADER)) or "somebody"
-            log.info("radios on other machines are let in, as %s has chosen", who)
+            log.info("radios on other machines are let in, as %s has chosen", _who(request))
         return answer
 
     async def _close_gate(self, _: web.Request) -> web.Response:

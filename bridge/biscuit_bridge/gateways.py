@@ -181,7 +181,7 @@ class Gateways:
         if _caller(request) != _expected_caller():
             log.warning("a stranger at the socket for gateways was turned away")
             raise web.HTTPForbidden
-        node = request.headers.get(ID_HEADER, "")
+        node = _one_line(request.headers.get(ID_HEADER, ""))
         if not _NODE.fullmatch(node):
             raise web.HTTPBadRequest
         old = self._machines.get(node)
@@ -566,11 +566,17 @@ def _whole(message: dict[str, Any], name: str, most: int = 0xFFFFFFFF) -> int:
     return value
 
 
+def _one_line(text: str) -> str:
+    """What is logged stays one line. The patterns see to that already; this is the form in
+    which code scanning recognises it."""
+    return text.replace("\r", "").replace("\n", "")
+
+
 def _word(message: dict[str, Any]) -> str:
     why = message.get("why")
     if not isinstance(why, str) or not re.fullmatch(r"[a-z_]{1,32}", why):
         raise _Garbled("why")
-    return why
+    return _one_line(why)
 
 
 def _device(raw: object) -> SerialDevice:
@@ -580,10 +586,10 @@ def _device(raw: object) -> SerialDevice:
     if not isinstance(found, str) or not _DEVICE.fullmatch(found):
         raise _Garbled("device")
     usb = [
-        one if isinstance(one, str) and _USB.fullmatch(one) else ""
+        _one_line(one) if isinstance(one, str) and _USB.fullmatch(one) else ""
         for one in (raw.get("vendor"), raw.get("product"))
     ]
-    return SerialDevice(found, usb[0].upper(), usb[1].upper(), _text(raw.get("name")))
+    return SerialDevice(_one_line(found), usb[0].upper(), usb[1].upper(), _text(raw.get("name")))
 
 
 def _text(raw: object) -> str:
