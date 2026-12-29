@@ -128,7 +128,8 @@ dsp ── the channel, as samples or as sound ──▶ decoder-KIND ── sta
   can tell wrong results of its own kind, and nothing else. Whatever it starts besides is ended
   with it, also what has left its group, and the user of a kind has at most 128 processes and
   threads.
-- **It has limits.** Memory (`limits.memory_mib`, 256 unless it is changed), 64 open files,
+- **It has limits.** Memory (`limits.memory_mib`, 256 unless it is changed, and besides that what a
+  program sets aside without using it, `untouched_mib` of its reader), 64 open files,
   files of at most 16 MB in a folder that is gone when it ends, a lower priority than the rest,
   the first place in the row when the machine runs out of memory, and so many results in a second (`limits.results_per_s`).
 - **It is watched.** If it does not take samples for `limits.silence_s` seconds, or ends, it is

@@ -281,7 +281,8 @@ def test_the_whole_platform_in_its_containers(tmp_path):
             for service in ("controller", "api", "scanner", "dsp", "agent", "decoder-ais", "web"):
                 assert (await p.inspect(service))["State"]["ExitCode"] == 0, service
 
-    run(check())
+    # Several dozen containers begin and end in this one, which takes a small machine a while.
+    run(check(), 300)
 
 
 def test_the_real_libusb_begins_without_any_rights():

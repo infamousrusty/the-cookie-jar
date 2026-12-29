@@ -399,7 +399,13 @@ def test_it_does_not_remember_everything(monkeypatch):
     assert len(sieve._told) == 3
 
 
-def test_what_a_program_may_have(tmp_path, folder):
+@pytest.mark.parametrize(
+    ("untouched_mib", "memory"),
+    # What a program only sets aside does not count against it.
+    [(0, "enough"), (200, "all")],
+)
+def test_what_a_program_may_have(tmp_path, folder, monkeypatch, untouched_mib, memory):
+    monkeypatch.setattr(READERS["rtl433"], "untouched_mib", untouched_mib)
     program(
         folder,
         "rtl_433",
@@ -428,7 +434,7 @@ sys.stdin.buffer.read()
             await way.send(pieces(1))
             await until(lambda: way.readings)
             model, limits = way.readings[0].fields["model"], way.readings[0].subject
-            assert model == "enough"
+            assert model == memory
             # No core, few files, after all others; its folder, and no words of ours. The
             # three streams are open, and the folder that it looks into.
             assert limits.split(":")[1].split("-")[:6] == ["0", "64", "5", "3", "True", "4"]

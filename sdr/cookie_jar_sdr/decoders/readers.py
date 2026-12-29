@@ -7,6 +7,7 @@ look for itself. It never raises for what a program has printed.
 from __future__ import annotations
 
 import os
+import platform
 import sys
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
@@ -39,6 +40,9 @@ class Reader(ABC):
     source: ClassVar[str] = ""
     #: Without samples for so long it is let go. It costs memory for nothing.
     idle_s: ClassVar[float] = 60.0
+    #: What it sets aside and never touches. The kernel counts that as its memory all the same,
+    #: so the limit has to leave room for it.
+    untouched_mib: ClassVar[int] = 0
 
     def __init__(self, channel: DecoderChannel, folder: Path) -> None:
         self.channel = channel
@@ -318,6 +322,8 @@ class Lora(Reader):
     """Our own program, that says when somebody sends with LoRa."""
 
     program = sys.executable
+    # On this processor OpenBLAS, which comes with numpy, has 188 MiB of zeros in it.
+    untouched_mib = 192 if platform.machine() == "aarch64" else 0
 
     def options(self) -> list[str]:
         return ["-m", "cookie_jar_sdr.detectors.lora", str(self.channel.sample_rate_sps)]

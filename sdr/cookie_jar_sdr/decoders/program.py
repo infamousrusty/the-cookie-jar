@@ -237,7 +237,7 @@ class Job:
                 self._strays.know(process.pid)
         try:
             with contextlib.suppress(ProcessLookupError):
-                _limit(process.pid, self._work.limits.memory_mib)
+                _limit(process.pid, self._work.limits.memory_mib + reader.untouched_mib)
         except BaseException:
             # Without limits it does not run.
             await self._end(process)
