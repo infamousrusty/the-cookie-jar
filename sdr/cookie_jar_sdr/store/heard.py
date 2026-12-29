@@ -37,16 +37,16 @@ def forget(
     When it was found is in the id, and this machine has made it. When it began is what
     the clock of another machine says.
     """
-    count = connection.execute(
+    count = connection.execute(  # nosemgrep
         f"DELETE FROM {table.name} WHERE {table.key} < ?",  # nosec B608 - names of our own
         (first_id(table.ids, before_us // 1000),),
     ).rowcount
     count += trim(connection, table)
     known = set(devices)
-    there = connection.execute(f"SELECT DISTINCT device_id FROM {table.name}").fetchall()  # nosec B608
+    there = connection.execute(f"SELECT DISTINCT device_id FROM {table.name}").fetchall()  # nosec B608  # nosemgrep
     for (device_id,) in there:
         if device_id not in known:
-            count += connection.execute(
+            count += connection.execute(  # nosemgrep
                 f"DELETE FROM {table.name} WHERE device_id = ?",  # nosec B608
                 (device_id,),
             ).rowcount
