@@ -80,11 +80,16 @@ def test_the_app_offers_no_way_in_that_cannot_work():
     assert "transport" not in names["configuration"]
 
 
-def test_the_beta_leaves_out_what_is_off_until_somebody_switches_it_on():
-    assert MANIFEST["options"]["receiver_enabled"] is False
-    assert MANIFEST["options"]["attacks_enabled"] is False
-    assert "| The upload receiver, the map and exports |" in _flat(BETA)
-    assert "Attacks, captures, and commands that change something on the Biscuit" in BETA
+def test_every_part_but_the_biscuit_is_off_until_somebody_switches_it_on():
+    options = MANIFEST["options"]
+    off = ("receiver_enabled", "radio_enabled", "radio_machines", "attacks_enabled")
+    assert {name: options[name] for name in off} == dict.fromkeys(off, False)
+    assert options["board_ports"] == []
+    page = _flat(BETA)
+    assert "Each part but the first is off until you switch it on" in page
+    for part in ("A Biscuit", "Boards", "Wardrives", "Software radio", "A gateway"):
+        assert f"| **{part}**" in page
+    assert "**Not in the beta:** attacks, captures and commands that change something" in page
 
 
 @pytest.mark.parametrize("page", ["known-limitations.md", "beta.md"])

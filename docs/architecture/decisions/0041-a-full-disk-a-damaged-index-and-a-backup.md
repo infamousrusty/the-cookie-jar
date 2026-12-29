@@ -170,7 +170,7 @@ receiver then makes the index agree with the archive, as at every start.
 
 - Follows [ADR-0007](0007-separate-ingest-boundary.md) and
   [ADR-0040](0040-reading-the-index-takes-no-lock.md).
-- Since 1.0.0-alpha.14 what people wrote about uploads is in the archive too
+- Since 1.0.0-alpha.11 what people wrote about uploads is in the archive too
   ([ADR-0043](0043-what-people-wrote-lies-beside-the-upload.md)).
 - `receiver/README.md` has the refusals, the settings and what a rebuild answers.
 - Home Assistant: [app configuration](https://developers.home-assistant.io/docs/apps/configuration)

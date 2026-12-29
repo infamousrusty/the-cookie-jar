@@ -28,7 +28,7 @@ DB_SCHEMA_VERSION = 10
 OLDEST_VERSION = 8
 
 # The form in which an address identifies a device: surrounding ASCII white
-# space and the separators removed, letters lowered. Up to 1.0.0-alpha.13 an
+# space and the separators removed, letters lowered. Up to 1.0.0-alpha.10 an
 # address was stored with the separators that its file had. It is written once
 # because SQLite uses an index on an expression only for a query that repeats
 # the expression. The stored address and the candidate are both put through it

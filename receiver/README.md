@@ -449,7 +449,7 @@ address (`mac`), and goes with the upload when that is deleted. It counts agains
 
 At each start the two are compared: what only one has goes to the other, and where they differ
 the file counts. The index counts where it was written to alone: by a release that does not know
-the files (up to 1.0.0-alpha.13), or while the folder of the upload was away. The log says for
+the files (up to 1.0.0-alpha.10), or while the folder of the upload was away. The log says for
 how many observations something was put back into the index, and the audit trail has it as
 `annotations_put_back`. A file that cannot be read is renamed to `annotations.unreadable.json`
 (with a random part in the name if there is one already), and the log names the upload. The
@@ -671,7 +671,7 @@ that saves a table can write times and numbers in the way of its country, take t
 a company (`00E0`) for one of its own, or leave columns out: such a file is refused with
 `400 export_was_changed`, instead of being read without them. It can also take the zeros off
 the front of `mcc` and `mnc`, which nothing shows. A file
-from before there was a version (up to 1.0.0-alpha.13) is read by the names of its columns,
+from before there was a version (up to 1.0.0-alpha.10) is read by the names of its columns,
 like the file of any other program.
 
 Ten thousand ordinary observations are about 5 MB as CSV and 9 MB as JSON; with much

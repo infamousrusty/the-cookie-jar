@@ -6,7 +6,7 @@ from others, and ``database.py`` reads their records without having to guess wha
 means by a name.
 
 A file says which version of this form it has. The version is that of the columns and of the
-rules of the two profiles. Up to 1.0.0-alpha.13 files said nothing of the kind: they are read
+rules of the two profiles. Up to 1.0.0-alpha.10 files said nothing of the kind: they are read
 like those of any other program.
 """
 
@@ -169,7 +169,7 @@ JSON_COLUMNS = frozenset({"service_uuid_names", "classification_evidence", "addr
 def evidence(rows: Iterable[Mapping[str, Any]]) -> Iterator[dict[str, Any]]:
     """The rows as they are in the index, less what this release would not have stored.
 
-    Up to 1.0.0-alpha.11 a text that was no time was stored as one, all the bytes of a
+    Up to 1.0.0-alpha.10 a text that was no time was stored as one, all the bytes of a
     manufacturer as the number of a company, and services without end. The original file has
     them.
     """

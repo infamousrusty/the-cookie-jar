@@ -150,7 +150,7 @@ spaces come first, which a spreadsheet can be told to remove.
   observations are about 5 MB as CSV and 9 MB as JSON or GeoJSON.
 - Bad: a table that was saved by a spreadsheet may be refused. The export that it was made of
   is not.
-- Neutral: files from releases up to 1.0.0-alpha.13 are read as before, like those of any
+- Neutral: files from releases up to 1.0.0-alpha.10 are read as before, like those of any
   other program.
 
 ## Confirmation

@@ -78,7 +78,7 @@ def _address(mac: object) -> str | None:
     """An address as this release makes it.
 
     Up to 1.0.0-alpha.9 one was stored with the white space that it had in its file, and up
-    to 1.0.0-alpha.13 with hyphens or without separators where the file had it so.
+    to 1.0.0-alpha.10 with hyphens or without separators where the file had it so.
     """
     return as_device_address(mac) if isinstance(mac, str) else None
 

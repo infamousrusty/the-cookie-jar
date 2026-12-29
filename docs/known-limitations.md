@@ -74,11 +74,20 @@ reported [in private](https://github.com/infamousrusty/the-cookie-jar/blob/main/
 - **They only listen.** Their attacks are not in the app.
 - **ESP32 Marauder and Bruce** are recognised and cannot be added: the app cannot read
   what they find.
-- **They have no entities** in Home Assistant, publish nothing over MQTT, and nothing they
-  hear is kept.
+- **They have no entities** in Home Assistant and publish nothing over MQTT. What they hear
+  is kept only where that is switched on under **Upload nodes**.
 - **A board and a Biscuit do not share the work** in one step. Start each on its own page.
 - **A board on a cable has to be there when the app starts**, or Home Assistant does not
   start the app. Take it off the list `board_ports` before you unplug it for good.
+
+## Software radio and the gateway
+
+- **Neither has been tried on real hardware yet**: not a real RTL-SDR stick, not a real
+  board at a gateway, and not a gateway outside a virtual machine.
+- **They only listen**, as [the pages on software radio](sdr/README.md) and
+  [the gateway](gateway/README.md) say.
+- **A backup that is put back lets no gateway in by itself.** Each waits until an
+  administrator says yes to it again.
 
 ## Other ways to run it
 
@@ -95,8 +104,7 @@ them works from beginning to end.
 
 ## Uploads, the map and exports
 
-The receiver for uploads is off unless you switch it on, and is not part of the
-[first beta](beta.md).
+The receiver for uploads is off unless you switch it on.
 
 - **A program that cannot be told which certificate to trust** cannot send to the receiver,
   which makes its own. Add its files in the app under **Uploads**.

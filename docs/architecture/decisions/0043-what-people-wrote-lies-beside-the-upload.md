@@ -115,7 +115,7 @@ the file by hand.
 
 `schema.py` has the tables, the database indexes, and `_STEPS`: for each version what the one
 before it needs. A step adds or drops something. A released step is never changed. It looks
-first whether it was done, wholly or in part: the releases up to alpha.13 change an index a
+first whether it was done, wholly or in part: the releases up to alpha.10 change an index a
 statement at a time, and one that was cut off, or put in the place of a newer one, leaves
 some of it.
 
