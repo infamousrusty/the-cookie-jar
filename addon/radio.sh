@@ -183,10 +183,10 @@ finish() { # PROCESS CODE SIGNAL, where CODE is 256 if a signal ended it
 
 # The Supervisor gives up the whole backup of the app if this fails, and waits for as long as it
 # runs. So it always ends, and well. Only the newest copy stays. While the radio is off nobody
-# writes to the database, and it is copied as it lies.
+# writes to the database, and it is copied as it lies. The name of the copy is for nobody here.
 backup() {
   if is_on; then
-    timeout -k 5 "${patience}" "$0" sdrctl backup --keep 1 >&2 ||
+    timeout -k 5 "${patience}" "$0" sdrctl backup --keep 1 >/dev/null ||
       log "the radio's settings go into the backup as they lie, without a copy that is whole"
   fi
   exit 0

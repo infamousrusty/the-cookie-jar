@@ -409,6 +409,7 @@ def test_a_backup_asks_every_part_and_never_fails(launcher):
 
     launcher._program(receiver, '#!/bin/sh\necho "receiver $*" >>"$CALLS"\n')
     launcher.options(radio_enabled=True)
+    launcher.answers("sdrctl", 0, "echo the-name-of-the-copy.db")
     # Uploads are refused from the second line on, so the radio's copy comes first.
     assert hook("begin") == (["sdrctl backup --keep 1", "receiver backup-begin"], "")
     assert hook("end") == (["receiver backup-end"], "")

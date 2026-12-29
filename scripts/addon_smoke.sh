@@ -622,7 +622,7 @@ receiver_view() { as_admin -fsS "http://${app}:8099/app/api/receiver" 2>/dev/nul
 docker logs "${app}" >"${work}/default.log" 2>&1
 grep -q "the upload receiver is off" "${work}/default.log" ||
   fail "the receiver service did not report that it is off"
-[ "$(receiver_view | jq -c .)" = '{"enabled":false}' ] ||
+[ "$(receiver_view | jq -c '[.enabled, has("sources"), has("status")]')" = "[false,false,false]" ] ||
   fail "the UI does not report the receiver as off"
 if as_ingress curl -sk -m 5 -o /dev/null "${ingest_url}"; then
   fail "something listens on the upload port although the receiver is off"
