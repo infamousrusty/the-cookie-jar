@@ -3,7 +3,7 @@
 # Its .SHA256SUMS file and the Debian package have to be beside it, as mkosi leaves them.
 #
 # Needs root for a network namespace, in which everything then happens, and:
-# qemu-system-x86, ovmf, mtools, dnsmasq-base, nmap, iproute2, iputils-ping,
+# qemu-system-x86, qemu-utils, ovmf, mtools, dnsmasq-base, nmap, iproute2, iputils-ping,
 # openssh-client, openssl, gpg, zstd and pytest. With /dev/kvm it takes a few minutes,
 # without about a quarter of an hour.
 set -euo pipefail

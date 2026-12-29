@@ -11,6 +11,7 @@ import http.server
 import json
 import ssl
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
@@ -40,6 +41,9 @@ class AppGate:
             *("-keyout", key, "-out", certificate),
         )
         self._certificate = certificate.read_text()
+        #: The certificate is valid from here on. The clock of a machine that has just started
+        #: can be some seconds behind.
+        self.valid_from = time.time()
         gate = self
 
         class Answers(http.server.BaseHTTPRequestHandler):

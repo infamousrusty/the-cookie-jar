@@ -41,7 +41,8 @@ runs:
         sudo apt-get update
         sudo apt-get install --yes --no-install-recommends \
           debian-archive-keyring dnsmasq-base gpg iproute2 iputils-ping mtools nmap \
-          openssh-client openssl ovmf python3-pytest qemu-system-x86 zstd
+          openssh-client openssl ovmf python3-pytest qemu-system-x86 \
+          qemu-utils zstd
 
     # mkosi is not on PyPI. The commit is the one of the tag v27.1.
     - name: Fetch mkosi

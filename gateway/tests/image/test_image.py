@@ -164,7 +164,8 @@ def test_what_was_stopped_is_counted_and_logged(machine: Machine) -> None:
     packets = {c["counter"]["name"]: c["counter"]["packets"] for c in counted["nftables"][1:]}
     assert packets["dropped_in"] > 1000 and packets["dropped_out"] > 10
     log = machine.root("journalctl --boot --dmesg --no-pager --output cat")
-    assert "cookie-jar-in: " in log and re.search(r"cookie-jar-out: .* UID=0 ", log)
+    # The log takes a few a minute, so whose packets are in it depends on how fast this ran.
+    assert "cookie-jar-in: " in log and re.search(r"cookie-jar-out: .* UID=\d+ ", log)
 
 
 # The machine itself
@@ -509,6 +510,13 @@ asyncio.run(main())
 """
 
 
+def gate_for(machine: Machine, folder: Path) -> AppGate:
+    """An app whose certificate is valid by the clock of the machine, too."""
+    gate = AppGate(folder)
+    eventually(lambda: float(machine.root("date +%s")) >= gate.valid_from)
+    return gate
+
+
 def test_it_joins_the_app_and_reaches_nothing_else(machine: Machine, tmp_path: Path) -> None:
     def joins(text: str) -> subprocess.CompletedProcess[str]:
         # From standard input, so that the text is in no list of processes.
@@ -524,7 +532,7 @@ def test_it_joins_the_app_and_reaches_nothing_else(machine: Machine, tmp_path: P
         user = "setpriv --reuid cookie-jar-link --regid cookie-jar-link --clear-groups"
         return [int(port) for port in machine.root(f'{user} bash -c "{script}"').split()]
 
-    gate = AppGate(tmp_path / "app")
+    gate = gate_for(machine, tmp_path / "app")
     try:
         assert "Not joined" in machine.root("cookie-jar-link status")
         assert joins("cookie-jar-sdr.half").returncode == 1
@@ -580,7 +588,7 @@ def test_a_radio_stick_is_used_by_the_app_and_by_nobody_else(
     machine: Machine, tmp_path: Path
 ) -> None:
     """Admitted, found, opened, tuned, heard and pulled out, all as the app sees it."""
-    gate = AppGate(tmp_path / "app")
+    gate = gate_for(machine, tmp_path / "app")
     radio = {"device_id": "d_" + "0" * 26, "term": 1, "fence": 1}
 
     def found() -> list[dict[str, Any]]:
