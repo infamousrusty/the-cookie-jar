@@ -445,11 +445,21 @@ a scan was running. `ending` in the state is true meanwhile.
 ### Arriving now
 
 **Wardrive data → Arriving now** (`#/data/live`) shows what
-[senders of live data](ingest/live-data.md) hear while they hear it: who sends,
-when each was last heard from, and the last devices with their kind, signal and
-how often. It asks every three seconds and can be paused. The receiver holds
-these in memory for a few minutes; every five minutes the same records become an
-upload and are then under Observations, Device profiles and on the map.
+[senders of live data](ingest/live-data.md) hear while they hear it.
+
+- **Who sends**, and when each was last heard from.
+- **A map** with the way of each sender as a line, its letter where it is now, and
+  a dot for each device where it was heard best. Aircraft and ships are where they
+  say they are, or not on the map. The map keeps everyone in view, follows one
+  sender, or stays where it was moved to. A network whose name ends in `_nomap` or
+  has `_optout` in it is in the list and never on the map.
+- **What was heard last**, by kind, by sender, by name or address, and in the order
+  of time, signal, number, name or address.
+
+The page asks every three seconds for what is new and can be paused. The receiver
+holds the last 5,000 devices for six hours in memory; every five minutes the same
+records become an upload and are then under Observations, Device profiles and on the
+other map. Deleting an upload clears this page of its sender at once.
 
 ### Upload nodes
 

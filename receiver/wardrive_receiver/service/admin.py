@@ -171,7 +171,10 @@ async def remove_source(request: web.Request) -> web.Response:
 
 async def get_live(request: web.Request) -> web.Response:
     """Who sends while it listens, and what was heard last. Personal data: names, addresses."""
-    return web.json_response(request.app[RECEIVER].live.snapshot())
+    run, number = request.query.get("run", ""), request.query.get("number", "0")
+    if not (number.isascii() and number.isdigit() and len(number) <= 15) or len(run) > 64:
+        raise AdminError(400, "invalid_filter")
+    return web.json_response(request.app[RECEIVER].live.snapshot(run, int(number)))
 
 
 async def add_live(request: web.Request) -> web.Response:

@@ -1113,8 +1113,8 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
     async def stats(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
         return answer(await admin_.stats())
 
-    async def live(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
-        return answer(await admin_.live())
+    async def live(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.live(request.query))
 
     async def health(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
         return answer(await admin_.health())

@@ -253,9 +253,14 @@ LIVE_ITEM_FIELDS = (
     "seen",
     "first_age",
     "last_age",
+    "radio",
+    "latitude",
+    "longitude",
 )
 MAX_LIVE_SENDERS = 200
-MAX_LIVE_ITEMS = 500
+MAX_LIVE_ITEMS = 1000
+# The line of one sender, as the receiver limits it.
+MAX_LIVE_PLACES = 1000
 
 SESSION_FIELDS = (
     "upload_id",
@@ -817,16 +822,39 @@ def project_device(raw: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def live_since(params: Mapping[str, str]) -> dict[str, str]:
+    """Up to where a page knows what has arrived."""
+    run, number = params.get("run", ""), params.get("number", "0")
+    if not (re.fullmatch(r"[0-9a-f]{0,64}", run) and re.fullmatch(r"[0-9]{1,15}", number)):
+        raise ReceiverError(400, "invalid_filter")
+    return {"run": run, "number": number}
+
+
 def project_live(raw: Mapping[str, Any]) -> dict[str, Any]:
-    senders, items = raw.get("sessions"), raw.get("items")
-    if not isinstance(senders, list) or not isinstance(items, list):
+    senders, items, ways = raw.get("sessions"), raw.get("items"), raw.get("ways")
+    if not (isinstance(senders, list) and isinstance(items, list) and isinstance(ways, list)):
         raise ReceiverUnavailable("receiver_bad_response")
     return {
+        **project_row(raw, ("run", "number", "more")),
+        "ways": [_project_way(one) for one in ways[:MAX_LIVE_SENDERS]],
         "senders": [project_row(one, LIVE_SENDER_FIELDS) for one in senders[:MAX_LIVE_SENDERS]],
         "items": [project_row(one, LIVE_ITEM_FIELDS) for one in items[:MAX_LIVE_ITEMS]],
         "keep_seconds": _whole(raw.get("keep_seconds")),
         "waiting_parts": _whole(raw.get("waiting_parts")),
     }
+
+
+def _project_way(raw: object) -> dict[str, Any]:
+    """Where a sender went, with nothing in it but places."""
+    if not isinstance(raw, Mapping) or not _position(raw):
+        raise ReceiverUnavailable("receiver_bad_response")
+    lines = raw.get("segments")
+    if not isinstance(lines, list) or len(lines) > MAX_LIVE_PLACES:
+        raise ReceiverUnavailable("receiver_bad_response")
+    segments = [_segment(line) for line in lines]
+    if sum(map(len, segments)) > MAX_LIVE_PLACES:
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {**project_row(raw, ("source_id", "latitude", "longitude")), "segments": segments}
 
 
 def project_sessions(raw: Mapping[str, Any]) -> dict[str, Any]:

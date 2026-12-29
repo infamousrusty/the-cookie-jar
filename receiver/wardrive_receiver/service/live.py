@@ -17,21 +17,21 @@ with how often it was heard, unless its signal gets much better or the sender ha
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import os
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from math import cos, hypot, radians
 from pathlib import Path
 from typing import Any
 
-from .. import categories, lines
+from .. import lines
 from ..files import fsync_directory
+from .shown import Shown
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,21 +54,6 @@ THIN_SECONDS_ELSE = 60.0
 THIN_DECIBELS = 10
 THIN_METRES = 25.0
 _MAX_THINNED = 20_000
-
-#: What is shown of what was heard last. In memory only.
-MAX_SHOWN = 500
-SHOWN_SECONDS = 1800.0
-_SHOWN_AS = {"wifi": "ap", "ble": "bt", "zigbee": "zigbee", "find": "find"}
-# What each kind of line is about (``categories.py``). A detection says itself what it found.
-_GROUPS = {
-    "wifi": categories.NETWORKS,
-    "ble": categories.PERSONAL,
-    "zigbee": categories.HOME,
-    "sensor": categories.HOME,
-    "aircraft": categories.AIR_AND_SEA,
-    "ship": categories.AIR_AND_SEA,
-    "station": categories.MESH,
-}
 
 _SESSION = re.compile(r"[A-Za-z0-9_-]{16,64}")
 _FILE = re.compile(r"([0-9a-f]{16})\.([A-Za-z0-9_-]{16,64})\.(\d{8})\.lines")
@@ -198,7 +183,7 @@ class Live:
         self._sessions: dict[tuple[str, str], Session] = {}
         #: The parts that wait for the archive, the oldest first, by the name of their file.
         self._closed: list[str] = []
-        self._heard: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+        self.shown = Shown()
         self._connected: dict[str, Callable[[], None]] = {}
         self._is_due = asyncio.Event()
         self._storing = asyncio.Lock()
@@ -345,7 +330,7 @@ class Live:
             session.thinned += thinned
             session.skipped += skipped
             for line in kept:
-                self._show(session, line)
+                self.shown.add(session.source_id, session.name, line)
             if session.size >= PART_BYTES:
                 await self._close_part(session)
         return Taken(True, len(kept), thinned, skipped)
@@ -371,6 +356,7 @@ class Live:
                 line["ts"] = now if counted is None else (session.started or 0) + counted
             if not now - SESSION_SECONDS * 7000 <= line["ts"] <= now + 60_000:
                 line["ts"] = now  # a clock that was never set, or a counter that began again
+            self.shown.moved(session.source_id, line)
             if (line := session.thinner.keep(line, line["ts"] / 1000)) is None:
                 thinned += 1
             else:
@@ -499,49 +485,8 @@ class Live:
 
     # -- showing ---------------------------------------------------------------------
 
-    def _show(self, session: Session, line: dict[str, Any]) -> None:
-        kind = line["t"]
-        one = line.get("mac") or line.get("id") or line.get("name_hex")
-        key = (session.source_id, kind, line.get("model"), one)
-        now = time.monotonic()
-        before = self._heard.pop(key, None)
-        rssi = line.get("rssi")
-        levels = (rssi, before["best"] if before else None)
-        best = [level for level in levels if level is not None]
-        name = lines.text(line.get("ssid_hex") or line.get("name_hex"))
-        item = {
-            "ref": hashlib.sha256(repr(key).encode()).hexdigest()[:16],
-            "from": session.name,
-            "source_id": session.source_id,
-            "kind": _SHOWN_AS.get(kind, kind),
-            "what": line.get("found", ""),
-            "group": _GROUPS.get(kind) or categories.group_of(line.get("found", "")),
-            "id": line.get("mac") or line.get("id") or "",
-            "name": name or line.get("model") or "",
-            "detail": line.get("auth") or line.get("addr_type") or "",
-            "channel": line.get("ch"),
-            "rssi": rssi,
-            "best": max(best) if best else None,
-            "seen": (before["seen"] if before else 0) + line.get("n", 1),
-            "first": before["first"] if before else now,
-            "last": now,
-        }
-        if before and not item["name"]:
-            item["name"] = before["name"]
-        self._heard[key] = item
-        while len(self._heard) > MAX_SHOWN:
-            self._heard.popitem(last=False)
-
-    def _still_shown(self, now: float) -> Iterator[dict[str, Any]]:
-        for item in reversed(self._heard.values()):
-            if now - item["last"] < SHOWN_SECONDS:
-                shown = dict(item)
-                shown["first_age"] = round(now - shown.pop("first"), 1)
-                shown["last_age"] = round(now - shown.pop("last"), 1)
-                yield shown
-
-    def snapshot(self) -> dict[str, Any]:
-        """Who sends, and what was heard last, the newest first. Ages are in seconds."""
+    def snapshot(self, run: str = "", number: int = 0) -> dict[str, Any]:
+        """Who sends, and what was heard since ``number`` (``shown.py``). Ages are in seconds."""
         now = time.monotonic()
         return {
             "sessions": [
@@ -557,7 +502,6 @@ class Live:
                 }
                 for one in sorted(self._sessions.values(), key=lambda one: -one.last)
             ],
-            "items": list(self._still_shown(now)),
-            "keep_seconds": round(SHOWN_SECONDS),
+            **self.shown.since(run, number),
             "waiting_parts": len(self._closed),
         }

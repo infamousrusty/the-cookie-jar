@@ -470,6 +470,7 @@ export class MapCanvas {
     this.cells = [];
     this.drives = [];
     this.chosen = null;
+    this.senders = [];
     this.mode = "markers";
     this.zoom = MIN_ZOOM;
     this.center = { lat: 20, lon: 0 };
@@ -793,6 +794,12 @@ export class MapCanvas {
     this.schedule();
   }
 
+  /** Where senders are now: `{lat, lon, colour, letter}`. */
+  setSenders(senders) {
+    this.senders = senders;
+    this.schedule();
+  }
+
   /** Ring the place the page shows details of; null for none. */
   setChosen(place) {
     this.chosen = place;
@@ -897,6 +904,7 @@ export class MapCanvas {
       this.drawNumbers(numbered, letters, covered, width);
     }
     this.drawLetters(letters);
+    this.drawLetters(this.senders.map((one) => ({ ...frame.place(one.lat, one.lon), drive: one })), 1.3);
     if (this.chosen) this.drawChosen(frame.place(this.chosen.lat, this.chosen.lon));
     this.drawScale(frame, ink);
     this.onDraw(
@@ -1063,6 +1071,8 @@ export class MapCanvas {
       letters.every((other) => Math.hypot(other.x - p.x, other.y - p.y) > 22 * this.unit) &&
       covered.every((other) => !overlap({ x: p.x, y: p.y, halfWidth: half, halfHeight: half }, other));
     for (const { drive, lines } of shown) {
+      // One that is still under way has its letter where the sender is.
+      if (!drive.letter) continue;
       const places = lines.flat().filter((p) => p.x > edge && p.x < width - edge && p.y > edge && p.y < height - edge);
       // From far away a drive is a dot. A letter there would only hide the count under it.
       const spread = (values) => Math.max(...values) - Math.min(...values);
@@ -1074,7 +1084,7 @@ export class MapCanvas {
     return letters;
   }
 
-  drawLetters(letters) {
+  drawLetters(letters, size = 1) {
     const ctx = this.ctx;
     ctx.save();
     ctx.textAlign = "center";
@@ -1083,7 +1093,7 @@ export class MapCanvas {
     ctx.lineWidth = 2 * this.unit;
     for (const { x, y, drive } of letters) {
       ctx.beginPath();
-      ctx.arc(x, y, 9 * this.unit, 0, Math.PI * 2);
+      ctx.arc(x, y, 9 * size * this.unit, 0, Math.PI * 2);
       ctx.fillStyle = "#ffffff";
       ctx.fill();
       ctx.strokeStyle = this.colour(drive.colour);

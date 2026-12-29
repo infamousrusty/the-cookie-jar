@@ -1804,8 +1804,11 @@ class Receiver:
         """
         with self._deleting():
             async with self._asked_for(), self._accept_lock:
+                upload = await self._run(self._index.get_upload_sync, upload_id)
                 if not await self._run(self._delete_original_sync, upload_id):
                     return False
+            if upload is not None and action != MADE_ROOM:
+                self.live.shown.forget(str(upload["source_id"]))
             while not await self._run(self._delete_indexed_sync, upload_id, actor, action):
                 await self._erased()
         await self._erased()

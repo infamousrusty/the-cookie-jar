@@ -119,14 +119,14 @@ function techName(radioType) {
 }
 
 /** A dot in one of the map's colours. Set through the CSSOM, never a style attribute. */
-function swatch(colour, cls) {
+export function swatch(colour, cls) {
   const dot = h("span", { class: "swatch" + (cls ? " " + cls : "") });
   if (colour) dot.style.backgroundColor = colour;
   return dot;
 }
 
 /** What the colours mean; `inked` gives a colour as the canvas shows it. */
-function legend(mode, inked) {
+export function legend(mode, inked) {
   if (mode === "heatmap") {
     return h("p", { class: "muted", text: "Darker red: more observations, compared with the busiest place in view." });
   }

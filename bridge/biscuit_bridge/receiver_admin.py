@@ -701,11 +701,12 @@ class ReceiverAdmin:
             await self._read("/v1/data/devices/profile", data.device_key(params))
         )
 
-    async def live(self) -> dict[str, Any]:
-        """Who sends live data now, and what was heard last. Asked every few seconds by an open
-        page, so quiet like :meth:`status`."""
-        limit = _MAX_DATA_RESPONSE_BYTES
-        return data.project_live(await self._call("GET", "/v1/live", limit=limit, quiet=True))
+    async def live(self, params: Mapping[str, str]) -> dict[str, Any]:
+        """Who sends live data now, and what was heard since the last answer. Asked every few
+        seconds by an open page, so quiet like :meth:`status`."""
+        since, limit = data.live_since(params), _MAX_MAP_RESPONSE_BYTES
+        raw = await self._call("GET", "/v1/live", params=since, limit=limit, quiet=True)
+        return data.project_live(raw)
 
     async def sessions(self, params: Mapping[str, str]) -> dict[str, Any]:
         return data.project_sessions(

@@ -253,6 +253,18 @@ _RADIOS = {
 }
 
 
+def radio(line: Mapping[str, Any]) -> str:
+    """The technology that a line was heard with, as the index names it."""
+    kind = line["t"]
+    if kind == "wifi":
+        return "WIFI"
+    if kind == "find":
+        return {"wifi": "WIFI", "ble": "BLE"}.get(str(line.get("radio")), "UNKNOWN")
+    if kind == "ble":
+        return "BLUETOOTH" if line.get("classic") else "BLE"
+    return _RADIOS[kind]
+
+
 def record(line: Mapping[str, Any], started: int | None) -> dict[str, Any]:
     """The line as a record that names its fields as the index knows them.
 
@@ -262,20 +274,12 @@ def record(line: Mapping[str, Any], started: int | None) -> dict[str, Any]:
     if at is None and started is not None and "ms" in line:
         at = started + line["ms"]
     kind = line["t"]
-    if kind == "wifi":
-        radio = "WIFI"
-    elif kind == "find":
-        radio = {"wifi": "WIFI", "ble": "BLE"}.get(str(line.get("radio")), "UNKNOWN")
-    elif kind == "ble":
-        radio = "BLUETOOTH" if line.get("classic") else "BLE"
-    else:
-        radio = _RADIOS[kind]
     name = text(line.get("ssid_hex") or line.get("name_hex"))
     said = {
         "_source_format": FORMAT,
         "_source_collection": kind,
         "recordType": f"LINE:{kind.upper()}",
-        "radioType": radio,
+        "radioType": radio(line),
         "timestamp": at,
         "MAC": line.get("mac") or line.get("id"),
         "SSID": name or line.get("model"),

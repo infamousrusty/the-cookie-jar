@@ -200,9 +200,12 @@ def test_every_data_view_works_end_to_end(tmp_path):
 def test_what_arrives_is_shown_before_it_is_stored(tmp_path):
     async def body(ui, service):
         nothing = await _get(ui, "/app/api/data/live")
-        assert (nothing["senders"], nothing["items"], nothing["keep_seconds"]) == ([], [], 1800)
+        assert (nothing["senders"], nothing["items"], nothing["keep_seconds"]) == ([], [], 21600)
         heard = [
-            {"t": "wifi", "mac": "02:00:00:00:00:01", "ssid_hex": b"Net".hex(), "rssi": -50},
+            {
+                **{"t": "wifi", "mac": "02:00:00:00:00:01", "ssid_hex": b"Net".hex()},
+                **{"rssi": -50, "lat": 54.1, "lon": -31.2, "acc": 5},
+            },
             {"t": "find", "mac": "02:00:00:00:00:02", "found": "FLOCK", "radio": "ble"},
             {"t": "aircraft", "id": "400001"},
         ]
@@ -221,6 +224,15 @@ def test_what_arrives_is_shown_before_it_is_stored(tmp_path):
         ]
         shown = service.receiver.live.snapshot()["items"]
         assert all(set(receiver_data.LIVE_ITEM_FIELDS) == set(one) for one in shown)
+        (way,) = now["ways"]
+        assert way == {
+            **{"source_id": sender["source_id"], "latitude": 54.1, "longitude": -31.2},
+            "segments": [[[54.1, -31.2]]],
+        }
+        # And then only what is new.
+        newer = f"/app/api/data/live?run={now['run']}&number={now['number']}"
+        again = await _get(ui, newer)
+        assert (len(again["senders"]), again["items"], again["ways"]) == (1, [], [])
         # The file of the scenario, and nothing of this yet.
         assert (await _get(ui, "/app/api/data/stats"))["uploads"] == 1
 
