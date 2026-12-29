@@ -72,6 +72,19 @@
           ],
           "default": null
         },
+        "snr_db": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 200
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "fields": {
           "type": "object",
           "propertyNames": {

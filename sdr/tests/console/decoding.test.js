@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { Things, decoderReason, decoderState, fieldName, fieldTexts, nameOf, placeName, thingOf, whereText, wordsOf } from "./decoding.js";
+import { Things, areaText, decoderReason, decoderState, fieldName, fieldTexts, nameOf, placeName, readArea, receptionText, strengthText, tellsPlaces, thingOf, whereText, wordsOf } from "./decoding.js";
 
 const SHIP = {
   result_id: "r_2", decoder_id: "x_1", subject_kind: "ship", subject: "235012345", id_mode: "plain",
@@ -49,6 +49,32 @@ test("a thing is called by what it sends, or by its model and a part of its code
   assert.equal(nameOf({ subject_kind: "sensor", subject: "0a1b2c3d4e5f6071", id_mode: "hashed", fields: { model: "Nexus-TH" } }), "Nexus-TH · 0a1b");
   assert.equal(nameOf(TYRE), "Tyre");
   assert.equal(nameOf({ ...TYRE, fields: {} }), "Device");
+});
+
+test("how well a decoder receives, and when the gain is too high", () => {
+  const good = { seconds: 60, messages: 1200, positions: 300, senders: 12, signal_dbfs: -18, noise_dbfs: -32.04, too_strong: 6 };
+  assert.equal(receptionText(good), "1,200 messages in 60 s, 300 with a position; 12 senders; level −18.0 dBFS, 14 dB above the noise");
+  assert.match(receptionText({ ...good, too_strong: 200 }), /; 17 % are too strong, and with a lower gain more may be heard$/);
+  // Three of ten say nothing yet.
+  assert.equal(receptionText({ ...good, messages: 10, senders: 1, signal_dbfs: null, too_strong: 3 }), "10 messages in 60 s, 300 with a position; 1 sender");
+  assert.equal(receptionText({ ...good, messages: 0, positions: 0, senders: 0, signal_dbfs: null, too_strong: 0 }), "0 messages in 60 s, 0 with a position; 0 senders");
+  assert.equal(receptionText(null), "");
+  assert.equal(strengthText({ level_dbfs: -12, snr_db: 21.44 }), "−12.0 dBFS, 21.4 dB above the noise");
+  assert.equal(strengthText({ level_dbfs: -12, snr_db: null }), "−12.0 dBFS");
+  assert.equal(strengthText({ level_dbfs: null, snr_db: 3 }), "");
+});
+
+test("an area is three numbers, or none", () => {
+  assert.deepEqual(readArea({ latitude: "51.5", longitude: " -0,14 ", radius: "50" }), { latitude: 51.5, longitude: -0.14, radius_km: 50 });
+  assert.equal(readArea({ latitude: "", longitude: " ", radius: "" }), null);
+  for (const [latitude, longitude, radius] of [["51", "0", ""], ["", "0", "5"], ["91", "0", "5"], ["51", "181", "5"], ["51", "0", "0"], ["51", "0", "1001"], ["north", "0", "5"]]) {
+    assert.throws(() => readArea({ latitude, longitude, radius }), /needs a latitude/);
+  }
+  assert.equal(areaText({ latitude: 51.5, longitude: -0.14, radius_km: 50 }), "50 km round 51.5000° N, 0.1400° W");
+  assert.equal(areaText(null), "");
+  assert.equal(tellsPlaces({ subjects: [{ fields: ["name"] }, { fields: ["latitude", "longitude"] }] }), true);
+  assert.equal(tellsPlaces({ subjects: [{ fields: ["model"] }] }), false);
+  assert.equal(tellsPlaces(undefined), false);
 });
 
 test("each thing is there once, with the newest of what it said", () => {

@@ -174,3 +174,42 @@ def test_it_fits_on_every_screen(tmp_path, monkeypatch, width):
                 await person.page.screenshot(path=f"{shots}/decoders-{width}.png", full_page=True)
 
     run(check())
+
+
+def test_only_what_is_near_a_place(tmp_path, monkeypatch):
+    async def check():
+        async with decoders(tmp_path, monkeypatch) as (d, visit):
+            ships = {"kind": "ais", "name": "Ships", "frequency_hz": 162_000_000}
+            ours = await d.begin(**ships, enabled=False)
+            person = await visit()
+            page = person.page
+            await person.open("alex", "#/decoders")
+            card = _card(person, "Ships")
+            await card.get_by_role("button", name="Edit").click()
+            sheet = page.get_by_role("dialog", name="Edit the decoder")
+            await expect(person.field("Latitude (°)")).to_have_value("")
+            await person.field("Latitude (°)").fill("51.5")
+            await sheet.get_by_role("button", name="Save").click()
+            await expect(sheet.get_by_role("alert")).to_contain_text("An area needs a latitude")
+            await person.field("Longitude (°)").fill("-0.12")
+            await person.field("Distance (km)").fill("50")
+            await sheet.get_by_role("button", name="Save").click()
+            await expect(sheet).to_be_hidden()
+            await expect(_fact(card, "Area")).to_have_text("50 km round 51.5000° N, 0.1200° W")
+            await expect(_fact(card, "Outside the area")).to_have_text("0")
+            await card.get_by_role("button", name="Edit").click()
+            await expect(person.field("Distance (km)")).to_have_value("50")
+            for name in ("Latitude (°)", "Longitude (°)", "Distance (km)"):
+                await person.field(name).fill("")
+            await sheet.get_by_role("button", name="Save").click()
+            await expect(_fact(card, "Area")).to_have_text("—")
+            await expect(_fact(card, "Outside the area")).to_have_text("—")
+            assert (await d.look(ours))["area"] is None
+            # A thermometer does not say where it is.
+            await person.button("New decoder").click()
+            await expect(person.field("Decode")).to_have_value("rtl433")
+            await expect(person.field("Latitude (°)")).to_be_hidden()
+            await person.field("Decode").select_option("adsb")
+            await expect(person.field("Latitude (°)")).to_be_visible()
+
+    run(check())

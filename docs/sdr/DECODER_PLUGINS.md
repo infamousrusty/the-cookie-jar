@@ -14,14 +14,42 @@ only what is in a list. It is set up under **Decoders** in the console, by an ad
 
 | Kind | What it tells | Program | Where |
 | --- | --- | --- | --- |
-| `rtl433` | Weather and garden sensors: temperature, humidity, rain, wind and more. Of everything else that the program knows, such as key fobs, door contacts and tyre sensors, only that one was heard, and its model | rtl_433 | 433.92, 868.3, 315, 915 MHz |
-| `adsb` | Aircraft: call sign, position, height, speed | readsb | 1090 MHz |
+| `rtl433` | Weather and garden sensors: temperature, humidity, rain, wind and more. Of everything else that the program knows, such as key fobs, door contacts and tyre sensors, only that one was heard, its model and its sort. Of everything how it was sent, and how far above the noise | rtl_433 | 433.92, 868.3, 315, 915 MHz |
+| `adsb` | Aircraft: call sign, position, height, speed. Also how good the reception is | readsb | 1090 MHz |
 | `ais` | Ships and buoys: name, position, course, size. Not the messages between ships | AIS-catcher | 162 MHz, both channels |
 | `aprs` | Amateur radio beacons: position and weather. Not what somebody wrote | multimon-ng | 144.8 MHz in Europe, 144.39, 145.175 |
 | `lora` | That somebody sends with LoRa, and with which settings. Nothing of what is sent | the platform's own | 869.525 and 868.3 MHz in Europe, 906.875 |
 | `acars` | Messages between aircraft and their airlines. **Locked** | acarsdec, not shipped | |
 
 `GET /api/v1/decoder-kinds` gives the same list, with every field that a kind can tell.
+
+### The sort of a device
+
+`device_class` says what a device at 433 or 868 MHz is, such as `climate_sensor`, `key_fob`,
+`gate_remote`, `alarm_sensor`, `smoke_alarm`, `meter` or `tyre_sensor`. It comes from what rtl_433
+says about the format that it has recognised, not from what was sent. Two makes with the same
+format cannot be told apart, and if the description names no sort, there is none.
+
+`modulation` is `ASK`, `FSK` or `LoRa`, and `snr_db` the strength above the noise, as rtl_433
+measures both. A signal that rtl_433 does not know is in no result. A
+[scan](SCANNER_ENGINE.md) of the band notes that too, with its level, width and length.
+Neither says that a signal means harm.
+
+### How well aircraft are received
+
+A decoder of the kind `adsb` has `reception`, which readsb measures for the last minute and the
+platform reads every 10 seconds:
+
+| Field | Meaning |
+| --- | --- |
+| `seconds` | The time that the figures are about |
+| `messages`, `positions` | Whole messages, and the positions among them |
+| `senders` | Aircraft that were heard of late |
+| `signal_dbfs`, `noise_dbfs` | The mean level of the messages, and of what is between them. More between the two is better |
+| `too_strong` | Messages near the limit of the radio. If there are many, lower the gain |
+
+It is there while the decoder works, and in the [figures](OPERATIONS.md) for Prometheus. How
+many messages were missed cannot be known, so nothing here says it.
 
 ### LoRa
 
@@ -59,7 +87,7 @@ These are the other decoders that OpenWebRX+ and similar receivers offer:
 | FT8, WSPR, PSK31, RTTY, Morse | Can follow. Amateurs send them for everybody to hear. They need radios for short wave, and WSJT-X's programs, which decode a whole period at once |
 | RDS, the text beside FM radio | Can follow, as part of the signal processing and not as a decoder |
 | DAB | Can follow. A broadcast, but a whole ensemble is a receiver of its own |
-| ISM devices beyond sensors | Known to rtl_433. The platform notes that one was heard, and not which one |
+| ISM devices beyond sensors | Known to rtl_433. The platform notes that one was heard, its model and its sort, and not which one, nor what it sent |
 
 ## 3. Set one up
 
@@ -75,6 +103,12 @@ A decoder has its radio whenever no person does:
 - **A decoder comes before a scan.** The scan waits, and says so.
 - **Decoders share a radio** if their channels fit into its band together. If not, the older
   one has it, and the other says `taken_by_decoder`.
+
+**Only what is near.** A decoder of aircraft, ships or amateur stations can have an `area`: a
+place and a distance in km. What is further away, or has not said where it is, is not shown,
+stored or passed on, and `outside` counts it. A message without a position belongs to
+where the same sender was in the last 10 minutes. The place is a setting of the platform. No
+decoder and no other machine gets it, but everybody who can sign in sees it.
 
 At most 8 decoders work with one radio, 8 of the same kind on one machine, and 64 altogether.
 A decoder can be switched off and removed at any time, also when the notice is not accepted.

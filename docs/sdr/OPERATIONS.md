@@ -100,6 +100,7 @@ They say how the platform does. What was heard, and where, is not among them.
 | `scans` | Scans that have not ended, by state |
 | `decoder_running` | Whether a decoder is at work |
 | `decoder_results_total`, `decoder_refused_total`, `decoder_lost_samples_total`, `decoder_restarts_total` | What a decoder has said, what of it was too much or damaged, what it has missed, and how often it was started again |
+| `decoder_reception_messages`, `decoder_reception_positions`, `decoder_reception_senders`, `decoder_reception_too_strong`, `decoder_reception_signal_dbfs`, `decoder_reception_noise_dbfs` | [How well](DECODER_PLUGINS.md#how-well-aircraft-are-received) a decoder of aircraft receives, in the last minute |
 | `recordings_running` | Recordings that have not ended |
 | `recordings_bytes`, `recordings_limit_bytes`, `disk_free_bytes` | The room that they take and may take, and what is free on the disk |
 

@@ -15,6 +15,7 @@ from .base import (
     Contract,
     Count,
     Dbfs,
+    Decibels,
     Hertz,
     Label,
     Name,
@@ -130,6 +131,35 @@ class DecoderState(StrEnum):
     FAILED = "failed"
 
 
+class ReceptionReport(Part, frozen=True, kw_only=True):
+    """How well a decoder receives, in the time that its program counts, up to now.
+
+    The levels are those of the program, about its own band. A program that keeps no count of
+    these things gives none of them.
+    """
+
+    #: The time that it covers. Right after the start that is less than usual.
+    seconds: Annotated[float, Meta(ge=0, le=3600)]
+    #: Messages that were whole, and how many of them said where the sender is.
+    messages: Count
+    positions: Count = 0
+    #: Senders that it has heard of late.
+    senders: Count = 0
+    #: The mean of the messages, and of what is there between them.
+    signal_dbfs: Dbfs | None = None
+    noise_dbfs: Dbfs | None = None
+    #: Messages near the limit of the radio. If there are many of them, the gain is too high.
+    too_strong: Count = 0
+
+
+class Area(Part, frozen=True, kw_only=True):
+    """A circle on the ground. Decoders leave out what is not in it."""
+
+    latitude: Annotated[float, Meta(ge=-90, le=90)]
+    longitude: Annotated[float, Meta(ge=-180, le=180)]
+    radius_km: Annotated[float, Meta(gt=0, le=1000)]
+
+
 class DecoderLimits(Part, frozen=True, kw_only=True):
     """What one decoder may use."""
 
@@ -159,10 +189,16 @@ class DecoderInstance(Contract, frozen=True, kw_only=True):
     reason: Code | None = None
     program_version: Label = ""
     limits: DecoderLimits = DecoderLimits()
+    #: Only what is in here is told and kept, for kinds that tell where something is.
+    area: Area | None = None
     restarts: Count = 0
     results: Count = 0
     #: Results that were left out, because there were too many or they were damaged.
     refused: Count = 0
+    #: Results that were left out because they were not about anything in the area.
+    outside: Count = 0
+    #: ``None`` while it does not work, or if its program does not say.
+    reception: ReceptionReport | None = None
     #: Samples that never reached the program.
     lost_samples: Count = 0
     last_result_at: UtcTime | None = None
@@ -247,6 +283,8 @@ class DecoderResult(Contract, frozen=True, kw_only=True):
     content: ContentClass
     frequency_hz: Hertz | None = None
     level_dbfs: Dbfs | None = None
+    #: How far it was above the noise, if the program has measured that.
+    snr_db: Decibels | None = None
     fields: Annotated[dict[FieldName, FieldValue], Meta(max_length=64)] = msgspec.field(
         default_factory=dict
     )

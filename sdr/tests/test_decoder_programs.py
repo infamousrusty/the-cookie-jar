@@ -58,12 +58,15 @@ def test_a_thermometer(tmp_path):
     assert one.subject == "Nexus-TH:92:2"
     assert one.fields == {
         "model": "Nexus-TH",
+        "device_class": "climate_sensor",
+        "modulation": "ASK",
         "channel": "2",
         "battery_ok": True,
         "temperature_c": -4.2,
         "humidity_percent": 55,
     }
     assert one.level_dbfs == pytest.approx(-20, abs=1.5)
+    assert 20 < one.snr_db < 80
     assert 10**9 < one.heard_us < 10**9 + 1_500_000
 
 
@@ -94,6 +97,41 @@ def test_an_aircraft(tmp_path):
     assert one.fields["altitude_ft"] == 12_000
     assert one.fields["latitude"] == pytest.approx(51.5, abs=1e-3)
     assert one.fields["longitude"] == pytest.approx(-0.45, abs=1e-3)
+
+
+def test_how_well_an_aircraft_is_received(tmp_path):
+    """readsb counts anew every ten seconds, by the clock on the wall."""
+    address, parts = 0x4CA123, []
+    for odd in [0, 1] * 60:
+        message = senders.position(address, 51.5, -0.45, 12_000, odd=odd)
+        parts.append(senders.around(senders.mode_s(message, RATE), 0.01, 0, RATE))
+    work = work_of("adsb")
+    sent = np.concatenate(parts)
+    air = nothing(len(sent) / RATE, RATE) + senders.shifted(sent, 0, RATE, -20)
+    pieces = frames(air, work.channel, RATE, work.channel.frequency_hz, start_us=10**9)
+
+    async def check():
+        async with Way(tmp_path, "adsb") as way:
+            way.workers.begin(1, work)
+            await until(lambda: way.state and way.state.reason is None)
+
+            async def counted():
+                await way.send(pieces)
+                report = way.state.reception
+                return report if report and report.messages else None
+
+            report = await until(counted, 25)
+            assert 0 < report.seconds <= 60
+            assert 0 < report.positions <= report.messages
+            assert report.senders == 1
+            # The mean of pulses that are there half of the time.
+            assert report.signal_dbfs == pytest.approx(-23.5, abs=2.5)
+            assert report.noise_dbfs < report.signal_dbfs - 10
+            assert report.too_strong == 0
+            await until(lambda: way.state.state is DecoderState.PAUSED, 20)
+            assert way.state.reception is None, "that was how it was, and not how it is"
+
+    run(check())
 
 
 def test_a_ship(tmp_path):

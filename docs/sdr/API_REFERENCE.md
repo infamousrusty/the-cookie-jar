@@ -405,6 +405,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   http://127.0.0.1:8460/api/v1/decoders
 ```
 
+With `"area": {"latitude": 51.5, "longitude": 0.0, "radius_km": 100}` only what is near that place
+is told, for kinds that tell places; the others answer `not_offered`. `{"anywhere": true}` in a
+change takes the area away.
+
 The frequency is that of one of the `places` of the kind, in `GET /decoder-kinds`. Without the
 notice `decoding` the answer is `notice_needed`. How a decoder gets its radio, what its states
 and reasons mean and what it keeps is under [Decoders](DECODER_PLUGINS.md#3-set-one-up).

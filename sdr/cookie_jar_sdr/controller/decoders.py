@@ -42,6 +42,7 @@ from ..link.decoders import MOST_JOBS, DecoderChannel, DecoderWork, Reading, Und
 from ..link.media import Silent
 from ..store import Database, History, StoreError
 from ..store import decoders as store
+from .area import Fence
 from .desk import Desk, Handler, Reply, Request, Work
 from .feeds import Decoding, Feeds, HeardOfWork
 from .keeping import Keeper
@@ -80,6 +81,8 @@ class LiveDecoder:
         self.is_heard = False
         #: Left out by us, and not by the worker.
         self.refused = 0
+        self.outside = 0
+        self.fence: Fence | None = None
         #: Whether the radio is set for this one too, when the decoders have it.
         self.fits = True
 
@@ -242,6 +245,8 @@ class Decoders:
             raise ContractError("not_offered", kind.published.locked)
         if kind.place(record.frequency_hz) is None:
             raise ContractError("out_of_range", "frequency_hz")
+        if record.area is not None and not kind.tells_places:
+            raise ContractError("not_offered", "this kind does not tell where anything is")
         if record.enabled or is_new:
             # Whoever wants less than there is can have that at any time.
             self._may_work(on, record, others)
@@ -304,6 +309,8 @@ class Decoders:
             self._live.pop(record.decoder_id, None)
             return record
         one = self._live[record.decoder_id] = LiveDecoder(record, kind)
+        if record.area is not None:
+            one.fence = Fence(record.area, self._clock)
         self._begin_work(one)
         shared = self._shared.setdefault(record.device_id, _Shared())
         shared.again_at, shared.attempts = 0.0, 0
@@ -364,6 +371,9 @@ class Decoders:
             except (ContractError, ValueError):
                 one.refused = min(_MOST_COUNTED, one.refused + 1)
                 continue
+            if one.fence is not None and not one.fence.lets_through(result):
+                one.outside = min(_MOST_COUNTED, one.outside + 1)
+                continue
             one.record = msgspec.structs.replace(
                 one.record,
                 results=min(_MOST_COUNTED, one.record.results + 1),
@@ -407,6 +417,7 @@ class Decoders:
             content=published.content,
             frequency_hz=frequency_hz,
             level_dbfs=reading.level_dbfs,
+            snr_db=reading.snr_db,
             fields=fields,
             text_length=reading.text_length,
             simulated=simulated,
@@ -561,7 +572,13 @@ class Decoders:
         """Bring the record into line with what is known."""
         state, reason = self._state_of(one)
         worker, record = one.worker, one.record
-        changes: dict[str, object] = {"state": state, "reason": reason}
+        changes: dict[str, object] = {
+            "state": state,
+            "reason": reason,
+            "outside": one.outside,
+            # What it has heard before the radio went elsewhere says nothing about now.
+            "reception": worker.reception if worker and state is DecoderState.RUNNING else None,
+        }
         if worker is not None:
             changes |= {
                 "program_version": worker.version or record.program_version,

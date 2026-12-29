@@ -7,7 +7,7 @@
 "use strict";
 
 import { errorText } from "./errors.js";
-import { formatFrequency } from "./scale.js";
+import { formatFrequency, formatLevel } from "./scale.js";
 
 /** The end of the name of a field, and its unit. The longer ones come first. */
 const UNITS = [
@@ -96,6 +96,45 @@ export function decoderReason({ enabled, reason, error }) {
 /** The place of a decoder by the name that its kind has for it. */
 export function placeName(kind, hz) {
   return kind?.places.find((place) => place.frequency_hz === hz)?.name ?? formatFrequency(hz);
+}
+
+/** Whether a decoder of this kind tells where something is, so that an area makes sense. */
+export const tellsPlaces = (kind) => Boolean(kind?.subjects.some(({ fields }) => fields.includes("latitude")));
+
+/** "50 km round 51.5010° N, 0.1416° W" */
+export const areaText = (area) => (area ? figure(area.radius_km) + " km round " + whereText(area.latitude, area.longitude) : "");
+
+/** From what was typed, an area, or null if nothing was. */
+export function readArea({ latitude, longitude, radius }) {
+  const typed = [latitude, longitude, radius].map((text) => text.trim());
+  if (typed.every((text) => text === "")) return null;
+  const [north, east, km] = typed.map((text) => (text === "" ? NaN : Number(text.replace(",", "."))));
+  if (!(Math.abs(north) <= 90 && Math.abs(east) <= 180 && km > 0 && km <= 1000)) {
+    throw new Error("An area needs a latitude, a longitude and a distance of up to 1,000 km. For everything, leave all three empty.");
+  }
+  return { latitude: north, longitude: east, radius_km: km };
+}
+
+/** More than this part of the messages near the limit of the radio means too much gain. */
+const TOO_MANY_STRONG = 0.05;
+/** With fewer messages than this the share of anything says little. */
+const ENOUGH = 50;
+
+/** How well a decoder receives, in words, or nothing if its program does not say. */
+export function receptionText(reception) {
+  if (!reception) return "";
+  const { seconds, messages, positions, senders, signal_dbfs: signal, noise_dbfs: noise, too_strong: strong } = reception;
+  const parts = [figure(messages) + " messages in " + figure(Math.round(seconds)) + " s, " + figure(positions) + " with a position", figure(senders) + (senders === 1 ? " sender" : " senders")];
+  if (typeof signal === "number") parts.push("level " + formatLevel(signal) + (typeof noise === "number" ? ", " + figure(Math.round((signal - noise) * 10) / 10) + " dB above the noise" : ""));
+  const share = strong / messages;
+  if (messages >= ENOUGH && share > TOO_MANY_STRONG) parts.push(figure(Math.round(share * 100)) + " % are too strong, and with a lower gain more may be heard");
+  return parts.join("; ");
+}
+
+/** How strong something was, and how clear if that was measured. */
+export function strengthText({ level_dbfs: level, snr_db: clear }) {
+  if (typeof level !== "number") return "";
+  return formatLevel(level) + (typeof clear === "number" ? ", " + figure(Math.round(clear * 10) / 10) + " dB above the noise" : "");
 }
 
 // --- things ---

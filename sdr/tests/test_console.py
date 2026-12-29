@@ -220,7 +220,8 @@ def test_the_console_knows_every_state_of_a_decoder_and_every_unit(tmp_path):
     # A field without a unit has none in the list here, and no two fields read the same.
     plain = {name for name, (_, unit) in zip(fields, read, strict=True) if not unit}
     assert plain == {
-        *("battery_ok", "block", "call_sign", "category", "channel", "label", "latitude"),
+        *("battery_ok", "block", "call_sign", "category", "channel", "device_class", "label"),
+        *("latitude", "modulation"),
         *("lightning_strikes", "longitude", "model", "name", "on_ground", "ship_type"),
         "spreading_factor",
         *("sort", "squawk", "status", "symbol", "uv_index"),

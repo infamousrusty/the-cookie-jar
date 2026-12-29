@@ -8,12 +8,12 @@
 
 import { button, collapsible, confirmButton, field, formatNumber, h, once, placeholder, render, select, setText, table, viewHeader } from "./ui.js";
 import { number, radioControls, sheet, why, withKey } from "./controls.js";
-import { Things, decoderReason, decoderState, fieldName, fieldTexts, nameOf, placeName, wordsOf } from "./decoding.js";
+import { Things, areaText, decoderReason, decoderState, fieldName, fieldTexts, nameOf, placeName, readArea, receptionText, strengthText, tellsPlaces, wordsOf } from "./decoding.js";
 import { readNotice } from "./legal.js";
 import { recall, remember } from "./notes.js";
 import { waysOf } from "./radio.js";
 import { OLD, facts } from "./receivers.js";
-import { formatFrequency, formatLevel } from "./scale.js";
+import { formatFrequency } from "./scale.js";
 import { formatMoment } from "./scanning.js";
 
 const NOTICE = "decoding";
@@ -21,7 +21,7 @@ const NOTICE = "decoding";
 const EARLIER = 500;
 /** So often the times are written anew. After midnight they need a date. */
 const MINUTE_MS = 60_000;
-const FACTS = ["Decodes", "Radio", "Place", "Has understood", "Last heard", "Left out", "Lost samples", "Restarts", "Program"];
+const FACTS = ["Decodes", "Radio", "Place", "Area", "Has understood", "Last heard", "Reception", "Left out", "Outside the area", "Lost samples", "Restarts", "Program"];
 const HEAD = ["What", "Sort", "Says", "Level", "Heard", "By"];
 
 /** The page. Gives a function that leaves it. */
@@ -216,6 +216,9 @@ class Decoders {
         about.set("Has understood", formatNumber(one.results));
         about.set("Last heard", one.last_result_at ? formatMoment(one.last_result_at) : "nothing yet");
         about.set("Left out", one.refused ? formatNumber(one.refused) + ", damaged or too many at once" : "");
+        about.set("Area", areaText(one.area));
+        about.set("Reception", receptionText(one.reception));
+        about.set("Outside the area", one.area ? formatNumber(one.outside) : "");
         about.set("Lost samples", formatNumber(one.lost_samples));
         about.set("Restarts", formatNumber(one.restarts));
         about.set("Program", kind ? (kind.program + " " + (one.program_version ?? "")).trim() : "");
@@ -242,6 +245,17 @@ class Decoders {
     const which = select(radios.map(({ device }) => [device.device_id, device.name]), recall("decoder", { radio: "" }, { radio: (id) => typeof id === "string" }).radio);
     if (!one && !which.value) which.value = radios[0].device.device_id;
     const said = h("p", { class: "muted" });
+    const typed = (value) => {
+      const el = h("input", { attrs: { type: "text", inputmode: "decimal", autocomplete: "off", spellcheck: "false" } });
+      el.value = value ?? "";
+      return el;
+    };
+    const area = { latitude: typed(one?.area?.latitude), longitude: typed(one?.area?.longitude), radius: typed(one?.area?.radius_km) };
+    const near = h("fieldset", { class: "live-fields" }, [
+      h("legend", { text: "Only what is near a place" }),
+      field("Latitude (°)", area.latitude), field("Longitude (°)", area.longitude), field("Distance (km)", area.radius),
+      h("p", { class: "muted", text: "Empty means everything. What is further away, or does not say where it is, is not shown and not kept." }),
+    ]);
     const settings = h("fieldset", { class: "live-fields" });
     let wanted;
     let named = Boolean(one);
@@ -252,6 +266,7 @@ class Decoders {
       places.replaceChildren(...kind.places.map((place) => h("option", { attrs: { value: place.frequency_hz }, text: place.name })));
       if (one) places.value = String(one.frequency_hz);
       setText(said, kind.about);
+      near.hidden = !tellsPlaces(kind);
       if (!named) name.value = kind.title;
     };
     const offerSettings = () => {
@@ -266,12 +281,15 @@ class Decoders {
     offerSettings();
     const rows = [
       ...(one ? [] : [field("Decode", kinds)]), said, field("Place", places), ...(one ? [] : [field("With this radio", which)]),
-      field("Name", name), settings,
+      field("Name", name), near, settings,
       h("p", { class: "muted", text: "The settings of the radio count while nobody else has it. A person always goes first; a decoder goes before a scan." }),
     ];
     this.dialog = sheet(one ? "Edit the decoder" : "New decoder", rows, "Save", async () => {
       if (!name.value.trim()) throw new Error("Give it a name.");
       const body = { name: name.value.trim(), frequency_hz: Number(places.value), correction_ppm: wanted.correction_ppm };
+      const wantedArea = near.hidden ? null : readArea({ latitude: area.latitude.value, longitude: area.longitude.value, radius: area.radius.value });
+      if (wantedArea) body.area = wantedArea;
+      else if (one?.area) body.anywhere = true;
       // Without either the radio stays as it begins.
       if (wanted.automatic_gain) body.automatic_gain = true;
       else if (wanted.gain !== null && wanted.gain !== undefined) body.gain = wanted.gain;
@@ -350,7 +368,7 @@ class Decoders {
       : "";
     const cells = [
       name, wordsOf(last.subject_kind), says,
-      typeof last.level_dbfs === "number" ? formatLevel(last.level_dbfs) : "",
+      strengthText(last),
       formatMoment(last.heard_at),
       (one?.name ?? "") + (last.simulated ? " (simulated)" : ""),
     ];

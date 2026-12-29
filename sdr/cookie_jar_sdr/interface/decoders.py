@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 import msgspec
 from msgspec import Meta
 
-from ..contracts import DecoderInstance, DecoderKind, DecoderLimits, DecoderResult, Part
+from ..contracts import Area, DecoderInstance, DecoderKind, DecoderLimits, DecoderResult, Part
 from ..contracts.activity import DecoderId, ResultId
 from ..contracts.base import PLAIN, Hertz, Name, Slug, UtcTime
 from ..contracts.devices import DeviceId
@@ -39,6 +39,8 @@ class DecoderRequest(Part, frozen=True, kw_only=True):
     gain: Gain | None = None
     correction_ppm: Ppm = 0.0
     limits: DecoderLimits = DecoderLimits()
+    #: For kinds that tell where something is.
+    area: Area | None = None
 
     def __post_init__(self) -> None:
         if self.automatic_gain and self.gain is not None:
@@ -47,7 +49,8 @@ class DecoderRequest(Part, frozen=True, kw_only=True):
 
 class DecoderChange(Part, frozen=True, kw_only=True):
     """What to change of a decoder. What is absent stays. A gain ends the automatic one, and
-    the other way round. To start one that has failed, enable it again."""
+    the other way round. ``anywhere`` takes the area away. To start one that has failed, enable
+    it again."""
 
     name: Name | None = None
     frequency_hz: Hertz | None = None
@@ -56,10 +59,14 @@ class DecoderChange(Part, frozen=True, kw_only=True):
     gain: Gain | None = None
     correction_ppm: Ppm | None = None
     limits: DecoderLimits | None = None
+    area: Area | None = None
+    anywhere: Literal[True] | None = None
 
     def __post_init__(self) -> None:
         if self.automatic_gain and self.gain is not None:
             raise ValueError("gain is either automatic or a value")
+        if self.area is not None and self.anywhere:
+            raise ValueError("either an area or anywhere")
 
     def applied_to(self, one: DecoderInstance) -> DecoderInstance:
         """The decoder as it is after this."""
@@ -70,6 +77,8 @@ class DecoderChange(Part, frozen=True, kw_only=True):
             given["automatic_gain"] = False
         elif self.automatic_gain is not None:
             given["gain"] = None
+        if given.pop("anywhere", None):
+            given["area"] = None
         return msgspec.structs.replace(one, **given)
 
 

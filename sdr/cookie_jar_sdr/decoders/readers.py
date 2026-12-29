@@ -14,9 +14,11 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import ClassVar, Final, NamedTuple
 
+from ..contracts import ReceptionReport
 from ..contracts.activity import FieldValue
 from ..link.decoders import DecoderChannel
 from . import aprs
+from .sorts import sort_of
 from .words import Said, entry, given, level, number, place, word
 
 
@@ -29,6 +31,7 @@ class Fact(NamedTuple):
     level_dbfs: float | None = None
     frequency_hz: int | None = None
     text_length: int = 0
+    snr_db: float | None = None
 
 
 class Reader(ABC):
@@ -65,6 +68,11 @@ class Reader(ABC):
         """What is there now, for a program that writes files."""
         return ()
 
+    def reception(self) -> ReceptionReport | None:
+        """How well it receives, for a program that counts that. It is asked after each look,
+        and gives nothing as long as there is nothing new."""
+        return None
+
 
 #: The names in what rtl_433 prints, ours, and what can be.
 _WEATHER: Final = (
@@ -87,12 +95,16 @@ _WEATHER: Final = (
 )
 
 
+#: How something was sent, in the words of rtl_433. It takes anything without two tones for ASK.
+_MODULATIONS: Final = {name: name for name in ("ASK", "FSK", "LoRa")}
+
+
 class Sensors(Reader):
     """rtl_433. It knows several hundred sorts of devices.
 
     Only what measures the weather or a room is told as such, with a subject by which its next
     message is known again. A tyre belongs to a car and a key fob to a person, so of these and of
-    all others nothing is told but the model.
+    all others nothing is told but the model, and what sort of device that is.
     """
 
     program = "rtl_433"
@@ -102,7 +114,7 @@ class Sensors(Reader):
         rate = str(self.channel.sample_rate_sps)
         return [
             *("-r", "cs16:-", "-s", rate, "-C", "si"),
-            *("-F", "json", "-M", "level", "-M", "time:off"),
+            *("-F", "json", "-M", "level", "-M", "description", "-M", "time:off"),
         ]
 
     def line(self, line: bytes) -> Iterable[Fact]:
@@ -118,28 +130,41 @@ class Sensors(Reader):
             speed = number(said.get(theirs), 0, 540, 3)
             if fields[name] is None and speed is not None:
                 fields[name] = round(speed / 3.6, 1)
-        heard = level(said.get("rssi"))
-        if not _is_a_sensor(said) or not any(value is not None for value in fields.values()):
-            yield Fact("device", "", given(model=model), heard)
+        sort = sort_of(said.get("description"))
+        about = given(
+            model=model,
+            device_class=sort,
+            modulation=_MODULATIONS.get(str(said.get("mod"))),
+        )
+        heard, clear = level(said.get("rssi")), number(said.get("snr"), -50, 150)
+        if not _is_a_sensor(said, sort) or not any(value is not None for value in fields.values()):
+            yield Fact("device", "", about, heard, snr_db=clear)
             return
         channel = word(said.get("channel"), 8)
         battery = number(said.get("battery_ok"), 0, 1, 2)
         yield Fact(
             "sensor",
             ":".join((model, word(said.get("id")), channel))[:80],
-            given(
-                model=model,
+            about
+            | given(
                 channel=channel,
                 battery_ok=None if battery is None else battery > 0.1,
                 **fields,
             ),
             heard,
+            snr_db=clear,
         )
 
 
-def _is_a_sensor(said: Said) -> bool:
+def _is_a_sensor(said: Said, sort: str) -> bool:
     """Whether this is no tyre. All of those say so, or how hard they are pumped."""
+    if sort == "tyre_sensor":
+        return False
     return said.get("type") != "TPMS" and not said.keys() & {"pressure_kPa", "pressure_PSI"}
+
+
+def _count(value: object) -> int:
+    return int(number(value, 0, 1e9, 0) or 0)
 
 
 class Aircraft(Reader):
@@ -168,22 +193,46 @@ class Aircraft(Reader):
 
     def __init__(self, channel: DecoderChannel, folder: Path) -> None:
         super().__init__(channel, folder)
-        self._read_at = 0
+        self._read_at = self._counted_at = 0
 
     def look(self) -> Iterable[Fact]:
-        try:
-            with (self.folder / "aircraft.json").open("rb") as file:
-                written_at = os.fstat(file.fileno()).st_mtime_ns
-                if written_at == self._read_at:
-                    return  # without samples it writes nothing, and the old file is no news
-                self._read_at = written_at
-                said = entry(file.read(self._LONGEST))
-        except OSError:
-            return
+        # Without samples it writes nothing, and the old file is no news.
+        said, self._read_at = self._news("aircraft.json", self._read_at)
         known = said.get("aircraft") if said else None
         for one in known if isinstance(known, list) else ():
             if isinstance(one, dict):
                 yield from self._read(one)
+
+    def _news(self, name: str, before: int) -> tuple[Said | None, int]:
+        """What is in this file if it was written since then, and when that was."""
+        try:
+            with (self.folder / name).open("rb") as file:
+                written_at = os.fstat(file.fileno()).st_mtime_ns
+                if written_at == before:
+                    return None, before
+                return entry(file.read(self._LONGEST)), written_at
+        except OSError:
+            return None, before
+
+    def reception(self) -> ReceptionReport | None:
+        """It counts anew every ten seconds, for the minute before."""
+        said, self._counted_at = self._news("stats.json", self._counted_at)
+        minute = said.get("last1min") if said else None
+        if said is None or not isinstance(minute, dict):
+            return None
+        radio = minute.get("local")
+        radio = radio if isinstance(radio, dict) else {}
+        begun, ended = (number(minute.get(name), 0, 1e11, 1) for name in ("start", "end"))
+        return ReceptionReport(
+            seconds=0.0 if begun is None or ended is None else min(3600.0, max(0.0, ended - begun)),
+            messages=_count(minute.get("messages_valid")),
+            positions=_count(minute.get("position_count_total")),
+            senders=_count(said.get("aircraft_with_pos"))
+            + _count(said.get("aircraft_without_pos")),
+            signal_dbfs=level(radio.get("signal")),
+            noise_dbfs=level(radio.get("noise")),
+            too_strong=_count(radio.get("strong_signals")),
+        )
 
     def _read(self, one: Said) -> Iterable[Fact]:
         address, seen = word(one.get("hex"), 8), number(one.get("seen"), 0, 1e9, 3)

@@ -216,6 +216,7 @@ class Job:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
                 await self._end(process)
+                self._is = msgspec.structs.replace(self._is, reception=None)
 
     async def _start(self, reader: Reader, folder: str) -> asyncio.subprocess.Process:
         program = shutil.which(reader.program)
@@ -334,6 +335,8 @@ class Job:
         while True:
             await asyncio.sleep(_LOOK_S)
             self._take_in(reader.look())
+            if (counted := reader.reception()) is not None:
+                self._is = msgspec.structs.replace(self._is, reception=counted)
 
     async def _complaints(self, process: asyncio.subprocess.Process) -> None:
         """Its error output has to be read, or the program would stop at a full pipe."""
@@ -364,6 +367,7 @@ class Job:
             heard_us=self._time_us,
             frequency_hz=fact.frequency_hz,
             level_dbfs=fact.level_dbfs,
+            snr_db=fact.snr_db,
             fields=fact.fields,
             text_length=fact.text_length,
         )

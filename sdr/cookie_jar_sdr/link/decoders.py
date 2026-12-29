@@ -18,9 +18,20 @@ from typing import Annotated, Final, NamedTuple
 import msgspec
 from msgspec import Meta
 
-from ..contracts import ContractError, DecoderLimits, DecoderState, Part
+from ..contracts import ContractError, DecoderLimits, DecoderState, Part, ReceptionReport
 from ..contracts.activity import FieldName, FieldValue
-from ..contracts.base import PLAIN, Code, Count, Dbfs, Hertz, Label, SampleRate, Slug, Width
+from ..contracts.base import (
+    PLAIN,
+    Code,
+    Count,
+    Dbfs,
+    Decibels,
+    Hertz,
+    Label,
+    SampleRate,
+    Slug,
+    Width,
+)
 from .wire import Numbered, Took
 
 DECODER_PATH: Final = "/decoder"
@@ -85,6 +96,7 @@ class WorkerIs(Part, frozen=True, kw_only=True, tag_field="type", tag="worker"):
     restarts: Count = 0
     refused: Count = 0
     lost_samples: Count = 0
+    reception: ReceptionReport | None = None
     error: Code | None = None
 
 
@@ -98,6 +110,7 @@ class Reading(Part, frozen=True, kw_only=True):
     heard_us: _Micros
     frequency_hz: Hertz | None = None
     level_dbfs: Dbfs | None = None
+    snr_db: Decibels | None = None
     fields: Annotated[dict[FieldName, FieldValue], Meta(max_length=64)] = msgspec.field(
         default_factory=dict
     )

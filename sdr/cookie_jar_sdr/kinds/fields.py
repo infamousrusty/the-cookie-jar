@@ -15,6 +15,13 @@ from ..contracts.activity import FieldValue
 
 Look = Callable[[FieldValue], bool]
 
+#: What a device can be, for `device_class`. A reader gives one of these, or none.
+SORTS: Final = (
+    *("tyre_sensor", "doorbell", "smoke_alarm", "leak_sensor", "car_key", "gate_remote"),
+    *("blind_remote", "alarm_sensor", "key_fob", "tank_sensor", "meter", "heating"),
+    *("food_thermometer", "climate_sensor", "switch", "remote"),
+)
+
 
 def _number(low: float, high: float) -> Look:
     def fits(value: FieldValue) -> bool:
@@ -48,6 +55,8 @@ def _yes_or_no(value: FieldValue) -> bool:
 
 _LOOKS: Final[dict[str, Look]] = {
     "model": _word(40),
+    "device_class": _one_of(*SORTS),
+    "modulation": _one_of("ASK", "FSK", "LoRa"),
     "channel": _word(8),
     "battery_ok": _yes_or_no,
     "temperature_c": _number(-90, 100),

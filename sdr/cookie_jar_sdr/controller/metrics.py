@@ -136,6 +136,27 @@ class Measuring:
                 [(who, getattr(one, field)) for who, one in decoders],
             )
 
+        heard = [(who, one.reception) for who, one in decoders if one.reception]
+        for name, field, says in (
+            (
+                "decoder_reception_messages",
+                "messages",
+                "Whole messages that a decoder got in the last minute",
+            ),
+            ("decoder_reception_positions", "positions", "Positions among these messages"),
+            ("decoder_reception_senders", "senders", "Senders that a decoder has heard of late"),
+            ("decoder_reception_too_strong", "too_strong", "Messages near the limit of the radio"),
+            ("decoder_reception_signal_dbfs", "signal_dbfs", "The mean level of these messages"),
+            ("decoder_reception_noise_dbfs", "noise_dbfs", "The level of what is between them"),
+        ):
+            told = [(who, getattr(one, field)) for who, one in heard]
+            yield _Family(
+                name,
+                "gauge",
+                says,
+                [(who, value) for who, value in told if value is not None],
+            )
+
     def _files(self, free: int) -> Iterator[_Family]:
         writing = [one.state is RecordingState.WRITING for one in self._recordings.records()]
         used, limit = self._recordings.room()

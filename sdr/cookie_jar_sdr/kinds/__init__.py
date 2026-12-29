@@ -36,6 +36,11 @@ class Kind(NamedTuple):
     #: leave, and nothing that shows where somebody is or what a thing was called on the air.
     outside: tuple[str, ...] = ()
 
+    @property
+    def tells_places(self) -> bool:
+        """Whether anything that it tells of has a place on the earth."""
+        return any("latitude" in subject.fields for subject in self.published.subjects)
+
     def place(self, frequency_hz: int) -> DecoderPlace | None:
         """The place at this frequency."""
         return next((p for p in self.published.places if p.frequency_hz == frequency_hz), None)
@@ -50,8 +55,10 @@ def _place(name: str, frequency_hz: int, bandwidth_hz: int, sample_rate_sps: int
     )
 
 
+_DEVICE: Final = ("model", "device_class", "modulation")
 _WEATHER: Final = (
-    *("model", "channel", "battery_ok", "temperature_c", "humidity_percent", "pressure_hpa"),
+    *_DEVICE,
+    *("channel", "battery_ok", "temperature_c", "humidity_percent", "pressure_hpa"),
     *("wind_m_s", "gust_m_s", "wind_from_deg", "rain_mm", "rain_mm_h", "light_lux"),
     *("uv_index", "moisture_percent", "co2_ppm", "pm2_5_ug_m3", "pm10_ug_m3"),
     *("lightning_km", "lightning_strikes"),
@@ -65,7 +72,7 @@ _ALL: Final = (
             title="Weather and garden sensors",
             about="Thermometers, rain gauges and other sensors that send every few minutes. Of "
             "everything else that this program knows, such as key fobs, door contacts and "
-            "tyre sensors, the platform keeps only that one was heard, and its model.",
+            "tyre sensors, the platform keeps only that one was heard, its model and its sort.",
             program="rtl_433",
             licence="GPL-2.0-or-later",
             content=ContentClass.IDENTIFIER,
@@ -77,7 +84,7 @@ _ALL: Final = (
             ),
             subjects=(
                 DecoderSubject(kind="sensor", id_mode=IdMode.HASHED, fields=_WEATHER),
-                DecoderSubject(kind="device", id_mode=IdMode.NONE, fields=("model",)),
+                DecoderSubject(kind="device", id_mode=IdMode.NONE, fields=_DEVICE),
             ),
         ),
         outside=("sensor",),
