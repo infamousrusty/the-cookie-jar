@@ -88,6 +88,13 @@ BLUETOOTH_NOT_USABLE = "BLE-01"
 # Discovery that keeps failing is retried less and less often, up to this.
 DISCOVERY_BACKOFF_MAX = 900.0
 
+# A search that fails after one that worked is repeated after this long, and only a
+# second failure counts. Another program on the host (Home Assistant, for one) may
+# reset the adapter at any time, and a search under way then ends with an error.
+DISCOVERY_RETRY_SECONDS = 10.0
+# How often such interruptions are written to the log, as one line with their number.
+INTERRUPTIONS_LOGGED_EVERY = 86400.0
+
 # How long letting go of the Biscuit may take when the app stops, after the stop that
 # comes first (``stops.STOP_LIMIT``). A call to the host's Bluetooth service has no time
 # limit of its own, and BlueZ takes two seconds for an ordinary disconnection. The
@@ -132,6 +139,30 @@ def _command_name(payload: object) -> str:
     command = payload.get("command") if isinstance(payload, dict) else None
     name = command.strip().lower() if isinstance(command, str) else ""
     return name if name.isidentifier() and len(name) <= 32 else "a"
+
+
+class _Interruptions:
+    """Searches that failed once between two that worked: counted, and logged once a day."""
+
+    def __init__(self) -> None:
+        self._count = 0
+        self._logged_at: float | None = None
+
+    def add(self, cause: str, detail: str) -> None:
+        self._count += 1
+        now = time.monotonic()
+        if self._logged_at is not None and now - self._logged_at < INTERRUPTIONS_LOGGED_EVERY:
+            log.debug("a Bluetooth search was interrupted (%s: %s)", cause, detail)
+            return
+        log.info(
+            "a Bluetooth search was interrupted (%s: %s) and is repeated at once; "
+            "%d since the last such line, and the next one is a day away at the earliest",
+            cause,
+            detail,
+            self._count,
+        )
+        self._count = 0
+        self._logged_at = now
 
 
 class Runner:
@@ -472,22 +503,32 @@ class Runner:
     async def _discovery_loop(self) -> None:
         """Look for Biscuits in range, every ``discover_interval`` seconds.
 
-        A failure is logged when it starts and when its cause changes, not on
+        One failure after a search that worked is an interruption: it is counted
+        and the search repeated soon, and it changes nothing that is shown. Any
+        other failure is logged when it starts and when its cause changes, not on
         every round. While it lasts the interval doubles, up to
         ``DISCOVERY_BACKOFF_MAX``; the first round that works restores it.
         """
         interval = self.cfg.ble.discover_interval
         delay = interval
         failing = ""  # the cause last logged; "" while discovery works
+        worked = False  # the search before this one worked
+        interrupted = _Interruptions()
         while not self._stop.is_set():
             try:
                 await self._search()
             except Exception as exc:  # a BLE fault must not end the loop
-                if isinstance(exc, BluetoothError):
-                    cause, detail = exc.code, exc.detail
-                    self._bluetooth_failed(exc)
-                else:
-                    cause, detail = type(exc).__name__, str(exc)
+                known = exc if isinstance(exc, BluetoothError) else None
+                cause = known.code if known else type(exc).__name__
+                detail = known.detail if known else str(exc)
+                if worked and known:
+                    worked = False
+                    interrupted.add(cause, detail)
+                    await asyncio.sleep(min(interval, DISCOVERY_RETRY_SECONDS))
+                    continue
+                worked = False
+                if known:
+                    self._bluetooth_failed(known)
                 self.last_error = DISCOVER_FAILED + cause
                 delay = min(delay * 2, max(interval, DISCOVERY_BACKOFF_MAX))
                 if cause != failing:
@@ -502,6 +543,7 @@ class Runner:
                 else:
                     log.debug("Bluetooth discovery still failing (%s); next in %d s", cause, delay)
             else:
+                worked = True
                 if failing:
                     log.info("Bluetooth discovery works again")
                     failing = ""
