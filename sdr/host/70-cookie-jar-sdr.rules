@@ -1,0 +1,20 @@
+# RTL-SDR sticks belong to the group sdr-usb, and to nobody else besides root. The
+# container with the agent is in it (SDR_USB_GROUP in sdr/.env). install.sh puts this
+# file into /etc/udev/rules.d. The numbers are those that librtlsdr knows
+# (cookie_jar_sdr/hardware/rtl2832u.py).
+ACTION=="remove", GOTO="cookie_jar_sdr_end"
+SUBSYSTEM!="usb", GOTO="cookie_jar_sdr_end"
+ENV{DEVTYPE}!="usb_device", GOTO="cookie_jar_sdr_end"
+
+ATTR{idVendor}=="0bda", ATTR{idProduct}=="2832|2838", GROUP="sdr-usb", MODE="0660"
+ATTR{idVendor}=="0413", ATTR{idProduct}=="6680|6f0f", GROUP="sdr-usb", MODE="0660"
+ATTR{idVendor}=="0458", ATTR{idProduct}=="707f", GROUP="sdr-usb", MODE="0660"
+ATTR{idVendor}=="0ccd", ATTR{idProduct}=="00a9|00b3|00b4|00b5|00b7|00b8|00b9|00c0|00c6|00d3|00d7|00e0", GROUP="sdr-usb", MODE="0660"
+ATTR{idVendor}=="1554", ATTR{idProduct}=="5020", GROUP="sdr-usb", MODE="0660"
+ATTR{idVendor}=="15f4", ATTR{idProduct}=="0131|0133", GROUP="sdr-usb", MODE="0660"
+ATTR{idVendor}=="185b", ATTR{idProduct}=="0620|0650|0680", GROUP="sdr-usb", MODE="0660"
+ATTR{idVendor}=="1b80", ATTR{idProduct}=="d393|d394|d395|d397|d398|d39d|d3a4|d3a8|d3af|d3b0", GROUP="sdr-usb", MODE="0660"
+ATTR{idVendor}=="1d19", ATTR{idProduct}=="1101|1102|1103|1104", GROUP="sdr-usb", MODE="0660"
+ATTR{idVendor}=="1f4d", ATTR{idProduct}=="a803|b803|c803|d286|d803", GROUP="sdr-usb", MODE="0660"
+
+LABEL="cookie_jar_sdr_end"

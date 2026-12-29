@@ -1,0 +1,12 @@
+# Runtime dependencies of the SDR platform. Each process installs only what it
+# needs; the images, and with them a lock file with hashes, come with the
+# processes.
+#
+# msgspec is the parser of everything that crosses a boundary. The floor is the
+# version that the tests ran with.
+msgspec>=0.23.0,<0.24
+# HTTP for the api, and between the processes. From 3.14.4 on, a connection on which
+# nothing arrives is closed after the keep-alive time, also before the first request.
+aiohttp>=3.14.4,<4.0
+# For dsp, and for the simulated radio of the tests.
+numpy>=2.5.0,<3.0

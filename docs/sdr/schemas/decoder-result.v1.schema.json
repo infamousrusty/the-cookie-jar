@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://the-cookie-jar/contracts/sdr/decoder-result.v1.schema.json",
+  "$ref": "#/$defs/DecoderResult",
+  "$defs": {
+    "DecoderResult": {
+      "title": "DecoderResult",
+      "description": "One thing that a decoder understood.\n\n``fields`` holds single values with a unit in the name, and words but no\nsentences. Text that somebody wrote goes to ``text`` alone, and only where the\nclass of the result may be kept; otherwise ``text_length`` says that there was\nsome. Whether a *number* in ``fields`` identifies somebody is for the part that\nreads the decoder's output to know; no form can tell.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "result_id": {
+          "type": "string",
+          "pattern": "^(?:dr_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "decoder_id": {
+          "type": "string",
+          "pattern": "^(?:dc_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "heard_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "subject_kind": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^(?:[a-z][a-z0-9]*(-[a-z0-9]+)*)$(?!\\n)"
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "id_mode": {
+          "$ref": "#/$defs/IdMode",
+          "default": "none"
+        },
+        "content": {
+          "$ref": "#/$defs/ContentClass"
+        },
+        "frequency_hz": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 300000000000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "level_dbfs": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fields": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(?:[a-z][a-z0-9_]{0,47})$(?!\\n)"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40,
+                "pattern": "^(?:[A-Za-z0-9._+/:-]*)$(?!\\n)"
+              },
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "number",
+                "minimum": -1000000000000000.0,
+                "maximum": 1000000000000000.0
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "maxProperties": 64,
+          "default": {}
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 500,
+              "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text_length": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "simulated": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "v",
+        "result_id",
+        "decoder_id",
+        "device_id",
+        "heard_at",
+        "subject_kind",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "IdMode": {
+      "title": "IdMode",
+      "description": "What ``subject`` is.",
+      "enum": [
+        "hashed",
+        "none",
+        "plain"
+      ]
+    },
+    "ContentClass": {
+      "title": "ContentClass",
+      "description": "How far something heard reaches into what somebody said or owns.\n\nThe switches for storing, showing and passing on work by this class and not\nby decoder, so a new decoder cannot widen what is kept.",
+      "enum": [
+        "beacon",
+        "identifier",
+        "message",
+        "signal",
+        "speech"
+      ]
+    }
+  }
+}

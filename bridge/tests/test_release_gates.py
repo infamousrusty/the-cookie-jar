@@ -9,6 +9,7 @@ release exists.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import yaml
@@ -96,3 +97,12 @@ def test_promote_mints_its_token_from_the_client_id_input():
         assert inputs["client-id"] == "${{ vars.PROMOTE_APP_CLIENT_ID || vars.PROMOTE_APP_ID }}", (
             step["name"]
         )
+
+
+def test_the_radio_platform_does_not_appear_in_the_apps_release_notes():
+    # The platform in sdr/ has a version of its own later. A change that touches
+    # nothing else must not raise the app's version (docs/sdr/README.md).
+    config = json.loads((REPO / "release-please-config.json").read_text(encoding="utf-8"))
+    assert config["packages"]["."]["exclude-paths"] == ["sdr", "docs/sdr"]
+    for path in config["packages"]["."]["exclude-paths"]:
+        assert (REPO / path).is_dir(), path

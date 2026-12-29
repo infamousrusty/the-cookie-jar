@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://the-cookie-jar/contracts/sdr/scan-job.v1.schema.json",
+  "$ref": "#/$defs/ScanJob",
+  "$defs": {
+    "ScanJob": {
+      "title": "ScanJob",
+      "description": "One run of a profile on one radio. It works with the profile as it was when the job\nbegan.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "job_id": {
+          "type": "string",
+          "pattern": "^(?:j_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "profile_id": {
+          "type": "string",
+          "pattern": "^(?:p_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "state": {
+          "$ref": "#/$defs/ScanState"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[a-z_]{1,48})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "position_hz": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 300000000000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "windows": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "heard_share": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "round_s": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 31536000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rounds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "signals": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "event_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:e_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioChannel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "started_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "changed_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "v",
+        "job_id",
+        "profile_id",
+        "name",
+        "device_id",
+        "state",
+        "started_at",
+        "changed_at"
+      ],
+      "additionalProperties": false
+    },
+    "ScanState": {
+      "title": "ScanState",
+      "description": "The states of a scan job. A pause is a hold with the reason ``paused``.",
+      "enum": [
+        "acquiring_receiver",
+        "completed",
+        "failed",
+        "holding",
+        "idle",
+        "loading_profile",
+        "measuring",
+        "resuming",
+        "settling",
+        "signal_detected",
+        "tuning"
+      ]
+    },
+    "AudioChannel": {
+      "title": "AudioChannel",
+      "description": "What one listener wants to hear. The frequency is that of the signal and not that of\nthe radio, so it stays the same when the radio is tuned to another place.",
+      "type": "object",
+      "properties": {
+        "frequency_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "mode": {
+          "$ref": "#/$defs/ReceiveMode"
+        },
+        "bandwidth_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "squelch_dbfs": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -200,
+              "maximum": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "frequency_hz",
+        "mode",
+        "bandwidth_hz"
+      ],
+      "additionalProperties": false
+    },
+    "ReceiveMode": {
+      "title": "ReceiveMode",
+      "description": "How a channel is made audible. Digital modes are decoders, not modes.",
+      "enum": [
+        "am",
+        "cw",
+        "lsb",
+        "nfm",
+        "usb",
+        "wfm"
+      ]
+    }
+  }
+}

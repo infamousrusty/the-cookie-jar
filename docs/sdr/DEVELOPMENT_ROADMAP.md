@@ -1,0 +1,40 @@
+# Development roadmap
+
+Each pull request can be tested alone and ends with an update of this page. Until the
+platform has a version of its own (PR12), the titles begin with a type that the app's
+release notes leave out, such as `docs(sdr):` or `chore(sdr):`, because each also
+changes files that the two share.
+
+## 1. State
+
+| | |
+| --- | --- |
+| **Completed** | Record and frame formats, generated schemas, facts about the RTL-SDR stick and the ten ESP32 chips. Accounts, roles, tokens, settings, audit log, database with migrations, backup and restore, the interface for them, `sdrctl`. Machines that join, finding, reserving, opening and tuning radios, coming back after a break, a simulated radio. Images that are built from a checkout, and a Compose file. Spectrum, noise floor, strongest signals and the state of all radios as a stream, with a view for each page; the filter that cuts a channel out of the band. The console: an overview of the receivers, spectrum and waterfall with tuning and the settings of the radio, and the administration of radios and machines. Bookmarks, band plans and scan profiles, in the console and as files, with a band plan for the United Kingdom. The scanner, with its three modes, and a history of signals. Sound in six modes, in the browser, also of what a scan stays with; the notice and the rule about what may be heard |
+| **Partly completed** | Drivers for RTL-SDR sticks by USB, SoapySDR, SoapyRemote and rtl_tcp: tested with the real libraries on sticks that do not exist, and with no real one. The interface: it is reachable from the machine itself only, so another machine can join only through an HTTPS proxy of your own. Signal processing: its load on ARM64 is not measured, levels are not calibrated, and nothing has heard a real signal yet. Scanner and sound: their figures come from made signals. Sound: nothing can be heard until an administrator has chosen a band plan. If the frequency of a radio is corrected, channels at the edge of a band can stay silent, because an administrator cannot store that correction with the radio yet |
+| **Outstanding** | Decoders, ESP32 boards, recording, published images, HTTPS. Every run on real hardware |
+
+## 2. Pull requests
+
+| | Content | State |
+| --- | --- | --- |
+| PR01 | Architecture, schemas and capability model | done |
+| PR02, first part | Accounts, database and interface | done |
+| PR02, second part | Discovery, nodes and leases | done |
+| PR03 | Driver registry; RTL-SDR, SoapySDR, SoapyRemote, rtl_tcp; images and Compose file | done, but for every run on a real stick |
+| PR04 | Samples and signal processing | done, but for the figure for ARM64, which CI has to measure |
+| PR05 | Spectrum and waterfall console | done |
+| PR06 | Scan profiles, bookmarks and band plans | done |
+| PR07 | Scanner | done |
+| PR08 | Demodulation and audio | this one |
+| PR09 | Decoder framework | outstanding |
+| PR10 | ESP32 boards | outstanding |
+| PR11 | Recording, history and monitoring | outstanding |
+| PR12 | Images, HTTPS, backup and whole-system tests | outstanding |
+
+No image is published, and no port is open beyond the machine itself, before PR12.
+
+## 3. When it is complete
+
+Hardware abstraction, several radios at once, scanning, waterfall and ESP32 reception
+have each been tested on their own, with at least one NESDR and one ESP32 board on
+real hardware. Until then the platform is not complete, whatever the table says.

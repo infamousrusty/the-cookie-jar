@@ -10,8 +10,11 @@ mypy==2.4.1            # static type analysis
 bandit[toml]==1.9.4    # Python security (SAST)
 pytest==9.2.0          # unit test runner
 pytest-cov==7.1.0      # coverage plug-in
+pytest-xdist==3.9.0    # one test process for each processor (sdr/tests)
 hypothesis==6.173.3    # property-based fuzzing of the parser
 bumble==0.0.236        # virtual Bluetooth radio for the simulated Biscuit
+playwright==1.63.0     # drives a browser through the console of the SDR platform (sdr/tests)
+jsonschema==4.25.1     # checks records against the published schemas (sdr/tests); semgrep needs 4.25
 yamllint==1.38.0       # YAML style/validation
 PyYAML==6.0.4          # workflow parsing for scripts/check_workflow_shell.py
 zizmor==1.33.1         # GitHub Actions security auditing

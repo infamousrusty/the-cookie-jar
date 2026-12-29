@@ -1,0 +1,15 @@
+"""Put the package and the shared test data on ``sys.path``."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+for folder in (TESTS.parent, TESTS, TESTS.parents[1] / "scripts"):
+    sys.path.insert(0, str(folder))
+
+
+def pytest_configure(config):
+    """A warning of today is an error of the next Python."""
+    config.addinivalue_line("filterwarnings", "error")

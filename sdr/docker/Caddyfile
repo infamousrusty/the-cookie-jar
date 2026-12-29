@@ -1,0 +1,25 @@
+# In front of the api, for this machine alone. HTTPS and other machines come with the
+# pull request that publishes the images; until then the port is open to nobody else
+# (compose.yaml).
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		max_header_size 32KB
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+	}
+}
+
+# A page could let its own name point to this machine, and everything here would then
+# belong to that page. So only these names are answered.
+http://localhost:8460, http://127.0.0.1:8460, http://[::1]:8460 {
+	reverse_proxy unix//run/sdr/api/web.sock
+}
+
+:8460 {
+	abort
+}

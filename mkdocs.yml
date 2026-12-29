@@ -78,6 +78,19 @@ nav:
       - Device lines, JSON by schema version (design): ingest/device-lines.md
       - Signed files and duplicates (design): ingest/signed-files.md
       - Software radio (design): ingest/sdr.md
+  - Software radio platform:
+      - Overview: sdr/README.md
+      - Architecture: sdr/ARCHITECTURE.md
+      - Hardware support: sdr/HARDWARE_SUPPORT.md
+      - Drivers: sdr/DRIVER_ADAPTERS.md
+      - Signal processing: sdr/DSP_PIPELINE.md
+      - Band plan of the United Kingdom: sdr/BAND_PLANS.md
+      - Scanner: sdr/SCANNER_ENGINE.md
+      - Data schemas: sdr/DATA_SCHEMAS.md
+      - API reference: sdr/API_REFERENCE.md
+      - Security and privacy: sdr/SECURITY.md
+      - Testing: sdr/TESTING.md
+      - Roadmap: sdr/DEVELOPMENT_ROADMAP.md
   - Roadmap: ROADMAP.md
   - Decisions:
       - Index: architecture/decisions/README.md
@@ -124,5 +137,15 @@ nav:
       - 0043 What people wrote lies beside the upload: architecture/decisions/0043-what-people-wrote-lies-beside-the-upload.md
       - 0044 An export says what it is: architecture/decisions/0044-an-export-says-what-it-is-and-can-be-read-again.md
       - 0047 Stop what was started before letting go of a Biscuit: architecture/decisions/0047-stop-what-was-started-before-letting-go.md
+      - 0050 Software radio platform beside the app: architecture/decisions/0050-build-the-software-radio-platform-beside-the-app.md
+      - 0051 Radio platform in separate processes: architecture/decisions/0051-split-the-software-radio-platform-into-processes.md
+      - 0052 Radio records defined once: architecture/decisions/0052-define-the-records-of-the-radio-platform-once.md
+      - 0053 Receive-only by construction: architecture/decisions/0053-receive-only-by-construction.md
+      - 0054 One holder of a radio at a time: architecture/decisions/0054-lease-a-radio-to-one-holder-at-a-time.md
+      - 0055 Spectrum and audio as binary frames: architecture/decisions/0055-stream-spectrum-and-audio-as-binary-frames.md
+      - 0056 Radio platform state in SQLite: architecture/decisions/0056-keep-the-state-of-the-radio-platform-in-sqlite.md
+      - 0057 Radio libraries: architecture/decisions/0057-build-the-radio-libraries-and-keep-them-apart.md
+      - 0058 What may be heard and kept: architecture/decisions/0058-let-people-hear-and-keep-only-what-is-meant-for-everyone.md
+      - 0059 Accounts and roles of the radio platform: architecture/decisions/0059-give-the-radio-platform-accounts-and-roles-of-its-own.md
       - 0070 Boards say who they are: architecture/decisions/0070-boards-that-say-who-they-are-and-what-they-hear.md
       - 0090 A small app that Flock You feeds: architecture/decisions/0090-a-small-app-that-flock-you-feeds.md

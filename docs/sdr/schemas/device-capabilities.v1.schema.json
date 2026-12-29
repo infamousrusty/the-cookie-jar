@@ -1,0 +1,387 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://the-cookie-jar/contracts/sdr/device-capabilities.v1.schema.json",
+  "$ref": "#/$defs/DeviceCapabilities",
+  "$defs": {
+    "DeviceCapabilities": {
+      "title": "DeviceCapabilities",
+      "description": "What one opened radio offers on the connection it has now.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^(?:d_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+        },
+        "reported_at": {
+          "pattern": "^(?:(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z)$(?!\\n)",
+          "type": "string",
+          "format": "date-time"
+        },
+        "transport": {
+          "$ref": "#/$defs/Transport"
+        },
+        "chip": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)",
+          "default": ""
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Operation"
+          },
+          "maxItems": 5,
+          "minItems": 1
+        },
+        "modes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeliveryMode"
+          },
+          "maxItems": 8,
+          "minItems": 1
+        },
+        "frequency": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FrequencyRange"
+          },
+          "maxItems": 32,
+          "minItems": 1
+        },
+        "tuning_step_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000,
+          "default": 1
+        },
+        "gain": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GainRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "correction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CorrectionRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "lock_report": {
+          "$ref": "#/$defs/LockReport"
+        },
+        "retune_boundary": {
+          "$ref": "#/$defs/RetuneBoundary"
+        },
+        "retune_guard_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60,
+          "default": 0.0
+        },
+        "simulated": {
+          "type": "boolean",
+          "default": false
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 500,
+            "pattern": "^(?:[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ud800-\\udfff\\ufeff\\uffa0\\ufff9-\\ufffb]*)$(?!\\n)"
+          },
+          "maxItems": 16,
+          "default": []
+        }
+      },
+      "required": [
+        "v",
+        "device_id",
+        "reported_at",
+        "transport",
+        "operations",
+        "modes",
+        "frequency",
+        "lock_report",
+        "retune_boundary"
+      ],
+      "additionalProperties": false
+    },
+    "Transport": {
+      "title": "Transport",
+      "description": "How the radio is connected. What it can do may depend on it.",
+      "enum": [
+        "network",
+        "none",
+        "serial",
+        "usb"
+      ]
+    },
+    "Operation": {
+      "title": "Operation",
+      "description": "What can be asked of a radio beyond opening and closing it.",
+      "enum": [
+        "capture",
+        "set_correction",
+        "set_frequency",
+        "set_gain",
+        "set_sample_rate"
+      ]
+    },
+    "DeliveryMode": {
+      "title": "DeliveryMode",
+      "description": "One way in which the radio can deliver, with the rates it has in that way.\n\nTwo shares keep apart what is easily mixed up. A radio can listen without a\nbreak and still look at only a few percent of what it hears, as the ESP32 does\nwhen it computes the spectrum itself.",
+      "type": "object",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/Delivery"
+        },
+        "sample_rate": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RateRange"
+          },
+          "maxItems": 64,
+          "minItems": 1
+        },
+        "widest_span_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "sample_format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SampleFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "continuous_capture": {
+          "type": "boolean"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "longest_burst": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "spectrum_sizes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "maxItems": 16,
+          "default": []
+        },
+        "experimental": {
+          "type": "boolean",
+          "default": false
+        },
+        "full_scale": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483648
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "delivery",
+        "sample_rate",
+        "widest_span_hz",
+        "continuous_capture",
+        "complete"
+      ],
+      "additionalProperties": false
+    },
+    "Delivery": {
+      "title": "Delivery",
+      "description": "What leaves the radio.\n\nThe three are different things to a person who looks at a screen, so nothing\nmay present one as another.",
+      "enum": [
+        "burst",
+        "spectrum",
+        "stream"
+      ]
+    },
+    "RateRange": {
+      "title": "RateRange",
+      "description": "Sample rates that can be set. A single rate has two equal ends.",
+      "type": "object",
+      "properties": {
+        "low_sps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "high_sps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "reliable": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "low_sps",
+        "high_sps"
+      ],
+      "additionalProperties": false
+    },
+    "SampleFormat": {
+      "title": "SampleFormat",
+      "description": "How one I/Q sample is laid out in what the driver hands on.",
+      "enum": [
+        "cf32",
+        "cs16",
+        "cs8",
+        "cu8"
+      ]
+    },
+    "FrequencyRange": {
+      "title": "FrequencyRange",
+      "description": "A range that the radio accepts.",
+      "type": "object",
+      "properties": {
+        "low_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "high_hz": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000000000
+        },
+        "verified": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "low_hz",
+        "high_hz"
+      ],
+      "additionalProperties": false
+    },
+    "GainRange": {
+      "title": "GainRange",
+      "description": "The gain values that exist, in rising order.",
+      "type": "object",
+      "properties": {
+        "unit": {
+          "$ref": "#/$defs/GainUnit"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -200,
+            "maximum": 200
+          },
+          "maxItems": 256,
+          "minItems": 1
+        },
+        "automatic": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "unit",
+        "values",
+        "automatic"
+      ],
+      "additionalProperties": false
+    },
+    "GainUnit": {
+      "title": "GainUnit",
+      "description": "What a gain number means. An index is not a number of decibels.",
+      "enum": [
+        "db",
+        "index"
+      ]
+    },
+    "CorrectionRange": {
+      "title": "CorrectionRange",
+      "description": "Frequency correction in parts per million.",
+      "type": "object",
+      "properties": {
+        "low_ppm": {
+          "type": "number",
+          "minimum": -1000,
+          "maximum": 0
+        },
+        "high_ppm": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "step_ppm": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "default": 1.0
+        }
+      },
+      "required": [
+        "low_ppm",
+        "high_ppm"
+      ],
+      "additionalProperties": false
+    },
+    "LockReport": {
+      "title": "LockReport",
+      "description": "Whether the radio says that its oscillator holds the wanted frequency.",
+      "enum": [
+        "reported",
+        "unknown"
+      ]
+    },
+    "RetuneBoundary": {
+      "title": "RetuneBoundary",
+      "description": "How sure it is which sample is the first one after a change of frequency.",
+      "enum": [
+        "exact",
+        "guard_time",
+        "unknown"
+      ]
+    }
+  }
+}

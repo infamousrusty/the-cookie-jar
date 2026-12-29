@@ -1,0 +1,137 @@
+"""What every service of the platform does the same way: settings, log, stop."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import platform
+import signal
+import sys
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from pathlib import Path
+from typing import Any, Final, NamedTuple
+
+_LEVELS: Final = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+
+class ConfigError(Exception):
+    """A setting of the service is wrong. The service does not start."""
+
+
+class Paths(NamedTuple):
+    """Where the services of one machine find the database and each other."""
+
+    state: Path
+    run: Path
+
+    @classmethod
+    def read(cls, environment: Mapping[str, str]) -> Paths:
+        paths = cls(
+            state=Path(environment.get("SDR_STATE_DIR", "/var/lib/sdr")),
+            run=Path(environment.get("SDR_RUN_DIR", "/run/sdr")),
+        )
+        for path in paths:
+            if not path.is_absolute():
+                raise ConfigError(f"not an absolute path: {path}")
+        return paths
+
+    @property
+    def controller_socket(self) -> Path:
+        """Where ``api`` reaches the controller. Each socket has its own folder,
+        because the folder decides who can come near."""
+        return self.run / "controller" / "api.sock"
+
+    @property
+    def local_socket(self) -> Path:
+        """Where ``sdrctl`` reaches the controller."""
+        return self.run / "local" / "sdrctl.sock"
+
+    @property
+    def api_socket(self) -> Path:
+        """Where ``web`` reaches the api."""
+        return self.run / "api" / "web.sock"
+
+    @property
+    def node_socket(self) -> Path:
+        """Where ``dsp`` of this machine reaches the controller."""
+        return self.run / "node" / "controller.sock"
+
+    @property
+    def scanner_socket(self) -> Path:
+        """Where ``scanner`` reaches the controller."""
+        return self.run / "scanner" / "controller.sock"
+
+    def agent_socket(self, agent: str) -> Path:
+        """Where ``dsp`` reaches an agent."""
+        return self.run / agent / "dsp.sock"
+
+    def samples_socket(self, agent: str, run: int) -> Path:
+        """Where ``dsp`` gets the samples of a radio, as long as it is open."""
+        return self.run / agent / f"samples-{run}.sock"
+
+
+def machine_name() -> str:
+    """What kind of machine this is, and not which one."""
+    return f"{platform.system()} {platform.machine()}"[:80]
+
+
+def configure_log(environment: Mapping[str, str]) -> None:
+    """Log to the error output, where the container's log is taken from."""
+    level = environment.get("SDR_LOG_LEVEL", "INFO").upper()
+    if level not in _LEVELS:
+        raise ConfigError(f"SDR_LOG_LEVEL is not one of {', '.join(_LEVELS)}")
+    logging.basicConfig(
+        level=level,
+        stream=sys.stderr,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        force=True,
+    )
+
+
+async def until_stopped(started: Callable[[], Awaitable[None]] | None = None) -> None:
+    """Wait for the signal by which a container is stopped."""
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(number, stop.set)
+    if started is not None:
+        await started()
+    await stop.wait()
+
+
+async def work_until_stopped(work: Coroutine[Any, Any, None]) -> None:
+    """Do this until it fails, or until the process is told to stop."""
+    working = asyncio.create_task(work)
+    stopped = asyncio.create_task(until_stopped())
+    try:
+        await asyncio.wait({working, stopped}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stopped.cancel()
+        working.cancel()
+        done = await asyncio.gather(working, stopped, return_exceptions=True)
+    if isinstance(done[0], Exception):
+        raise done[0]
+
+
+def run(name: str, service: Callable[[Mapping[str, str]], Awaitable[None]]) -> int:
+    """Run a service to its end. 0 after a stop, 1 after a failure, 2 if misconfigured."""
+    log = logging.getLogger(name)
+    try:
+        configure_log(os.environ)
+        # What a service creates is for its own user unless it says otherwise.
+        os.umask(0o077)
+        asyncio.run(_as_coroutine(service))
+    except ConfigError as exc:
+        print(f"{name}: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 0
+    except Exception:
+        log.exception("%s stopped", name)
+        return 1
+    return 0
+
+
+async def _as_coroutine(service: Callable[[Mapping[str, str]], Awaitable[None]]) -> None:
+    await service(os.environ)

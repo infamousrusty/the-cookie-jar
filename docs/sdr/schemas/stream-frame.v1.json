@@ -1,0 +1,165 @@
+{
+  "version": 1,
+  "byte_order": "little",
+  "magic": "CJSF",
+  "header_bytes": 96,
+  "largest_body_bytes": 131072,
+  "kinds": {
+    "spectrum": 1,
+    "audio": 2
+  },
+  "encodings": {
+    "u8": 0,
+    "s16": 1
+  },
+  "rules": {
+    "points": "lowest frequency first; point i is at frequency_hz + (i - points / 2) * span_hz / points",
+    "samples": "interleaved, the left channel first",
+    "rate_sps": "from 8000 to 50000, with at most a quarter of a second in a frame",
+    "sequence": "counted for each subscription; 0 follows after 4294967295",
+    "header_bytes": "a multiple of 8, so that the data can be read in place"
+  },
+  "flags": {
+    "gap": 1,
+    "overload": 2,
+    "uncalibrated": 4,
+    "simulated": 8,
+    "squelched": 16
+  },
+  "common": [
+    {
+      "name": "magic",
+      "offset": 0,
+      "type": "ascii"
+    },
+    {
+      "name": "version",
+      "offset": 4,
+      "type": "uint8"
+    },
+    {
+      "name": "kind",
+      "offset": 5,
+      "type": "uint8"
+    },
+    {
+      "name": "header_bytes",
+      "offset": 6,
+      "type": "uint16"
+    },
+    {
+      "name": "subscription",
+      "offset": 8,
+      "type": "uint32"
+    },
+    {
+      "name": "sequence",
+      "offset": 12,
+      "type": "uint32"
+    },
+    {
+      "name": "time_us",
+      "offset": 16,
+      "type": "uint64"
+    },
+    {
+      "name": "frequency_hz",
+      "offset": 24,
+      "type": "uint64"
+    },
+    {
+      "name": "run",
+      "offset": 32,
+      "type": "uint32"
+    },
+    {
+      "name": "revision",
+      "offset": 36,
+      "type": "uint32"
+    },
+    {
+      "name": "interval_us",
+      "offset": 40,
+      "type": "uint32"
+    },
+    {
+      "name": "lost_samples",
+      "offset": 44,
+      "type": "uint32"
+    },
+    {
+      "name": "flags",
+      "offset": 48,
+      "type": "uint32"
+    },
+    {
+      "name": "analysed",
+      "offset": 52,
+      "type": "float32"
+    }
+  ],
+  "spectrum": [
+    {
+      "name": "span_hz",
+      "offset": 56,
+      "type": "uint32"
+    },
+    {
+      "name": "points",
+      "offset": 60,
+      "type": "uint32"
+    },
+    {
+      "name": "floor_dbfs",
+      "offset": 64,
+      "type": "float32"
+    },
+    {
+      "name": "step_db",
+      "offset": 68,
+      "type": "float32"
+    },
+    {
+      "name": "noise_dbfs",
+      "offset": 72,
+      "type": "float32"
+    },
+    {
+      "name": "point_width_hz",
+      "offset": 76,
+      "type": "float32"
+    },
+    {
+      "name": "encoding",
+      "offset": 80,
+      "type": "uint8"
+    }
+  ],
+  "audio": [
+    {
+      "name": "rate_sps",
+      "offset": 56,
+      "type": "uint32"
+    },
+    {
+      "name": "samples",
+      "offset": 60,
+      "type": "uint32"
+    },
+    {
+      "name": "level_dbfs",
+      "offset": 64,
+      "type": "float32"
+    },
+    {
+      "name": "channels",
+      "offset": 68,
+      "type": "uint8"
+    },
+    {
+      "name": "encoding",
+      "offset": 69,
+      "type": "uint8"
+    }
+  ]
+}

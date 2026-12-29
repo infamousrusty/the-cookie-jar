@@ -51,5 +51,15 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0043 | [What people wrote lies beside the upload, and the index can be made from the archive alone](0043-what-people-wrote-lies-beside-the-upload.md) | accepted | 2026-12-27 |
 | 0044 | [An export says what it is and can be read again, and each column has a rule for sharing](0044-an-export-says-what-it-is-and-can-be-read-again.md) | accepted | 2026-12-27 |
 | 0047 | [Stop what was started before letting go of a Biscuit](0047-stop-what-was-started-before-letting-go.md) | accepted | 2026-12-28 |
+| 0050 | [Build the software radio platform beside the app](0050-build-the-software-radio-platform-beside-the-app.md) | proposed | 2026-12-27 |
+| 0051 | [Split the software radio platform into processes that meet at Unix sockets](0051-split-the-software-radio-platform-into-processes.md) | proposed | 2026-12-27 |
+| 0052 | [Define the records of the radio platform once, as classes](0052-define-the-records-of-the-radio-platform-once.md) | proposed | 2026-12-27 |
+| 0053 | [Make the radio platform receive-only by construction](0053-receive-only-by-construction.md) | proposed | 2026-12-27 |
+| 0054 | [Lease a radio to one holder at a time, and let a person come first](0054-lease-a-radio-to-one-holder-at-a-time.md) | proposed | 2026-12-27 |
+| 0055 | [Stream spectrum and audio as binary frames over WebSocket](0055-stream-spectrum-and-audio-as-binary-frames.md) | proposed | 2026-12-27 |
+| 0056 | [Keep the state of the radio platform in SQLite, opened by one process](0056-keep-the-state-of-the-radio-platform-in-sqlite.md) | proposed | 2026-12-27 |
+| 0057 | [Build the radio libraries from fixed commits and keep each in a process of its own](0057-build-the-radio-libraries-and-keep-them-apart.md) | proposed | 2026-12-27 |
+| 0058 | [Let people hear and keep only what is meant for everyone](0058-let-people-hear-and-keep-only-what-is-meant-for-everyone.md) | proposed | 2026-12-27 |
+| 0059 | [Give the radio platform accounts and roles of its own](0059-give-the-radio-platform-accounts-and-roles-of-its-own.md) | proposed | 2026-12-27 |
 | 0070 | [Boards say who they are, and each kind of radio has its own record](0070-boards-that-say-who-they-are-and-what-they-hear.md) | proposed | 2026-12-27 |
 | 0090 | [A small app that Flock You feeds, and findings of others as weak evidence](0090-a-small-app-that-flock-you-feeds.md) | proposed | 2026-12-28 |

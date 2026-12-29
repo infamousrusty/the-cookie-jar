@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <!-- Android: the system's text size sets 1rem, so the layout follows it too. -->
+  <meta name="text-scale" content="scale">
+  <title>The Cookie Jar, radio</title>
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/sdr.css">
+</head>
+<body>
+  <a class="skip-link" href="#view">Skip to content</a>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <button class="btn secondary nav-toggle" id="nav-toggle" type="button"
+                aria-expanded="false" aria-controls="nav" hidden>Menu</button>
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">The Cookie Jar, radio</span>
+      </div>
+      <div class="node-status" id="line" role="status"></div>
+    </header>
+    <div class="app-body">
+      <nav class="app-nav" id="nav" aria-label="Primary"></nav>
+      <main class="app-main" id="view" tabindex="-1">
+        <noscript>
+          <p class="notice">This console needs JavaScript. All of it comes from this
+          platform, and nothing from anywhere else.</p>
+        </noscript>
+      </main>
+    </div>
+    <div id="sound"></div>
+  </div>
+  <script type="module" src="/assets/sdr.js"></script>
+</body>
+</html>

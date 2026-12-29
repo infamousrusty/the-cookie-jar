@@ -47,13 +47,13 @@ jobs:
       - name: Install tooling and runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt
+          pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt -r sdr/requirements.txt
 
       - name: Ruff lint
-        run: ruff check addon bridge custom_components scripts receiver tests
+        run: ruff check addon bridge custom_components scripts receiver sdr tests
 
       - name: Ruff format check
-        run: ruff format --check addon bridge custom_components scripts receiver tests
+        run: ruff format --check addon bridge custom_components scripts receiver sdr tests
 
       - name: Type analysis (mypy)
         run: mypy
@@ -103,6 +103,33 @@ jobs:
           --cov-report=term-missing
           --cov-fail-under=83
 
+      # The SDR platform is a third package. Its published schemas are compared
+      # with the code by its own tests (sdr/tests/test_published_files.py).
+      #
+      # Its drivers are tested with the real radio libraries, on top of USB
+      # sticks that do not exist. The libraries are built from the commits in
+      # sdr/native/sources.txt, and the cache is keyed by them.
+      - name: Radio libraries (cache)
+        id: radio-libraries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/radio-libraries
+          key: radio-libraries-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sdr/native/**') }}
+
+      - name: Radio libraries (build)
+        if: ${{ steps.radio-libraries.outputs.cache-hit != 'true' }}
+        run: |
+          sudo apt-get install --yes --no-install-recommends autoconf automake cmake g++ libtool pkg-config
+          sdr/native/build.sh "${HOME}/radio-libraries"
+
+      - name: SDR platform tests + coverage
+        run: >-
+          SDR_TEST_NATIVE="${HOME}/radio-libraries"
+          pytest sdr/tests --numprocesses auto
+          --cov=cookie_jar_sdr
+          --cov-report=term-missing
+          --cov-fail-under=95
+
       - name: Upload coverage report
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -111,6 +138,88 @@ jobs:
           path: coverage.xml
           retention-days: 14
           if-no-files-found: ignore
+
+  # What one radio costs a processor, on both kinds that the platform runs on. The
+  # limit is a promise of docs/sdr/DSP_PIPELINE.md, and the figures are in the log. It
+  # is wide enough for a runner that has other work as well.
+  sdr-load:
+    name: SDR platform load (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, most: "15"}
+          # Not limited until its figures are known.
+          - {runner: ubuntu-24.04-arm, most: "100"}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: sdr/requirements.txt
+
+      - name: Install the platform's dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r sdr/requirements.txt
+
+      - name: Measure
+        env:
+          PYTHONPATH: sdr
+          OPENBLAS_NUM_THREADS: "1"
+          MOST: ${{ matrix.most }}
+        run: |
+          set -o pipefail
+          python -m cookie_jar_sdr.dsp.measure --most "${MOST}" | tee measured.txt
+          { echo '```text'; cat measured.txt; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+
+  # The images of the SDR platform, built as its Compose file builds them, then
+  # started together: every container healthy, an account made and used through
+  # the web server, and a simulated USB stick opened by the real libraries of
+  # the agent's image. Nothing is published here.
+  sdr-images:
+    name: SDR platform images
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install tooling and runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt -r sdr/requirements.txt
+
+      - name: Build
+        run: docker compose --file sdr/compose.yaml build
+
+      # The stand-in for libusb is compiled against its headers.
+      - name: Take the radio libraries out of the build
+        run: |
+          docker build --file sdr/docker/Dockerfile --target native --tag radio-libraries sdr
+          docker run --rm --network none radio-libraries tar --create --directory / opt/sdr |
+            tar --extract --directory "${HOME}"
+
+      - name: Start and test
+        env:
+          SDR_TEST_IMAGES: "1"
+        run: SDR_TEST_NATIVE="${HOME}/opt/sdr" pytest sdr/tests/test_images.py
 
   # Not required by the rules yet. Java and Android's SDK are the runner's.
   phone:
