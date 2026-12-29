@@ -144,7 +144,7 @@ def _record_lookup_sets(db: sqlite3.Connection) -> None:
     So an index that one of them was cut off in has a part of it. So has one that was opened
     by a release of version 8 again: that one says 8, and leaves the rest.
     """
-    db.execute(f"CREATE TABLE IF NOT EXISTS lookup_sets {_LOOKUP_SETS}")
+    db.execute(f"CREATE TABLE IF NOT EXISTS lookup_sets {_LOOKUP_SETS}")  # nosemgrep - a constant
     there = {row[1] for row in db.execute("PRAGMA table_info(observations)")}
     if "lookup_set_id" not in there:
         db.execute("ALTER TABLE observations ADD COLUMN lookup_set_id INTEGER")
@@ -196,11 +196,11 @@ def _make_tables(db: sqlite3.Connection) -> None:
     there = "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
     for (name,) in db.execute(there).fetchall():
         quoted = '"' + name.replace('"', '""') + '"'
-        if db.execute(f"SELECT 1 FROM {quoted} LIMIT 1").fetchone():  # nosec B608 - quoted above
+        if db.execute(f"SELECT 1 FROM {quoted} LIMIT 1").fetchone():  # nosec B608 - quoted above  # nosemgrep
             raise OldIndexError("the index does not say which version it has")
-        db.execute(f"DROP TABLE {quoted}")
+        db.execute(f"DROP TABLE {quoted}")  # nosemgrep - quoted above
     for name, columns in TABLES.items():
-        db.execute(f"CREATE TABLE {name} {columns}")
+        db.execute(f"CREATE TABLE {name} {columns}")  # nosemgrep - constants
 
 
 def _index(db: sqlite3.Connection) -> None:
@@ -217,7 +217,7 @@ def _index(db: sqlite3.Connection) -> None:
     )
     for name in there:
         if wanted.get(name) != there[name]:
-            db.execute(f'DROP INDEX "{name}"')
+            db.execute(f'DROP INDEX "{name}"')  # nosemgrep - a name out of this file
     for name, statement in wanted.items():
         if there.get(name) != statement:
             db.execute(statement)

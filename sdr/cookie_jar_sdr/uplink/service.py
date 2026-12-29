@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Final
@@ -52,19 +52,25 @@ class Uplink:
         self.app = web.Application()
         self.app.on_shutdown.append(self._stop)
         for path in paths:
-            self.app.router.add_get(path, self._take)
+            self.app.router.add_get(path, self._takes(path))
 
     async def _stop(self, _: web.Application) -> None:
         self._stopping.set()
 
-    async def _take(self, request: web.Request) -> web.StreamResponse:
+    def _takes(self, path: str) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+        async def take(request: web.Request) -> web.StreamResponse:
+            return await self._take(request, path)
+
+        return take
+
+    async def _take(self, request: web.Request, path: str) -> web.StreamResponse:
         if connects_as(request) != self._caller:
             log.warning("refused user %s", connects_as(request))
             raise web.HTTPForbidden
         # The service gets its connection when there is one to the platform. So it knows how
         # things are, and tries again at its own pace.
         try:
-            inner = await self._platform.connect(self._key, path=request.path)
+            inner = await self._platform.connect(self._key, path=path)
         except Unreachable as exc:
             return self._refuse("unavailable", str(exc))
         except ContractError as exc:

@@ -143,6 +143,7 @@ def main() -> None:
         capture_output=True,
     ).stdout
     with tempfile.TemporaryDirectory(prefix="released-") as scratch:
+        # nosemgrep - from this repository's own history, and with a filter
         with tarfile.open(fileobj=io.BytesIO(source)) as released:
             released.extractall(scratch, filter="data")
         folder = Path(scratch) / "data"

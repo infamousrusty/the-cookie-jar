@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Iterator
-from importlib import resources
+from importlib import resources  # nosemgrep - Python 3.12 and later only
 from typing import Final
 
 #: Marks a file as ours: "CJSR", and "CJSH" for the history.
@@ -87,8 +87,8 @@ def migrate(
             broken = connection.execute("PRAGMA foreign_key_check").fetchone()
             if broken is not None:
                 raise MigrationError(f"migration {number} leaves a broken reference")
-            connection.execute(f"PRAGMA application_id = {ours}")
-            connection.execute(f"PRAGMA user_version = {number}")
+            connection.execute(f"PRAGMA application_id = {ours}")  # nosemgrep - a number
+            connection.execute(f"PRAGMA user_version = {number}")  # nosemgrep - a number
             connection.execute("COMMIT")
         except BaseException:
             if connection.in_transaction:

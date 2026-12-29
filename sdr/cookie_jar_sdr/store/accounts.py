@@ -56,11 +56,11 @@ _USER = (
 
 
 def users(connection: sqlite3.Connection) -> list[User]:
-    return [_user(row) for row in connection.execute(f"SELECT {_USER} FROM users ORDER BY name")]  # nosec B608
+    return [_user(row) for row in connection.execute(f"SELECT {_USER} FROM users ORDER BY name")]  # nosec B608  # nosemgrep
 
 
 def _account(connection: sqlite3.Connection, column: str, value: str) -> Account | None:
-    row = connection.execute(
+    row = connection.execute(  # nosemgrep
         f"SELECT {_USER}, users.password FROM users WHERE {column} = ?",  # nosec B608
         (value,),
     ).fetchone()
@@ -223,11 +223,11 @@ def _token(row: sqlite3.Row) -> Token:
 
 
 def tokens(connection: sqlite3.Connection) -> list[Token]:
-    return [_token(row) for row in connection.execute(f"SELECT {_TOKEN} FROM tokens ORDER BY name")]  # nosec B608
+    return [_token(row) for row in connection.execute(f"SELECT {_TOKEN} FROM tokens ORDER BY name")]  # nosec B608  # nosemgrep
 
 
 def token(connection: sqlite3.Connection, secret: bytes) -> HeldToken | None:
-    row = connection.execute(
+    row = connection.execute(  # nosemgrep
         f"SELECT {_TOKEN}, {_USER} FROM tokens JOIN users USING (user_id) WHERE secret = ?",  # nosec B608
         (secret,),
     ).fetchone()

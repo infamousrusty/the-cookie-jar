@@ -1456,7 +1456,7 @@ class WardriveDatabase:
         connection closes, but not if that one only reads.
         """
         try:
-            conn.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
+            conn.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")  # nosemgrep - a number
             busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
         except sqlite3.Error as err:
             # What was to be done is done, and stands.

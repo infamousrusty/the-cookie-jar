@@ -41,7 +41,7 @@ def load(name: str, environment: Mapping[str, str]) -> Driver:
     driver cannot work on this machine.
     """
     try:
-        module = import_module(f".{DRIVERS[name]}", __package__)
+        module = import_module(f".{DRIVERS[name]}", __package__)  # nosemgrep - a fixed list
     except ModuleNotFoundError as exc:
         raise RadioError("driver_missing", str(exc)) from None
     create: Callable[[Mapping[str, str]], Driver] = module.create

@@ -239,14 +239,14 @@ def of_upload(db: sqlite3.Connection, upload_id: str) -> list[Annotation]:
 def _on(db: sqlite3.Connection, number: int) -> Annotation | None:
     """What is written on this observation, if anything is."""
     query = f"SELECT {_COLUMNS} FROM observations WHERE id=? AND {ANNOTATED_SQL}"  # nosec B608 - constants
-    row = db.execute(query, (number,)).fetchone()
+    row = db.execute(query, (number,)).fetchone()  # nosemgrep - constants
     return None if row is None else _of_row(row)
 
 
 def how_many(db: sqlite3.Connection) -> int:
     """On how many observations of the index something is written."""
     query = f"SELECT COUNT(*) FROM observations INDEXED BY idx_obs_annotated WHERE {ANNOTATED_SQL}"  # nosec B608 - a constant
-    return int(db.execute(query).fetchone()[0])
+    return int(db.execute(query).fetchone()[0])  # nosemgrep - a constant
 
 
 def is_annotated(db: sqlite3.Connection, number: int) -> bool:

@@ -66,9 +66,8 @@ def test_a_page_gets_its_files_and_nothing_else():
             # Nothing on it but files, so nothing that its policy would stop.
             assert "<style" not in text
             assert " style=" not in text
-            assert re.findall(r"<script(.*?)>(.*?)</script>", text) == [
-                (' type="module" src="/assets/sdr.js"', "")
-            ]
+            assert '<script type="module" src="/assets/sdr.js"></script>' in text
+            assert text.lower().count("<script") == 1
             for path in re.findall(r'(?:src|href)="([^"#]+)"', text):
                 assert (await p.http.get(p.address + path)).status == 200
 

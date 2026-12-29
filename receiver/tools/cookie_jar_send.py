@@ -68,6 +68,7 @@ class Link:
         url = urlsplit(address)
         host, port = url.hostname or "", url.port or 443
         context = ssl.create_default_context(cafile=certificate)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         if certificate:
             # The file is the whole list: exactly this receiver, whatever its address is.
             context.check_hostname = False
@@ -106,6 +107,7 @@ class Link:
         if code != "101":
             after = headers.get("retry-after", "")
             raise Later(f"the receiver answered {code}", float(after) if after.isdigit() else 0)
+        # nosemgrep - RFC 6455 asks for this one, and it protects nothing
         proof = hashlib.sha1((key + _GUID).encode(), usedforsecurity=False).digest()
         if headers.get("sec-websocket-accept") != base64.b64encode(proof).decode():
             raise Refused("what answered is no WebSocket")

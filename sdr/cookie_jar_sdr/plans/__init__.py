@@ -6,7 +6,7 @@ line of the plan for the United Kingdom comes from, and a test compares them.
 
 from __future__ import annotations
 
-from importlib import resources
+from importlib import resources  # nosemgrep - Python 3.12 and later only
 from typing import Final
 
 from ..contracts import BandPlan, decode

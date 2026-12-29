@@ -50,11 +50,11 @@ def _node(row: sqlite3.Row) -> NodeRow:
 
 
 def rows(connection: sqlite3.Connection) -> list[NodeRow]:
-    return [_node(r) for r in connection.execute(f"SELECT {_NODE} FROM nodes ORDER BY created_us")]  # nosec B608
+    return [_node(r) for r in connection.execute(f"SELECT {_NODE} FROM nodes ORDER BY created_us")]  # nosec B608  # nosemgrep
 
 
 def by_id(connection: sqlite3.Connection, node_id: str) -> NodeRow | None:
-    row = connection.execute(
+    row = connection.execute(  # nosemgrep
         f"SELECT {_NODE} FROM nodes WHERE node_id = ?",  # nosec B608
         (node_id,),
     ).fetchone()
@@ -62,7 +62,7 @@ def by_id(connection: sqlite3.Connection, node_id: str) -> NodeRow | None:
 
 
 def by_secret(connection: sqlite3.Connection, secret: bytes) -> NodeRow | None:
-    row = connection.execute(
+    row = connection.execute(  # nosemgrep
         f"SELECT {_NODE} FROM nodes WHERE secret = ?",  # nosec B608
         (secret,),
     ).fetchone()

@@ -262,10 +262,8 @@ def test_socket_directory_must_be_private():
     root = short_directory()
     try:
         # Deliberately too open: this is the condition the service must refuse.
-        # The directory is new, empty and removed below. Static analysis flags
-        # the mode (CodeQL py/overly-permissive-file); no narrower mode can
-        # express "not private", so the finding is expected here.
-        os.chmod(root, 0o755)
+        # The directory is new, empty and removed below.
+        root.chmod(0o755)
         with pytest.raises(ConfigError, match="mode 0700"):
             prepare_socket_path(root / "admin.sock")
         os.chmod(root, 0o700)

@@ -26,6 +26,7 @@ class Vault(private val key: () -> SecretKey = ::keyOfThisPhone) {
         if (closed.size <= IV_BYTES) return null
         return try {
             val cipher = Cipher.getInstance(FORM)
+            // nosemgrep - this only opens; the keystore makes a new nonce for each
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, closed, 0, IV_BYTES))
             cipher.updateAAD(purpose.toByteArray())
             String(cipher.doFinal(closed, IV_BYTES, closed.size - IV_BYTES))

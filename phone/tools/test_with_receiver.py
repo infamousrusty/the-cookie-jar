@@ -55,6 +55,7 @@ def tests(address: str, own: str, token: str, directory: Path, more: list[str]) 
         adb = Path(os.environ["ANDROID_HOME"]) / "platform-tools" / "adb"
         # So that "localhost" on the phone is this machine.
         for port in (address.rpartition(":")[2], own.rpartition(":")[2]):
+            # nosemgrep - a list, no shell
             subprocess.run([str(adb), "reverse", f"tcp:{port}", f"tcp:{port}"], check=True)
         said = {
             "address": address,
@@ -88,7 +89,7 @@ def tests(address: str, own: str, token: str, directory: Path, more: list[str]) 
     for file in PHONE.glob("*/build/**/TEST-*.xml"):
         if file.stat().st_mtime < started - 1:
             continue
-        for case in ElementTree.parse(file).iter("testcase"):
+        for case in ElementTree.parse(file).iter("testcase"):  # nosemgrep - Gradle's own reports
             ran += 1
             failed += case.find("failure") is not None or case.find("error") is not None
             skipped += case.find("skipped") is not None

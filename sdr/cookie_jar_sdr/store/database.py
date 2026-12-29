@@ -201,6 +201,7 @@ class Database:
         if self._failing:
             # The same number again, but it has to reach the disk.
             await self.run(
+                # nosemgrep - a number
                 lambda c: c.execute(f"PRAGMA user_version = {version_of(c, self._application)}")
             )
             self._failing = False
@@ -228,6 +229,7 @@ class Database:
             present = version_of(connection, self._application)
             self._migrate(connection, present)
             connection.execute("PRAGMA journal_mode = WAL")
+            # nosemgrep - a constant
             connection.execute(f"PRAGMA synchronous = {self._synchronous}")
         except BaseException:
             self._close()

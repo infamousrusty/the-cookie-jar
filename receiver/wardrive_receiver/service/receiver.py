@@ -1955,8 +1955,8 @@ class Receiver:
                 raise AdminError(500, "audit_not_written")
         _LOGGER.info(
             "observations exported: profile=%s format=%s rows=%d",
-            profile,
-            document.format,
+            profile.replace("\r", "").replace("\n", ""),
+            document.format.replace("\r", "").replace("\n", ""),
             document.rows,
         )
         return document
