@@ -239,8 +239,13 @@ _MAX_NOTE_BODY_BYTES = 16 * 1024
 _MAX_SELECTION_BODY_BYTES = 32 * 1024
 
 
-# Why this request must not reach what is for administrators, or None.
-_ROLE_REFUSAL = "cookie_jar_role_refusal"
+# Why this request must not reach what is for administrators, or None. aiohttp asks for a
+# key of its own class since 3.14; the oldest Home Assistant that is supported has 3.13.
+_ROLE_REFUSAL: Any = (
+    web.RequestKey("cookie_jar_role_refusal", object)
+    if hasattr(web, "RequestKey")
+    else "cookie_jar_role_refusal"
+)
 
 
 def _api_error(status: int, code: str) -> web.Response:
