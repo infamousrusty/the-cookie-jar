@@ -160,6 +160,7 @@ nav:
       - 0083 The boards of a gateway: architecture/decisions/0083-work-with-the-boards-of-a-gateway-in-the-bridge.md
       - 0084 A debug log: architecture/decisions/0084-a-debug-log-for-a-limited-time.md
       - 0085 Radio samples on the gateway: architecture/decisions/0085-work-out-radio-samples-on-the-gateway.md
+      - 0086 Release the gateway with the app: architecture/decisions/0086-release-the-gateway-with-the-app.md
       - 0090 A small app that Flock You feeds: architecture/decisions/0090-a-small-app-that-flock-you-feeds.md
       - 0091 The receiver makes its own certificate: architecture/decisions/0091-the-receiver-makes-its-own-certificate.md
       - 0092 Live data in confirmed batches: architecture/decisions/0092-live-data-in-confirmed-batches.md

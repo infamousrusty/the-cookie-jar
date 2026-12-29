@@ -19,42 +19,61 @@ the Home Assistant host. Why it is a machine of its own, and why it is built thi
 
 ## What you need
 
-- An x86-64 PC with UEFI, 2 GB of memory, and inside it Ethernet and a disk of 8 GB or
-  more. It uses neither disks nor network adapters on USB, so it cannot run from a stick.
-- An SSH key. `ssh-keygen -t ed25519` makes one.
-- A fixed address for the PC in your router's DHCP settings.
+- For the gateway, an x86-64 PC with UEFI, 2 GB of memory, and inside it Ethernet and a disk
+  of 8 GB or more. It uses neither disks nor network adapters on USB, so it cannot run from a
+  stick. A virtual machine with UEFI does as well, where the host has the devices.
+- The Cookie Jar in Home Assistant, in the same version as the gateway.
+- An SSH key. `ssh-keygen -t ed25519` makes one, and its public half is in the file that ends
+  in `.pub`.
+- A fixed address for the gateway in your router's DHCP settings.
 
-## Set it up
+## 1. Get it
 
-1. Get the image: build it as described in
-   [gateway/README.md](https://github.com/infamousrusty/the-cookie-jar/blob/main/gateway/README.md),
-   or take it from the artifacts of a run of the workflow "Gateway image" on `main`.
-2. Copy `gateway/setup.example.toml` to `setup.toml`. Enter your public key and the
-   network of the computer that you work on.
-3. Start the PC from a live Linux on a USB stick and write the image. This deletes
-   everything on that disk:
+On a Linux computer, on the live Linux of the PC or on the Proxmox host. `VERSION` is the one
+that the app shows on its page Overview:
 
-    ```bash
-    sudo apt install mtools zstd
-    sudo bash write-image.sh cookie-jar-gateway_0.2.0.raw.zst /dev/nvme0n1 setup.toml
-    ```
+```bash
+VERSION=1.0.0-alpha.11
+FROM="https://github.com/infamousrusty/the-cookie-jar/releases/download/v$VERSION"
+curl --fail --location --remote-name-all "$FROM/cookie-jar-gateway_$VERSION.tar" "$FROM/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+tar --extract --file "cookie-jar-gateway_$VERSION.tar"
+cd cookie-jar-gateway
+cp setup.example.toml setup.toml
+```
 
-4. Turn Secure Boot on in the firmware's settings, take the stick out and start.
-5. After a minute: `ssh gateway@<address>`.
+It has to say `OK`. [SECURITY.md](https://github.com/infamousrusty/the-cookie-jar/blob/main/SECURITY.md)
+says how to check as well who built it. A release from before this file existed has no
+gateway; [gateway/README.md](https://github.com/infamousrusty/the-cookie-jar/blob/main/gateway/README.md)
+says how to build one.
 
-If it does not answer, look at its screen. When something in `setup.toml` was wrong, the
-reason is there, and in `cookie-jar/setup-error.txt` on the first partition of the disk.
+Open `setup.toml` in an editor. Enter your public key, and the network of the computer that
+you work on.
 
-## Or as a virtual machine
+## 2. Start it
 
-A virtual machine is good for a trial, or where the host has the devices. It needs UEFI and
-a disk and network card of an ordinary kind: virtio, SATA or NVMe, and virtio, `e1000` or
-`vmxnet3`. On another Linux computer or the host itself, make a disk with your set-up file in
-it:
+### On a small PC
+
+Start the PC from a live Linux on a USB stick, and write the image from there. This deletes
+everything on that disk:
+
+```bash
+sudo apt install mtools zstd
+lsblk
+sudo bash write-image.sh cookie-jar-gateway_*.raw.zst /dev/nvme0n1 setup.toml
+```
+
+`lsblk` shows the name of the disk. Then turn Secure Boot on in the firmware's settings, take
+the stick out and start.
+
+### As a virtual machine
+
+It needs UEFI, and a disk and network card of an ordinary kind: virtio, SATA or NVMe, and
+virtio, `e1000` or `vmxnet3`. Make a disk with your set-up file in it:
 
 ```bash
 sudo apt install mtools qemu-utils zstd   # on Proxmox: apt install mtools
-bash write-image.sh cookie-jar-gateway_0.2.0.raw.zst gateway.qcow2 setup.toml
+bash write-image.sh cookie-jar-gateway_*.raw.zst gateway.qcow2 setup.toml
 ```
 
 On Proxmox VE, with `900` as a free number, `local-lvm` as the storage and `vmbr0` as the
@@ -70,13 +89,20 @@ qm set 900 --boot order=scsi0
 qm start 900
 ```
 
-`pre-enrolled-keys=1` is what turns Secure Boot on. Give the machine a board of the host
-with `lsusb` and `qm set 900 --usb0 host=<number from lsusb>`, and then admit it as below.
-A board that is passed on by its number goes to the machine wherever it is plugged in.
+`pre-enrolled-keys=1` is what turns Secure Boot on. Give the machine a board or a stick of
+the host with `lsusb` and `qm set 900 --usb0 host=<number from lsusb>`. A board that is passed
+on by its number goes to the machine wherever it is plugged in.
 
 Do not pass on what Home Assistant's own machine uses: a USB device belongs to one of them.
 
-## Join the app
+## 3. Sign in
+
+After a minute: `ssh gateway@<address>`.
+
+If it does not answer, look at its screen. When something in `setup.toml` was wrong, the
+reason is there, and in `cookie-jar/setup-error.txt` on the first partition of the disk.
+
+## 4. Join the app
 
 1. In the app, under Radio, Set up, Radios on other machines, open the port. The gateway
    comes in through this gate of the radio, also when it brings no radio. The app starts
@@ -89,13 +115,20 @@ The text names the app's address, so use one that the gateway can reach and that
 Names that end in `.local` do not work here. After a change of the address or of the
 app's certificate, `sudo cookie-jar-link leave` and join again.
 
-## Use a board in the app
+After Home Assistant was restored from a backup, let the gateway in once more in the app. It
+does not have to join again.
 
-1. Plug the board into the gateway. There: `sudo cookie-jar-usb list`, and
-   `sudo cookie-jar-usb admit <number>`.
-2. In the app, under Devices, Add a board, look for boards. The board is listed with the
+## 5. Use what is plugged in
+
+Everything on USB is blocked until you admit it: `sudo cookie-jar-usb list`, then
+`sudo cookie-jar-usb admit <number>`.
+
+### A serial board
+
+1. In the app, under Devices, Add a board, look for boards. The board is listed with the
    name of the gateway.
-3. Ask it who it is, and add it. From then on it is used like a board on a cable.
+2. Ask it who it is, and add it. From then on it is used like a board on a cable. Through a
+   gateway the app only receives.
 
 When the way between gateway and app breaks for less than half a minute, a scan goes on
 and nothing is lost. After that the gateway tells the board to stop. The app starts the
@@ -104,17 +137,30 @@ scan again when the gateway is back.
 A gateway that was removed from the app and joins again is a new machine to it. Add its
 boards again then.
 
-## Use a radio stick in the app
+### An RTL-SDR stick
 
-1. Plug an RTL-SDR stick into the gateway and admit it, as above.
-2. In the app, under Radio, Hardware, it appears by itself with the name of the gateway.
-   From then on it is used like a stick on the host.
+In the app, under Radio, Hardware, it appears by itself with the name of the gateway. From
+then on it is used like a stick on the host.
 
 The gateway works the samples out itself, so only what the app asks for goes over the
 network: spectra, sound and levels.
 [ADR-0085](../architecture/decisions/0085-work-out-radio-samples-on-the-gateway.md) says why.
 
-## Use it
+## 6. Keep it up to date
+
+Debian's packages, with the kernel, update themselves every night. The gateway's own four come
+with a release of The Cookie Jar. After an update of the app, get the file of its version as
+above, and from the folder that was unpacked:
+
+```bash
+scp -r packages gateway@<address>:
+ssh -t gateway@<address> "sudo apt install ./packages/*.deb && sudo systemctl reboot"
+```
+
+The gateway stays joined and keeps what you admitted. A new image is needed only for a new
+Debian, or when a gateway no longer starts. Then join again and admit the devices again.
+
+## Commands
 
 | To | Do |
 | --- | --- |
@@ -176,10 +222,10 @@ What remains:
 - Until the first new kernel arrives there is only one. A power cut in the few seconds
   in which its start files are written can leave nothing to start. Then write the image
   again: apart from the admitted USB devices, everything is in your `setup.toml`.
-- The gateway's own package does not update itself yet, see below. Debian's packages do.
+- The gateway's own packages do not update themselves, see [above](#6-keep-it-up-to-date).
 
 ## What follows
 
 | Part | Brings |
 | --- | --- |
-| Release | A signed package archive and images with a release |
+| Package archive | A signed archive, so that the gateway's own packages update themselves too |

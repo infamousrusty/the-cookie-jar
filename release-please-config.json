@@ -29,6 +29,10 @@
         {
           "type": "generic",
           "path": "sdr/cookie_jar_sdr/__init__.py"
+        },
+        {
+          "type": "generic",
+          "path": "gateway/image/mkosi.conf"
         }
       ]
     }

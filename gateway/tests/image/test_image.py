@@ -796,7 +796,9 @@ def test_the_packages_can_be_installed_again_and_the_machine_still_starts(
     for package in packages:
         machine.send(package, f"/var/tmp/{package.name}")
     machine.root("systemctl disable cookie-jar-gateway-setup.service")
-    machine.root("dpkg --install /var/tmp/*.deb && rm /var/tmp/*.deb", timeout=300)
+    # As in the documentation, except that it is the same version here.
+    machine.root("apt-get -qy --reinstall install /var/tmp/*.deb", timeout=300)
+    machine.root("rm /var/tmp/*.deb")
     for unit in ("gateway-setup", "gateway-firewall", "guard"):
         machine.root(f"systemctl is-enabled cookie-jar-{unit}.service")
     machine.root("dpkg-reconfigure --frontend noninteractive systemd-boot", timeout=300)

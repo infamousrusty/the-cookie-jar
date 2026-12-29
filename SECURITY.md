@@ -109,14 +109,17 @@ cosign verify \
 
 If step 1 fails, `DIGEST` is left as a bare `sha256:` and step 2 fails too.
 
-**Release assets** (the integration zip, bridge and app bundles; same
+**Release assets** (the integration zip, bridge and app bundles, and from
+the first release that has it the gateway image; same
 `SIGNER` and `ISSUER`):
 
 ```sh
 TAG=v1.0.0-alpha.6
 gh release download "${TAG}" --repo infamousrusty/the-cookie-jar
 sha256sum -c SHA256SUMS
-for f in the-cookie-jar-integration-*.zip the-cookie-jar-bridge-*.tar.gz the-cookie-jar-addon-*.tar.gz; do
+for f in the-cookie-jar-integration-*.zip the-cookie-jar-bridge-*.tar.gz the-cookie-jar-addon-*.tar.gz \
+  cookie-jar-gateway_*.tar; do
+  [ -e "${f}" ] || continue
   gh attestation verify "${f}" --repo infamousrusty/the-cookie-jar \
     --cert-identity "${SIGNER}" --cert-oidc-issuer "${ISSUER}" \
     --source-ref refs/heads/main --deny-self-hosted-runners

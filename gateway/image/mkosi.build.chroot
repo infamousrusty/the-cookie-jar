@@ -10,5 +10,8 @@ cp -a "$SRCDIR/sdr" "$SRCDIR/gateway/native" "$work/package/"
 cd "$work/package"
 # The checkout's rights depend on the umask of whoever cloned it.
 chmod -R u=rwX,go=rX .
+# Debian counts 1.0.0~alpha.10 as older than 1.0.0, which is what the release means by "-".
+sed -i "1s/(0~unreleased)/(${IMAGE_VERSION/-/\~})/" debian/changelog
+[[ "$(dpkg-parsechangelog --show-field Version)" == "${IMAGE_VERSION/-/\~}" ]]
 dpkg-buildpackage --build=binary --unsigned-source --unsigned-changes --no-check-builddeps
 cp "$work"/*.deb "$PACKAGEDIR/"

@@ -432,13 +432,19 @@ that was pushed:
    `release-please-config.json`). A draft has **no git tag yet** and fires no
    `release` event — nothing is public at this point.
 
-4. The gated **`artefacts`** job (same workflow, `needs: release`,
+   The job **`gateway-image`** then builds the disk image of the
+   [gateway](../gateway/README.md) from that commit and tests it in a virtual machine
+   (`.github/actions/gateway-image`, the same steps as in `gateway.yml`). What passed is
+   handed to the next job. If it fails, nothing is published: "Re-run failed jobs".
+
+4. The gated **`artefacts`** job (same workflow, `needs: [release, gateway-image]`,
    `if: release_created == 'true'`, `environment: production`) then:
    - checks out the **released commit SHA** (the release PR's merge commit,
      now on `main`), because the tag does not exist yet, and verifies it is on
      `main`;
    - builds the integration zip, the bridge source tarball and the add-on
-     bundle (`scripts/stage_addon.sh --bundle`, reproducible);
+     bundle (`scripts/stage_addon.sh --bundle`, reproducible), and takes the gateway
+     image that was tested;
    - produces **SHA-256 checksums** (`SHA256SUMS`);
    - generates an **SBOM** (CycloneDX + SPDX via Syft);
    - produces **build provenance** (GitHub Artifact Attestations, aiming at

@@ -1,14 +1,6 @@
-cookie-jar-gateway (0.2.0) trixie; urgency=medium
+cookie-jar-gateway (0~unreleased) trixie; urgency=medium
 
-  * Radio sticks: a package that opens them and works out what they receive.
-  * The reason why a set-up file was refused is on the screen as well.
-  * The report for finding a fault leaves out the serial numbers of devices
-    wherever they are named.
+  * The gateway has the version of The Cookie Jar that it belongs to. The build of the image
+    puts it in here. What changed is in the project's CHANGELOG.md.
 
- -- The Cookie Jar <infamousrusty@users.noreply.github.com>  Mon, 28 Dec 2026 18:00:00 +0000
-
-cookie-jar-gateway (0.1.0) trixie; urgency=medium
-
-  * The operating system of the gateway: firewall, USB rules, SSH, updates.
-
- -- The Cookie Jar <infamousrusty@users.noreply.github.com>  Sun, 27 Dec 2026 23:00:00 +0000
+ -- The Cookie Jar <infamousrusty@users.noreply.github.com>  Tue, 29 Dec 2026 09:00:00 +0000

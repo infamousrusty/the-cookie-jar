@@ -20,6 +20,7 @@ and what it has been tried on: [the documentation](../docs/gateway/README.md).
 | `tests/image/` | The image in a virtual machine: scanned, updated, broken, repaired, with simulated boards and a simulated radio stick |
 | `setup.example.toml` | Who may sign in, and from where |
 | `write-image.sh` | Writes the image to a disk, with your set-up file |
+| `pack.sh` | Packs what was built into the one file that a release has |
 
 ## Build
 
@@ -32,7 +33,9 @@ mkosi build
 ```
 
 The result is in `mkosi.output/`: the image, its checksum, a manifest that names every
-package with its version, and the four Debian packages.
+package with its version, and the four Debian packages. They have the version of The Cookie
+Jar, which its release stamps into `image/mkosi.conf`. `gateway/pack.sh .` packs them like a
+release does.
 
 ## Test
 
@@ -41,5 +44,6 @@ python -m pytest --config-file=/dev/null gateway/tests/unit
 sudo gateway/tests/image/run.sh gateway/image/mkosi.output/cookie-jar-gateway_*.raw.zst
 ```
 
-The first one needs `aiohttp` 3.11.16, the version of Debian 13. The second one needs the programs named at its beginning. It starts the image with
-Secure Boot on, in a network of its own.
+The first one needs `aiohttp` 3.11.16, the version of Debian 13. The second one needs the
+programs named at its beginning. It starts the image with Secure Boot on, in a network of its
+own.
