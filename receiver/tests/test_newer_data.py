@@ -11,6 +11,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from wardrive_receiver.service.admin import build_admin_app
 from wardrive_receiver.service.errors import NEWER_DATA
 from wardrive_receiver.service.ingest import build_ingest_app
 from wardrive_receiver.service.receiver import IngestRejected, Receiver
+from wardrive_receiver.service.settings import EventsConfig
 
 REFUSED = (503, {"error": NEWER_DATA.code})
 NODE = "roof"
@@ -169,7 +171,8 @@ def _administration(app, source_id: str):
 
 
 def test_a_newer_index_is_left_as_it_is_and_refuses_what_needs_it(tmp_path, caplog):
-    config = make_config(tmp_path)
+    # With the details for Home Assistant on, or that request would not ask the index.
+    config = replace(make_config(tmp_path), events=EventsConfig(home_assistant_details=True))
     data = config.storage.data_dir
     source_id, token = _stored(config)
     _set_version(data / "wardrive.sqlite3", 99)

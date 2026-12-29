@@ -65,7 +65,7 @@ DOCUMENT = {
         "remember_devices_days": 90,
         "quarantine_days": 14,
     },
-    "events": {"first_seen": False, "max_per_upload": 20},
+    "events": {"first_seen": False, "max_per_upload": 20, "home_assistant_details": False},
     "process": {
         "uptime_seconds": 3600,
         "accepted_since_start": 7,

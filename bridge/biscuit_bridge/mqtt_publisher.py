@@ -45,7 +45,7 @@ from typing import Any, NoReturn
 
 import paho.mqtt.client as mqtt
 
-from . import __version__, receiver_entities, supervisor
+from . import __version__, receiver_entities, receiver_senders, supervisor
 from .access import IpNetwork
 from .commands import CommandError
 from .config import BridgeConfig
@@ -718,6 +718,49 @@ class MqttPublisher:
         """One first-seen event. Not retained: it happened once."""
         return self._publish(receiver_entities.event_topic(self.base), json.dumps(event), qos=1)
 
+    def publish_sender(self, sender_id: str, name: str | None) -> bool:
+        """Announce a sender of the receiver as a device, or take it back without a name."""
+        node_slug = slugify(self.cfg.node.node_id)
+        topic = receiver_senders.config_topic(self.cfg.node.discovery_prefix, node_slug, sender_id)
+        if name is None:
+            state = receiver_senders.state_topic(self.base, sender_id)
+            return self._publish(state, "", qos=1, retain=True) and self._publish(
+                topic, "", qos=1, retain=True
+            )
+        config = receiver_senders.discovery(
+            sender_id,
+            name,
+            base=self.base,
+            node_slug=node_slug,
+            availability=receiver_entities.both(self.base, self.status_topic),
+        )
+        payload = json.dumps({**config, "origin": _ORIGIN})
+        return self._publish(topic, payload, qos=1, retain=True)
+
+    def publish_sender_state(self, sender_id: str, state: Mapping[str, Any]) -> bool:
+        topic = receiver_senders.state_topic(self.base, sender_id)
+        return self._publish(topic, json.dumps(state), qos=1, retain=True)
+
+    def publish_findings_entity(self, enabled: bool) -> bool:
+        """Offer the ``event`` entity of new findings, or withdraw it."""
+        node_slug = slugify(self.cfg.node.node_id)
+        topic = receiver_senders.event_config_topic(self.cfg.node.discovery_prefix, node_slug)
+        if not enabled:
+            return self._publish(topic, "", qos=1, retain=True)
+        return self._announce(
+            topic,
+            receiver_senders.event_discovery(
+                base=self.base,
+                node_slug=node_slug,
+                availability=receiver_entities.both(self.base, self.status_topic),
+                device=receiver_entities.device(node_slug, self.cfg.node.name),
+            ),
+        )
+
+    def publish_finding(self, event: Mapping[str, Any]) -> bool:
+        """One new finding. Not retained: it happened once."""
+        return self._publish(receiver_senders.event_topic(self.base), json.dumps(event), qos=1)
+
     def _publish_receiver_discovery(self) -> None:
         """Announce the receiver's entities, or withdraw them.
 
@@ -746,7 +789,7 @@ class MqttPublisher:
         for topic, config in configs.items():
             self._announce(topic, config)
 
-    def _announce(self, topic: str, config: Mapping[str, Any]) -> None:
+    def _announce(self, topic: str, config: Mapping[str, Any]) -> bool:
         """One entity's discovery message: its id, and which program and version sent it."""
         component = topic.removeprefix(f"{self.cfg.node.discovery_prefix}/").split("/")[0]
         payload = {
@@ -754,7 +797,7 @@ class MqttPublisher:
             "default_entity_id": default_entity_id(component, config["unique_id"]),
             "origin": _ORIGIN,
         }
-        self._publish(topic, json.dumps(payload), qos=1, retain=True)
+        return self._publish(topic, json.dumps(payload), qos=1, retain=True)
 
     def _publish_discovery(self) -> None:
         """Announce entities to Home Assistant via MQTT discovery."""

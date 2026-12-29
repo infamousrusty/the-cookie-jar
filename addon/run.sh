@@ -152,8 +152,12 @@ jq -r --arg data_dir "${data_dir}" --arg ingress_gateway "${ingress_gateway}" \
   "[node]",
   "node_id = \(.node_id | str)",
   "name = \(.name | str)",
+  "",
+  "[receiver]",
+  # Also while the receiver is off: what was announced is taken back then.
+  "announced = \("\($data_dir)/senders-announced.json" | str)",
   (if (.receiver_enabled | bool) == "true"
-   then "", "[receiver]", "admin_socket = \($receiver_socket | str)",
+   then "admin_socket = \($receiver_socket | str)",
      "keeping = \("\($data_dir)/keeping.json" | str)"
    else empty end),
   "",

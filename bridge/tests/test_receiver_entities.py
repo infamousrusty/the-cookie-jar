@@ -65,6 +65,8 @@ STATUS = {
     "retention_days": 14,
     "quarantine_days": 30,
     "quarantined": 3,
+    "open_findings": 4,
+    "open_findings_high": 1,
 }
 STATE = {
     "uploads": 41,
@@ -76,6 +78,8 @@ STATE = {
     "quarantined": 3,
     "integrity_warnings": 0,
     "accepted_since_start": 7,
+    "open_findings": 4,
+    "open_findings_high": 1,
     # The receiver has not run retention yet, so nothing is claimed either way.
     "retention_problem": None,
 }

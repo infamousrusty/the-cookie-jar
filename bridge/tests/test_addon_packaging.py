@@ -507,11 +507,13 @@ def test_the_receiver_is_off_by_default_and_has_no_plain_http_option():
         "receiver_remember_devices_days",
         "receiver_trusted_proxies",
         "receiver_first_seen_events",
+        "receiver_home_assistant_details",
     }
     # Opt-in: once published, events sit in Home Assistant's recorder,
     # outside the receiver's retention (decided 2026-12-15).
-    assert MANIFEST["options"]["receiver_first_seen_events"] is False
-    assert MANIFEST["schema"]["receiver_first_seen_events"] == "bool"
+    for option in ("receiver_first_seen_events", "receiver_home_assistant_details"):
+        assert MANIFEST["options"][option] is False
+        assert MANIFEST["schema"][option] == "bool"
     translated = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
     assert set(MANIFEST["schema"]) <= set(translated["configuration"])
 
@@ -972,13 +974,17 @@ def test_missing_options_file_is_an_error(launch):
 def test_the_admin_ui_is_told_where_the_receiver_is_only_when_it_runs(launch, monkeypatch):
     proc, started = launch(_options())
     assert proc.returncode == 0, proc.stderr
-    assert _load(launch, started, monkeypatch).receiver.admin_socket is None
+    receiver = _load(launch, started, monkeypatch).receiver
+    assert receiver.admin_socket is None
+    # What it had announced to Home Assistant is taken back while it is off.
+    assert receiver.announced.endswith("/senders-announced.json")
 
     proc, started = launch(_options(receiver_enabled=True))
     assert proc.returncode == 0, proc.stderr
     receiver = _load(launch, started, monkeypatch).receiver
     assert receiver.admin_socket == RECEIVER_SOCKET
     assert receiver.keeping.endswith("/keeping.json")
+    assert receiver.announced.endswith("/senders-announced.json")
 
 
 def test_the_radio_is_offered_and_answers_only_when_it_is_on(launch, monkeypatch):
@@ -1224,24 +1230,34 @@ def test_the_receivers_program_is_the_package_and_nothing_the_caller_names(tmp_p
     assert asked.stderr == f"error: configuration file not found: {missing}\n"
 
 
+#: The options that publish something of single things, and the settings that they become.
+_EVENTS = {
+    "first_seen_events": "first_seen",
+    "home_assistant_details": "home_assistant_details",
+}
+
+
 @pytest.mark.parametrize(
     ("options", "expected"),
-    [({}, False), ({"receiver_first_seen_events": True}, True)],
+    [({}, set()), *(({f"receiver_{one}": True}, {one}) for one in _EVENTS)],
 )
-def test_first_seen_events_are_rendered_off_unless_switched_on(receiver, options, expected):
+def test_events_are_rendered_off_unless_switched_on(receiver, options, expected):
     proc, started = receiver(_receiver_options(receiver, **options))
     assert proc.returncode == 0 and started is not None, proc.stderr
     cfg = receiver_settings.load(receiver.data / "receiver.toml")
-    assert cfg.events.first_seen is expected
+    is_on = {one for one, name in _EVENTS.items() if getattr(cfg.events, name)}
+    assert is_on == expected
     assert cfg.events.max_per_upload == 20
 
 
-def test_an_options_file_from_before_first_seen_events_renders_them_off(receiver):
+def test_an_options_file_from_before_the_events_renders_them_off(receiver):
     options = _receiver_options(receiver)
-    del options["receiver_first_seen_events"]
+    for one in _EVENTS:
+        del options[f"receiver_{one}"]
     proc, started = receiver(options)
     assert proc.returncode == 0 and started is not None, proc.stderr
-    assert receiver_settings.load(receiver.data / "receiver.toml").events.first_seen is False
+    events = receiver_settings.load(receiver.data / "receiver.toml").events
+    assert not any(getattr(events, name) for name in _EVENTS.values())
 
 
 def test_the_two_launchers_agree_on_the_admin_socket():
@@ -1371,6 +1387,7 @@ def test_a_certificate_that_was_made_by_half_is_made_again(receiver):
         ("receiver_first_seen_events", "true"),
         ("receiver_first_seen_events", 1),
         ("receiver_first_seen_events", None),
+        ("receiver_home_assistant_details", "true"),
     ],
 )
 def test_a_receiver_option_of_the_wrong_type_stops_the_start(receiver, option, value):

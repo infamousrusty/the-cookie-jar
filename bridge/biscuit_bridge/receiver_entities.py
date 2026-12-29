@@ -5,11 +5,13 @@ its only network face is the upload listener. The bridge already owns the
 broker session and already talks to the receiver's admin socket for the admin
 UI, so the bridge reads the receiver's counters there and publishes them.
 
-What is published is counts, sizes and one yes/no (whether the last retention
-run finished). Node names, tokens, addresses, network names and positions
-never leave the receiver through this path: the status call used here returns
-none of them, and the state is rebuilt field by field from whole numbers, so
-nothing the receiver might add later is passed on unseen. Home Assistant's
+What is published here is counts, sizes and one yes/no (whether the last
+retention run finished). A device for each sender and events for new findings
+are opt-in, and in ``receiver_senders.py``. Node names, tokens, addresses,
+network names and positions never leave the receiver through this path: the
+status call used here returns none of them, and the state is rebuilt field by
+field from whole numbers, so nothing the receiver might add later is passed on
+unseen. Home Assistant's
 recorder keeps entity history, which is why the list is kept to values that
 say nothing about a person.
 
@@ -57,6 +59,8 @@ from .receiver_errors import (
     ReceiverError,
     ReceiverUnavailable,
 )
+from .receiver_senders import Senders
+from .receiver_senders import project as project_details
 
 log = logging.getLogger("biscuit_bridge.receiver_entities")
 
@@ -141,6 +145,9 @@ SENSORS: tuple[SensorSpec, ...] = (
     SensorSpec("archive_used_percent", "Storage used", unit="%"),
     SensorSpec("quarantined", "Quarantined uploads", diagnostic=True),
     SensorSpec("integrity_warnings", "Integrity warnings", diagnostic=True),
+    # What the detection modules made of it, as far as nobody has settled it yet.
+    SensorSpec("open_findings", "Open findings"),
+    SensorSpec("open_findings_high", "Open findings of high severity"),
     # Counts from zero at every receiver start, which is what this state class
     # is for: Home Assistant treats a drop as a new cycle, not a negative.
     SensorSpec(
@@ -288,6 +295,8 @@ def state_from_status(status: Mapping[str, int]) -> dict[str, int | float | None
         "quarantined": status["quarantined"],
         "integrity_warnings": status["integrity_warnings"],
         "accepted_since_start": status["accepted_since_start"],
+        "open_findings": status.get("open_findings"),
+        "open_findings_high": status.get("open_findings_high"),
         # 1, 0, or null until the receiver has run retention once (Home
         # Assistant shows null as "unknown", which is what it is).
         PROBLEM_KEY: (
@@ -394,9 +403,9 @@ def discovery(
     bridge_status_topic: str,
 ) -> dict[str, dict[str, Any]]:
     """Discovery topic -> configuration, for the receiver's entities."""
-    device = _device(node_slug, node_name)
+    its_device = device(node_slug, node_name)
     topics = config_topics(discovery_prefix, node_slug)
-    both = _both(base, bridge_status_topic)
+    while_both = both(base, bridge_status_topic)
     configs: dict[str, dict[str, Any]] = {
         topics[0]: {
             # No name: Home Assistant then names it after its device class
@@ -408,7 +417,7 @@ def discovery(
             "device_class": "running",
             # Known only while the bridge is there to ask.
             "availability_topic": bridge_status_topic,
-            "device": device,
+            "device": its_device,
         },
         topics[1]: {
             "name": "Retention problem",
@@ -419,9 +428,9 @@ def discovery(
             "payload_off": "0",
             "device_class": "problem",
             "entity_category": "diagnostic",
-            "availability": both,
+            "availability": while_both,
             "availability_mode": "all",
-            "device": device,
+            "device": its_device,
         },
     }
     for topic, spec in zip(topics[2:], SENSORS, strict=True):
@@ -431,9 +440,9 @@ def discovery(
             "state_topic": state_topic(base),
             "value_template": f"{{{{ value_json.{spec.key} }}}}",
             "state_class": spec.state_class,
-            "availability": both,
+            "availability": while_both,
             "availability_mode": "all",
-            "device": device,
+            "device": its_device,
         }
         if spec.device_class is not None:
             config["device_class"] = spec.device_class
@@ -455,13 +464,13 @@ def event_discovery(
         "state_topic": event_topic(base),
         "event_types": list(EVENT_TYPES),
         "icon": "mdi:radar",
-        "availability": _both(base, bridge_status_topic),
+        "availability": both(base, bridge_status_topic),
         "availability_mode": "all",
-        "device": _device(node_slug, node_name),
+        "device": device(node_slug, node_name),
     }
 
 
-def _device(node_slug: str, node_name: str) -> dict[str, Any]:
+def device(node_slug: str, node_name: str) -> dict[str, Any]:
     return {
         "identifiers": [f"biscuit_{node_slug}_receiver"],
         "name": f"{node_name} upload receiver",
@@ -472,7 +481,7 @@ def _device(node_slug: str, node_name: str) -> dict[str, Any]:
     }
 
 
-def _both(base: str, bridge_status_topic: str) -> list[dict[str, str]]:
+def both(base: str, bridge_status_topic: str) -> list[dict[str, str]]:
     """Available only while the bridge is there to ask and the receiver answers."""
     return [{"topic": bridge_status_topic}, {"topic": status_topic(base)}]
 
@@ -481,6 +490,8 @@ class StatusSource(Protocol):
     async def status(self) -> dict[str, int]: ...
 
     async def take_first_seen(self) -> dict[str, Any]: ...
+
+    async def take_for_home_assistant(self) -> dict[str, Any]: ...
 
 
 class StatePublisher(Protocol):
@@ -494,6 +505,8 @@ class StatePublisher(Protocol):
     def publish_receiver_events_entity(self, enabled: bool) -> None: ...
 
     def publish_receiver_event(self, event: Mapping[str, Any]) -> bool: ...
+
+    def publish_finding(self, event: Mapping[str, Any]) -> bool: ...
 
 
 def _hint(reason: str) -> str:
@@ -525,11 +538,13 @@ class ReceiverMonitor:
         *,
         interval: float = POLL_SECONDS,
         retry_interval: float = RETRY_SECONDS,
+        senders: Senders | None = None,
     ) -> None:
         self._source = source
         self._publisher = publisher
         self._interval = interval
         self._retry_interval = retry_interval
+        self._senders = senders
         self._available: bool | None = None  # None until the first poll
         self._state: dict[str, int | float | None] | None = None
         self._reason = ""
@@ -558,6 +573,7 @@ class ReceiverMonitor:
             findings = newer_data_findings(status) + storage_findings(status)
             state = state_from_status(status)
             status_events = status.get("first_seen_events")
+            details = status.get("home_assistant_details")
         except ReceiverUnavailable as exc:
             answered, self._answered = self._answered, False
             if answered and exc.cause.endswith("TimeoutError"):
@@ -605,6 +621,32 @@ class ReceiverMonitor:
         # leaves whatever was announced as it was.
         if status_events in (0, 1):
             await self._first_seen(status_events == 1)
+        if details in (0, 1) and self._senders is not None:
+            await self._tell_details(self._senders, details == 1)
+
+    async def _tell_details(self, senders: Senders, enabled: bool) -> None:
+        """Each sender as a device, and the new findings (``receiver_senders.py``)."""
+        if not enabled:
+            senders.show_none()
+            return
+        for _ in range(MAX_TAKES_PER_POLL):
+            # As with the events above: nothing is taken that cannot be handed on.
+            if not self._publisher.is_connected:
+                return
+            try:
+                taken = project_details(await self._source.take_for_home_assistant())
+            except ReceiverError as exc:
+                log.warning("the senders and new findings could not be read (%s)", exc.code)
+                return
+            except Exception:
+                log.exception("could not read the senders and new findings")
+                return
+            senders.show(taken)
+            lost = sum(not self._publisher.publish_finding(one) for one in taken.events)
+            if lost:
+                log.warning("%d message(s) about new findings lost: the broker went away", lost)
+            if not taken.pending:
+                return
 
     async def _first_seen(self, enabled: bool) -> None:
         """Offer or withdraw the event entity, then pass waiting events on."""
@@ -652,6 +694,8 @@ class ReceiverMonitor:
             self._publisher.publish_receiver_state(self._state)
         if self._events is not None:
             self._publisher.publish_receiver_events_entity(self._events)
+        if self._senders is not None:
+            self._senders.restate()
 
     def _went_offline(self, reason: str) -> None:
         """Record a failed poll: publish on the change, log when it is news.

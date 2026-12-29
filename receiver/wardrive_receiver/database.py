@@ -1353,6 +1353,16 @@ class _NewDevices:
             )
 
 
+@dataclasses.dataclass(slots=True)
+class InIndex:
+    """What the index has of a sender (:meth:`WardriveDatabase.senders_sync`)."""
+
+    last_data: str = ""
+    open_findings: int = 0
+    #: Devices of each group in what came lately.
+    heard: dict[str, int] = dataclasses.field(default_factory=dict)
+
+
 class WardriveDatabase:
     """Synchronous sqlite layer; callers run methods in Home Assistant's executor."""
 
@@ -1729,6 +1739,32 @@ class WardriveDatabase:
                 decisions.hold_sync(key, upload.id)
             put_into_index(db, decisions, keys)
         return keys
+
+    def new_findings_sync(self, keys: Collection[str]) -> list[dict[str, Any]]:
+        with self._read() as db:
+            return findings.new_ones(db, keys)
+
+    def senders_sync(self, since: datetime) -> dict[str, InIndex]:
+        """What each sender has here: its last data, its findings, what it heard ``since``."""
+        with self._read() as db:
+            senders = {
+                str(row[0]): InIndex(row[1])
+                for row in db.execute(
+                    "SELECT source_id,max(received_at) FROM uploads GROUP BY source_id"
+                )
+            }
+            for source_id, count in findings.count_by_sender(db).items():
+                senders.setdefault(source_id, InIndex()).open_findings = count
+            counts = db.execute(
+                """SELECT source_id,category,count(DISTINCT device_id) FROM uploads
+                   CROSS JOIN heard USING(upload_id) WHERE uploads.received_at>=?
+                   GROUP BY source_id,category""",
+                (_utc_iso(since.isoformat()),),
+            )
+            for source_id, category, count in counts:
+                heard, group = senders[str(source_id)].heard, group_of(category)
+                heard[group] = heard.get(group, 0) + count
+        return senders
 
     def findings_sync(self, **filters: Any) -> dict[str, Any]:
         with self._read() as db:

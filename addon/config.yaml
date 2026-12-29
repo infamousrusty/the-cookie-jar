@@ -160,6 +160,7 @@ options:
   receiver_remember_devices_days: 0
   receiver_trusted_proxies: []
   receiver_first_seen_events: false
+  receiver_home_assistant_details: false
   radio_enabled: false
   radio_machines: false
   radio_decoders: true
@@ -225,6 +226,9 @@ schema:
   # receiver has not seen before. Off by default: the recorder keeps events
   # for its own retention, outside the receiver's.
   receiver_first_seen_events: bool
+  # A Home Assistant device for each sender of the receiver, and an event for each new
+  # finding. Off by default for the same reason.
+  receiver_home_assistant_details: bool
   # The software radio: receives with an RTL-SDR stick, and never sends. The app
   # writes these options itself, when an administrator chooses under Radio.
   radio_enabled: bool

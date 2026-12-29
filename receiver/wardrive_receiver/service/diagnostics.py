@@ -111,6 +111,7 @@ def configuration(config: ServiceConfig) -> dict[str, dict[str, Any]]:
         "events": {
             "first_seen": config.events.first_seen,
             "max_per_upload": config.events.max_per_upload,
+            "home_assistant_details": config.events.home_assistant_details,
         },
     }
 

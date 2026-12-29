@@ -40,6 +40,8 @@ OF_THE_RECEIVER = {
         "quarantined",
         "integrity_warnings",
         "accepted_since_start",
+        "open_findings",
+        "open_findings_high",
     )
 }
 

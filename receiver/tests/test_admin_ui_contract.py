@@ -333,6 +333,8 @@ def test_the_mqtt_entities_follow_the_real_receiver(tmp_path):
         "quarantined": 0,
         "integrity_warnings": 0,
         "accepted_since_start": 0,
+        "open_findings": 0,
+        "open_findings_high": 0,
         # No retention run yet in this process: unknown, not "no problem".
         PROBLEM_KEY: None,
     }

@@ -109,6 +109,8 @@ In the add-on image it runs as an optional second service beside the bridge
 | `data_api.py` | The data routes on the same socket: read, review, download, delete, re-index, the map |
 | `searches.py` | Saved searches for the data views, in an owner-only JSON file |
 | `first_seen.py` | Opt-in first-seen device events: the install's HMAC key, the bounded queue the bridge takes them from |
+| `home.py` | Opt-in: how each sender is and which findings are new, in words that name nothing heard |
+| `detector.py` | Has every stored upload looked at by the detection modules, in the background |
 | `lookups.py` | Administrator-added lookup lists: fixed hosts, SHA-256 pinned, bounded fetch, owner-only JSON file |
 | `errors.py` | Why the receiver takes nothing now (`Refusal`: status, code and when to come back), and `AdminError`, the refusal shared by the socket's routes |
 | `diagnostics.py` | The support diagnostics document: every value in it is named there |
@@ -716,6 +718,7 @@ socket = "/run/wardrive-receiver/admin.sock"
 [events]
 first_seen = false            # default; first-seen device events for Home Assistant
 max_per_upload = 20           # 1 to 100; the rest are counted, not kept
+home_assistant_details = false # default; senders by name, and new findings
 ```
 
 `[events] first_seen` makes each accepted upload ask the index which of its
@@ -729,6 +732,11 @@ most 500 events wait; more are counted and reported as omitted. The status
 answer's `first_seen_events` (1 or 0) says whether they are produced.
 Published, they sit in Home Assistant's recorder outside this retention
 (`../docs/mqtt-topics.md`), which is why the switch is off by default.
+
+`[events] home_assistant_details` lets the bridge ask how each sender is and which findings
+are new (`home.py`, `POST /v1/home-assistant/take`; taking removes the findings). The answer
+has the senders' names, a state, a time and counts, and of a finding the rule and its ratings:
+nothing that was heard. The status answer's `home_assistant_details` says whether it is on.
 
 With `require_https` on, the service will not start unless it has a
 certificate or a trusted proxy: a listener that could never accept an upload is

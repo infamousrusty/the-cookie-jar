@@ -17,6 +17,7 @@ from typing import Any
 from ..database import WardriveDatabase
 from ..detection.decisions import Decisions
 from ..detection.store import MODULES
+from .home import FindingEvents
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,12 +47,14 @@ class Detector:
         read: Callable[..., Awaitable[Any]],
         change: Callable[..., Awaitable[Any]],
         has_room: Callable[[], bool] = lambda: True,
+        events: FindingEvents | None = None,
     ) -> None:
         self.decisions = decisions
         self._database = database
         self._read = read
         self._change = change
         self._has_room = has_room
+        self._events = events
         self._wanted = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self.health = {module.name: Health() for module in MODULES}
@@ -107,9 +110,13 @@ class Detector:
                     *(name, looked.upload.id, error),
                 )
         if self._database() is database:
-            await self._change(
+            keys = await self._change(
                 database.store_findings_sync, looked.upload, looked.found, self.decisions
             )
+            if self._events is not None and keys:
+                self._events.add(
+                    await self._read(database.new_findings_sync, keys), datetime.now(UTC)
+                )
         self.last_run = datetime.now(UTC).isoformat(timespec="seconds")
         return True
 

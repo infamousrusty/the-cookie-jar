@@ -173,3 +173,4 @@ nav:
       - 0093 What the app's own devices hear can be kept: architecture/decisions/0093-what-the-apps-own-devices-hear-can-be-kept.md
       - 0094 One record for each device, and ten kinds: architecture/decisions/0094-one-record-for-each-device-and-ten-kinds.md
       - 0095 Findings come from modules that look at each upload: architecture/decisions/0095-findings-come-from-modules-that-look-at-uploads.md
+      - 0096 Each sender is a device in Home Assistant: architecture/decisions/0096-each-sender-is-a-device-in-home-assistant.md

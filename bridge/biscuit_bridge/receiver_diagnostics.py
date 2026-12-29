@@ -113,7 +113,11 @@ _SECTIONS: dict[str, dict[str, Check]] = {
         "remember_devices_days": _count,
         "quarantine_days": _count,
     },
-    "events": {"first_seen": _flag, "max_per_upload": _count},
+    "events": {
+        "first_seen": _flag,
+        "max_per_upload": _count,
+        "home_assistant_details": _flag,
+    },
     "process": {
         "uptime_seconds": _count,
         "accepted_since_start": _count,

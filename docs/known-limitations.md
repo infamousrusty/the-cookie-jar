@@ -74,8 +74,9 @@ reported [in private](https://github.com/infamousrusty/the-cookie-jar/blob/main/
 - **They only listen.** Their attacks are not in the app.
 - **ESP32 Marauder and Bruce** are recognised and cannot be added: the app cannot read
   what they find.
-- **They have no entities** in Home Assistant and publish nothing over MQTT. What they hear
-  is kept only where that is switched on under **Upload nodes**.
+- **They have no entities of their own** in Home Assistant. What they hear is kept only where
+  that is switched on under **Upload nodes**. A board that is kept there can be one of the
+  receiver's senders in Home Assistant (`receiver_home_assistant_details`), with counts only.
 - **A board and a Biscuit do not share the work** in one step. Start each on its own page.
 - **A board on a cable has to be there when the app starts**, or Home Assistant does not
   start the app. Take it off the list `board_ports` before you unplug it for good.

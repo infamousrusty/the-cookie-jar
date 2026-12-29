@@ -183,7 +183,11 @@ def test_the_shape_is_exactly_this(tmp_path):
         "remember_devices_days": 0,
         "quarantine_days": 14,
     }
-    assert document["events"] == {"first_seen": False, "max_per_upload": 20}
+    assert document["events"] == {
+        "first_seen": False,
+        "max_per_upload": 20,
+        "home_assistant_details": False,
+    }
     assert set(document["process"]) == {
         "uptime_seconds",
         "accepted_since_start",

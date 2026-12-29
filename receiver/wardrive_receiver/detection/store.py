@@ -47,6 +47,40 @@ def next_upload(db: sqlite3.Connection) -> Upload | None:
     return Upload(row["upload_id"], source, str(row["source_name"] or source), row["received_at"])
 
 
+def new_ones(db: sqlite3.Connection, keys: Iterable[str]) -> list[dict[str, Any]]:
+    """Those that rest on one upload and that nobody has said anything about.
+
+    How they are rated, and nothing that was heard (``service/home.py``).
+    """
+    rows = db.execute(
+        """SELECT rule,verdict,severity,impact,quality,confidence,received_at,
+           (SELECT source_name FROM finding_said WHERE finding_id=findings.id) AS sender
+           FROM findings WHERE key IN (SELECT value FROM json_each(?))
+           AND uploads=1 AND status='new' ORDER BY severity DESC,confidence DESC""",
+        (json.dumps(sorted(keys)),),
+    )
+    return [
+        {
+            **dict(row),
+            "title": RULES[row["rule"]].title,
+            "severity": GRADES[row["severity"]].value,
+            "impact": GRADES[row["impact"]].value,
+        }
+        for row in rows
+        if row["rule"] in RULES
+    ]
+
+
+def count_by_sender(db: sqlite3.Connection) -> dict[str, int]:
+    """How many open findings each sender has a part in."""
+    rows = db.execute(  # nosemgrep
+        "SELECT source_id,count(DISTINCT finding_id) FROM finding_said JOIN findings "
+        f"ON findings.id=finding_id WHERE status IN ({_MARKS}) GROUP BY source_id",  # nosec B608
+        OPEN,
+    )
+    return {str(source_id): count for source_id, count in rows}
+
+
 def count_waiting(db: sqlite3.Connection) -> int:
     row = db.execute(
         """SELECT count(*) FROM uploads WHERE record_count>0 AND NOT EXISTS (SELECT 1

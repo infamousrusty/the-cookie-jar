@@ -321,6 +321,7 @@ def test_diagnostics_say_whether_events_are_on(tmp_path):
     assert diagnostics.configuration(config)["events"] == {
         "first_seen": True,
         "max_per_upload": 7,
+        "home_assistant_details": False,
     }
 
 

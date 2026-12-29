@@ -155,7 +155,8 @@ if ! jq -r --arg data_dir "${data_dir}" --arg socket "${admin_socket}" \
   "",
   "[events]",
   # Absent from an options file written before the option existed: off.
-  "first_seen = \(if has("receiver_first_seen_events") then .receiver_first_seen_events | bool else "false" end)"
+  "first_seen = \(if has("receiver_first_seen_events") then .receiver_first_seen_events | bool else "false" end)",
+  "home_assistant_details = \(if has("receiver_home_assistant_details") then .receiver_home_assistant_details | bool else "false" end)"
 ' "${options}" >"${tmp}"; then
   refuse options_unusable "the receiver options in ${options} are not usable"
 fi

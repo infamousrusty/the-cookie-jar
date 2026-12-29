@@ -60,6 +60,13 @@ back as new. That is in `finding_decisions.json`, which is in a backup of the ap
 cannot be read, the page says so, nothing can be decided, and uploads are deleted by age as
 all others.
 
+## In Home Assistant
+
+How many findings are open, and how many of those are of high severity, are two sensors of the
+receiver's device. With the option `receiver_home_assistant_details` each new finding is an event
+as well, which an automation can act on: [the messages and an
+example](mqtt-topics.md#senders-and-new-findings-opt-in).
+
 ## When an update brings other rules
 
 Then all uploads that are still there are looked at again, the oldest first, and the page says

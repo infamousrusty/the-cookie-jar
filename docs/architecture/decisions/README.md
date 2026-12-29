@@ -81,3 +81,4 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0093 | [What the app's own devices hear can be kept, in one archive with everything else](0093-what-the-apps-own-devices-hear-can-be-kept.md) | accepted | 2026-12-29 |
 | 0094 | [The index has one record for each device, and sorts everything into ten kinds](0094-one-record-for-each-device-and-ten-kinds.md) | accepted | 2026-12-29 |
 | 0095 | [Findings come from modules that look at each upload, and say why](0095-findings-come-from-modules-that-look-at-uploads.md) | accepted | 2026-12-29 |
+| 0096 | [Each sender is a device in Home Assistant, if somebody wants that](0096-each-sender-is-a-device-in-home-assistant.md) | accepted | 2026-12-29 |

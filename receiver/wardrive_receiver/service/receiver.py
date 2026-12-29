@@ -41,6 +41,7 @@ from urllib.parse import parse_qsl, urlencode
 
 from .. import lines
 from ..database import (
+    InIndex,
     NewerIndexError,
     ObservationChanged,
     WardriveDatabase,
@@ -49,6 +50,7 @@ from ..database import (
 )
 from ..detection.decisions import FILE as DECISIONS
 from ..detection.decisions import Decisions, TooMany, Unreadable
+from ..detection.model import Grade
 from ..detection.store import catalogue
 from ..exchange import EVIDENCE, SHARE_SAFE, evidence, share_safe
 from ..exports import FORMATS, Stamp, write_export
@@ -61,7 +63,7 @@ from ..security import (
     SourceTokenRegistry,
     generate_token,
 )
-from . import diagnostics, lookups, room, searches
+from . import diagnostics, home, lookups, room, searches
 from .archive import ArchiveStore
 from .certificate import describe
 from .detector import Detector
@@ -79,6 +81,7 @@ from .errors import (
 from .first_seen import KEY_FILE as FIRST_SEEN_KEY
 from .first_seen import FirstSeenEvents
 from .hold import Hold
+from .home import FindingEvents
 from .live import MAX_BATCH_BYTES, Live, LiveRefused, Session, Taken
 from .lookups import Fetch, LookupLists
 from .rebuild import Rebuild, discard_sync, settle_sync
@@ -297,13 +300,17 @@ class Receiver:
             describe=lambda line: About(**self._db.describe(line)) if self._db else About(),
         )
         #: What the detection modules make of it, and what people decide about that.
+        self._finding_events = FindingEvents() if config.events.home_assistant_details else None
         self.detector = Detector(
             Decisions(self._data_dir / DECISIONS),
             database=lambda: self._db if self._no_index is None else None,
             read=lambda function, *args: self._ask_in(self._checkers, function, *args),
             change=self._run,
             has_room=lambda: room.free_bytes(self._data_dir) >= room.LOOKING,
+            events=self._finding_events,
         )
+        # The names of the app's own devices that sent something since the start.
+        self._own: dict[str, str] = {}
         self._erasing: asyncio.Task[None] | None = None
         self._checking: asyncio.Task[None] | None = None
         self._looking: asyncio.Task[None] | None = None
@@ -1126,6 +1133,7 @@ class Receiver:
         source_id = hashlib.sha256(f"app\0{kind}\0{one}".encode()).hexdigest()[:16]
         first = {"schema": lines.SCHEMA, "v": lines.VERSION, "t": lines.HELLO, "session": key}
         session = await self.live.join(source_id, name, first)
+        self._own[source_id] = name
         taken = await self.take_live(session, number, batch)
         return session.next, taken
 
@@ -1639,6 +1647,7 @@ class Receiver:
                 # All of it is being looked over now (:meth:`_look`). Why wait for that?
                 is_damaged = is_damage(err)
         free = await self._ask(room.free_bytes, self._data_dir)
+        open_findings = stats.get("open_findings")
         return {
             "newer": {
                 item.part: {"found": item.found, "known": item.known} for item in self._newer
@@ -1670,6 +1679,12 @@ class Receiver:
             # 1 while first-seen events are produced; the bridge offers the
             # Home Assistant event entity only then.
             "first_seen_events": 1 if self._first_seen is not None else 0,
+            # The same for the devices of the senders and the events of new findings.
+            "home_assistant_details": 1 if self._finding_events is not None else 0,
+            "open_findings": None if open_findings is None else sum(open_findings.values()),
+            "open_findings_high": (
+                None if open_findings is None else open_findings.get(Grade.HIGH.value, 0)
+            ),
             # What a sender checks this receiver by. Read each time: it can be renewed.
             "certificate": await self._ask(
                 describe, self.config.ingest.tls_cert, self.config.ingest.certificate
@@ -1681,6 +1696,33 @@ class Receiver:
         if self._first_seen is None:
             return {"events": [], "omitted": 0, "pending": 0}
         return self._first_seen.take()
+
+    async def take_for_home_assistant(self) -> dict[str, Any]:
+        """Every sender as it is now, and the new findings that wait (``home.py``)."""
+        if self._finding_events is None:
+            return {"senders": [], "findings": {"events": [], "omitted": 0, "pending": 0}}
+        now = datetime.now(UTC)
+        indexed = await self._ask(self.database.senders_sync, now - home.RECENT)
+        sources = [
+            *self._registry.list_sources(),
+            *(
+                {"source_id": source_id, "name": name, "enabled": True, "is_own": True}
+                for source_id, name in self._own.items()
+            ),
+        ]
+        within = home.RECENT.total_seconds()
+        return {
+            "senders": [
+                home.sender(
+                    source,
+                    indexed.get(source["source_id"]) or InIndex(),
+                    self.live.now(source["source_id"], within),
+                    now,
+                )
+                for source in sources
+            ],
+            "findings": self._finding_events.take(),
+        }
 
     async def diagnostics(self) -> dict[str, Any]:
         """A support document: settings, versions, counts and sizes only.

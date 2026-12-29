@@ -202,6 +202,10 @@ _STATUS_FIELDS = (
     "quarantined",
     # 1 while the receiver produces first-seen events, else 0.
     "first_seen_events",
+    # The same for a device of Home Assistant for each sender, and for new findings.
+    "home_assistant_details",
+    "open_findings",
+    "open_findings_high",
 )
 
 # What a newer release of the app can have written, by the receiver's name for it
@@ -511,6 +515,13 @@ class ReceiverAdmin:
         it. Polled, so quiet like :meth:`status`.
         """
         return await self._call("POST", "/v1/events/first-seen/take", quiet=True)
+
+    async def take_for_home_assistant(self) -> dict[str, Any]:
+        """The senders as they are and the new findings, taken like the events above.
+
+        The raw answer: :func:`receiver_senders.project` rebuilds it.
+        """
+        return await self._call("POST", "/v1/home-assistant/take", quiet=True)
 
     async def keep(
         self,

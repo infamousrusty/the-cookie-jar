@@ -69,6 +69,8 @@ READS = {
     "finding_sync": {"key": key_of(TWIN.id, "one")},
     "findings_sync": {},
     "look_for_findings_sync": {},
+    "new_findings_sync": {"keys": [key_of(TWIN.id, "one")]},
+    "senders_sync": {"since": datetime(2030, 1, 1, tzinfo=UTC)},
     "export_observations_sync": {},
 }
 # ``_stored_version_sync`` is asked at the start only, before there is an index to read.

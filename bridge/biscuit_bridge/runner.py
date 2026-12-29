@@ -22,6 +22,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
+from pathlib import Path
 from typing import Any
 
 from . import audit
@@ -59,6 +60,7 @@ from .parser import (
 )
 from .preflight import Finding
 from .receiver_entities import ReceiverMonitor, StatusSource
+from .receiver_senders import Senders
 from .scan_state import ELSEWHERE, ScanState
 from .sighting import OBSERVATIONS, Observation, Policy, sighting
 from .stops import MAY_STILL_RUN, STOP_LIMIT, STOP_NOT_CONFIRMED, OwedStops
@@ -181,8 +183,12 @@ class Runner:
         self._host_findings = host_findings
         # The upload receiver's counters as Home Assistant entities; only when
         # the receiver is switched on (see receiver_entities).
+        announced = cfg.receiver.announced
+        self._senders = Senders(Path(announced), pub) if announced else None
         self._receiver = (
-            ReceiverMonitor(receiver_status, pub) if receiver_status is not None else None
+            ReceiverMonitor(receiver_status, pub, senders=self._senders)
+            if receiver_status is not None
+            else None
         )
         # Each command with who it comes from, what may still stand against it
         # when its turn comes (``carry_out``) and, when somebody waits for its
@@ -450,6 +456,9 @@ class Runner:
         self.pub.publish_scan_state(self.scan.key)
         if self._receiver is not None:
             self._receiver.restate()
+        elif self._senders is not None:
+            # There is no receiver any more: what it had announced is taken back.
+            self._senders.show_none()
 
     async def _teardown(self) -> None:
         """Let go of the Biscuit, then of the broker. Neither may hold up the end."""

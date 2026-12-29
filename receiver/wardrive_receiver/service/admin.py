@@ -38,6 +38,7 @@ _SOURCE_ID = re.compile(r"[0-9a-f]{16}")
 _MAX_BODY_BYTES = 16 * 1024
 _BEGIN_BACKUP, _END_BACKUP = "/v1/backup/begin", "/v1/backup/end"
 _TAKE_FIRST_SEEN = "/v1/events/first-seen/take"
+_TAKE_FOR_HOME = "/v1/home-assistant/take"
 _DIAGNOSTICS = "/v1/diagnostics"
 LIVE = "/v1/live"
 
@@ -78,7 +79,7 @@ def _source_id(request: web.Request) -> str:
 
 def _changes_something(request: web.Request) -> bool:
     """Whether a request changes a file, if only to record that it was made."""
-    if request.path in (_BEGIN_BACKUP, _END_BACKUP, _TAKE_FIRST_SEEN):
+    if request.path in (_BEGIN_BACKUP, _END_BACKUP, _TAKE_FIRST_SEEN, _TAKE_FOR_HOME):
         return False
     return request.method != "GET" or request.path == _DIAGNOSTICS
 
@@ -116,6 +117,10 @@ async def get_diagnostics(request: web.Request) -> web.Response:
 async def take_first_seen(request: web.Request) -> web.Response:
     # POST: taking removes what is handed over.
     return web.json_response(request.app[RECEIVER].take_first_seen())
+
+
+async def take_for_home_assistant(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[RECEIVER].take_for_home_assistant())
 
 
 async def begin_backup(request: web.Request) -> web.Response:
@@ -222,6 +227,7 @@ def build_admin_app(receiver: Receiver) -> web.Application:
     app.router.add_post(_END_BACKUP, end_backup)
     app.router.add_post("/v1/retention/run", run_retention)
     app.router.add_post(_TAKE_FIRST_SEEN, take_first_seen)
+    app.router.add_post(_TAKE_FOR_HOME, take_for_home_assistant)
     app.router.add_get(LIVE, get_live)
     app.router.add_post(LIVE, add_live)
     app.router.add_get("/v1/sources", list_sources)

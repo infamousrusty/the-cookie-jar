@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -147,6 +147,17 @@ class Shown:
         }
         while len(self._items) > MAX_SHOWN:
             self._items.popitem(last=False)
+
+    def count(self, source_id: str, within: float) -> dict[str, int]:
+        """The devices of each group that a sender heard within so many seconds."""
+        since = self._clock() - within
+        return dict(
+            Counter(
+                item["group"]
+                for item in self._items.values()
+                if item["source_id"] == source_id and item["last"] >= since
+            )
+        )
 
     def forget(self, source_id: str) -> None:
         """Somebody deleted what a sender had sent."""

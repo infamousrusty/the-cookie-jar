@@ -22,6 +22,8 @@ Authoritative topic layout for the fleet. All topics are rooted at
 | `biscuit/<node_id>/receiver/status` | node→HA | 1 | yes | `online` / `offline`: whether the upload receiver answers the bridge's polls with its counters; a single answer that is late does not count (only with the receiver switched on) |
 | `biscuit/<node_id>/receiver/state` | node→HA | 1 | yes | JSON: the upload receiver's counters (see below) |
 | `biscuit/<node_id>/receiver/first_seen` | node→HA | 1 | no | JSON: one first-seen device event (opt-in, off by default; see below) |
+| `biscuit/<node_id>/receiver/senders/<id>/state` | node→HA | 1 | yes | JSON: how one sender of the receiver is, and how much it heard (opt-in, off by default; see below) |
+| `biscuit/<node_id>/receiver/finding` | node→HA | 1 | no | JSON: one new finding (the same option) |
 
 ### BT observation payload
 
@@ -143,6 +145,8 @@ is not answering) and publishes them when they change.
                                  // a second copy. An index that was replaced is not one
   "integrity_warnings": 0,
   "accepted_since_start": 7,     // resets to 0 when the receiver restarts
+  "open_findings": 4,            // findings that nobody has settled yet; null while the
+  "open_findings_high": 1,       // index cannot be read. And those of high severity
   "retention_problem": 0         // 1: the last retention run left something
                                  // undeleted that was due; null: no run yet
 }
@@ -197,6 +201,81 @@ many).
 keeps event entity history for its own period (`purge_keep_days`, 10 days by
 default), and deleting an upload in the receiver does not delete the events it
 caused. That is why the option is off by default.
+
+### Senders and new findings (opt-in)
+
+Off by default. With the app option `receiver_home_assistant_details` on, each device
+that sends to the receiver is a device in Home Assistant with the name that it has under
+**Upload nodes**, and so is each of the app's own devices that is kept there, once it has
+sent something:
+
+```jsonc
+// biscuit/<node_id>/receiver/senders/<id>/state, retained, when it changes
+{
+  "state": "connected",                      // see below
+  "last_data": "2026-10-12T00:01:00+00:00",  // to the minute, or null
+  "open_findings": 1,                        // those that its data has a part in
+  "trackers": 0, "cameras": 0, "tools": 0,   // devices heard in the last hour,
+  "trouble": 0, "air_and_sea": 0, "mesh": 0, // by the groups of the app's pages
+  "home": 3, "personal": 41, "networks": 12, "unknown": 2
+}
+```
+
+| `state` | What it means |
+|---|---|
+| `connected` | It sends live, and heard something within the last hour |
+| `connected, hears nothing` | It is there, and nothing came from it for an hour. That is no proof that there is nothing: the radio may be off, or the aerial loose |
+| `sent within the hour` | Not connected. Its last file or live data came within the last hour |
+| `quiet` | Nothing came for more than an hour. Whether it is switched off or only has nothing to send, the receiver cannot know |
+| `nothing sent yet` | It was added and has not sent anything that is still kept |
+| `switched off` | An administrator does not let it send now |
+
+"In the last hour" is by when the data came: a drive of yesterday that is uploaded now
+counts now. While a device sends live, what is stored and what is only shown overlap, and the
+greater of the two numbers is given, so it can be a little low.
+
+A **new finding** is one message, not retained:
+
+```json
+{
+  "event_type": "finding",
+  "rule": "wifi.open-twin",
+  "title": "Open network with the name of a protected one",
+  "verdict": "suspicious",
+  "severity": "medium", "impact": "high", "quality": "scan",
+  "confidence_percent": 45,
+  "sender": "Van",
+  "received_at": "2026-10-12T00:01:00+00:00"
+}
+```
+
+It says which rule it is and how it is rated ([Findings](findings.md)). What was seen stands on
+the app's page only. A finding is announced once, when the first upload speaks for it and
+if that came within the last hour: after an update brought other rules, or when the index is
+made anew, nothing is announced again. At most 200 wait in the receiver's memory, and
+the rest are one `{"event_type": "findings_omitted", "count": N}`.
+
+**What it gives away.** No address, network name or position is in any of it. The names of the
+senders are, so do not name one after a person if others can read your broker. Counts by the
+hour say when somebody was out with a phone. Home Assistant's recorder keeps all of it for its
+own period, and deleting an upload does not delete it there. That is why it is off by default.
+
+An automation for a finding that deserves a look:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: event.biscuit_node_01_receiver_finding
+conditions:
+  - "{{ trigger.to_state.attributes.severity == 'high' }}"
+actions:
+  - action: notify.persistent_notification
+    data:
+      title: "{{ trigger.to_state.attributes.title }}"
+      message: >-
+        From {{ trigger.to_state.attributes.sender }}, confidence
+        {{ trigger.to_state.attributes.confidence_percent }} %. Open the app's Findings page.
+```
 
 ## Connection behaviour
 
@@ -409,7 +488,8 @@ device, "<node name> upload receiver", linked to the node's device:
   run did not finish, so that an automation can raise an alert: data kept past
   its period is the one condition here that is an obligation, not a statistic.
 - `homeassistant/sensor/biscuit_<node_id>/receiver_<key>/config` for `uploads`,
-  `observations`, `nodes`, `archive_bytes`, `archive_used_percent`, and as
+  `observations`, `nodes`, `archive_bytes`, `archive_used_percent`,
+  `open_findings`, `open_findings_high`, and as
   diagnostics `quarantined`, `integrity_warnings` and `accepted_since_start`.
 
 The sensors are available only while both the bridge and the receiver are up.
@@ -422,6 +502,20 @@ While the receiver reports first-seen events on, the bridge also announces
 entity "New device seen" with the event types `device_detected` and
 `devices_omitted`, available under the same two conditions. When the receiver
 reports them off, the bridge withdraws it with an empty retained message.
+
+While the receiver reports senders and findings on, the bridge announces
+
+- `homeassistant/device/biscuit_<node_id>/sender_<id>/config`: a sender with all its
+  sensors in one message (Home Assistant's *device discovery*), linked to the receiver's
+  device, and
+- `homeassistant/event/biscuit_<node_id>/receiver_finding/config`: the `event` entity
+  "New finding" with the event types `finding` and `findings_omitted`.
+
+An entity of a sender gets its id from the sender's name, such as `sensor.van_networks`.
+A sender that was removed, all of them when the option or the receiver is switched off, are
+withdrawn with empty retained messages. The bridge may not read discovery topics, so it
+remembers in `/data/senders-announced.json` what it has announced. One of the app's own devices
+that has not been heard since the app started stays announced for 30 days.
 
 Route 1 (ESPHome) nodes create their own entities via the native API; the MQTT
 discovery entries above are produced by the Route 2 (BLE↔MQTT) bridge.

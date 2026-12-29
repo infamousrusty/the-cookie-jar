@@ -184,6 +184,17 @@ configuration:
       address, network name or position. Home Assistant's recorder keeps
       these events for its own history period, which the receiver's retention
       does not shorten or delete.
+  receiver_home_assistant_details:
+    name: Show senders and new findings in Home Assistant
+    description: >-
+      Off by default. When on, each device that sends to the receiver becomes
+      a device in Home Assistant: whether it is connected, when its last data
+      came, its open findings, and how many trackers, cameras, networks and so
+      on it heard within the last hour. New findings become events of a "New
+      finding" entity. The names you gave the senders are published, but no
+      address, network name or position. Home Assistant's recorder keeps this
+      for its own history period, which the receiver's retention does not
+      shorten or delete.
   radio_enabled:
     name: Switch the radio on
     description: >-

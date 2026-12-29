@@ -98,6 +98,9 @@ class ReceiverConfig:
     # Where the app remembers which of its own devices are to be kept there
     # (recorder.py, ADR-0093). Empty: none can be.
     keeping: str = ""
+    # Where it is remembered which senders Home Assistant was told of
+    # (receiver_senders.py). Set also while the receiver is off: they are taken back then.
+    announced: str = ""
 
 
 @dataclass
@@ -355,7 +358,10 @@ def load(path: str | None = None) -> BridgeConfig:
     keeping = r.get("keeping", "")
     if not isinstance(keeping, str) or (keeping and not Path(keeping).is_absolute()):
         raise ValueError("receiver.keeping must be an absolute path")
-    cfg.receiver = ReceiverConfig(admin_socket=admin_socket, keeping=keeping)
+    announced = r.get("announced", "")
+    if not isinstance(announced, str) or (announced and not Path(announced).is_absolute()):
+        raise ValueError("receiver.announced must be an absolute path")
+    cfg.receiver = ReceiverConfig(admin_socket=admin_socket, keeping=keeping, announced=announced)
 
     radio = data.get("radio", {})
     offered = radio.get("offered", False)

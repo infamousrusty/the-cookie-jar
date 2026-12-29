@@ -31,6 +31,7 @@ from typing import Any
 
 from .. import lines
 from ..files import fsync_directory
+from .home import LiveNow
 from .shown import About, Shown
 
 _LOGGER = logging.getLogger(__name__)
@@ -497,6 +498,16 @@ class Live:
             cut()
 
     # -- showing ---------------------------------------------------------------------
+
+    def now(self, source_id: str, within: float) -> LiveNow:
+        """How a sender is, with the devices that it heard within so many seconds."""
+        its = [one for one in self._sessions.values() if one.source_id == source_id]
+        last = max((one.last for one in its), default=None)
+        return LiveNow(
+            is_connected=any(one.is_connected for one in its),
+            last_age=None if last is None else time.monotonic() - last,
+            heard=self.shown.count(source_id, within),
+        )
 
     def snapshot(self, run: str = "", number: int = 0) -> dict[str, Any]:
         """Who sends, and what was heard since ``number`` (``shown.py``). Ages are in seconds."""

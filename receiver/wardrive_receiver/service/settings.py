@@ -104,12 +104,14 @@ class AdminConfig:
 
 @dataclass(frozen=True, slots=True)
 class EventsConfig:
-    """First-seen device events for Home Assistant (``first_seen.py``)."""
+    """What Home Assistant is told of single devices, senders and findings."""
 
     # Off by default: once published, Home Assistant's recorder keeps the
     # events for its own retention, outside this service's.
     first_seen: bool = False
     max_per_upload: int = 20
+    # The same for a device for each sender, and for new findings (``home.py``).
+    home_assistant_details: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,12 +298,15 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
     if len(str(socket_path).encode()) > MAX_SOCKET_PATH_BYTES:
         raise ConfigError(f"admin.socket path is longer than {MAX_SOCKET_PATH_BYTES} bytes")
 
-    events = _table(raw, "events", {"first_seen", "max_per_upload"})
+    events = _table(raw, "events", {"first_seen", "max_per_upload", "home_assistant_details"})
     events_defaults = EventsConfig()
     events_config = EventsConfig(
         first_seen=_bool(events, "events", "first_seen", events_defaults.first_seen),
         max_per_upload=_int(
             events, "events", "max_per_upload", events_defaults.max_per_upload, 1, 100
+        ),
+        home_assistant_details=_bool(
+            events, "events", "home_assistant_details", events_defaults.home_assistant_details
         ),
     )
 
