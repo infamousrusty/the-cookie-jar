@@ -195,9 +195,10 @@ def _make_tables(db: sqlite3.Connection) -> None:
     """Make them all, in place of what a first start left that an earlier release did not finish."""
     there = "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
     for (name,) in db.execute(there).fetchall():
-        if db.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone():
+        quoted = '"' + name.replace('"', '""') + '"'
+        if db.execute(f"SELECT 1 FROM {quoted} LIMIT 1").fetchone():  # nosec B608 - quoted above
             raise OldIndexError("the index does not say which version it has")
-        db.execute(f'DROP TABLE "{name}"')
+        db.execute(f"DROP TABLE {quoted}")
     for name, columns in TABLES.items():
         db.execute(f"CREATE TABLE {name} {columns}")
 

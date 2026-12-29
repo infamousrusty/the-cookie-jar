@@ -94,13 +94,18 @@ class Rebuild:
         self.uploads = len(entries)
         self._entries = iter(entries)
 
+    def _begun(self) -> WardriveDatabase:
+        if self._database is None:
+            raise RuntimeError("the new index has not been begun")
+        return self._database
+
     def index_some_sync(self, seconds: float) -> bool:
         """Index uploads for so long, and one at least. Return whether all are done."""
-        assert self._database is not None
+        database = self._begun()
         until = time.monotonic() + seconds
         for entry in self._entries:
             try:
-                unplaced = self._database.index_entry_sync(self._archive.root, entry)
+                unplaced = database.index_entry_sync(self._archive.root, entry)
                 if unplaced is None:
                     self.failed += 1
                 else:
@@ -120,24 +125,24 @@ class Rebuild:
         return True
 
     def take_over_sync(self, cutoff: datetime) -> dict[str, int]:
-        assert self._database is not None
+        database = self._begun()
         if not self._index.exists():
             # Nobody can say what was in it.
-            taken = {"parts_unread": 1, "annotations": self._database.annotated_sync()}
+            taken = {"parts_unread": 1, "annotations": database.annotated_sync()}
         else:
             # One that cannot be read was moved aside when its upload was indexed.
             written_on = {e for e in self._archive.entries_sync() if is_written_on(e)}
             filed = {entry.name for entry in written_on if (entry / FILE).is_file()}
             in_doubt = {entry.name for entry in written_on} - filed
-            taken = self._database.take_over_sync(self._index, cutoff, filed, in_doubt)
+            taken = database.take_over_sync(self._index, cutoff, filed, in_doubt)
         return {**taken, "not_taken_over": taken.get("not_taken_over", 0) + self._unplaced}
 
     def finish_sync(self) -> None:
         """Put the new index in the place of the old one, if it is whole and in its file."""
-        assert self._database is not None
-        if not self._database.empty_log_sync():
+        database = self._begun()
+        if not database.empty_log_sync():
             raise sqlite3.DatabaseError("the end of the new index is not in its file")
-        if (problem := self._database.look_over_sync()) != "ok":
+        if (problem := database.look_over_sync()) != "ok":
             raise sqlite3.DatabaseError(f"the new index is damaged: {problem}")
         ready = _beside(self._index, ".ready")
         new = _beside(self._index, ".new")

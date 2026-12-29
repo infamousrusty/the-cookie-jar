@@ -159,10 +159,8 @@ so an administrator can still see that two exports asked for the same, and can c
 text that they know. Entries of earlier releases are changed in the same way at the start. If
 the key cannot be read, the filter says `unknown`.
 
-**An entry is deleted after 12 months**, by the same run that deletes the uploads. That is as
-long as the audit log of the commands is kept
-([ADR-0039](0039-keep-what-grows-within-limits-and-say-when-the-app-hangs.md)). One with a time
-that is still to come, from a clock that was wrong, goes with the first one after it.
+**An entry is deleted after 12 months**, by the same run that deletes the uploads. One
+with a time that is still to come, from a clock that was wrong, goes with the first one after it.
 
 ### How it is tested
 
