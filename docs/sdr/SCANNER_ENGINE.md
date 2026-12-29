@@ -64,6 +64,25 @@ A profile has at most 100,000 channels in all its ranges, and a scan at most 20,
 
 A scan works with the profile and the bookmarks as they were when it was started.
 
+### Ready-made profiles
+
+The page **Scanner** offers what a radio is mostly wanted for, with the frequencies of the
+United Kingdom. None starts by itself. **Use** opens a new profile that is filled in already.
+
+| For | Through | How |
+| --- | --- | --- |
+| FM stations | 87.5 to 108 MHz | 11 tunings; 5 seconds with each station |
+| Weather stations and sensors | 433.92 or 868.3 MHz | the [decoder](DECODER_PLUGINS.md) `rtl433`, without moving |
+| Weather balloons and satellites | 137 to 138 and 401 to 406 MHz | 4 tunings; that something is heard, and nothing decoded |
+| Aircraft | 1090 MHz | the decoder `adsb`, without moving |
+| Remote controls and sensors | 433.05 to 434.79 MHz, and another one for 868 to 869.7 MHz | 1 tuning each, so short signals are heard too |
+| Everything | 25 to 1,700 MHz | 873 tunings; an overview, in which most short signals are missed |
+
+The tunings are those of an RTL-SDR stick at 2.4 million samples a second. One radio does one
+of these at a time. While a scan goes on, its card says where it is, how much it hears at once,
+and how much of everything it has heard; the page **Receivers** says from where to where each
+radio hears at this moment.
+
 ## 3. What counts as a signal
 
 **The bar.** A signal is what is `above_noise_db` above the noise in one point of the

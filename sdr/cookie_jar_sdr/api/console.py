@@ -47,6 +47,7 @@ OWN: Final = (
         "radio.js",
     ),
     *(
+        "ready.js",
         "receivers.js",
         "recording.js",
         "recordings.js",

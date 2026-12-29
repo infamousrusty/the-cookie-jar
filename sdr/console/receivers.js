@@ -6,7 +6,7 @@ import { button, formatNumber, formatTime, h, once, placeholder, render, setText
 import { errorText } from "./errors.js";
 import { toPage } from "./place.js";
 import { decidesGain } from "./radio.js";
-import { formatFrequency, formatLevel, formatWidth } from "./scale.js";
+import { bandOf, formatFrequency, formatLevel, formatWidth } from "./scale.js";
 
 const STATES = {
   found: ["found, not in service", "warn"],
@@ -56,7 +56,7 @@ export function facts(names) {
 }
 
 const FACTS = [
-  "Hardware", "Connection", "Antenna", "Frequency", "Sample rate", "Gain", "In use", "Level", "Tuner", "Lost samples", "Processor", "Last seen",
+  "Hardware", "Connection", "Antenna", "Frequency", "Hears", "Sample rate", "Gain", "In use", "Level", "Tuner", "Lost samples", "Processor", "Last seen",
 ];
 
 /** The page. Gives a function that leaves it. */
@@ -134,6 +134,7 @@ function card(id, app) {
       about.set("Connection", [node(device.node_id), "driver " + device.driver].filter(Boolean).join(", "));
       about.set("Antenna", device.antenna);
       about.set("Frequency", running ? formatFrequency(configuration.centre_hz) : "");
+      about.set("Hears", running ? bandOf(configuration) : "");
       about.set("Sample rate", running ? formatWidth(configuration.sample_rate_sps, "S/s") : "");
       about.set("Gain", running ? gainOf(configuration, capabilities) : "");
       about.set("In use", holderOf(lease, app.me, here));

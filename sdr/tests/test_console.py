@@ -16,7 +16,9 @@ from pathlib import Path
 import msgspec
 import numpy as np
 import pytest
+from air import configuration, profile
 from bench import CONSOLE, platform, run
+from samples import DEVICE, START
 from test_frames import AUDIO, SPECTRUM
 
 from cookie_jar_sdr.api.console import OWN, SHARED, Console
@@ -35,8 +37,11 @@ from cookie_jar_sdr.contracts import (
 from cookie_jar_sdr.contracts.activity import DECODER_REASONS, RECORDING_REASONS, RecordingState
 from cookie_jar_sdr.contracts.frames import numbered
 from cookie_jar_sdr.contracts.scanning import REASONS
+from cookie_jar_sdr.hardware import rtl2832u
+from cookie_jar_sdr.interface.catalogue import ProfileDraft
 from cookie_jar_sdr.kinds import KINDS
 from cookie_jar_sdr.runtime import ConfigError
+from cookie_jar_sdr.scanner.plan import make_plan
 
 OURS, OF_THE_APP = CONSOLE
 MODULES = sorted((Path(__file__).parent / "console").glob("*.test.js"))
@@ -200,6 +205,34 @@ def test_the_console_knows_every_kind_of_scan(tmp_path):
     # A new profile begins with what the platform would take if nothing was said.
     assert fresh["detection"] == json.loads(msgspec.json.encode(Detection()))
     assert fresh["timing"] == json.loads(msgspec.json.encode(Timing()))
+
+
+def test_what_is_ready_made_works_as_it_is(tmp_path):
+    (tmp_path / "ask.js").write_text(
+        'import { READY } from "./ready.js"; console.log(JSON.stringify(READY));', "utf-8"
+    )
+    ready = json.loads(_node(tmp_path, "ask.js"))
+    radio = rtl2832u.r820t(DEVICE, START)
+    rounds = {}
+    for one in ready:
+        assert ("kind" in one) != ("profile" in one)
+        if "kind" in one:
+            assert not KINDS[one["kind"]].published.locked
+            continue
+        assert one["profile"]["name"] == one["name"]
+        # The platform takes it as the console sends it, and a radio with this tuner can go there.
+        draft = msgspec.convert(one["profile"], ProfileDraft)
+        kept = profile(**{name: getattr(draft, name) for name in draft.__struct_fields__})
+        rounds[one["name"]] = len(make_plan(kept, [], configuration(), radio).looks)
+    assert [one["kind"] for one in ready if "kind" in one] == ["rtl433", "adsb"]
+    # A short signal is heard where the radio does not have to move, and only there.
+    assert rounds == {
+        "FM stations": 11,
+        "Weather balloons and satellites": 4,
+        "Remote controls and sensors, 433 MHz": 1,
+        "Remote controls and sensors, 868 MHz": 1,
+        "Everything from 25 to 1,700 MHz": 873,
+    }
 
 
 def test_the_console_knows_every_state_of_a_decoder_and_every_unit(tmp_path):

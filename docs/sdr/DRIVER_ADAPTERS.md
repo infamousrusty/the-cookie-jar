@@ -46,7 +46,8 @@ the image, and none is tested.
 No driver has a function to transmit, and a test looks for one
 ([ADR-0053](../architecture/decisions/0053-receive-only-by-construction.md)). A stick's
 bias tee and its direct sampling are not offered, because no stick says whether it has
-them.
+them. So a stick that is sold with a range from 100 kHz, by direct sampling, begins here where
+its tuner does.
 
 What is *without an answer* is taken as done. If the server has not done it, nobody
 knows.

@@ -28,6 +28,8 @@ test("what is shown can be typed again, and loses no hertz", () => {
   }
   assert.equal(scale.formatFrequency(433_920_000), "433.920 MHz");
   assert.equal(scale.formatFrequency(118_008_333), "118.008333 MHz");
+  assert.equal(scale.bandOf({ centre_hz: 100_750_000, sample_rate_sps: 2_400_000 }), "99.550 MHz to 101.950 MHz");
+  assert.equal(scale.bandOf({ centre_hz: 500_000, sample_rate_sps: 2_400_000 }), "0 kHz to 1.700 MHz");
   assert.equal(scale.formatFrequency(198_000), "198 kHz");
   assert.equal(scale.formatWidth(12_500), "12.5 kHz");
   assert.equal(scale.formatWidth(8_330), "8.33 kHz");

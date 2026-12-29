@@ -11,7 +11,9 @@ import { oneOf, recall, remember } from "./notes.js";
 import { toPage } from "./place.js";
 import { profileFields } from "./profile.js";
 import { ratesOf, settingsFor } from "./radio.js";
+import { READY } from "./ready.js";
 import { OLD, facts } from "./receivers.js";
+import { formatWidth } from "./scale.js";
 import {
   FRESH, formatDuration, formatMoment, heardText, isOver, isPaused, lockoutOf, roundText, scanReason, scanState,
   placeText, spanText, stayText, stays, whatText,
@@ -20,7 +22,7 @@ import {
 const EARLIER = 20;
 /** For a radio that has never been open: nobody knows yet what it takes. */
 const USUAL_RATE = 2_400_000;
-const FACTS = ["Radio", "Now at", "Has heard", "One round", "Rounds", "Signals", "Since"];
+const FACTS = ["Radio", "Now at", "Hears at once", "Has heard", "One round", "Rounds", "Signals", "Since"];
 
 /** The page. Gives a function that leaves it. */
 export function scanner(root, app) {
@@ -56,6 +58,11 @@ class Scanner {
       h("section", { class: "card" }, [
         h("div", { class: "row spread" }, [h("h2", { class: "card-title", text: "Scan profiles" }), this.fresh]),
         this.list,
+      ]),
+      h("section", { class: "card" }, [
+        h("h2", { class: "card-title", text: "Ready-made" }),
+        h("p", { class: "muted", text: "For the United Kingdom. A radio does one of them at a time, or several decoders whose frequencies are close together." }),
+        this.ready(),
       ]),
       h("section", { class: "card" }, [h("h2", { class: "card-title", text: "Earlier scans" }), this.earlier]),
     ]);
@@ -176,6 +183,8 @@ class Scanner {
         for (const one of buttons) one.title = job.name; // said after the name of the button
         about.set("Radio", this.radio(job.device_id));
         about.set("Now at", placeText(job));
+        const { session_id: open, configuration } = this.app.stream.radios.get(job.device_id)?.status ?? {};
+        about.set("Hears at once", open && configuration && !isPaused(job) ? formatWidth(configuration.sample_rate_sps) : "");
         about.set("Has heard", heardText(job));
         about.set("One round", roundText(job));
         about.set("Rounds", formatNumber(job.rounds));
@@ -269,7 +278,20 @@ class Scanner {
     if (key) withKey(this.list, key, this.list).focus();
   }
 
-  edit(one) {
+  /** What a radio is mostly wanted for. */
+  ready() {
+    const rows = READY.map(({ name, how, profile, kind }) => {
+      const act = !this.operator ? "" : kind
+        ? h("a", { class: "btn secondary", text: "To the decoders", href: toPage("decoders"), attrs: { title: name } })
+        : button("Use", () => this.edit(profile, act), "secondary");
+      if (profile && act) act.title = name; // said after the name of the button
+      return [name, profile ? whatText(profile) : "Decoder", how, act];
+    });
+    return table(["For", "Goes through", "What it does", ""], rows, "Ready-made");
+  }
+
+  /** Change a profile, or make one out of what is given. `from` is where the focus goes back to. */
+  edit(one, from = this.fresh) {
     if (!this.profiles) return;
     const old = one?.profile_id ? one : null;
     const { rows, read } = profileFields(one ?? FRESH, this.bookmarks);
@@ -282,7 +304,7 @@ class Scanner {
       if (old) await rewrite(wanted);
       else await this.app.ask("POST", "/scan-profiles", wanted);
       await this.read();
-    }, () => (old ? withKey(this.list, old.profile_id + "Edit", this.list) : this.fresh));
+    }, () => (old ? withKey(this.list, old.profile_id + "Edit", this.list) : from));
     this.dialog.classList.add("wide");
   }
 

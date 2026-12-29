@@ -82,6 +82,41 @@ async def _press(card, name):
     await button.press("Enter")
 
 
+def test_a_ready_made_profile_is_kept_and_scanned_with():
+    async def check():
+        async with scanning() as s:
+            person = await s.visit()
+            await person.open("alex", "#/scanner")
+            ready = person.page.get_by_role("table", name="Ready-made")
+            aircraft = ready.locator("tr", has_text="Aircraft")
+            await expect(aircraft.get_by_role("link")).to_have_attribute("href", "#/decoders")
+            use = ready.locator("tr", has_text="FM stations").get_by_role("button", name="Use")
+            await use.click()
+            sheet = person.page.get_by_role("dialog", name="New scan profile")
+            await expect(person.field("Name")).to_have_value("FM stations")
+            await expect(person.field("From (MHz)")).to_have_value("87.500")
+            await person.page.keyboard.press("Escape")
+            await expect(use).to_be_focused()
+            assert await s.profiles() == []
+
+            await use.click()
+            await sheet.get_by_role("button", name="Save").click()
+            await expect(sheet).to_be_hidden()
+            mine = person.page.get_by_role("table", name="Scan profiles")
+            await expect(mine).to_contain_text("87.500 MHz to 108.000 MHz")
+            await mine.get_by_role("button", name="Start").click()
+            sheet = person.page.get_by_role("dialog", name="Scan: FM stations")
+            await sheet.get_by_role("button", name="Start").click()
+            card = _card(person, "FM stations")
+            await expect(_fact(card, "Hears at once")).to_have_text("2.4 MHz")
+            await expect(_fact(card, "Has heard")).to_contain_text("one place at a time")
+            await person.page.evaluate("location.hash = '#/receivers'")
+            hears = _fact(person.page.locator("section.card"), "Hears")
+            await expect(hears).to_have_text(re.compile(r"^\d+\.\d+ MHz to \d+\.\d+ MHz$"))
+
+    run(check())
+
+
 def test_a_profile_is_made_and_scanned_with():
     async def check():
         async with scanning() as s:

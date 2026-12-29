@@ -39,6 +39,11 @@ export function formatFrequency(hz) {
   return Math.abs(hz) >= 1e6 ? megahertz(hz) + " MHz" : trimmed(hz / 1e3, 0, 3) + " kHz";
 }
 
+/** All that a radio hears at this moment: "99.550 MHz to 101.950 MHz". */
+export function bandOf({ centre_hz: centre, sample_rate_sps: rate }) {
+  return formatFrequency(Math.max(0, centre - rate / 2)) + " to " + formatFrequency(centre + rate / 2);
+}
+
 /** A frequency with no more digits than are true, if it is known to within `unsure` hertz. */
 export function rounded(hz, unsure) {
   const unit = 10 ** Math.max(0, Math.floor(Math.log10(unsure)));
