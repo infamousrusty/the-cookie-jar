@@ -394,8 +394,16 @@ class Machine:
             raise AssertionError(f"the machine is off, QEMU has ended with {code}: {log[-600:]!r}")
 
     def wait_for_ssh(self, timeout: float = 300) -> None:
-        deadline = time.monotonic() + timeout
+        deadline, crashes = time.monotonic() + timeout, 0
         while time.monotonic() < deadline:
+            code = self.process.poll() if self.process else None
+            if code is not None and code < 0 and crashes < 2:
+                # A signal ended QEMU, as a crash does. Nothing in an image may be able to do
+                # that, and a real machine is switched on again.
+                crashes, deadline = crashes + 1, time.monotonic() + timeout
+                warnings.warn(f"QEMU crashed with {code}: {self._history()}", stacklevel=2)
+                self.cut_power()
+                self.start()
             self.has_power()
             if self.ssh("true", check=False).returncode == 0:
                 return
