@@ -20,11 +20,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The one of these names that the rules of dev ask for. It is green when the three jobs
+  # below are, and red in every other case: also when one was cancelled or never ran.
   python:
     name: Python quality & tests
+    needs: [python-app, python-receiver, python-radio]
+    if: ${{ always() }}
     runs-on: ubuntu-latest
-    # Three packages, one after the other: about 12 minutes.
-    timeout-minutes: 25
+    timeout-minutes: 5
+    env:
+      RESULTS: ${{ join(needs.*.result, ' ') }}
+    steps:
+      - name: All three have passed
+        run: |
+          echo "${RESULTS}"
+          [ "${RESULTS}" = "success success success" ]
+
+  python-app:
+    name: Lint, types and tests of the app
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       # The tests that need an MQTT broker, a D-Bus daemon or a C compiler skip when it is not
       # installed, which is right on a laptop and wrong here: with these set its
@@ -92,6 +107,36 @@ jobs:
       - name: Unit tests + coverage
         run: pytest --cov --cov-report=xml --cov-report=term-missing
 
+      - name: Upload coverage report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          retention-days: 14
+          if-no-files-found: ignore
+
+  python-receiver:
+    name: Tests of the wardrive receiver
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install tooling and runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt -r sdr/requirements.txt
+
       # The wardrive receiver (pure-logic core plus the upload service) is a
       # separate package with its own coverage scope and gate. The floor sits
       # below the bridge's 85% because database.py and enrichment.py arrived
@@ -103,6 +148,27 @@ jobs:
           --cov=wardrive_receiver
           --cov-report=term-missing
           --cov-fail-under=83
+
+  python-radio:
+    name: Tests of the software radio platform
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install tooling and runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt -r sdr/requirements.txt
 
       # The SDR platform is a third package. Its published schemas are compared
       # with the code by its own tests (sdr/tests/test_published_files.py).
@@ -146,15 +212,6 @@ jobs:
           --cov=cookie_jar_sdr
           --cov-report=term-missing
           --cov-fail-under=95
-
-      - name: Upload coverage report
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-xml
-          path: coverage.xml
-          retention-days: 14
-          if-no-files-found: ignore
 
   # What one radio costs a processor, on both kinds that the platform runs on. The
   # limit is a promise of docs/sdr/DSP_PIPELINE.md, and the figures are in the log. It
