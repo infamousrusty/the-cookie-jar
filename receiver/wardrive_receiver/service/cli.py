@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..stacks import make_room
 from .settings import AdminConfig, ConfigError, load
 from .state import StateError
 
@@ -206,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         logging.basicConfig(
             level=args.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
         )
+        make_room()
         # Imported here so the client commands do not need aiohttp.
         from .server import run
 
