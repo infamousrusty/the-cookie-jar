@@ -172,6 +172,8 @@ export const ERRORS = {
   invalid_query: "Search text must be at most 100 printable characters.",
   invalid_radio_type: "That technology is not a valid filter.",
   invalid_group: "That kind is not a valid filter.",
+  invalid_maker: "That maker is not a valid filter.",
+  invalid_order: "That order is not known.",
   invalid_technology: "That technology is not a valid filter.",
   invalid_detection_category: "That detection category is not a valid filter.",
   invalid_upload_id: "That upload id is not valid.",

@@ -21,6 +21,9 @@ MAX_SERVICES = 64
 _MAX_SERVICE_UUID = 64
 _SERVICES_READ = MAX_SERVICES * _MAX_SERVICE_UUID  # characters
 
+# What the IEEE calls the blocks of addresses that it gives out, by the bits it decides.
+_BLOCKS = {24: "IEEE MA-L", 28: "IEEE MA-M", 36: "IEEE MA-S"}
+
 
 def normalise_address(value: Any) -> tuple[str, bool, bool]:
     """Return contiguous uppercase hex, locally-administered flag and multicast flag."""
@@ -115,6 +118,9 @@ class OfflineRegistry:
         if custom_directory and Path(custom_directory).resolve() != primary.resolve():
             dirs.append(Path(custom_directory))
         oui: dict[str, dict[str, str]] = {}
+        # Tens of thousands of prefixes belong to a few makers with many: one entry for each
+        # maker and length is half the memory.
+        makers: dict[tuple[str, ...], dict[str, str]] = {}
         companies: dict[int, dict[str, str]] = {}
         services: dict[str, dict[str, str]] = {}
         for folder in dirs:
@@ -127,12 +133,15 @@ class OfflineRegistry:
                     except ValueError:
                         continue
                     if 24 <= bit_count <= 36 and bit_count <= len(prefix) * 4:
-                        oui[prefix] = {
-                            "vendor": row.get("vendor", "").strip(),
-                            "registry": row.get("registry", "IEEE").strip(),
-                            "updated_at": row.get("updated_at", "").strip(),
+                        maker = {
+                            "vendor": (row.get("vendor") or "").strip(),
+                            "registry": (
+                                row.get("registry") or _BLOCKS.get(bit_count, "IEEE")
+                            ).strip(),
+                            "updated_at": (row.get("updated_at") or "").strip(),
                             "bits": str(bit_count),
                         }
+                        oui[prefix] = makers.setdefault(tuple(maker.values()), maker)
             for row in _csv_rows(folder / "bluetooth_company_ids.csv"):
                 raw = row.get("company_id", "").strip()
                 try:

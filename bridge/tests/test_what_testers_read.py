@@ -23,7 +23,6 @@ MANIFEST = yaml.safe_load((ROOT / "addon/config.yaml").read_text(encoding="utf-8
 CHOOSER = yaml.safe_load((ROOT / ".github/ISSUE_TEMPLATE/config.yml").read_text(encoding="utf-8"))
 FORMS = sorted((ROOT / ".github/ISSUE_TEMPLATE").glob("*.yml"))
 FORMS.remove(ROOT / ".github/ISSUE_TEMPLATE/config.yml")
-NUMBERS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 
 
 def _flat(text: str) -> str:
@@ -42,22 +41,11 @@ def test_the_sizes_on_the_page_of_limitations_are_those_in_the_code():
     assert f"at most {mqtt_publisher.MAX_QUEUED_MESSAGES:,} messages wait" in _flat(LIMITS)
 
 
-def test_the_page_says_how_few_makers_are_known_by_name():
-    """Three more pages would have to change with it, so the numbers are counted here."""
-    prefixes, companies, services = (
-        NUMBERS[_entries(name)]
-        for name in (
-            "ieee_oui.csv",
-            "bluetooth_company_ids.csv",
-            "bluetooth_service_uuids.csv",
-        )
-    )
-    assert (
-        f"{prefixes} address prefixes, {companies} Bluetooth companies and "
-        f"{services} Bluetooth services" in _flat(LIMITS)
-    )
-    interface = _flat((DOCS / "unified-ui.md").read_text(encoding="utf-8"))
-    assert f"({prefixes} prefixes, {companies} companies, {services} services)" in interface
+def test_the_pages_say_no_more_makers_than_there_are():
+    prefixes, companies = (_entries(name) for name in ("ieee_oui.csv", "bluetooth_company_ids.csv"))
+    said = "57,000 address prefixes and 3,400 Bluetooth companies"
+    assert said in _flat(LIMITS)
+    assert 57_000 <= prefixes < 60_000 and 3_400 <= companies < 3_600
 
 
 def test_every_page_asks_for_the_same_supervisor():

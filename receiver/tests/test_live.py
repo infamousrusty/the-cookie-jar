@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from datetime import UTC, datetime
 
 import pytest
 
@@ -84,6 +85,21 @@ def test_what_a_device_sends_is_confirmed_shown_and_stored(tmp_path):
         # The open part holds no line, and says only which batch comes next.
         (left,) = (receiver.config.storage.data_dir / "live").iterdir()
         assert left.read_text().endswith('{"t":"batch","n":1}\n')
+
+    run(with_ingest(make_config(tmp_path), body))
+
+
+def test_a_device_without_a_clock_says_how_long_it_has_listened(tmp_path):
+    async def body(client, receiver):
+        _, token = await _node(receiver)
+        two_hours = 2 * 3600 * 1000
+        link, _ = await _open(client, token, HELLO | {"ms": two_hours})
+        await _send(link, 0, _wifi(1, ms=5000), _wifi(2, ms=two_hours))
+        await link.close()
+        rows = {row["mac"]: row["timestamp"] for row in await _stored(receiver)}
+        first, last = (datetime.fromisoformat(rows[_wifi(n)["mac"]]) for n in (1, 2))
+        assert (last - first).total_seconds() == 7195
+        assert abs((datetime.now(UTC) - last).total_seconds()) < 60
 
     run(with_ingest(make_config(tmp_path), body))
 

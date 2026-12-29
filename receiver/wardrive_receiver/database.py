@@ -18,7 +18,7 @@ import sqlite3
 import time
 import zlib
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from functools import wraps
@@ -28,7 +28,7 @@ from threading import RLock
 from typing import Any
 
 from . import exchange, json_text, lines, notes, phone
-from .categories import GROUP_OF, count_groups, group_of, level
+from .categories import BY_RADIO, GROUP_OF, count_groups, group_of, level
 from .categories import UNKNOWN as UNKNOWN_GROUP
 from .cells import TECHNOLOGIES, read_cell
 from .classification import (
@@ -1111,14 +1111,38 @@ def _in_group(column: str, group: str) -> tuple[str, list[str]]:
     return f"{column} {word} ({','.join('?' * len(names))})", names
 
 
-def _device(row: sqlite3.Row) -> dict[str, Any]:
+#: The orders in which devices can be asked for. What is not known comes last.
+DEVICE_ORDERS = {
+    "last": "last_heard DESC",
+    "first": "first_heard DESC",
+    "name": "name IS NULL,name COLLATE NOCASE",
+    "address": "address_key",
+    "maker": "vendor IS NULL,vendor COLLATE NOCASE,address_key",
+    "product": "product IS NULL,product COLLATE NOCASE,address_key",
+    "kind": "category,last_heard DESC",
+    "technology": "technology,last_heard DESC",
+    "often": "times DESC",
+    "signal": "rssi_max IS NULL,rssi_max DESC",
+}
+# What the rules in use say of brand and model, by the rule that named a device.
+_WITH_PRODUCTS = """devices LEFT JOIN (
+    SELECT json_extract(value,'$[0]') AS its_rule,json_extract(value,'$[1]') AS product
+    FROM json_each(?)) ON its_rule=rule"""
+
+
+def _device(
+    row: sqlite3.Row, products: Mapping[str, tuple[str | None, str | None]]
+) -> dict[str, Any]:
     """A record of ``devices``, as it is handed out."""
+    brand, model = products.get(row["rule"] or "", (None, None))
     first, last = row["first_rssi"], row["last_rssi"]
     return {
         "technology": row["technology"],
         "mac": row["address"],
         "name": row["name"],
         "vendor_name": row["vendor"],
+        "brand": brand,
+        "model": model,
         "detection_category": row["category"],
         "detection_categories": row["categories"],
         "group": group_of(row["category"]),
@@ -1381,6 +1405,24 @@ class WardriveDatabase:
             else [*remote_rules, *load_rules(SHIPPED_RULES)]
         )
         self.lookup_sha256, self.lookup_counts = lookup_fingerprint(self.registry, self.rules)
+        # As with the rules, the first one with a name counts.
+        self.products = {
+            rule["id"]: (rule.get("brand"), rule.get("model"))
+            for rule in reversed(self.rules)
+            if rule.get("brand") or rule.get("model")
+        }
+
+    def describe(self, line: Mapping[str, Any]) -> dict[str, str]:
+        """What the lists say of a line that a device has just sent: as in the index later."""
+        said = normalise_record(lines.record(line, None), "", 0, self.registry, self.rules)
+        category = said["detection_category"]
+        product = self.products.get(said["classification_rule_id"], ())
+        return {
+            "group": group_of(category),
+            "what": "" if category in BY_RADIO else category,
+            "maker": said["vendor_name"] or said["bluetooth_company_name"] or "",
+            "product": " ".join(filter(None, product)),
+        }
 
     @staticmethod
     def _lookup_set_id(db: sqlite3.Connection, sha256: str, counts: dict[str, int]) -> int:
@@ -1566,10 +1608,12 @@ class WardriveDatabase:
         technology: str = "",
         detection_category: str = "all",
         group: str = "",
+        maker: str = "",
         since: str = "",
         until: str = "",
+        order: str = "last",
     ) -> dict[str, Any]:
-        """The records of the devices, the one heard last first (``devices.py``).
+        """The records of the devices (``devices.py``), in one of ``DEVICE_ORDERS``.
 
         ``since`` and ``until`` leave out those that were not heard any more, or not yet.
         """
@@ -1590,9 +1634,18 @@ class WardriveDatabase:
             condition, names = _in_group("category", group)
             clauses.append(condition)
             args.extend(names)
+        if maker:
+            clauses.append("vendor=?")
+            args.append(maker)
+        source = "devices"
+        if order == "product" or (query.strip() and self.products):
+            source = _WITH_PRODUCTS
+            said = [[rule, " ".join(filter(None, both))] for rule, both in self.products.items()]
+            args.insert(0, json.dumps(said))
         if query.strip():
-            clauses.append(_like_any("address", "vendor", "name"))
-            args.extend([_contains(query)] * 3)
+            searched = ("address", "vendor", "name", "product")[: 4 if source != "devices" else 3]
+            clauses.append(_like_any(*searched))
+            args.extend([_contains(query)] * len(searched))
         if since:
             clauses.append("last_heard>=?")
             args.append(since[:10] + "T00:00:00" if len(since) == 10 else since[:40])
@@ -1601,14 +1654,14 @@ class WardriveDatabase:
             args.append(until[:10] + "T23:59:59.999999" if len(until) == 10 else until[:40])
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
         with self._read() as db:
-            total = db.execute(f"SELECT COUNT(*) FROM devices {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
+            total = db.execute(f"SELECT COUNT(*) FROM {source} {where}", args).fetchone()[0]  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters nosemgrep
             rows = db.execute(  # nosemgrep
-                f"""SELECT * FROM devices {where}
-                    ORDER BY last_heard DESC,id DESC LIMIT ? OFFSET ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
+                f"""SELECT devices.* FROM {source} {where}
+                    ORDER BY {DEVICE_ORDERS[order]},id DESC LIMIT ? OFFSET ?""",  # nosec B608 - SQL text interpolates only internally-built WHERE/column/placeholder fragments; all user values are bound parameters
                 [*args, page_size, (page - 1) * page_size],
             ).fetchall()
         return {
-            "items": [_device(row) for row in rows],
+            "items": [_device(row, self.products) for row in rows],
             "page": page,
             "page_size": page_size,
             "total": total,
@@ -1640,7 +1693,7 @@ class WardriveDatabase:
                 (key, technology.upper()),
             ).fetchall()
         return {
-            "summary": _device(row),
+            "summary": _device(row, self.products),
             "sources": [dict(source) for source in sources],
             "history": [dict(one) for one in history],
         }
@@ -2188,6 +2241,12 @@ class WardriveDatabase:
                 )
             }
             devices = db.execute("SELECT COUNT(*) FROM devices").fetchone()[0]
+            makers = dict(
+                db.execute(
+                    "SELECT vendor,COUNT(*) FROM devices WHERE vendor IS NOT NULL "
+                    "GROUP BY vendor ORDER BY COUNT(*) DESC,vendor LIMIT 20"
+                ).fetchall()
+            )
             integrity_warnings = db.execute(
                 "SELECT COUNT(*) FROM uploads WHERE integrity_status!='verified'"
             ).fetchone()[0]
@@ -2203,6 +2262,7 @@ class WardriveDatabase:
             "detection_categories": fold_counts(categories, 100),
             "groups": count_groups(categories),
             "devices": devices,
+            "makers": makers,
         }
 
     def lookup_sets_sync(self) -> list[dict[str, Any]]:

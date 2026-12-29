@@ -46,7 +46,7 @@ def test_bluetooth_company_and_service_uuid_enrichment():
     }
     canonical = normalise_record(row, "b" * 32, 1)
     assert canonical["bluetooth_company_id"] == "004C"
-    assert canonical["bluetooth_company_name"] == "Apple Inc."
+    assert canonical["bluetooth_company_name"] == "Apple, Inc."
     names = json.loads(canonical["service_uuid_names"])
     assert names[0]["name"] == "Battery Service"
     assert names[1]["name"] == "Device Information"

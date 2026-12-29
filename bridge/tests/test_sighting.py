@@ -85,6 +85,9 @@ class Leaving:
         return self.runner.heard.snapshot(100)["items"]
 
 
+#: The number of the beacon in the samples. It is mostly zeros, as an address may be too.
+BEACON = "00000000-0000-4000-8000-0000000000FF"
+
 # -- any record, any name, any address ---------------------------------------------
 
 octet = st.integers(0, 255).map(lambda n: f"{n:02X}")
@@ -142,13 +145,13 @@ def digits(value: object) -> str:
 
     Each text by itself: the end of a field's name and what the field holds are no address.
     """
-    return "|".join(re.sub(r"[\W_]", "", text) for text in texts(value)).upper()
+    return "|".join(re.sub(r"[\W_]", "", text.replace(BEACON, "")) for text in texts(value)).upper()
 
 
 def not_its_end(said: str, device: str) -> bool:
     """Whether the last two octets of its address stand nowhere in what a device says."""
     end = r"[\W_]*".join(device[-5:].replace(":", ""))
-    return re.search(end, said, re.IGNORECASE) is None
+    return re.search(end, said.replace(BEACON, ""), re.IGNORECASE) is None
 
 
 @settings(max_examples=400, deadline=None)

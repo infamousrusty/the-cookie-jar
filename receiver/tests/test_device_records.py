@@ -14,7 +14,7 @@ from service_helpers import make_config, run
 
 from wardrive_receiver import categories, devices, phone
 from wardrive_receiver.classification import SHIPPED_RULES, classify, load_rules
-from wardrive_receiver.database import CATEGORY_ALIASES, WardriveDatabase
+from wardrive_receiver.database import CATEGORY_ALIASES, DEVICE_ORDERS, WardriveDatabase
 from wardrive_receiver.schema import device_key
 from wardrive_receiver.service.receiver import Receiver
 
@@ -363,3 +363,75 @@ def test_a_damaged_index_gives_what_can_be_read(database, tmp_path):
     with sqlite3.connect(tmp_path / "older.sqlite3") as db:
         db.execute("CREATE TABLE uploads(upload_id TEXT)")
     assert database.remember_devices_sync(tmp_path / "older.sqlite3", datetime.now(UTC))
+
+
+# -- maker, brand, model and the order ------------------------------------------------------
+
+
+def _own_list(*rules):
+    return {"id": "b" * 32, "kind": "classification_rules", "enabled": True, "entries": list(rules)}
+
+
+OWN_RULE = {
+    "id": "home.doorbell",
+    "technology": "WIFI",
+    "category": "CCTV",
+    "confidence": 0.9,
+    "brand": "Example",
+    "model": "Bell 2",
+    "match": [{"field": "SSID", "operator": "equals", "value": "bell"}],
+}
+
+
+def test_a_list_of_somebodys_own_names_brand_and_model(database):
+    """The name is read from the list and not copied, so it goes when the list goes."""
+    database.reload_lookup_lists_sync([_own_list(OWN_RULE)])
+    _store(database, 1, [_wifi(name="bell"), _wifi("02:00:00:00:00:02")])
+    first = database.device_profiles_sync(order="product")["items"][0]
+    assert (first["mac"], first["brand"], first["model"]) == (NETWORK, "Example", "Bell 2")
+    assert database.device_profiles_sync(query="bell 2")["total"] == 1
+    assert database.device_profile_sync(NETWORK, "WIFI")["summary"]["model"] == "Bell 2"
+    said = database.describe({"t": "wifi", "mac": NETWORK, "ssid_hex": b"bell".hex()})
+    assert said["product"] == "Example Bell 2" and said["what"] == "CCTV"
+    database.reload_lookup_lists_sync([])
+    assert database.device_profiles_sync(query="bell 2")["total"] == 0
+    assert database.device_profile_sync(NETWORK, "WIFI")["summary"]["brand"] is None
+
+
+def test_a_device_has_its_maker_from_the_address_or_else_from_bluetooth(database):
+    """An address that was made up says nothing of a maker. What the device sends may."""
+    _store(
+        database,
+        1,
+        [
+            _wifi("64:FA:2B:00:00:01"),
+            _ble(MADE_UP, "random", companyId="0x004C"),
+            _ble("5E:00:00:00:00:09", "random"),
+        ],
+    )
+    made = {row["mac"]: row["vendor_name"] for row in database.device_profiles_sync()["items"]}
+    assert made["64:FA:2B:00:00:01"].startswith("Sagemcom")
+    assert made[MADE_UP] == "Apple, Inc."
+    assert not made["5E:00:00:00:00:09"]
+    only = database.device_profiles_sync(maker="Apple, Inc.")
+    assert [row["mac"] for row in only["items"]] == [MADE_UP] and only["total"] == 1
+    assert database.stats_sync()["makers"]["Apple, Inc."] == 1
+
+
+@pytest.mark.parametrize("order", sorted(DEVICE_ORDERS))
+def test_every_order_shows_every_device_once(database, order):
+    rows = [_wifi(f"02:00:00:00:00:{n:02X}", name=f"Net {n % 7}", rssi=-30 - n) for n in range(40)]
+    _store(database, 1, [*rows, _ble()])
+    seen = [
+        row["mac"]
+        for page in range(1, 6)
+        for row in database.device_profiles_sync(page=page, page_size=10, order=order)["items"]
+    ]
+    assert len(seen) == len(set(seen)) == 41
+
+
+def test_an_order_puts_what_is_unknown_last(database):
+    _store(database, 1, [_wifi(), _wifi("64:FA:2B:00:00:01"), _wifi("02:00:00:00:00:02", name="")])
+    items = database.device_profiles_sync(order="maker")["items"]
+    assert items[0]["mac"] == "64:FA:2B:00:00:01"
+    assert not database.device_profiles_sync(order="name")["items"][-1]["name"]

@@ -9,6 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .lookup_lists import product_of
 from .models import as_label
 
 _LOGGER = logging.getLogger(__name__)
@@ -76,7 +77,10 @@ def normalise_rules(payload: Any) -> list[dict[str, Any]]:
         )
         if valid:
             # As it is stored and asked for, so that the list of rules shows no other name.
-            rules.append({**item, "category": as_label(category, "UNCLASSIFIED")})
+            its = {name: value for name, value in item.items() if name not in ("brand", "model")}
+            rules.append(
+                {**its, **product_of(item), "category": as_label(category, "UNCLASSIFIED")}
+            )
     return rules
 
 

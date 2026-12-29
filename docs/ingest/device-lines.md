@@ -20,13 +20,15 @@ reads it as a file and as [live data](live-data.md); it means the same either wa
 
 The first line is `hello`. It names the schema and its version, and may say what sends:
 `fw`, `ver`, `board`, and with `ts` when the count of `ms` began.
+A device without a clock that [sends while it listens](live-data.md) says there with `ms` how far
+its count is, and the receiver works out the rest.
 
 Each line after it is something that was heard:
 
 | `t` | What | Needs | May have |
 | --- | --- | --- | --- |
 | `wifi` | A Wi-Fi network | `mac` | `ssid_hex`, `ch`, `auth` |
-| `ble` | A Bluetooth device | `mac` or `id` | `name_hex`, `addr_type`, `classic`, `company`, `uuids` (with commas), `data_hex`, `found` |
+| `ble` | A Bluetooth device | `mac` or `id` | `name_hex`, `addr_type`, `classic`, `company`, `uuids` (with commas, 16 at most), `data_hex` (what follows the company's number in the maker's data), `found` |
 | `zigbee` | A device or network of 802.15.4: Zigbee, Thread | `mac` (eight bytes) or `id` | `net`, `ch`, `encrypted` |
 | `find` | What a scan was looking for | `mac`, `id` or `name_hex` | `radio` (`wifi`, `ble`), `ch`, `found`, `how` |
 | `sensor` | A sensor on 433 or 868 MHz | `model` | `id`, `ch`, `khz`, `dbfs`, `readings`: up to 16 numbers with their names |

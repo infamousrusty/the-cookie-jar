@@ -1,32 +1,29 @@
-# Offline registry data
+# Lists of makers
 
-The receiver never performs vendor or Bluetooth assigned-number lookups over the
-network. It reads the CSV files in this directory at start-up. The core can overlay
-files from a second directory (`WardriveDatabase(registry_dir=...)`), but the receiver
-service does not set one yet, so the packaged files are the only source today.
+The receiver never asks anybody who made a device, because that would tell somebody else what
+was heard. It reads the files here when it starts.
 
-The packaged CSVs are **seed entries**, not a complete registry snapshot. They include
-two globally administered prefixes (`64FA2B` and `A42249`, both allocated to Sagemcom
-Broadband SAS) plus a small set of Bluetooth Company IDs and adopted service UUIDs, which
-is what the tests need to be deterministic. No capture data is bundled: test fixtures use
-these prefixes with made-up device halves, never an address observed in the field.
+| File | What | From | Terms |
+| --- | --- | --- | --- |
+| `ieee_oui.csv` | Address prefixes of 24, 28 and 36 bits and their holders | The IEEE Registration Authority's public listing, as Debian's package `ieee-data` 20260625 passes it on | Public domain, as that package's copyright file says |
+| `bluetooth_company_ids.csv` | Company numbers in Bluetooth advertising | The Bluetooth SIG's assigned numbers, as the package `bluetooth-numbers` 1.1.2 has them | That package is under the MIT licence |
+| `bluetooth_service_uuids.csv` | Names of Bluetooth services | The same package | The same |
 
-The full registries are published by the IEEE Registration Authority (MA-L `oui.csv`,
-MA-M `mam.csv` and MA-S `oui36.csv`, served from the data host `standards-oui.ieee.org`)
-and by the [Bluetooth SIG Assigned Numbers](https://www.bluetooth.com/specifications/assigned-numbers/)
-public YAML files (`company_identifiers.yaml` and `service_uuids.yaml`).
+[`scripts/update_registries.py`](../../../scripts/update_registries.py) makes them from two
+downloads that are pinned to these SHA-256 digests:
 
-This repository does not contain a tool that downloads them: the predecessor project's
-updater script was not imported, and neither was its override directory under
-`/config`. The core will only load a remote list that is pinned to its content (review
-finding S8 in the [roadmap](../../../docs/ROADMAP.md)), but the receiver service has no
-way to add one yet, so a fuller list has to be prepared by hand in the column layout of
-the files here and committed like any other change. Whichever data is in effect, each
-observation records a digest of it, so a change to these files between releases is
-visible on the observations it labelled. Review provenance,
-download date and licence or redistribution terms before bundling a registry extract in
-a public release. Nothing fetches these lists at run time.
+- `f466a4faf4eacba71340196d1ee7063c37b8ea574d5b9b75d247b8b4b1af8a35` (`ieee-data`)
+- `4fbd09be00587817eef7abe0c50c71b8842b2a9c7cb438983c156286a7b774bd` (`bluetooth-numbers`)
 
-Unknown vendor, company and UUID entries remain unknown. Local or multicast MAC
-addresses are not assigned an OUI vendor, because those addresses do not support
-reliable globally administered OUI attribution.
+For newer lists, change addresses and digests in the script, run it, and change this page.
+
+- A prefix says who the **block of addresses** belongs to. That is often the maker of the radio
+  and not the brand on the device, and an address can be made up by whoever sends it. A maker is
+  a hint and never proof of what a device is.
+- The longest prefix that fits counts. Blocks that the IEEE only shares out to others have no
+  name here.
+- An address that is local, random or for a group has no maker.
+- Each observation records a digest of the lists that labelled it, so it shows which lists were in
+  effect. What is stored already keeps its labels.
+- An administrator can add lists in the app, which count before these
+  ([lookup lists](../../../docs/unified-ui.md#export-lookup-lists-and-settings)).

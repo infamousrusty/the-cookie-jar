@@ -31,7 +31,7 @@ from typing import Any
 
 from .. import lines
 from ..files import fsync_directory
-from .shown import Shown
+from .shown import About, Shown
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,6 +43,8 @@ PART_BYTES = 2 * 1024 * 1024
 PART_SECONDS = 300.0
 #: A session from which nothing came for so long is over. Its number is not known after that.
 SESSION_SECONDS = 24 * 3600.0
+#: What is said to be older than a week was timed by a clock that was never set.
+MAX_AGE_MS = 7 * 24 * 3600 * 1000
 MAX_SESSIONS = 64
 MAX_SESSIONS_OF_ONE = 4
 #: So many closed parts may wait for the archive before no more is taken.
@@ -167,7 +169,7 @@ class Live:
 
     ``run`` runs what blocks, and waits while a backup is made. ``store`` puts a closed part
     into the archive under a key by which it is stored once: it returns whether the part can
-    go, and is asked again later if not.
+    go, and is asked again later if not. ``describe`` says what a line is about.
     """
 
     def __init__(
@@ -176,10 +178,12 @@ class Live:
         *,
         run: Callable[..., Awaitable[Any]],
         store: Callable[[str, str, bytes, str], Awaitable[bool]],
+        describe: Callable[[dict[str, Any]], About],
     ) -> None:
         self._folder = folder
         self._run = run
         self._store = store
+        self._describe = describe
         self._sessions: dict[tuple[str, str], Session] = {}
         #: The parts that wait for the archive, the oldest first, by the name of their file.
         self._closed: list[str] = []
@@ -244,6 +248,7 @@ class Live:
             next=following,
             lines=whole,
             size=good,
+            started=hello.get("ts"),
             last=time.monotonic() - age,
         )
 
@@ -288,6 +293,10 @@ class Live:
             if not idle:
                 raise LiveRefused("too_many_sessions", 60)
             await self._end(min(idle, key=lambda one: one.last))
+        counted = hello.pop("ms", None)
+        if counted is not None and "ts" not in hello and counted <= MAX_AGE_MS:
+            # It may have listened for hours before it found its network.
+            hello["ts"] = time.time_ns() // 1_000_000 - counted
         hello["from_hex"] = name.encode("utf-8", "replace")[:128].hex()
         session = Session(source_id, name, key, hello, started=hello.get("ts"))
         self._sessions[source_id, key] = session
@@ -316,7 +325,7 @@ class Live:
             text = "".join(lines.write(line) + "\n" for line in kept)
             text += lines.write({"t": lines.BATCH, "n": number}) + "\n"
             try:
-                await self._run(self._append_sync, session, text.encode("ascii"))
+                about = await self._run(self._keep_sync, session, text.encode("ascii"), kept)
             except OSError as err:
                 # The batch comes again, and must not look like what was just heard.
                 session.thinner = Thinner()
@@ -329,8 +338,8 @@ class Live:
             session.kept += len(kept)
             session.thinned += thinned
             session.skipped += skipped
-            for line in kept:
-                self.shown.add(session.source_id, session.name, line)
+            for line, its in zip(kept, about, strict=True):
+                self.shown.add(session.source_id, session.name, line, its)
             if session.size >= PART_BYTES:
                 await self._close_part(session)
         return Taken(True, len(kept), thinned, skipped)
@@ -354,7 +363,7 @@ class Live:
                 if counted is not None and session.started is None:
                     session.started = now - counted
                 line["ts"] = now if counted is None else (session.started or 0) + counted
-            if not now - SESSION_SECONDS * 7000 <= line["ts"] <= now + 60_000:
+            if not now - MAX_AGE_MS <= line["ts"] <= now + 60_000:
                 line["ts"] = now  # a clock that was never set, or a counter that began again
             self.shown.moved(session.source_id, line)
             if (line := session.thinner.keep(line, line["ts"] / 1000)) is None:
@@ -362,6 +371,10 @@ class Live:
             else:
                 kept.append(line)
         return kept, thinned, skipped
+
+    def _keep_sync(self, session: Session, data: bytes, kept: list[dict[str, Any]]) -> list[About]:
+        self._append_sync(session, data)
+        return [self._describe(line) for line in kept]
 
     def _append_sync(self, session: Session, data: bytes) -> None:
         path = self._folder / session.file

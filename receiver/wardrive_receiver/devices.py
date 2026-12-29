@@ -42,7 +42,7 @@ _ABOUT = """
         times INTEGER NOT NULL, uploads INTEGER NOT NULL,
         rssi_times INTEGER NOT NULL, rssi_sum REAL NOT NULL, rssi_min REAL, rssi_max REAL,
         first_rssi REAL, last_rssi REAL, name TEXT, vendor TEXT, category TEXT NOT NULL,
-        confidence REAL NOT NULL, categories TEXT NOT NULL, lasting INTEGER NOT NULL"""
+        confidence REAL NOT NULL, rule TEXT, categories TEXT NOT NULL, lasting INTEGER NOT NULL"""
 TABLES = {
     "devices": f"""(
         id INTEGER PRIMARY KEY, technology TEXT NOT NULL, address_key TEXT NOT NULL,
@@ -59,6 +59,8 @@ INDEXES = {
     "idx_dev_last": "devices(last_heard)",
     "idx_dev_tech_last": "devices(technology,last_heard)",
     "idx_dev_category_last": "devices(category,last_heard)",
+    # Whose devices there are, and those of one maker.
+    "idx_dev_vendor": "devices(vendor,address_key)",
     # All that was heard of one device.
     "idx_heard_device": "heard(device_id)",
 }
@@ -83,6 +85,8 @@ class Heard:
     vendor: str | None
     category: str
     confidence: float
+    #: Which rule said the category (``classification.py``): it can say the model too.
+    rule: str | None
     categories: str
     lasting: int
 
@@ -110,6 +114,7 @@ class Heard:
             self.rssi_max = _most(self.rssi_max, other.rssi_max)
         if _rank(other) > _rank(self):
             self.category, self.confidence = other.category, other.confidence
+            self.rule = other.rule
         if other.categories != self.categories:
             both = {*self.categories.split(","), *other.categories.split(",")}
             self.categories = ",".join(sorted(both)[:MAX_CATEGORIES])
@@ -167,8 +172,10 @@ OBSERVED = (
     "ssid",
     "vendor_name",
     "vendor_prefix",
+    "bluetooth_company_name",
     "detection_category",
     "classification_confidence",
+    "classification_rule_id",
     "address_type",
 )
 
@@ -201,7 +208,10 @@ class Devices:
         """One observation: the key of its device, and the values of :data:`OBSERVED`."""
         if not key:
             return
-        technology, address, when, rssi, name, vendor, prefix, category, sure, kind = observed
+        technology, address, when, rssi, name, vendor, prefix, company, *made = observed
+        category, sure, rule, kind = made
+        # Who made it, or else whose number it sends, which is most often the same.
+        vendor = vendor or company
         technology = str(technology or "UNKNOWN").upper()
         category = str(category or "UNCLASSIFIED")
         when = str(when or self._received_at)
@@ -223,6 +233,7 @@ class Devices:
             vendor=str(vendor) if vendor else None,
             category=category,
             confidence=float(sure or 0),
+            rule=str(rule) if rule else None,
             categories=category.replace(",", " "),
             lasting=_is_lasting(technology, key, name, prefix, kind),
         )

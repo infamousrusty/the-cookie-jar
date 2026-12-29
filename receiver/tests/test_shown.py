@@ -8,7 +8,13 @@ import pytest
 
 from wardrive_receiver.map_layers import distance_m
 from wardrive_receiver.service import shown
-from wardrive_receiver.service.shown import MAX_ITEMS, MAX_PLACES, SHOWN_SECONDS, Shown
+from wardrive_receiver.service.shown import (
+    MAX_ITEMS,
+    MAX_PLACES,
+    SHOWN_SECONDS,
+    About,
+    Shown,
+)
 
 NODE = "a" * 16
 
@@ -39,12 +45,12 @@ def _at(lat, lon, ts=0.0, **more):
 
 
 def test_a_page_gets_only_what_is_new_since_it_asked(what):
-    what.add(NODE, "Van", _wifi(1))
-    what.add(NODE, "Van", _wifi(2))
+    what.add(NODE, "Van", _wifi(1), About())
+    what.add(NODE, "Van", _wifi(2), About())
     first = what.since()
     assert [one["id"][-2:] for one in first["items"]] == ["02", "01"]
     assert what.since(first["run"], first["number"])["items"] == []
-    what.add(NODE, "Van", _wifi(1, rssi=-50))
+    what.add(NODE, "Van", _wifi(1, rssi=-50), About())
     after = what.since(first["run"], first["number"])
     assert [(one["id"][-2:], one["seen"]) for one in after["items"]] == [("01", 2)]
     # The numbers of another run say nothing about this one.
@@ -53,7 +59,7 @@ def test_a_page_gets_only_what_is_new_since_it_asked(what):
 
 def test_a_page_opened_late_gets_everything_in_steps(what):
     for number in range(2 * MAX_ITEMS + 5):
-        what.add(NODE, "Van", _wifi(number))
+        what.add(NODE, "Van", _wifi(number), About())
     run, number, got, answers = "", 0, [], 0
     while True:
         answer = what.since(run, number)
@@ -62,7 +68,7 @@ def test_a_page_opened_late_gets_everything_in_steps(what):
         if not answer["more"]:
             break
         # Something arrives between two of them.
-        what.add(NODE, "Van", _wifi(3))
+        what.add(NODE, "Van", _wifi(3), About())
     assert answers == 3
     assert len({one["ref"] for one in got}) == 2 * MAX_ITEMS + 5
 
@@ -70,11 +76,11 @@ def test_a_page_opened_late_gets_everything_in_steps(what):
 def test_only_so_many_and_only_for_so_long(what, clock, monkeypatch):
     monkeypatch.setattr(shown, "MAX_SHOWN", 3)
     for number in range(5):
-        what.add(NODE, "Van", _wifi(number))
+        what.add(NODE, "Van", _wifi(number), About())
     assert [one["id"][-2:] for one in what.since()["items"]] == ["04", "03", "02"]
     what.moved(NODE, _at(54.0, -31.0))
     clock.now += SHOWN_SECONDS - 1
-    what.add(NODE, "Van", _wifi(9))
+    what.add(NODE, "Van", _wifi(9), About())
     clock.now += 2
     left = what.since()
     assert ([one["id"][-2:] for one in left["items"]], left["ways"]) == (["09"], [])
@@ -85,36 +91,38 @@ def test_a_device_is_drawn_where_it_was_heard_best(what):
         (one,) = what.since()["items"]
         return one["latitude"], one["longitude"]
 
-    what.add(NODE, "Van", _wifi(rssi=-60))
+    what.add(NODE, "Van", _wifi(rssi=-60), About())
     assert place() == (None, None)
-    what.add(NODE, "Van", _wifi(rssi=-80, **_at(54.1, -31.1)))
+    what.add(NODE, "Van", _wifi(rssi=-80, **_at(54.1, -31.1)), About())
     assert place() == (54.1, -31.1)
-    what.add(NODE, "Van", _wifi(rssi=-90, **_at(54.2, -31.2)))
+    what.add(NODE, "Van", _wifi(rssi=-90, **_at(54.2, -31.2)), About())
     assert place() == (54.1, -31.1)
-    what.add(NODE, "Van", _wifi(rssi=-50, **_at(54.3, -31.3)))
+    what.add(NODE, "Van", _wifi(rssi=-50, **_at(54.3, -31.3)), About())
     assert place() == (54.3, -31.3)
-    what.add(NODE, "Van", _wifi(rssi=-40, **_at(0.0, 0.0)))
+    what.add(NODE, "Van", _wifi(rssi=-40, **_at(0.0, 0.0)), About())
     assert place() == (54.3, -31.3)
 
 
 @pytest.mark.parametrize("name", ["Example_nomap", "Example_OPTOUT_x"])
 def test_a_network_that_asks_not_to_be_mapped_has_no_place(what, name):
-    what.add(NODE, "Van", _wifi(rssi=-60, **_at(54.1, -31.1)))
-    what.add(NODE, "Van", _wifi(rssi=-70, ssid_hex=name.encode().hex(), **_at(54.1, -31.1)))
+    what.add(NODE, "Van", _wifi(rssi=-60, **_at(54.1, -31.1)), About())
+    what.add(
+        NODE, "Van", _wifi(rssi=-70, ssid_hex=name.encode().hex(), **_at(54.1, -31.1)), About()
+    )
     (one,) = what.since()["items"]
     assert (one["name"], one["latitude"], one["longitude"]) == (name, None, None)
     # Also when it is heard again without its name.
-    what.add(NODE, "Van", _wifi(rssi=-20, **_at(54.1, -31.1)))
+    what.add(NODE, "Van", _wifi(rssi=-20, **_at(54.1, -31.1)), About())
     (one,) = what.since()["items"]
     assert one["latitude"] is None
 
 
 def test_an_aircraft_is_where_it_says_it_is(what):
     line = {"t": "aircraft", "id": "400001", "at_lat": 55.0, "at_lon": -30.0}
-    what.add(NODE, "Roof", line | _at(54.0, -31.0))
+    what.add(NODE, "Roof", line | _at(54.0, -31.0), About())
     (one,) = what.since()["items"]
     assert (one["latitude"], one["longitude"], one["radio"]) == (55.0, -30.0, "ADS_B")
-    what.add(NODE, "Roof", {"t": "aircraft", "id": "400001"} | _at(54.0, -31.0))
+    what.add(NODE, "Roof", {"t": "aircraft", "id": "400001"} | _at(54.0, -31.0), About())
     (one,) = what.since()["items"]
     assert (one["latitude"], one["longitude"]) == (55.0, -30.0)
 
@@ -165,7 +173,7 @@ def test_a_way_is_sent_when_it_got_longer(what):
 def test_what_somebody_deleted_is_gone_from_open_pages_too(what):
     other = "b" * 16
     for node in (NODE, other):
-        what.add(node, "Van", _wifi())
+        what.add(node, "Van", _wifi(), About())
         what.moved(node, _at(54.0, -31.0))
     before = what.since()
     what.forget(NODE)

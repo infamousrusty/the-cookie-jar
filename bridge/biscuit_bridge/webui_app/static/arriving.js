@@ -42,7 +42,10 @@ const ORDERS = {
   signal: ["Strongest first", (a, b) => (b.rssi ?? -999) - (a.rssi ?? -999)],
   often: ["Heard most often", (a, b) => b.seen - a.seen],
   name: ["Name", (a, b) => !a.name - !b.name || a.name.localeCompare(b.name)],
-  id: ["Address", (a, b) => a.id.localeCompare(b.id)],
+  id: ["Address and prefix", (a, b) => a.id.localeCompare(b.id)],
+  maker: ["Maker", (a, b) => !a.maker - !b.maker || a.maker.localeCompare(b.maker) || a.id.localeCompare(b.id)],
+  product: ["Brand and model", (a, b) => !a.product - !b.product || a.product.localeCompare(b.product)],
+  kind: ["Kind", (a, b) => a.group.localeCompare(b.group) || a.what.localeCompare(b.what) || b.at - a.at],
 };
 
 function senderRow(one, way) {
@@ -63,9 +66,10 @@ function itemRow(one) {
     technology && one.id
       ? h("a", { href: route("data/devices", new URLSearchParams({ profile_technology: technology, profile_address: one.id })), text: name })
       : name,
-    one.kind === "find" ? label(one.what) : KINDS[one.kind] || label(one.kind),
+    one.what ? label(one.what) : KINDS[one.kind] || label(one.kind),
     GROUPS[one.group] || "Unknown",
     one.name && one.id ? h("span", { class: "mono", text: one.id }) : "—",
+    one.product || one.maker || "—",
     signal(one.rssi),
     formatNumber(one.seen),
     ageText((performance.now() - one.at) / 1000),
@@ -120,7 +124,7 @@ export async function arrivingView(main) {
   const tiles = config.ok ? config.data.tiles : null;
   const mapCard = h("section", { class: "card", attrs: { "aria-label": "Map" } }, [
     h("div", { class: "filters" }, [
-      field("Name or address", words),
+      field("Name, address, maker or model", words),
       field("Kind", kind),
       field("Heard by", from),
       field("Follow", follow),
@@ -157,7 +161,7 @@ export async function arrivingView(main) {
     return [...items.values()].filter((one) =>
       (!kind.value || one.group === kind.value) &&
       (!from.value || one.source_id === from.value) &&
-      (!text || one.name.toLowerCase().includes(text) || one.id.toLowerCase().includes(text)));
+      (!text || [one.name, one.id, one.maker, one.product].some((said) => said.toLowerCase().includes(text))));
   }
 
   function drawList(shown) {
@@ -165,7 +169,7 @@ export async function arrivingView(main) {
     const hours = Math.round(last.keep_seconds / 3600);
     render(list, [
       shown.length
-        ? table(["Name", "What", "Kind", "Address", "Signal", "Times", "Heard", "By"], [...shown].sort(ORDERS[order.value][1]).slice(0, MAX_LISTED).map(itemRow), "What was heard last")
+        ? table(["Name", "What", "Kind", "Address", "Maker or model", "Signal", "Times", "Heard", "By"], [...shown].sort(ORDERS[order.value][1]).slice(0, MAX_LISTED).map(itemRow), "What was heard last")
         : placeholder((items.size ? "Nothing of that was heard" : "Nothing has arrived") + " in the last " + hours + " hours."),
       shown.length > MAX_LISTED ? h("p", { class: "muted", text: "And " + formatNumber(shown.length - MAX_LISTED) + " more. All of them are on the map if it is known where they were heard." }) : null,
     ]);
@@ -196,7 +200,7 @@ export async function arrivingView(main) {
             canvas.focus();
           }, "secondary"),
         ]),
-        table(["Name", "What", "Kind", "Address", "Signal", "Times", "Heard", "By"], marker.items.slice(0, 100).map(itemRow), "Devices at the chosen place"),
+        table(["Name", "What", "Kind", "Address", "Maker or model", "Signal", "Times", "Heard", "By"], marker.items.slice(0, 100).map(itemRow), "Devices at the chosen place"),
       ]));
     },
     onFit: fitEveryone,

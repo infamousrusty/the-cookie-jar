@@ -32,6 +32,7 @@ from typing import Any
 from aiohttp import web
 
 from ..categories import GROUPS
+from ..database import DEVICE_ORDERS
 from ..exchange import PROFILES
 from ..exports import FORMATS
 from ..map_layers import MAX_ZOOM, MIN_ZOOM, Area
@@ -71,6 +72,8 @@ MAX_RSSI = 50.0
 # Page sizes are capped below the database's own caps so that one page of the
 # widest rows (observations with long advertising data) stays well inside the
 # UI client's response limit.
+#: A maker is asked for by its whole name (``enrichment.py``).
+MAX_MAKER_LENGTH = 200
 PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
 MAX_PAGE = 1_000_000
 MAX_SESSIONS = 500
@@ -135,7 +138,10 @@ SAVED_FILTER_KEYS = _FILTERS_OBSERVATIONS - {"page", "page_size"}
 _FILTERS_MAP = _FILTERS_OBSERVATIONS - {"page", "page_size", "has_gps"}
 _AREA = frozenset({"south", "west", "north", "east"})
 _FILTERS_DEVICES = frozenset(
-    {"page", "page_size", "query", "technology", "detection_category", "group", "since", "until"}
+    {
+        *("page", "page_size", "query", "technology", "detection_category", "group"),
+        *("maker", "since", "until", "order"),
+    }
 )
 
 
@@ -229,6 +235,13 @@ def parse_group(params: dict[str, str]) -> str:
     value = params.get("group", "")
     if value and value not in GROUPS:
         raise AdminError(400, "invalid_group")
+    return value
+
+
+def parse_order(params: dict[str, str]) -> str:
+    value = params.get("order") or "last"
+    if value not in DEVICE_ORDERS:
+        raise AdminError(400, "invalid_order")
     return value
 
 
@@ -350,6 +363,7 @@ async def get_stats(request: web.Request) -> web.Response:
             "detection_categories": stats["detection_categories"],
             "groups": stats["groups"],
             "devices": stats["devices"],
+            "makers": stats["makers"],
             "retention_days": receiver.config.storage.retention_days,
             "remember_devices_days": receiver.config.storage.remember_devices_days,
         }
@@ -624,8 +638,10 @@ async def list_devices(request: web.Request) -> web.Response:
             params, "detection_category", extra=frozenset({"FLOCK_FAMILY"})
         ),
         group=parse_group(params),
+        maker=parse_text(params, "maker", MAX_MAKER_LENGTH),
         since=parse_when(params, "since"),
         until=parse_when(params, "until"),
+        order=parse_order(params),
     )
     return _no_store(result)
 

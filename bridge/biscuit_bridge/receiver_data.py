@@ -188,11 +188,20 @@ OBSERVATION_FIELDS = (
     "map_excluded",
 )
 
+# The orders of the list of devices, as the receiver knows them.
+DEVICE_ORDERS = (
+    *("last", "first", "name", "address", "maker", "product"),
+    *("kind", "technology", "often", "signal"),
+)
+MAX_MAKER_LENGTH = 200
+
 DEVICE_FIELDS = (
     "technology",
     "mac",
     "name",
     "vendor_name",
+    "brand",
+    "model",
     "detection_category",
     "detection_categories",
     "group",
@@ -254,6 +263,8 @@ LIVE_ITEM_FIELDS = (
     "first_age",
     "last_age",
     "radio",
+    "maker",
+    "product",
     "latitude",
     "longitude",
 )
@@ -412,9 +423,9 @@ def _area(params: dict[str, str]) -> dict[str, str]:
     return area
 
 
-def _text(params: dict[str, str], key: str) -> str | None:
+def _text(params: dict[str, str], key: str, limit: int = MAX_QUERY_LENGTH) -> str | None:
     value = params.get(key, "")
-    if len(value) > MAX_QUERY_LENGTH or not value.isprintable():
+    if len(value) > limit or not value.isprintable():
         raise _refuse(f"invalid_{key}")
     return value.strip() or None
 
@@ -605,12 +616,19 @@ def device_filters(params: Mapping[str, str]) -> dict[str, str]:
                 "technology",
                 "detection_category",
                 "group",
+                "maker",
                 "since",
                 "until",
+                "order",
             }
         ),
     )
+    order = checked.get("order", "")
+    if order and order not in DEVICE_ORDERS:
+        raise _refuse("invalid_order")
     return _keep(
+        order=order or None,
+        maker=_text(checked, "maker", MAX_MAKER_LENGTH),
         page=_int(checked, "page", 1, MAX_PAGE),
         page_size=_int(checked, "page_size", 1, PAGE_SIZE["devices"]),
         query=_text(checked, "query"),
@@ -742,12 +760,12 @@ def project_page(
     }
 
 
-def _counts(raw: object) -> dict[str, int]:
+def _counts(raw: object, longest: int = 40) -> dict[str, int]:
     """A label -> count mapping (technologies, categories)."""
     if not isinstance(raw, Mapping):
         return {}
     return {
-        str(key)[:40]: value
+        str(key)[:longest]: value
         for key, value in list(raw.items())[:100]
         if isinstance(value, int) and not isinstance(value, bool)
     }
@@ -779,6 +797,7 @@ def project_stats(raw: Mapping[str, Any]) -> dict[str, Any]:
         "radio_types": _counts(raw.get("radio_types")),
         "detection_categories": _counts(raw.get("detection_categories")),
         "groups": _counts(raw.get("groups")),
+        "makers": _counts(raw.get("makers"), MAX_MAKER_LENGTH),
     }
 
 

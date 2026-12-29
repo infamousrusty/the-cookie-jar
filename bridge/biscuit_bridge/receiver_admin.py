@@ -109,6 +109,8 @@ _KNOWN_ERRORS = frozenset(
         "invalid_detection_category",
         "invalid_technology",
         "invalid_group",
+        "invalid_maker",
+        "invalid_order",
         "invalid_upload_id",
         "invalid_rssi",
         "invalid_has_gps",

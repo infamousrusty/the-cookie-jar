@@ -79,6 +79,7 @@ from .live import MAX_BATCH_BYTES, Live, LiveRefused, Session, Taken
 from .lookups import Fetch, LookupLists
 from .rebuild import Rebuild, discard_sync, settle_sync
 from .settings import ServiceConfig
+from .shown import About
 from .state import (
     INDEX,
     LOOKUPS,
@@ -285,7 +286,12 @@ class Receiver:
         self._nothing_goes.set()
         self._hold = Hold()
         #: What devices send while they listen.
-        self.live = Live(self._data_dir / "live", run=self._run, store=self._store_live)
+        self.live = Live(
+            self._data_dir / "live",
+            run=self._run,
+            store=self._store_live,
+            describe=lambda line: About(**self._db.describe(line)) if self._db else About(),
+        )
         self._erasing: asyncio.Task[None] | None = None
         self._checking: asyncio.Task[None] | None = None
         self._looking: asyncio.Task[None] | None = None

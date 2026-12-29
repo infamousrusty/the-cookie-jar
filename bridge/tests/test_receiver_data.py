@@ -705,8 +705,14 @@ def test_filters_are_checked_and_rebuilt_before_they_cross():
         ) as resp:
             assert resp.status == 200
         sent = fake.calls[before][2]
+        async with client.get("/app/api/data/devices?maker=Example%20Ltd&order=maker") as resp:
+            assert resp.status == 200
+        chosen = fake.calls[-1][2]
+        assert (chosen["maker"], chosen["order"]) == ("Example Ltd", "maker")
         for path in (
             "/app/api/data/devices?technology=bad%20label",
+            "/app/api/data/devices?order=address%20desc",
+            "/app/api/data/devices?maker=" + "m" * 201,
             "/app/api/data/devices/profile?address=A",
             "/app/api/data/devices/profile?technology=WIFI&address=" + "x" * 65,
             "/app/api/data/sessions?limit=501",

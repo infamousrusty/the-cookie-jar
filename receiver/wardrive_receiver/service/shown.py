@@ -35,18 +35,19 @@ MAX_ITEMS = 1000
 MAX_PLACES = 1000
 
 _KINDS = {"wifi": "ap", "ble": "bt"}
-# What each kind of line is about (``categories.py``). A detection says itself what it found.
-_GROUPS = {
-    "wifi": categories.NETWORKS,
-    "ble": categories.PERSONAL,
-    "zigbee": categories.HOME,
-    "sensor": categories.HOME,
-    "aircraft": categories.AIR_AND_SEA,
-    "ship": categories.AIR_AND_SEA,
-    "station": categories.MESH,
-}
 # These say themselves where they are, or nobody knows.
 _MOVE_ALONE = ("aircraft", "ship", "station")
+
+
+@dataclass(frozen=True, slots=True)
+class About:
+    """What the lists of the receiver make of a line (``database.py``)."""
+
+    group: str = categories.UNKNOWN
+    #: The detection, if it says more than which radio the line came with.
+    what: str = ""
+    maker: str = ""
+    product: str = ""
 
 
 @dataclass(slots=True)
@@ -110,7 +111,7 @@ class Shown:
             self._number += 1
             way.number = self._number
 
-    def add(self, source_id: str, sender: str, line: dict[str, Any]) -> None:
+    def add(self, source_id: str, sender: str, line: dict[str, Any], about: About) -> None:
         kind = line["t"]
         one = line.get("mac") or line.get("id") or line.get("name_hex")
         key = (source_id, kind, line.get("model"), one)
@@ -128,8 +129,10 @@ class Shown:
             "source_id": source_id,
             "kind": _KINDS.get(kind, kind),
             "radio": lines.radio(line),
-            "what": line.get("found", ""),
-            "group": _GROUPS.get(kind) or categories.group_of(line.get("found", "")),
+            "what": about.what,
+            "group": about.group,
+            "maker": about.maker,
+            "product": about.product,
             "id": line.get("mac") or line.get("id") or "",
             "name": name,
             "detail": line.get("auth") or line.get("addr_type") or "",

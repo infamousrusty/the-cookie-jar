@@ -59,7 +59,7 @@ const OBSERVATION_FILTERS = [
   "until",
   "page",
 ];
-const DEVICE_FILTERS = ["query", "technology", "group", "detection_category", "since", "until", "page"];
+const DEVICE_FILTERS = ["query", "technology", "group", "maker", "detection_category", "since", "until", "order", "page"];
 // What a saved search keeps: the observation filters, less paging.
 const SAVED_FILTERS = OBSERVATION_FILTERS.filter((name) => name !== "page");
 // The map shows positioned observations only (mapview.js).
@@ -199,15 +199,15 @@ function details(rows) {
 // Dashboard
 // ---------------------------------------------------------------------------
 
-function countTable(title, counts, filterName, total, name = label) {
+function countTable(title, counts, filterName, total, { name = label, unit = "Observations", to = "data/observations" } = {}) {
   const entries = Object.entries(counts || {}).sort((a, b) => b[1] - a[1]);
   if (!entries.length) return h("div", { class: "card" }, [h("h2", { class: "card-title", text: title }), placeholder("Nothing indexed yet.")]);
   const rows = entries.map(([key, count]) => [
-    h("a", { href: route("data/observations", new URLSearchParams({ [filterName]: key })), text: name(key) }),
+    h("a", { href: route(to, new URLSearchParams({ [filterName]: key })), text: name(key) }),
     formatNumber(count),
     h("meter", { attrs: { min: "0", max: String(Math.max(total, 1)), value: String(count), "aria-label": name(key) } }),
   ]);
-  return h("div", { class: "card" }, [h("h2", { class: "card-title", text: title }), table(["", "Observations", "Share"], rows, title)]);
+  return h("div", { class: "card" }, [h("h2", { class: "card-title", text: title }), table(["", unit, "Share"], rows, title)]);
 }
 
 const REBUILD_REFRESH_MS = 2000;
@@ -365,10 +365,13 @@ async function dashboardView(main, params) {
       ]),
     ]),
     h("div", { class: "card-pair" }, [
-      countTable("By kind", s.groups, "group", s.observations, (group) => GROUPS[group] || label(group)),
+      countTable("By kind", s.groups, "group", s.observations, { name: (group) => GROUPS[group] || label(group) }),
       countTable("By technology", s.radio_types, "radio_type", s.observations),
     ]),
-    countTable("By detection", s.detection_categories, "detection_category", s.observations),
+    h("div", { class: "card-pair" }, [
+      countTable("By detection", s.detection_categories, "detection_category", s.observations),
+      countTable("Makers with most devices", s.makers, "maker", s.devices, { name: String, unit: "Devices", to: "data/devices" }),
+    ]),
     h("p", { class: "notice", text: "Kinds and detections are search labels from the upload and the receiver's rules, not proof of what a device is. Inspect an observation's evidence and original fields before drawing a conclusion." }),
     healthCard(again),
   ]);
@@ -611,6 +614,7 @@ const FILTER_NAMES = {
   // The same thing, as the device profiles call it.
   technology: "technology",
   group: "kind",
+  maker: "maker",
   detection_category: "detection",
   upload_id: "upload",
   min_rssi: "min dBm",
@@ -619,6 +623,7 @@ const FILTER_NAMES = {
   review_status: "review",
   since: "from",
   until: "to",
+  order: "in order of",
 };
 
 // What the reader has folded away. It stays so while they turn the pages of a
@@ -657,6 +662,7 @@ export function filterSummary(filters) {
     else if (name === "group") parts.push(FILTER_NAMES[name] + ": " + (GROUPS[value] || value));
     else if (name === "upload_id") parts.push(FILTER_NAMES[name] + ": " + shortHash(value));
     else if (name === "since" || name === "until") parts.push(FILTER_NAMES[name] + ": " + (dayOf(value) || value));
+    else if (name === "order") parts.push(FILTER_NAMES[name] + " " + (DEVICE_ORDERS[value] || value).toLowerCase());
     else parts.push(FILTER_NAMES[name] + ": " + value);
   }
   return parts.length ? parts.join(" · ") : "everything";
@@ -728,6 +734,28 @@ export async function savedSearches(routeId, params) {
 // Device profiles
 // ---------------------------------------------------------------------------
 
+const DEVICE_ORDERS = {
+  last: "Last seen",
+  first: "First seen, newest first",
+  name: "Name",
+  address: "Address and prefix",
+  maker: "Maker",
+  product: "Brand and model",
+  kind: "Detection",
+  technology: "Technology",
+  often: "Seen most often",
+  signal: "Strongest signal",
+};
+
+/** Whose device it is. A maker leads to all of its devices. */
+function makerCell(name) {
+  return name ? h("a", { href: route("data/devices", new URLSearchParams({ maker: name })), text: name }) : "Unknown";
+}
+
+function productText(d) {
+  return [d.brand, d.model].filter(Boolean).join(" ");
+}
+
 function deviceForm(params, facets) {
   const query = h("input", { attrs: { type: "search", maxlength: "100", autocomplete: "off" } });
   query.value = params.get("query") || "";
@@ -739,13 +767,20 @@ function deviceForm(params, facets) {
   const kind = kindSelect(params);
   const since = dayInput(params.get("since"));
   const until = dayInput(params.get("until"));
+  const makers = Object.entries(facets.makers || {}).map(([name, count]) => [name, name + " (" + formatNumber(count) + ")"]);
+  const chosen = params.get("maker") || "";
+  if (chosen && !makers.some(([name]) => name === chosen)) makers.unshift([chosen, chosen]);
+  const maker = select([["", "Any maker"], ...makers], chosen);
+  const order = select(Object.entries(DEVICE_ORDERS), params.get("order") || "last");
   const form = h("form", { class: "filters" }, [
-    field("Address, vendor or name", query),
+    field("Address, maker, name or model", query),
     field("Technology", tech),
     field("Kind", kind),
+    field("Maker", maker),
     field("Detection", category),
     field("From", since),
     field("To", until),
+    field("In order of", order),
     h("div", { class: "row" }, [
       h("button", { class: "btn", text: "Apply", attrs: { type: "submit" } }),
       button("Clear", () => go("data/devices"), "secondary"),
@@ -758,9 +793,11 @@ function deviceForm(params, facets) {
     set("query", query.value.trim());
     set("technology", tech.value);
     set("group", kind.value);
+    set("maker", maker.value);
     set("detection_category", category.value);
     set("since", dayEdge(since.value));
     set("until", dayEdge(until.value, true));
+    if (order.value !== "last") set("order", order.value);
     go("data/devices", next);
   });
   return h("div", { class: "card" }, [form]);
@@ -808,7 +845,8 @@ async function deviceProfile(main, technology, address) {
         stat("Taken for", kindOf(s)),
         stat("How sure", LEVELS[s.level] || "—"),
         stat("Name", s.name || "—"),
-        stat("Vendor", s.vendor_name || "Unknown"),
+        stat("Maker", s.vendor_name || "Unknown"),
+        productText(s) ? stat("Brand and model", productText(s)) : null,
         stat("Observations", formatNumber(s.observations)),
         stat("Uploads", formatNumber(s.sessions)),
         stat("First seen", formatTime(s.first_seen)),
@@ -880,13 +918,14 @@ async function devicesView(main, params) {
   }
   render(results, [
     table(
-      ["Technology", "Taken for", "Address", "Name", "Vendor", "Observations", "First seen", "Last seen", "Average signal", "Uploads", ""],
+      ["Technology", "Taken for", "Address", "Name", "Maker", "Brand and model", "Observations", "First seen", "Last seen", "Average signal", "Uploads", ""],
       r.data.items.map((d) => [
         pill(label(d.technology)),
         kindOf(d),
         h("span", { class: "mono", text: d.mac || "—" }),
         d.name || "—",
-        d.vendor_name || "Unknown",
+        makerCell(d.vendor_name),
+        productText(d) || "—",
         formatNumber(d.observations),
         formatTime(d.first_seen),
         formatTime(d.last_seen),

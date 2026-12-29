@@ -113,6 +113,7 @@ QUESTIONS = {
     ],
     "idx_dev_tech_last": [_devices(technology="WIFI"), _devices(technology="BLE", query="x")],
     "idx_dev_category_last": [_devices(group="cameras")],
+    "idx_dev_vendor": [_devices(maker="Example"), lambda database: database.stats_sync()],
     "idx_obs_map_area": [lambda database: database.map_view_sync(AREA, 9, limit=5)],
     "idx_obs_map_drive": [lambda database: database.map_tracks_sync(AREA, limit=5)],
     "idx_obs_key_opted_out": [lambda database: database.map_summary_sync()],

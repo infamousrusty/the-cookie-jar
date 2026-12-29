@@ -693,7 +693,7 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
 | --- | --- |
 | Dashboard (`#/data/dashboard`) | Totals, how much of the storage limit is used, counts by radio, detection, upload format and review state, each linking into Observations; index health (`PRAGMA quick_check` and the schema version) and a confirmed Re-index; **Make the index anew** where the index is damaged or the check finds something wrong |
 | Observations (`#/data/observations`) | Search and filters (radio, detection, review state, signal range, dates, upload, with GPS only), kept in the address so a view can be bookmarked; inspect one record with its original row fields; set its review state, note and map exclusion |
-| Device profiles (`#/data/devices`) | Each address seen, with what it is taken for and how sure that is, first and last seen, count, average signal and uploads; a profile with who heard it and its latest 250 sightings. A filter for each of the [ten kinds](architecture/decisions/0094-one-record-for-each-device-and-ten-kinds.md) here, in Observations and on the map |
+| Device profiles (`#/data/devices`) | Each address seen, with what it is taken for and how sure that is, first and last seen, count, average signal and uploads; a profile with who heard it and its latest 250 sightings. In order of time, name, address, maker, brand and model, kind, technology, how often or how strong, and filtered by maker. A filter for each of the [ten kinds](architecture/decisions/0094-one-record-for-each-device-and-ten-kinds.md) here, in Observations and on the map |
 | Uploads (`#/data/uploads`) | Each accepted upload with its node, format, size, hash and record count; its observations; the original file; delete |
 | Audit log (`#/data/audit`) | The receiver's audit trail, newest first |
 
@@ -850,9 +850,11 @@ Stage 2, third part.
   "REDACTED".
 - **Lookup lists (Settings).** The built-in vendor prefixes, Bluetooth
   company identifiers, Bluetooth service UUIDs and detection rules are
-  listed; an administrator can add a list of one of those kinds. **The built-in
-  ones are samples** (two prefixes, three companies, four services), so the vendor
-  of nearly every device is unknown until a list is added. An added
+  listed; an administrator can add a list of one of those kinds. The built-in
+  ones name the holders of some 57,000 address prefixes, 3,400 Bluetooth companies
+  and 780 services ([where they are from](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/wardrive_receiver/data/README.md)).
+  A detection rule may carry `brand` and `model`, which Device profiles, Arriving now and the
+  search then show for what it matches, and which go when the list is removed. An added
   list is fetched once by the receiver, only from `raw.githubusercontent.com`,
   `gist.githubusercontent.com` or `github.com` over HTTPS, with no
   redirects, a 4 MiB limit counted after decompression, a 30 second timeout

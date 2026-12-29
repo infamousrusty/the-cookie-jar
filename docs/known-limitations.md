@@ -109,9 +109,10 @@ The receiver for uploads is off unless you switch it on.
 - **A program that cannot be told which certificate to trust** cannot send to the receiver,
   which makes its own. Add its files in the app under **Uploads**.
 - **One file after the other.** A large file makes the next one wait.
-- **Few makers are known by name.** The lists that come with it are samples: two address
-  prefixes, three Bluetooth companies and four Bluetooth services. For nearly every device
-  the maker is therefore unknown, until you add a list of your own under **Settings**
+- **A maker is a hint.** The lists that come with it name more than 57,000 address prefixes
+  and 3,400 Bluetooth companies. A prefix often belongs to the maker of the radio inside, and
+  addresses can be made up. Most phones change theirs all the time and then have no maker.
+- **Brand and model come from lists of your own.** No public list says them for an address
   ([lookup lists](unified-ui.md#export-lookup-lists-and-settings)).
 - **Deleting by age needs the receiver to run.** While it is off, everything
   stays. You can delete a whole upload, but not one address out of it.

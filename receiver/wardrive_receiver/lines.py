@@ -163,6 +163,8 @@ _HELLO: dict[str, Check] = {
     "ver": _like(_WORD),
     "board": _like(_WORD),
     "ts": _COMMON["ts"],
+    # How far the count of ``ms`` is now, of a device that has no clock and sends at once.
+    "ms": _COMMON["ms"],
     # Who sent it, for a part of live data. The receiver writes this itself.
     "from_hex": _hex(128),
     "session": _like(re.compile(r"[A-Za-z0-9_-]{16,64}")),
