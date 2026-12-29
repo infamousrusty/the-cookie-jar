@@ -31,6 +31,7 @@ import re
 import secrets
 import shutil
 import stat
+from collections.abc import Collection
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -329,8 +330,10 @@ class ArchiveStore:
             fsync_directory(entry.parent)
         return target
 
-    def expire_sync(self, cutoff: datetime) -> tuple[int, int, int]:
+    def expire_sync(self, cutoff: datetime, held: Collection[str] = ()) -> tuple[int, int, int]:
         """Delete the uploads received before ``cutoff``, when there is no index to ask.
+
+        Those in ``held`` stay.
 
         Return (uploads deleted, bytes freed, uploads that could not be deleted). Goes by
         when the upload says that it was received, or else by the day it is filed under,
@@ -341,7 +344,7 @@ class ArchiveStore:
         for entry in self.entries_sync():
             if not _UPLOAD_ID.fullmatch(entry.name) or entry.is_symlink():
                 continue
-            if self._received_at(entry) >= cutoff:
+            if entry.name in held or self._received_at(entry) >= cutoff:
                 continue
             try:
                 freed += self.remove_sync(str(entry.relative_to(self.root)))

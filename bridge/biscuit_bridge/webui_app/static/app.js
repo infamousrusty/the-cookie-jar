@@ -6,7 +6,7 @@
 //     so `require-trusted-types-for 'script'` never trips.
 //   * No eval / new Function / inline handlers. The only scripts are this
 //     module and the modules it imports (ui.js, biscuits.js, live.js, data.js,
-//     mapview.js, map.js, settings.js, setup.js, changes.js, capture.js, radio.js),
+//     mapview.js, map.js, settings.js, setup.js, changes.js, capture.js, findings.js, radio.js),
 //     served same-origin. The radio's own pages are modules too, fetched from this
 //     app when one of them is opened (radio.js).
 //   * External navigation is scheme-checked before any href is set.
@@ -68,6 +68,7 @@ import { restarting, setupHint, setupStep } from "./setup.js";
 import { changesView } from "./changes.js";
 import { captureView } from "./capture.js";
 import { arrivingView } from "./arriving.js";
+import { findingsView } from "./findings.js";
 import { ownDevicesCard } from "./keeping.js";
 import { isRadio, radioIs, radioNav, radioRoute } from "./radio.js";
 
@@ -95,6 +96,7 @@ const NAV = [
     items: [
       { id: "data/dashboard", label: "Dashboard", view: DATA_VIEWS.dashboard },
       { id: "data/live", label: "Arriving now", view: arrivingView },
+      { id: "data/findings", label: "Findings", view: findingsView },
       { id: "data/observations", label: "Observations", view: DATA_VIEWS.observations },
       { id: "data/devices", label: "Device profiles", view: DATA_VIEWS.devices },
       { id: "data/uploads", label: "Uploads", view: DATA_VIEWS.uploads },

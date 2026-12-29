@@ -435,3 +435,17 @@ def test_an_order_puts_what_is_unknown_last(database):
     items = database.device_profiles_sync(order="maker")["items"]
     assert items[0]["mac"] == "64:FA:2B:00:00:01"
     assert not database.device_profiles_sync(order="name")["items"][-1]["name"]
+
+
+def test_a_number_that_is_no_signal_is_left_out_of_the_record(tmp_path):
+    database = WardriveDatabase(tmp_path / "index.sqlite3")
+    database.initialize_sync()
+    rows = [
+        {"Type": "WIFI", "MAC": "0C:00:00:00:00:01", "RSSI": value}
+        for value in (1e308, 1e308, -60, -1e308, -1e308)
+    ]
+    about = {"submission_id": "a" * 32, "format": "json"}
+    assert database.ingest_upload_sync(json.dumps(rows).encode(), about, "incoming/x") == 5
+    (device,) = database.device_profiles_sync()["items"]
+    assert (device["observations"], device["average_rssi"]) == (5, -60)
+    assert (device["min_rssi"], device["max_rssi"]) == (-60, -60)

@@ -136,7 +136,7 @@ function dayInput(value) {
   return input;
 }
 
-function message() {
+export function message() {
   return h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
 }
 
@@ -185,7 +185,7 @@ export function problemCard(error) {
 }
 
 /** A definition list of the fields that have a value. */
-function details(rows) {
+export function details(rows) {
   const items = [];
   for (const [name, value] of rows) {
     // Empty values, and the empty lists some sources write as text, say nothing.
@@ -328,6 +328,14 @@ function healthCard(again) {
   ]);
 }
 
+/** How many findings wait for somebody, and where they are. */
+function openFindings(counts = {}) {
+  const many = Object.values(counts).reduce((sum, count) => sum + count, 0);
+  const cell = stat("Open findings", formatNumber(many), counts.high ? "warn" : "");
+  if (many) cell.append(h("a", { class: "small", href: route("data/findings"), text: "Look at them" }));
+  return cell;
+}
+
 async function dashboardView(main, params) {
   render(main, [...viewHeader("Dashboard", "What the receiver holds."), problemCard("Loading…")]);
   const [r, asked] = await Promise.all([api("GET", "api/data/stats"), api("GET", "api/data/rebuild")]);
@@ -354,6 +362,7 @@ async function dashboardView(main, params) {
     rebuildNews(rebuild),
     h("div", { class: "card" }, [
       h("div", { class: "stat-grid" }, [
+        openFindings(s.open_findings),
         stat("Uploads", formatNumber(s.uploads)),
         stat("Observations", formatNumber(s.observations)),
         stat("Devices", formatNumber(s.devices)),

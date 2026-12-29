@@ -21,6 +21,7 @@ import string
 from collections.abc import Callable
 
 from . import devices
+from .detection import tables as findings
 from .map_layers import MAPPABLE_SQL, OPTED_IN_SQL
 from .notes import ANNOTATED_SQL, say_all_filed
 
@@ -93,6 +94,8 @@ TABLES = {
     "lookup_sets": _LOOKUP_SETS,
     # One record for each device (``devices.py``).
     **devices.TABLES,
+    # What the detection modules made of it (``detection/store.py``).
+    **findings.TABLES,
 }
 
 # Each is written with every observation and takes up its share of the disk, so each is here
@@ -127,6 +130,7 @@ INDEXES = {
     # What people wrote on the observations of an upload.
     "idx_obs_annotated": f"observations(upload_id) WHERE {ANNOTATED_SQL}",
     **devices.INDEXES,
+    **findings.INDEXES,
 }
 
 
@@ -161,7 +165,7 @@ def _have_notes_filed_and_devices(db: sqlite3.Connection) -> None:
     """
     db.execute("DROP TABLE IF EXISTS migration_state")
     say_all_filed(db, False)
-    for name, columns in devices.TABLES.items():
+    for name, columns in (devices.TABLES | findings.TABLES).items():
         db.execute(f"CREATE TABLE IF NOT EXISTS {name} {columns}")  # nosemgrep - constants
     devices.make_anew(db, device_key)
 

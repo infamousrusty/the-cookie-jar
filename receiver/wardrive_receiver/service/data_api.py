@@ -26,6 +26,7 @@ import functools
 import json
 import math
 import re
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
@@ -33,6 +34,8 @@ from aiohttp import web
 
 from ..categories import GROUPS
 from ..database import DEVICE_ORDERS
+from ..detection.model import GRADES
+from ..detection.store import MODULES, STATUSES
 from ..exchange import PROFILES
 from ..exports import FORMATS
 from ..map_layers import MAX_ZOOM, MIN_ZOOM, Area
@@ -59,6 +62,7 @@ ACTOR_HEADER = "X-Cookie-Jar-Actor"
 # Home Assistant user ids are 32 lower-case hex digits (uuid4().hex).
 _ACTOR = re.compile(r"[0-9a-f]{32}")
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
+_FINDING = re.compile(r"[0-9a-f]{32}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 MAX_QUERY_LENGTH = 100
@@ -74,7 +78,7 @@ MAX_RSSI = 50.0
 # UI client's response limit.
 #: A maker is asked for by its whole name (``enrichment.py``).
 MAX_MAKER_LENGTH = 200
-PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
+PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100, "findings": 100}
 MAX_PAGE = 1_000_000
 MAX_SESSIONS = 500
 # One view of the map holds at most this many single observations; a view with
@@ -245,6 +249,13 @@ def parse_order(params: dict[str, str]) -> str:
     return value
 
 
+def parse_one_of(params: dict[str, str], key: str, those: Collection[str], default: str) -> str:
+    value = params.get(key) or default
+    if value != default and value not in those:
+        raise AdminError(400, f"invalid_{key}")
+    return value
+
+
 def parse_when(params: dict[str, str], key: str) -> str:
     """A date (``YYYY-MM-DD``) or an ISO 8601 date-time, as the index compares them."""
     value = params.get(key, "")
@@ -364,6 +375,7 @@ async def get_stats(request: web.Request) -> web.Response:
             "groups": stats["groups"],
             "devices": stats["devices"],
             "makers": stats["makers"],
+            "open_findings": stats["open_findings"],
             "retention_days": receiver.config.storage.retention_days,
             "remember_devices_days": receiver.config.storage.remember_devices_days,
         }
@@ -644,6 +656,59 @@ async def list_devices(request: web.Request) -> web.Response:
         order=parse_order(params),
     )
     return _no_store(result)
+
+
+async def list_findings(request: web.Request) -> web.Response:
+    """What the detection modules found. ``open`` is what nobody has settled."""
+    receiver = _receiver(request)
+    params = _only(request, frozenset({"page", "page_size", "status", "module", "severity"}))
+    result = await receiver.read(
+        receiver.database.findings_sync,
+        page=parse_int(params, "page", 1, 1, MAX_PAGE),
+        page_size=parse_int(params, "page_size", 50, 1, PAGE_SIZE["findings"]),
+        status=parse_one_of(params, "status", {*STATUSES, "all"}, "open"),
+        module=parse_one_of(params, "module", {module.name for module in MODULES}, ""),
+        severity=parse_one_of(params, "severity", GRADES, ""),
+    )
+    return _no_store(result)
+
+
+def _finding_key(request: web.Request) -> str:
+    key = request.match_info["key"]
+    if not _FINDING.fullmatch(key):
+        raise AdminError(404, "finding_not_found")
+    return key
+
+
+async def get_finding(request: web.Request) -> web.Response:
+    receiver = _receiver(request)
+    _only(request, frozenset())
+    found = await receiver.finding(_finding_key(request))
+    if found is None:
+        raise AdminError(404, "finding_not_found")
+    return _no_store(found)
+
+
+async def decide_finding(request: web.Request) -> web.Response:
+    """Say what a finding is, or write a note on it."""
+    receiver = _receiver(request)
+    key = _finding_key(request)
+    data = await json_body(request, frozenset({"status", "note"}))
+    status = data.get("status")
+    if status is not None and status not in STATUSES:
+        raise AdminError(400, "invalid_status")
+    note = clean_note(data.get("note", ""))
+    if status is None and not note.strip():
+        raise AdminError(400, "missing_field")
+    if not await receiver.decide(key, status=status, note=note.strip(), actor=_actor(request)):
+        raise AdminError(404, "finding_not_found")
+    return _no_store({"key": key, "updated": True})
+
+
+async def get_detection(request: web.Request) -> web.Response:
+    """The detection modules: what they need, what they look for, and how they do."""
+    _only(request, frozenset())
+    return _no_store(await _receiver(request).detection())
 
 
 def clean_address(value: str) -> str:
@@ -931,6 +996,10 @@ def add_data_routes(app: web.Application) -> None:
     app.router.add_patch("/v1/data/observations/{observation_id}", update_observation)
     app.router.add_get("/v1/data/devices", list_devices)
     app.router.add_get("/v1/data/devices/profile", get_device)
+    app.router.add_get("/v1/data/findings", list_findings)
+    app.router.add_get("/v1/data/findings/{key}", get_finding)
+    app.router.add_patch("/v1/data/findings/{key}", decide_finding)
+    app.router.add_get("/v1/data/detection", get_detection)
     app.router.add_get("/v1/data/sessions", list_sessions)
     app.router.add_get("/v1/data/audit", list_audit)
     app.router.add_get("/v1/data/map/summary", map_summary)

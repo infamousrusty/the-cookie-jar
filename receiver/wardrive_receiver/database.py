@@ -38,6 +38,10 @@ from .classification import (
     load_rules,
     normalise_rules,
 )
+from .detection import store as findings
+from .detection.decisions import Decisions, put_into_index
+from .detection.engine import Looked, look
+from .detection.model import Found, Upload, View
 from .devices import (
     OBSERVED,
     PAST,
@@ -597,6 +601,11 @@ def _cell_technology(fields: Fields) -> str:
 
 
 def _detection_category(fields: Fields) -> str:
+    # A category by the very name that it has here, as our own devices say it.
+    for field in ("detectionCategory", "detection_category"):
+        named = _normalise_label(fields.pick(field)).replace(" ", "_")
+        if named in GROUP_OF and named not in BY_RADIO:
+            return named
     # Explicit classification fields take precedence over device names. Names are
     # then used only for conservative, well-known Biscuit signature labels; a match
     # is an index label, not proof that the physical device is that product.
@@ -1698,6 +1707,95 @@ class WardriveDatabase:
             "history": [dict(one) for one in history],
         }
 
+    # -- findings (``detection/``) --------------------------------------------
+
+    def look_for_findings_sync(self) -> Looked | None:
+        """Have the next upload looked at, or ``None`` if all were. Nothing is written."""
+        with self._read() as db:
+            upload = findings.next_upload(db)
+            if upload is None:
+                return None
+            return look(View(db, upload))
+
+    @_serialized_sync_operation
+    def store_findings_sync(
+        self, upload: Upload, found: Iterable[Found], decisions: Decisions
+    ) -> set[str]:
+        """Store what was found in an upload, with what people have decided about it."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            keys = findings.put(db, upload, found)
+            for key in keys:
+                decisions.hold_sync(key, upload.id)
+            put_into_index(db, decisions, keys)
+        return keys
+
+    def findings_sync(self, **filters: Any) -> dict[str, Any]:
+        with self._read() as db:
+            return {**findings.page(db, **filters), "counts": findings.counts(db)}
+
+    def finding_sync(self, key: str) -> dict[str, Any] | None:
+        with self._read() as db:
+            return findings.one(db, key)
+
+    def finding_keys_sync(self) -> set[str]:
+        with self._read() as db:
+            return {str(row[0]) for row in db.execute("SELECT key FROM findings")}
+
+    def count_waiting_sync(self) -> int:
+        """How many uploads the detection modules have not looked at."""
+        with self._read() as db:
+            return findings.count_waiting(db)
+
+    @_serialized_sync_operation
+    def decide_sync(
+        self,
+        key: str,
+        decisions: Decisions,
+        *,
+        status: str | None,
+        note: str,
+        actor: str,
+    ) -> bool:
+        """Write down what somebody decided about a finding. Return whether there is one.
+
+        The file is written first. If the index then cannot be, the next start puts it right.
+        """
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT id FROM findings WHERE key=?", (key,)).fetchone()
+            if row is None:
+                return False
+            uploads = db.execute(
+                "SELECT upload_id FROM finding_said WHERE finding_id=? ORDER BY last_at DESC",
+                (row["id"],),
+            ).fetchall()
+            decisions.decide_sync(
+                key,
+                at=_now(),
+                actor=actor,
+                status=status,
+                note=note,
+                uploads=(str(upload[0]) for upload in uploads),
+            )
+            put_into_index(db, decisions, (key,))
+            details = {"status": status, "has_note": bool(note), "actor": actor or None}
+            _audit(
+                db,
+                "finding_decided",
+                "finding",
+                key,
+                {name: value for name, value in details.items() if value is not None},
+            )
+        return True
+
+    @_serialized_sync_operation
+    def put_decisions_sync(self, decisions: Decisions) -> None:
+        """Give every finding the status that the file has for it."""
+        with self._connect() as db:
+            keys = [str(row[0]) for row in db.execute("SELECT key FROM findings")]
+            put_into_index(db, decisions, keys)
+
     @_serialized_sync_operation
     def forget_devices_sync(self, cutoff: datetime | None, until: float) -> bool:
         """Forget devices that are only remembered (``devices.PAST``), until ``time.monotonic()``.
@@ -2250,6 +2348,7 @@ class WardriveDatabase:
             integrity_warnings = db.execute(
                 "SELECT COUNT(*) FROM uploads WHERE integrity_status!='verified'"
             ).fetchone()[0]
+            open_findings = findings.count_open(db)
         return {
             "uploads": uploads,
             "observations": observations,
@@ -2263,6 +2362,7 @@ class WardriveDatabase:
             "groups": count_groups(categories),
             "devices": devices,
             "makers": makers,
+            "open_findings": open_findings,
         }
 
     def lookup_sets_sync(self) -> list[dict[str, Any]]:
@@ -2593,6 +2693,7 @@ class WardriveDatabase:
             try:
                 with self._connect() as db:
                     while True:
+                        findings.forget_upload(db, upload_id)
                         is_forgotten = forget_upload(
                             db, upload_id, block, is_remembered=is_remembered
                         )
@@ -2625,6 +2726,7 @@ class WardriveDatabase:
             ).fetchone()
             if not row:
                 return False
+            findings.forget_upload(db, upload_id)
             while not forget_upload(db, upload_id, DELETE_BLOCK):
                 pass
             details = {"sha256": row["sha256"], "record_count": row["record_count"]}
@@ -2685,20 +2787,26 @@ class WardriveDatabase:
         with self._read() as db:
             return {str(row[0]) for row in db.execute("SELECT upload_id FROM uploads")}
 
-    def oldest_upload_sync(self, fmt: str, but_not_from: str) -> str | None:
-        """The upload of this format that was received first."""
+    def oldest_upload_sync(
+        self, fmt: str, but_not_from: str, held: Collection[str] = ()
+    ) -> str | None:
+        """The upload of this format that was received first, of those that nobody works on."""
         with self._read() as db:
             row = db.execute(
                 "SELECT upload_id FROM uploads INDEXED BY idx_upload_date "
-                "WHERE format=? AND source_id IS NOT ? ORDER BY received_at LIMIT 1",
-                (fmt, but_not_from),
+                "WHERE format=? AND source_id IS NOT ? "
+                "AND upload_id NOT IN (SELECT value FROM json_each(?)) "
+                "ORDER BY received_at LIMIT 1",
+                (fmt, but_not_from, json.dumps(sorted(held))),
             ).fetchone()
         return None if row is None else str(row[0])
 
     def uploads_received_before_sync(
-        self, cutoff: datetime, limit: int = 100
+        self, cutoff: datetime, limit: int = 100, held: Collection[str] = ()
     ) -> list[dict[str, Any]]:
         """Return the oldest uploads received before ``cutoff``, for retention.
+
+        Those in ``held`` are left out: somebody works on a finding that rests on them.
 
         Uses the ``received_at`` index; relies on ``_utc_iso`` having stored
         every receipt time in one canonical form.
@@ -2709,8 +2817,9 @@ class WardriveDatabase:
         with self._read() as db:
             rows = db.execute(
                 """SELECT upload_id,received_at,archive_relative_path FROM uploads
-                   WHERE received_at < ? ORDER BY received_at LIMIT ?""",
-                (cutoff.astimezone(UTC).isoformat(), limit),
+                   WHERE received_at < ? AND upload_id NOT IN (SELECT value FROM json_each(?))
+                   ORDER BY received_at LIMIT ?""",
+                (cutoff.astimezone(UTC).isoformat(), json.dumps(sorted(held)), limit),
             ).fetchall()
         return [dict(row) for row in rows]
 

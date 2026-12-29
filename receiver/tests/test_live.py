@@ -89,6 +89,22 @@ def test_what_a_device_sends_is_confirmed_shown_and_stored(tmp_path):
     run(with_ingest(make_config(tmp_path), body))
 
 
+def test_what_an_own_device_found_keeps_its_category(tmp_path):
+    async def body(client, receiver):
+        _, token = await _node(receiver)
+        link, _ = await _open(client, token)
+        said = ("DISCONNECT_FRAMES", "WIFI_PINEAPPLE", "PWNAGOTCHI", "AIRTAG")
+        found = [
+            {"t": "find", "ms": n, "mac": f"02:00:00:00:00:{n:02X}", "radio": "wifi", "found": name}
+            for n, name in enumerate(said)
+        ]
+        await _send(link, 0, *found)
+        await link.close()
+        assert {row["detection_category"] for row in await _stored(receiver)} == set(said)
+
+    run(with_ingest(make_config(tmp_path), body))
+
+
 def test_a_device_without_a_clock_says_how_long_it_has_listened(tmp_path):
     async def body(client, receiver):
         _, token = await _node(receiver)
@@ -330,6 +346,15 @@ def test_the_oldest_live_data_makes_room_and_no_file_of_somebody_does(tmp_path, 
             some = (_wifi(number * 40 + at) for at in range(40))
             assert (await _send(link, number, *some))["kept"] == 40
             await receiver.live.tidy()
+        # While somebody reads, what was deleted waits in the index's log.
+        async with asyncio.timeout(20):
+            while (await receiver.detection())["waiting"]:
+                await asyncio.sleep(0.01)
+            await receiver.detector.stop()
+            log = receiver.database.path.with_name(f"{receiver.database.path.name}-wal")
+            while log.stat().st_size > 64 * 1024:
+                receiver.database.log_is_left = True
+                await receiver._run(receiver.database.empty_log_sync)
         held = receiver.archive_bytes + receiver.database.size_sync()
         assert held <= config.storage.max_archive_bytes
         assert receiver.database.get_upload_sync(by_hand) is not None

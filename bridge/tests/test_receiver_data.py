@@ -48,6 +48,7 @@ SHA = "ab" * 32
 PAYLOAD = b"MAC,SSID\nAA:BB:CC:DD:EE:FF,net\n"
 SEARCH = "c" * 32
 LOOKUP = "d" * 32
+FINDING = "e" * 32
 EXPORT_BODY = b"id,mac\r\n7,REDACTED\r\n"
 
 
@@ -271,6 +272,49 @@ class FakeData:
                     "history": [{"id": 7, "rssi": -50.0, "note": "private"}],
                 }
             )
+        finding = {
+            **dict.fromkeys(receiver_data.FINDING_FIELDS, "x"),
+            "key": FINDING,
+            "confidence": 0.6,
+            "subject": "private",
+        }
+        if (method, path) == ("GET", "/v1/data/findings"):
+            counts = {
+                "statuses": {"new": 1},
+                "severities": {"high": 1},
+                "modules": {"wifi": 1},
+                "waiting": 0,
+                "sql": "SELECT",
+            }
+            return web.json_response({**_page([finding]), "counts": counts})
+        if (method, path) == ("GET", f"/v1/data/findings/{FINDING}"):
+            said = {
+                **dict.fromkeys(receiver_data.FINDING_SAID_FIELDS, "x"),
+                "reasons": [{"text": "It is stronger", "effect": 0.1, "secret": 1}],
+                "facts": {"protected": ["one", "two"], "count": 2, "deep": {"a": 1}},
+                "observations": [7, True, "8"],
+                "finding_id": "private",
+            }
+            return web.json_response(
+                {
+                    **finding,
+                    "could_be": ["A guest network", 3],
+                    "missing": [],
+                    "said_by": [said],
+                    "notes": [{"at": "x", "actor": ACTOR, "text": "Go.", "path": "/data"}],
+                    "uploads_held": 1,
+                }
+            )
+        if (method, path) == ("PATCH", f"/v1/data/findings/{FINDING}"):
+            return web.json_response({"key": FINDING, "updated": True})
+        if (method, path) == ("GET", "/v1/data/detection"):
+            module = {
+                **dict.fromkeys(receiver_data.MODULE_FIELDS, "x"),
+                "rules": [{**dict.fromkeys(receiver_data.RULE_FIELDS, "x"), "sql": "SELECT"}],
+                "path": "/data",
+            }
+            about = {"modules": [module], "last_run": "now", "waiting": 2}
+            return web.json_response({**about, "decisions_readable": True, "dir": "/data"})
         if (method, path) == ("GET", "/v1/data/sessions"):
             return web.json_response(
                 {"items": [{"upload_id": UPLOAD, "mapped_observations": 1, "x": 1}], "total": 1}
@@ -410,6 +454,10 @@ DATA_ROUTES = [
     ("PATCH", "/app/api/data/observations/7"),
     ("GET", "/app/api/data/devices"),
     ("GET", "/app/api/data/devices/profile"),
+    ("GET", "/app/api/data/findings"),
+    ("GET", f"/app/api/data/findings/{FINDING}"),
+    ("PATCH", f"/app/api/data/findings/{FINDING}"),
+    ("GET", "/app/api/data/detection"),
     ("GET", "/app/api/data/sessions"),
     ("GET", "/app/api/data/audit"),
     ("GET", "/app/api/data/map/summary"),
@@ -473,6 +521,7 @@ def test_every_data_route_is_on_the_admin_check_list():
             path.removeprefix("/app")
             .replace(UPLOAD, "{upload_id}")
             .replace("/observations/7", "/observations/{observation_id}")
+            .replace(FINDING, "{key}")
             .replace(SEARCH, "{search_id}")
             .replace(LOOKUP, "{list_id}")
             .replace("0123456789abcdef", "{source_id}"),
@@ -564,6 +613,9 @@ def test_answers_are_allow_listed_projections():
             ("observation", "/app/api/data/observations/7"),
             ("devices", "/app/api/data/devices"),
             ("device", "/app/api/data/devices/profile?technology=WIFI&address=AA"),
+            ("findings", "/app/api/data/findings"),
+            ("finding", f"/app/api/data/findings/{FINDING}"),
+            ("detection", "/app/api/data/detection"),
             ("sessions", "/app/api/data/sessions"),
             ("audit", "/app/api/data/audit"),
         ):
@@ -586,8 +638,16 @@ def test_answers_are_allow_listed_projections():
         "cursor",
         "paths",
         "private",
+        "SELECT",
     ):
         assert leaked not in text, leaked
+    assert set(out["findings"]["items"][0]) == set(receiver_data.FINDING_FIELDS)
+    (said,) = out["finding"]["said_by"]
+    assert said["reasons"] == [{"text": "It is stronger", "effect": 0.1}]
+    assert said["facts"] == {"protected": "one, two", "count": 2, "deep": '{"a": 1}'}
+    assert said["observations"] == [7] and out["finding"]["could_be"] == ["A guest network", ""]
+    assert out["finding"]["notes"] == [{"at": "x", "actor": ACTOR, "text": "Go."}]
+    assert set(out["detection"]["modules"][0]) == {*receiver_data.MODULE_FIELDS, "rules"}
     assert out["stats"]["radio_types"] == {"WIFI": 1, "BLE": 1}
     assert out["stats"]["groups"] == {"networks": 1, "personal": 1}
     assert set(out["stats"]["latest_upload"]) == {
@@ -760,6 +820,40 @@ def test_ids_in_paths_must_match_before_they_cross():
     statuses, calls = _serve(body)
     assert statuses == [404] * 7
     assert calls == []
+
+
+def test_a_decision_on_a_finding_is_checked_and_carries_the_actor():
+    good = {"status": "trusted", "note": "Mine.\nSince May."}
+    path = f"/app/api/data/findings/{FINDING}"
+
+    async def body(client, fake):
+        refused = []
+        for bad in (
+            {},
+            {"status": "guilty"},
+            {"status": ["new"]},
+            {"note": "\x00"},
+            {"note": "n" * 2001},
+            {"note": None},
+            {**good, "confidence": 1},
+        ):
+            async with client.patch(path, json=bad, headers=WRITE) as resp:
+                refused.append(resp.status)
+        for query in ("status=guilty", "module=x", "severity=9", "page_size=101", "order=1"):
+            async with client.get(f"/app/api/data/findings?{query}") as resp:
+                refused.append(resp.status)
+        async with client.get("/app/api/data/findings/..%2Faudit") as resp:
+            refused.append(resp.status)
+        assert fake.calls == []
+        headers = {**WRITE, REMOTE_USER_ID_HEADER: ACTOR}
+        async with client.patch(path, json=good, headers=headers) as resp:
+            return refused, await _json(resp), fake.calls
+
+    refused, answer, ((_method, asked, _query, sent, headers),) = _serve(body)
+    assert set(refused) == {400}
+    assert answer == (200, {"key": FINDING, "updated": True})
+    assert (asked, sent) == (f"/v1/data/findings/{FINDING}", good)
+    assert headers[receiver_admin.ACTOR_HEADER] == ACTOR
 
 
 def test_annotation_is_checked_rebuilt_and_carries_the_actor():

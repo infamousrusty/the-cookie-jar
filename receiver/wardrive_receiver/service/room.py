@@ -21,6 +21,9 @@ UPLOAD_FACTOR = 2 * INDEX_FACTOR
 # as no longer full.
 MARGIN = 256 * 1024 * 1024
 
+# With less than this the detection modules wait: what they write is not worth the room.
+LOOKING = 8 * 1024 * 1024
+
 _NO_ROOM = frozenset({errno.ENOSPC, errno.EDQUOT})
 # With less than this SQLite cannot even open an index: it needs a file of 32 KiB beside it.
 _NOTHING = 1024 * 1024

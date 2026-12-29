@@ -24,6 +24,9 @@ from service_helpers import CSV_UPLOAD, INGEST_PATH, bearer, make_config, run
 
 from wardrive_receiver import database as database_module
 from wardrive_receiver.database import WardriveDatabase
+from wardrive_receiver.detection.model import Found, Upload
+from wardrive_receiver.detection.store import key_of, put
+from wardrive_receiver.detection.wifi import TWIN
 from wardrive_receiver.map_layers import Area
 from wardrive_receiver.service import server
 from wardrive_receiver.service.admin import build_admin_app
@@ -61,6 +64,11 @@ READS = {
     "upload_ids_sync": {},
     "uploads_received_before_sync": {"cutoff": datetime(2030, 1, 1, tzinfo=UTC)},
     "audit_log_sync": {},
+    "count_waiting_sync": {},
+    "finding_keys_sync": {},
+    "finding_sync": {"key": key_of(TWIN.id, "one")},
+    "findings_sync": {},
+    "look_for_findings_sync": {},
     "export_observations_sync": {},
 }
 # ``_stored_version_sync`` is asked at the start only, before there is an index to read.
@@ -73,6 +81,7 @@ WRITES = {
     "canonicalise_receipt_times_sync",
     "check_archive_sync",
     "close_sync",
+    "decide_sync",
     "delete_rows_sync",
     "delete_upload_sync",
     "empty_log_sync",
@@ -83,11 +92,13 @@ WRITES = {
     "initialize_sync",
     "keep_annotations_sync",
     "keep_open_sync",
+    "put_decisions_sync",
     "reload_lookup_lists_sync",
     "remember_devices_sync",
     "restore_archive_sync",
     "rewrite_searches_sync",
     "say_all_filed_sync",
+    "store_findings_sync",
     "take_over_sync",
     "update_observation_sync",
 }
@@ -116,6 +127,11 @@ def db(tmp_path) -> WardriveDatabase:
     database.initialize_sync()
     assert database.ingest_upload_sync(_drive(), _about(), "incoming/x/a") == 40
     _write_on(database, 5, "a note")
+    at = _about()["received_at"]
+    found = Found(TWIN, "WIFI", "one", "Seen.", at, at, 1)
+    with database._connect() as writer:
+        put(writer, Upload(UPLOAD, "van", "Van", at), [found])
+        writer.execute("DELETE FROM examined")
     return database
 
 

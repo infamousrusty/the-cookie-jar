@@ -69,6 +69,10 @@ def _stored(config) -> tuple[str, str]:
         source_id, token = await receiver.add_source(NODE)
         assert (await _upload(ingest, token))[0] == 200
         assert (await _ask(admin, "POST", "/v1/data/searches", json=SEARCH))[0] == 201
+        # What the detector has not looked at yet it would look at after the next start.
+        await receiver.detector.stop()
+        while await receiver.detector.look_at_one():
+            pass
         return source_id, token
 
     return run(_with(config, body))
@@ -131,6 +135,7 @@ _PARAMS = {
     "/v1/data/map/tracks": _AREA,
 }
 _BODIES = {
+    ("PATCH", "/v1/data/findings/{key}"): {"status": "trusted"},
     ("POST", "/v1/live"): {
         **{"kind": "board", "id": "1", "name": "Board", "session": "s" * 16, "n": 0},
         "lines": [],
@@ -154,7 +159,7 @@ _BODIES = {
 def _administration(app, source_id: str):
     """Every request of the administrator's side, but those above."""
     ids = {"source_id": source_id, "observation_id": "1"}
-    ids.update(dict.fromkeys(("upload_id", "list_id"), "a" * 32))
+    ids.update(dict.fromkeys(("upload_id", "list_id", "key"), "a" * 32))
     for route in app.router.routes():
         path = route.resource.canonical
         asked = (route.method, path)

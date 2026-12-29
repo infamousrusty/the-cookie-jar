@@ -47,6 +47,9 @@ from ..database import (
     is_damage,
     version_of,
 )
+from ..detection.decisions import FILE as DECISIONS
+from ..detection.decisions import Decisions, TooMany, Unreadable
+from ..detection.store import catalogue
 from ..exchange import EVIDENCE, SHARE_SAFE, evidence, share_safe
 from ..exports import FORMATS, Stamp, write_export
 from ..lookup_lists import public_lookup_list
@@ -61,6 +64,7 @@ from ..security import (
 from . import diagnostics, lookups, room, searches
 from .archive import ArchiveStore
 from .certificate import describe
+from .detector import Detector
 from .errors import (
     ARCHIVE_QUOTA_EXCEEDED,
     BACKUP_RUNNING,
@@ -292,6 +296,14 @@ class Receiver:
             store=self._store_live,
             describe=lambda line: About(**self._db.describe(line)) if self._db else About(),
         )
+        #: What the detection modules make of it, and what people decide about that.
+        self.detector = Detector(
+            Decisions(self._data_dir / DECISIONS),
+            database=lambda: self._db if self._no_index is None else None,
+            read=lambda function, *args: self._ask_in(self._checkers, function, *args),
+            change=self._run,
+            has_room=lambda: room.free_bytes(self._data_dir) >= room.LOOKING,
+        )
         self._erasing: asyncio.Task[None] | None = None
         self._checking: asyncio.Task[None] | None = None
         self._looking: asyncio.Task[None] | None = None
@@ -434,6 +446,7 @@ class Receiver:
         self._open_soon()
         self._look_soon(is_first=True)
         self.live.start()
+        self.detector.start()
         _LOGGER.info(
             "receiver ready: sources=%d archive_bytes=%d recovered=%d quarantined=%d "
             "left_for_retry=%d archive_missing=%d",
@@ -535,6 +548,7 @@ class Receiver:
             self._newer = self._newer_files_sync()
             self._first_seen = self._first_seen_sync()
             self._audit_key = self._audit_key_sync()
+            self.detector.decisions.load_sync()
             recovery = self._open_sync()
             if not self._is_newer(INDEX):
                 self.live.recover_sync()
@@ -565,6 +579,7 @@ class Receiver:
                 database.initialize_sync()
                 self._archive.prepare_sync()
                 recovery = self._recover_sync(database)
+                database.put_decisions_sync(self.detector.decisions)
                 database.keep_open_sync()
             except NewerIndexError as err:
                 # The archive belongs to the index, so it is not touched either.
@@ -633,7 +648,7 @@ class Receiver:
         try:
             expired, _ = self._tidy_sync(moment - timedelta(days=storage.quarantine_days))
             count, freed, failed = self._archive.expire_sync(
-                moment - timedelta(days=storage.retention_days)
+                moment - timedelta(days=storage.retention_days), self.detector.decisions.held()
             )
             if failed:
                 _LOGGER.error("retention could not delete uploads: count=%d", failed)
@@ -813,6 +828,7 @@ class Receiver:
             if actor:
                 details["actor"] = actor
             await self._audit("index_rebuilt", "service", "index", details)
+            self.detector.look_soon()
             await self._finish_retention()
 
     def _after_a_failed_rebuild_sync(
@@ -973,6 +989,7 @@ class Receiver:
     async def stop(self) -> None:
         self._is_stopping = True
         await self.live.stop()
+        await self.detector.stop()
         pools = self._executor, self._readers, self._checkers
         self._executor = self._readers = self._checkers = None
         for task in (
@@ -1140,7 +1157,10 @@ class Receiver:
             if held + room.UPLOAD_FACTOR * more <= most:
                 return
             oldest = await self._run(
-                self._index.oldest_upload_sync, lines.FORMAT, BY_HAND.source_id
+                self._index.oldest_upload_sync,
+                lines.FORMAT,
+                BY_HAND.source_id,
+                self.detector.decisions.held(),
             )
             if oldest is None or not await self.delete_upload(oldest, action=MADE_ROOM):
                 return
@@ -1154,6 +1174,7 @@ class Receiver:
         result = await self._run(self._accept_sync, source, payload, content_type, idempotency_key)
         if result.status == "accepted":
             self._accepted += 1
+            self.detector.look_soon()
             _LOGGER.info(
                 "upload accepted: upload_id=%s source_id=%s format=%s records=%d bytes=%d",
                 result.upload_id,
@@ -1332,6 +1353,7 @@ class Receiver:
                     self._forget_audit_sync, moment - timedelta(days=AUDIT_DAYS)
                 )
             are_devices_done = await self._forget_devices(moment)
+            await self._forget_decisions()
             complete = complete and tidy and is_audit_done and are_devices_done
         return self._purged(moment, cutoff, purged, freed, quarantine_expired, complete)
 
@@ -1353,6 +1375,20 @@ class Receiver:
                     return False
             await self._erased()
         return False
+
+    async def _forget_decisions(self) -> None:
+        """Forget what was decided about findings that nothing speaks for any more."""
+        async with self._hold.change():
+            if self._db is None:
+                return
+            try:
+                # Before all were looked at again, a finding can be missing for that alone.
+                if await self._run(self._db.count_waiting_sync):
+                    return
+                there = await self._run(self._db.finding_keys_sync)
+                await self._run(self.detector.decisions.tidy_sync, there)
+            except (OSError, sqlite3.Error, Unreadable) as err:
+                _LOGGER.error("retention left decisions: error=%s", type(err).__name__)
 
     async def _finish_retention(self) -> None:
         """Do what the last run could not do without an index, now that there is one."""
@@ -1409,7 +1445,9 @@ class Receiver:
         database = self._index
         until = time.monotonic() + DELETE_SECONDS
         try:
-            rows = database.uploads_received_before_sync(cutoff, PURGE_BATCH)
+            rows = database.uploads_received_before_sync(
+                cutoff, PURGE_BATCH, self.detector.decisions.held()
+            )
         except sqlite3.Error as err:
             self._suspect(err)
             _LOGGER.error("retention could not read the index: error=%s", type(err).__name__)
@@ -1779,6 +1817,54 @@ class Receiver:
                 raise StateError(f"cannot write beside an upload: {err.strerror}") from err
             self._archive_bytes = max(0, self._archive_bytes + (grown or 0))
         return grown
+
+    # -- findings ----------------------------------------------------------
+
+    async def finding(self, key: str) -> dict[str, Any] | None:
+        """A finding with its reasons, and with what people wrote on it."""
+        found = await self.read(self._index.finding_sync, key=key)
+        if found is None:
+            return None
+        decision = self.detector.decisions.of(key)
+        notes = [{"at": note.at, "actor": note.actor, "text": note.text} for note in decision.notes]
+        return {
+            **found,
+            "decided_at": decision.at or None,
+            "notes": notes,
+            "uploads_held": len(decision.uploads),
+        }
+
+    async def detection(self) -> dict[str, Any]:
+        """The modules: what each needs and looks for, and how it does."""
+        about = {one["name"]: one for one in self.detector.about()}
+        return {
+            "modules": [{**module, **about[module["name"]]} for module in catalogue()],
+            "last_run": self.detector.last_run,
+            "waiting": await self.read(self._index.count_waiting_sync),
+            "decisions_readable": self.detector.decisions.is_readable,
+        }
+
+    async def decide(
+        self, key: str, *, status: str | None, note: str, actor: str | None = None
+    ) -> bool:
+        """Say what a finding is, or write a note on it. Return whether there is one."""
+        async with self._asked_for():
+            return await self._run(self._decide_sync, key, status, note, actor or "")
+
+    def _decide_sync(self, key: str, status: str | None, note: str, actor: str) -> bool:
+        try:
+            is_there: bool = self._index.decide_sync(
+                key, self.detector.decisions, status=status, note=note, actor=actor
+            )
+        except TooMany as err:
+            raise AdminError(409, f"too_many_{err}") from None
+        except Unreadable:
+            raise AdminError(503, "decisions_unreadable") from None
+        except OSError as err:
+            if room.is_no_room(err, self._data_dir):
+                raise Unavailable(NOT_ENOUGH_DISK_SPACE) from None
+            raise StateError(f"cannot write what was decided: {err.strerror}") from err
+        return is_there
 
     async def _audit(
         self, action: str, target_type: str, target_id: str, details: dict[str, Any]

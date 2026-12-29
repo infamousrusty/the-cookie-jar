@@ -140,6 +140,14 @@ _KNOWN_ERRORS = frozenset(
         "index_not_updated",
         "audit_not_written",
         "index_error",
+        # Findings.
+        "invalid_status",
+        "invalid_module",
+        "invalid_severity",
+        "finding_not_found",
+        "too_many_decisions",
+        "too_many_notes",
+        "decisions_unreadable",
         # Saved searches.
         "invalid_filters",
         "search_not_found",
@@ -693,6 +701,29 @@ class ReceiverAdmin:
             "PATCH", f"/v1/data/observations/{checked}", data.clean_annotation(body), actor=actor
         )
         return {"id": checked, "updated": True}
+
+    async def findings(self, params: Mapping[str, str]) -> dict[str, Any]:
+        return data.project_findings(
+            await self._read("/v1/data/findings", data.finding_filters(params))
+        )
+
+    async def finding(self, key: object) -> dict[str, Any]:
+        return data.project_finding(
+            await self._read(f"/v1/data/findings/{data.valid_finding_key(key)}")
+        )
+
+    async def decide(
+        self, key: object, body: Mapping[str, Any], *, actor: str | None = None
+    ) -> dict[str, Any]:
+        """Say what a finding is, or write a note on it."""
+        checked = data.valid_finding_key(key)
+        await self._call(
+            "PATCH", f"/v1/data/findings/{checked}", data.clean_decision(body), actor=actor
+        )
+        return {"key": checked, "updated": True}
+
+    async def detection(self) -> dict[str, Any]:
+        return data.project_detection(await self._read("/v1/data/detection"))
 
     async def devices(self, params: Mapping[str, str]) -> dict[str, Any]:
         raw = await self._read("/v1/data/devices", data.device_filters(params))

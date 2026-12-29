@@ -1235,6 +1235,7 @@ def test_a_deletion_of_many_rows_ends_a_look_which_then_begins_again(tmp_path, m
 
     async def body(_ingest, _admin, receiver):
         await asyncio.to_thread(begun.wait, 10)
+        await receiver.detector.stop()  # it writes to the log too
         with receiver.database._connect() as db:
             db.execute("UPDATE uploads SET received_at='2020-01-01T00:00:00+00:00'")
         assert (await receiver.purge_expired())["uploads_purged"] == 4
@@ -1383,6 +1384,7 @@ def test_a_rebuild_that_fails_leaves_the_index_as_it_was(tmp_path, monkeypatch, 
     async def body(ingest, admin, receiver):
         if is_damaged:
             await _until(lambda: receiver.refusal == INDEX_DAMAGED)
+        await receiver.detector.stop()  # what it writes is no part of this
         before = _index(config).read_bytes()
         with monkeypatch.context() as patch:
             patch.setattr(rebuild_module.Rebuild, step, fails)

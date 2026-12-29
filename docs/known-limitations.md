@@ -114,6 +114,10 @@ The receiver for uploads is off unless you switch it on.
   addresses can be made up. Most phones change theirs all the time and then have no maker.
 - **Brand and model come from lists of your own.** No public list says them for an address
   ([lookup lists](unified-ui.md#export-lookup-lists-and-settings)).
+- **A finding is a lead, not proof.** Addresses and names can be copied, and a list of
+  networks does not have who sent them. The rules were tried with made-up data only: how often
+  they are right in a real street is not measured yet ([what is looked for](findings.md)).
+- **Findings come after the upload.** Live data becomes an upload every five minutes.
 - **Deleting by age needs the receiver to run.** While it is off, everything
   stays. You can delete a whole upload, but not one address out of it.
 - **The index file does not get smaller** when uploads are deleted. The space is used

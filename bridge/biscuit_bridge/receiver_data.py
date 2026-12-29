@@ -44,7 +44,7 @@ MIN_ZOOM = 1
 MAX_ZOOM = 19
 MAX_SAVED_SEARCHES = 50
 MAX_SEARCH_NAME = 64
-PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
+PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100, "findings": 100}
 # What everything heard is sorted into (the receiver's ``categories.py``).
 GROUPS = (
     "trackers",
@@ -81,6 +81,7 @@ _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ACTOR = re.compile(r"[0-9a-f]{32}")
 _SEARCH_ID = re.compile(r"[0-9a-f]{32}")
 _LOOKUP_ID = re.compile(r"[0-9a-f]{32}")
+_FINDING = re.compile(r"[0-9a-f]{32}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 # Export: formats, profiles, and the decimal places a share-safe export may
@@ -296,6 +297,25 @@ MAP_FIELDS = (
     "longitude",
     "review_status",
 )
+
+# What the receiver's detection modules find (its ``detection`` package).
+FINDING_STATUSES = frozenset(
+    {"new", "acknowledged", "escalated", "dismissed", "false_positive", "trusted"}
+)
+FINDING_MODULES = frozenset({"wifi", "bluetooth", "reports"})
+GRADES = frozenset({"low", "medium", "high"})
+#: Severity, impact, quality, confidence, how often and by how many stay values of their own.
+FINDING_FIELDS = (
+    *("key", "rule", "title", "module", "technology", "verdict", "severity", "impact"),
+    *("quality", "confidence", "first_at", "last_at", "times", "uploads", "senders", "said"),
+    "status",
+)
+FINDING_SAID_FIELDS = (
+    *("upload_id", "source_id", "source_name", "received_at", "first_at", "last_at"),
+    *("times", "begins", "confidence", "said"),
+)
+MODULE_FIELDS = (*("name", "title", "needs", "state", "uploads", "found", "failed", "error"),)
+RULE_FIELDS = ("id", "title", "verdict", "severity", "impact", "quality", "sure")
 
 AUDIT_FIELDS = ("id", "created_at", "action", "target_type", "target_id")
 
@@ -656,6 +676,51 @@ def session_filters(params: Mapping[str, str]) -> dict[str, str]:
     return _keep(limit=_int(checked, "limit", 1, MAX_SESSIONS))
 
 
+def _one_of(params: dict[str, str], key: str, those: frozenset[str]) -> str | None:
+    value = params.get(key) or None
+    if value is not None and value not in those:
+        raise _refuse(f"invalid_{key}")
+    return value
+
+
+def finding_filters(params: Mapping[str, str]) -> dict[str, str]:
+    checked = _single(params, frozenset({"page", "page_size", "status", "module", "severity"}))
+    return _keep(
+        page=_int(checked, "page", 1, MAX_PAGE),
+        page_size=_int(checked, "page_size", 1, PAGE_SIZE["findings"]),
+        status=_one_of(checked, "status", FINDING_STATUSES | {"open", "all"}),
+        module=_one_of(checked, "module", FINDING_MODULES),
+        severity=_one_of(checked, "severity", GRADES),
+    )
+
+
+def valid_finding_key(value: object) -> str:
+    if not isinstance(value, str) or not _FINDING.fullmatch(value):
+        raise _refuse("finding_not_found")
+    return value
+
+
+def _checked_note(note: object) -> str:
+    if (
+        not isinstance(note, str)
+        or len(note) > MAX_NOTE_LENGTH
+        or not all(char.isprintable() or char in "\n\t" for char in note)
+    ):
+        raise _refuse("invalid_note")
+    return note
+
+
+def clean_decision(body: Mapping[str, Any]) -> dict[str, Any]:
+    """What somebody says of a finding: a status, a note, or both."""
+    if not body or not set(body) <= {"status", "note"}:
+        raise _refuse("missing_field")
+    if "status" in body and body["status"] not in list(FINDING_STATUSES):
+        raise _refuse("invalid_status")
+    if "note" in body:
+        _checked_note(body["note"])
+    return dict(body)
+
+
 def clean_annotation(body: Mapping[str, Any]) -> dict[str, Any]:
     """An annotation as the receiver takes it: all fields, checked.
 
@@ -669,13 +734,7 @@ def clean_annotation(body: Mapping[str, Any]) -> dict[str, Any]:
         raise _refuse("invalid_upload_id")
     if type(row) is not int or not 0 < row < 2**63:
         raise _refuse("invalid_source_row")
-    note = body["note"]
-    if (
-        not isinstance(note, str)
-        or len(note) > MAX_NOTE_LENGTH
-        or not all(char.isprintable() or char in "\n\t" for char in note)
-    ):
-        raise _refuse("invalid_note")
+    note = _checked_note(body["note"])
     review = body["review_status"]
     if not isinstance(review, str) or review not in REVIEW_STATES:
         raise _refuse("invalid_review_status")
@@ -798,6 +857,7 @@ def project_stats(raw: Mapping[str, Any]) -> dict[str, Any]:
         "detection_categories": _counts(raw.get("detection_categories")),
         "groups": _counts(raw.get("groups")),
         "makers": _counts(raw.get("makers"), MAX_MAKER_LENGTH),
+        "open_findings": _counts(raw.get("open_findings")),
     }
 
 
@@ -1033,6 +1093,78 @@ def project_audit_entry(raw: object) -> dict[str, Any]:
         raw.get("details") if isinstance(raw, Mapping) else None, keys=20
     )
     return row
+
+
+def _items(raw: object, item: Callable[[object], Any], most: int) -> list[Any]:
+    return [item(entry) for entry in raw[:most]] if isinstance(raw, list) else []
+
+
+def _line(value: object) -> str:
+    return value[:_MAX_TEXT] if isinstance(value, str) else ""
+
+
+def _facts(raw: object) -> dict[str, Any]:
+    """The figures of a finding. A list of names becomes one text."""
+    if not isinstance(raw, Mapping):
+        return {}
+    joined = {
+        key: ", ".join(_line(one) for one in value) if isinstance(value, list) else value
+        for key, value in raw.items()
+    }
+    return project_mapping(joined, keys=20)
+
+
+def _said_by(raw: object) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        **project_row(raw, FINDING_SAID_FIELDS),
+        "reasons": _items(raw.get("reasons"), lambda one: project_row(one, ("text", "effect")), 20),
+        "facts": _facts(raw.get("facts")),
+        "observations": [
+            one for one in _items(raw.get("observations"), scalar, 40) if type(one) is int
+        ],
+    }
+
+
+def project_findings(raw: Mapping[str, Any]) -> dict[str, Any]:
+    counts = raw.get("counts")
+    counts = counts if isinstance(counts, Mapping) else {}
+    return {
+        **project_page(raw, lambda row: project_row(row, FINDING_FIELDS)),
+        "counts": {
+            **{name: _counts(counts.get(name)) for name in ("statuses", "severities", "modules")},
+            "waiting": _whole(counts.get("waiting", 0)),
+        },
+    }
+
+
+def project_finding(raw: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        **project_row(raw, (*FINDING_FIELDS, "decided_at", "uploads_held")),
+        "could_be": _items(raw.get("could_be"), _line, 20),
+        "missing": _items(raw.get("missing"), _line, 20),
+        "said_by": _items(raw.get("said_by"), _said_by, 200),
+        "notes": _items(
+            raw.get("notes"), lambda one: project_row(one, ("at", "actor", "text")), 200
+        ),
+    }
+
+
+def _module(raw: object) -> dict[str, Any]:
+    row = project_row(raw, MODULE_FIELDS)
+    rules = raw.get("rules") if isinstance(raw, Mapping) else None
+    return {**row, "rules": _items(rules, lambda one: project_row(one, RULE_FIELDS), 100)}
+
+
+def project_detection(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The detection modules, and how each does."""
+    return {
+        "modules": _items(raw.get("modules"), _module, 50),
+        "last_run": scalar(raw.get("last_run"), 40),
+        "waiting": _whole(raw.get("waiting", 0)),
+        "decisions_readable": raw.get("decisions_readable") is True,
+    }
 
 
 def project_health(raw: Mapping[str, Any]) -> dict[str, Any]:

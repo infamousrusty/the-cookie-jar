@@ -461,6 +461,15 @@ holds the last 5,000 devices for six hours in memory; every five minutes the sam
 records become an upload and are then under Observations, Device profiles and on the
 other map. Deleting an upload clears this page of its sender at once.
 
+### Findings
+
+**Wardrive data → Findings** (`#/data/findings`) lists what stands out in the uploads, the
+latest first. [What the app looks for](findings.md) has the rules. The page of one finding has
+what was seen and by whom, why it counts, what else it could be and what the evidence cannot
+tell. Severity, confidence, evidence, possible harm, how often and heard by how many stay
+values of their own. An administrator gives it a status and writes notes; both are in the
+audit log, without the text of the note.
+
 ### Upload nodes
 
 The first `data/*` view, brought forward because the receiver is unusable in
@@ -694,6 +703,7 @@ under `/v1/data/*` (`receiver/README.md`); the bridge calls it through
 | Dashboard (`#/data/dashboard`) | Totals, how much of the storage limit is used, counts by radio, detection, upload format and review state, each linking into Observations; index health (`PRAGMA quick_check` and the schema version) and a confirmed Re-index; **Make the index anew** where the index is damaged or the check finds something wrong |
 | Observations (`#/data/observations`) | Search and filters (radio, detection, review state, signal range, dates, upload, with GPS only), kept in the address so a view can be bookmarked; inspect one record with its original row fields; set its review state, note and map exclusion |
 | Device profiles (`#/data/devices`) | Each address seen, with what it is taken for and how sure that is, first and last seen, count, average signal and uploads; a profile with who heard it and its latest 250 sightings. In order of time, name, address, maker, brand and model, kind, technology, how often or how strong, and filtered by maker. A filter for each of the [ten kinds](architecture/decisions/0094-one-record-for-each-device-and-ten-kinds.md) here, in Observations and on the map |
+| Findings (`#/data/findings`) | [What stands out](findings.md), with reasons, a status and notes; the detection modules and how each does |
 | Uploads (`#/data/uploads`) | Each accepted upload with its node, format, size, hash and record count; its observations; the original file; delete |
 | Audit log (`#/data/audit`) | The receiver's audit trail, newest first |
 

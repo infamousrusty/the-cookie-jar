@@ -1254,6 +1254,19 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
             await admin_.annotate(request.match_info["observation_id"], body, actor=_actor(request))
         )
 
+    async def findings(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.findings(request.rel_url.query))
+
+    async def finding(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        return answer(await admin_.finding(request.match_info["key"]))
+
+    async def decide(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        body = await _json_object(request, frozenset({"status", "note"}), _MAX_NOTE_BODY_BYTES)
+        return answer(await admin_.decide(request.match_info["key"], body, actor=_actor(request)))
+
+    async def detection(admin_: ReceiverAdmin, _request: web.Request) -> web.Response:
+        return answer(await admin_.detection())
+
     async def devices(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.devices(request.rel_url.query))
 
@@ -1304,6 +1317,10 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
         web.get("/api/data/observations", guarded(observations)),
         web.get("/api/data/observations/{observation_id}", guarded(observation)),
         web.patch("/api/data/observations/{observation_id}", guarded(annotate)),
+        web.get("/api/data/findings", guarded(findings)),
+        web.get("/api/data/findings/{key}", guarded(finding)),
+        web.patch("/api/data/findings/{key}", guarded(decide)),
+        web.get("/api/data/detection", guarded(detection)),
         web.get("/api/data/devices", guarded(devices)),
         web.get("/api/data/devices/profile", guarded(device)),
         web.get("/api/data/sessions", guarded(sessions)),

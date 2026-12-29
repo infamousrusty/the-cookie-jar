@@ -66,6 +66,10 @@ INDEXES = {
 }
 
 
+#: A number beyond this is no signal, and a sum of such numbers would be no number.
+MOST_DBM = 1000.0
+
+
 @dataclass(slots=True)
 class Heard:
     """What is known of a device, from one observation up to all of them."""
@@ -216,7 +220,9 @@ class Devices:
         category = str(category or "UNCLASSIFIED")
         when = str(when or self._received_at)
         name = str(name) if name else None
-        is_heard = isinstance(rssi, (int, float))
+        is_heard = isinstance(rssi, (int, float)) and abs(rssi) <= MOST_DBM
+        if not is_heard:
+            rssi = None
         one = Heard(
             received_at=self._received_at,
             first_heard=when,

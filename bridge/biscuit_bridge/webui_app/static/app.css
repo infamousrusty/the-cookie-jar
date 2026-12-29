@@ -397,6 +397,7 @@ a { color: var(--accent); }
 .stat-value .pill, .biscuit-state .pill { max-width: 100%; overflow-wrap: anywhere; }
 .pill.ok { background: var(--ok-bg); color: var(--ok-text); border-color: transparent; }
 .pill.warn { background: var(--warn-bg); color: var(--warn-text); border-color: transparent; }
+.pill.bad { background: transparent; color: var(--danger); border-color: var(--danger); }
 
 .notice {
   background: var(--panel-2);

@@ -10,6 +10,7 @@ from the other at run time.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -37,6 +38,8 @@ from biscuit_bridge.receiver_entities import ReceiverMonitor
 from biscuit_bridge.webui import build_app
 from wardrive_receiver import categories, exchange, exports, lookup_lists, map_layers, models
 from wardrive_receiver.database import RADIO_ALIASES
+from wardrive_receiver.detection import store as detection
+from wardrive_receiver.detection.model import GRADES, Quality, Verdict
 from wardrive_receiver.notes import REVIEW_STATES
 from wardrive_receiver.service import archive, data_api, lookups, room, searches
 from wardrive_receiver.service import receiver as receiver_module
@@ -242,6 +245,7 @@ def test_what_arrives_is_shown_before_it_is_stored(tmp_path):
 def test_a_damaged_index_is_made_anew_through_the_page(tmp_path):
     async def body(ui, service):
         receiver, admin = service.receiver, ReceiverAdmin(str(service.config.admin.socket))
+        await receiver.detector.stop()  # what it writes changes the size of the index
         monitor = ReceiverMonitor(admin, Mock(is_connected=False))
 
         async def ask(method, path, **more):
@@ -573,6 +577,43 @@ def test_the_lists_in_the_page_are_the_receivers():
         assert written and len(set(written)) == len(written)
 
 
+def test_a_finding_is_shown_and_decided_through_the_page(tmp_path):
+    def heard(last, auth):
+        at = {"Type": "WIFI", "SSID": "Example", "FirstSeen": "2026-10-01T10:00:00Z"}
+        return {**at, "MAC": f"0C:00:00:00:00:0{last}", "AuthMode": auth}
+
+    async def body(ui, service):
+        payload = json.dumps([heard(1, "WPA2_PSK"), heard(2, "OPEN")]).encode()
+        admin = ReceiverAdmin(str(service.config.admin.socket))
+        issued = await admin.add("Van")
+        url = f"http://127.0.0.1:{service.ingest_port}{INGEST_PATH}"
+        headers = {**bearer(issued["token"]), "Content-Type": "application/json"}
+        async with ui.session.post(url, data=payload, headers=headers) as response:
+            assert response.status == 200
+        async with asyncio.timeout(20):
+            while (await _get(ui, "/app/api/data/detection"))["waiting"]:
+                await asyncio.sleep(0.01)
+        (one,) = (await _get(ui, "/app/api/data/findings?severity=medium&module=wifi"))["items"]
+        path = f"/app/api/data/findings/{one['key']}"
+        whole = await _get(ui, path)
+        # Every field that the page may show is one that the receiver sends.
+        assert None not in (*one.values(), *whole["said_by"][0].values())
+        assert whole["said_by"][0]["facts"]["name"] == "Example" and whole["could_be"]
+        assert (await _get(ui, "/app/api/data/stats"))["open_findings"] == {"medium": 1}
+        headers = {**WRITE, **ADMIN, REMOTE_USER_ID_HEADER: ACTOR}
+        decision = {"status": "trusted", "note": "Mine."}
+        async with ui.patch(path, json=decision, headers=headers) as response:
+            assert response.status == 200
+        after = await _get(ui, path)
+        assert after["status"] == "trusted" and after["notes"][0]["actor"] == ACTOR
+        assert (await _get(ui, "/app/api/data/findings"))["items"] == []
+        about = await _get(ui, "/app/api/data/detection")
+        for module in about["modules"]:
+            assert None not in module.values() and None not in module["rules"][0].values()
+
+    _with_ui(tmp_path, body)
+
+
 def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
     for name in (
         "MAX_QUERY_LENGTH",
@@ -621,6 +662,12 @@ def test_the_ui_and_the_receiver_agree_on_limits_and_formats():
     assert receiver_data.MAX_SAVED_SEARCHES == searches.MAX_SAVED_SEARCHES
     assert receiver_data.MAX_SEARCH_NAME == searches.MAX_NAME_LENGTH
     assert receiver_data.REVIEW_STATES == REVIEW_STATES
+    assert set(detection.STATUSES) == receiver_data.FINDING_STATUSES
+    assert {module.name for module in detection.MODULES} == receiver_data.FINDING_MODULES
+    assert set(GRADES) == receiver_data.GRADES
+    page = (PAGE_SOURCES / "findings.js").read_text(encoding="utf-8")
+    for word in (*detection.STATUSES, *receiver_data.FINDING_MODULES, *Verdict, *Quality, *GRADES):
+        assert re.search(rf"\b{word}:", page), word
     assert receiver_data.PAYLOAD_EXTENSIONS == archive.PAYLOAD_EXTENSIONS
     assert receiver_admin.ACTOR_HEADER == data_api.ACTOR_HEADER
     assert receiver_data._ACTOR.pattern == data_api._ACTOR.pattern

@@ -739,7 +739,7 @@ def test_an_unreadable_index_stops_the_run_without_deleting_anything(tmp_path, m
             expired = await _upload(receiver, node)
             _set_received(receiver, expired, NOW - timedelta(days=30))
 
-            def broken(self, cutoff, limit=100):
+            def broken(self, cutoff, limit=100, held=()):
                 raise sqlite3.DatabaseError("database disk image is malformed")
 
             monkeypatch.setattr(WardriveDatabase, "uploads_received_before_sync", broken)

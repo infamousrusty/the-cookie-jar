@@ -26,6 +26,7 @@ Home-Assistant-independent and importable with no network or event loop:
 | `device_lines.py` | The lines that a Biscuit prints: which hold an observation, and what it says |
 | `fields.py` | The names under which sources give an address, a name, a position or a cell |
 | `cells.py` | The cells of mobile networks in WiGLE's CSV, read and written |
+| `detection/` | What stands out in an upload: modules with rules, the findings in the index, and what people decide about them (ADR-0095) |
 | `devices.py`, `categories.py` | One record for each device, and the ten kinds that everything is sorted into (ADR-0094) |
 | `schema.py` | The tables and database indexes, and how the index of an earlier release gets them |
 | `database.py` | Normalisation, queries, making the index agree with the archive |
@@ -488,8 +489,9 @@ around it.
 ### Data from a newer release
 
 These name the version of their format: the index (`wardrive.sqlite3`), the
-upload nodes (`sources.json`), the saved searches (`saved_searches.json`) and the
-lookup lists (`lookup_lists.json`). The archive has no version of its own and is
+upload nodes (`sources.json`), the saved searches (`saved_searches.json`), the
+lookup lists (`lookup_lists.json`) and what was decided about findings
+(`finding_decisions.json`). The archive has no version of its own and is
 covered by the index's. An older format is brought up to date at the start. For the index that is
 one transaction, so an app that is stopped meanwhile begins again. An index from before the
 first release is treated like a damaged one. A higher version than this release
@@ -579,6 +581,8 @@ owner-only and has no other authentication; the bridge is its only client.
 | `DELETE uploads/<id>` | Body `{"confirm": "<id>"}`. Archive first, then the index rows, under the same lock as an upload; if the archive cannot be removed nothing is deleted (500 `archive_not_removed`); audited with the hash and record count |
 | `GET observations`, `GET observations/<id>`, `PATCH observations/<id>` | Search and filters; one record with its original row; review state, note (2000 characters) and map exclusion, all three required, audited. With `upload_id` and `source_row`, both or neither, it is refused with 409 `observation_changed` if the number is that of another observation now: an index that is made anew numbers them afresh |
 | `GET devices`, `GET devices/profile` | One row per address; every sighting of one address |
+| `GET findings`, `GET findings/<key>`, `PATCH findings/<key>` | What the detection modules found, the latest first, filtered by `status` (one of them, `open` or `all`), `module` and `severity`; one with its reasons, other explanations, what is missing and its notes; and a `status`, a `note` or both. Kept in `finding_decisions.json` (mode 0600, atomic); audited without the text of the note. A file that cannot be read is answered 503 `decisions_unreadable` and never overwritten |
+| `GET detection` | The modules, their rules, how each did since the start, and how many uploads wait |
 | `GET sessions`, `GET audit` | Upload sessions; the audit trail, paged |
 | `GET map/summary` | How many observations the filters leave on the map, and the rectangle they lie in. The observation filters apply to all three map routes, less paging and `has_gps` |
 | `GET map/view` | One view: `south`, `west`, `north`, `east` (degrees; `west` above `east` crosses the 180th meridian) and `zoom` (1 to 19), all required. `items` (id, time, radio, detection, address, name, signal, position, review state) if at most `limit` (2,000) are in it, else `cells`: counts by area and technology. `in_view` is always everything that matches |

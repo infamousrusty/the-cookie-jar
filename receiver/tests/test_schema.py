@@ -15,6 +15,7 @@ import pytest
 
 from wardrive_receiver import notes
 from wardrive_receiver.database import WardriveDatabase
+from wardrive_receiver.detection import store
 from wardrive_receiver.map_layers import Area
 from wardrive_receiver.schema import (
     DB_SCHEMA_VERSION,
@@ -72,7 +73,15 @@ def _devices(**filters):
 
 
 # For each database index the questions that it is there for.
+def _said_by(database):
+    with database._read() as db:
+        store.said_by(db, UPLOAD)
+
+
 QUESTIONS = {
+    "idx_finding_last": [lambda database: database.findings_sync(status="all")],
+    "idx_finding_status_last": [lambda database: database.findings_sync(status="trusted")],
+    "idx_finding_said_upload": [_said_by],
     "idx_upload_date": [lambda database: database.list_uploads_sync()],
     "idx_obs_timestamp": [
         _list(),
