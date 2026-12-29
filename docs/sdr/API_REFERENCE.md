@@ -410,6 +410,12 @@ notice `decoding` the answer is `notice_needed`. How a decoder gets its radio, w
 and reasons mean and what it keeps is under [Decoders](DECODER_PLUGINS.md#3-set-one-up).
 `GET /decoder-results` also takes `decoder_id`, `subject_kind`, `subject`, `since` and `until`.
 
+A program that wants to miss nothing gives `after`, the id of the last result that it has. The
+answer then begins with the oldest one after it. If the answer has a `next`, there are more, and
+that is the next `after`. Ids follow the clock of the machine. If the clock was set back before
+the platform started, new results come before the old id until it has caught up, so a program
+that finds an `after` later than the present time starts again without it.
+
 ### Recordings
 
 ```bash

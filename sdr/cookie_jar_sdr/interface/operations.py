@@ -709,7 +709,7 @@ _ALL: Final = (
         "decoder_results.list",
         "GET",
         "/decoder-results",
-        "What the decoders have understood, the newest first",
+        "What the decoders have understood, the newest first, or after a given one",
         _VIEW,
         query=d.ResultQuery,
         gives=d.ResultPage,

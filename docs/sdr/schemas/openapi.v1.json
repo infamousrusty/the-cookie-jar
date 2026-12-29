@@ -7780,7 +7780,7 @@
     "/decoder-results": {
       "get": {
         "operationId": "decoder_results.list",
-        "summary": "What the decoders have understood, the newest first",
+        "summary": "What the decoders have understood, the newest first, or after a given one",
         "tags": [
           "decoder_results"
         ],
@@ -7797,6 +7797,22 @@
         "parameters": [
           {
             "name": "before",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?:dr_[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25})$(?!\\n)"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          {
+            "name": "after",
             "in": "query",
             "schema": {
               "anyOf": [
@@ -11912,7 +11928,7 @@
       },
       "ResultPage": {
         "title": "ResultPage",
-        "description": "Results, the newest first.",
+        "description": "Results, in the order that was asked for.",
         "type": "object",
         "properties": {
           "results": {

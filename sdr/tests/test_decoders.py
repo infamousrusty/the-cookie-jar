@@ -138,6 +138,18 @@ def test_from_the_radio_to_the_page(tmp_path, monkeypatch):
             assert await d.results(subject_kind="device", limit=1) != []
             assert await d.results(before=stored[-1]["result_id"]) == []
 
+            # A program reads on from where it was, the oldest first, and page by page.
+            newest, oldest = (one["result_id"] for one in stored)
+            first = (
+                await d.ask("decoder_results.list", query={"after": "dr_" + "0" * 26, "limit": 1})
+            ).data
+            assert ([one["result_id"] for one in first["results"]], first["next"]) == (
+                [oldest],
+                oldest,
+            )
+            assert [one["result_id"] for one in await d.results(after=oldest)] == [newest]
+            assert await d.results(after=newest) == []
+
     run(check())
 
 

@@ -79,6 +79,7 @@ def save(connection: sqlite3.Connection, results: Iterable[DecoderResult]) -> No
 #: What a query can ask for. See :mod:`.signals`.
 _WANTED: Final = {
     "before": "result_id < :before",
+    "after": "result_id > :after",
     "device_id": "device_id = :device_id",
     "decoder_id": "decoder_id = :decoder_id",
     "subject_kind": "subject_kind = :subject_kind",
@@ -89,7 +90,7 @@ _WANTED: Final = {
 
 
 def page(connection: sqlite3.Connection, query: ResultQuery) -> list[DecoderResult]:
-    """What fits the query, the newest first."""
+    """What fits the query, the newest first, or the oldest first after a given one."""
     values = {
         **msgspec.structs.asdict(query),
         "since": as_us_or_none(query.since),
@@ -98,7 +99,7 @@ def page(connection: sqlite3.Connection, query: ResultQuery) -> list[DecoderResu
     wanted = [text for name, text in _WANTED.items() if values[name] is not None]
     found = connection.execute(
         f"SELECT record FROM results WHERE {' AND '.join(['TRUE', *wanted])} "  # nosec B608
-        "ORDER BY result_id DESC LIMIT :limit",
+        f"ORDER BY result_id {'DESC' if query.after is None else 'ASC'} LIMIT :limit",
         values,
     )
     return [decode(DecoderResult, row["record"]) for row in found]

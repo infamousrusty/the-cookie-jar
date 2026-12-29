@@ -74,9 +74,11 @@ class DecoderChange(Part, frozen=True, kw_only=True):
 
 
 class ResultQuery(Part, frozen=True, kw_only=True):
-    """Which results to read, the newest first."""
+    """Which results to read, the newest first. With ``after`` it is the oldest first, for a
+    program that reads on from where it was."""
 
     before: ResultId | None = None
+    after: ResultId | None = None
     device_id: DeviceId | None = None
     decoder_id: DecoderId | None = None
     subject_kind: Slug | None = None
@@ -89,8 +91,8 @@ class ResultQuery(Part, frozen=True, kw_only=True):
 
 
 class ResultPage(Part, frozen=True, kw_only=True):
-    """Results, the newest first."""
+    """Results, in the order that was asked for."""
 
     results: tuple[DecoderResult, ...]
-    #: Give this as ``before`` to read on. Absent at the end.
+    #: Give this as ``before`` to read on, or as ``after`` if that was given. Absent at the end.
     next: ResultId | None = None
