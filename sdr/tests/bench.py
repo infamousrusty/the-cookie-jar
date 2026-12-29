@@ -455,6 +455,20 @@ class Certificates:
             self._make(key, out, "The Cookie Jar", "CA:FALSE", "extendedKeyUsage=serverAuth")
         return out, key
 
+    @property
+    def expired(self) -> tuple[Path, Path]:
+        """The same, valid until yesterday."""
+        (made, key), out = self.alone, self.key.with_name("expired.pem")
+        subprocess.run(
+            [
+                *("openssl", "x509", "-in", str(made), "-signkey", str(key)),
+                *("-days", "-1", "-out", str(out)),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        return out, key
+
     @staticmethod
     def _make(key: Path, out: Path, name: str, basic: str, more: str, *signed_by: str) -> None:
         subprocess.run(

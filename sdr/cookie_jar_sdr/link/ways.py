@@ -25,6 +25,8 @@ API: Final = "/api/v1"
 #: The code of a refusal. Whoever asks for a WebSocket and does not get it can read the
 #: headers of the answer, and not its body.
 REFUSED_HEADER: Final = "X-Sdr-Refused"
+#: What OpenSSL says of a certificate that is not valid yet, and of one that has expired.
+_OTHER_TIME: Final = (9, 10)
 _PATIENCE: Final = aiohttp.ClientTimeout(total=20, connect=10)
 _LARGEST_ANSWER: Final = 64 * 1024
 _BACKOFF_S: Final = (0.25, 0.5, 1.0, 2.0, 5.0)
@@ -174,6 +176,11 @@ class Remote:
 def _nobody(exc: BaseException) -> Unreachable:
     """The reason in words, without the address that the message would repeat."""
     if isinstance(exc, aiohttp.ClientConnectorCertificateError):
+        if getattr(exc.certificate_error, "verify_code", 0) in _OTHER_TIME:
+            return Unreachable(
+                "by the clock of this machine its certificate is not valid now:"
+                " look whether both clocks are right"
+            )
         return WrongServer("its certificate is not one of the expected authority")
     if isinstance(exc, aiohttp.ClientConnectorSSLError):
         return Unreachable("it does not speak HTTPS as expected")

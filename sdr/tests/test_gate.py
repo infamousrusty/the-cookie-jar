@@ -110,12 +110,12 @@ class Gate:
 
 
 @contextlib.asynccontextmanager
-async def house(ours: Certificates) -> AsyncIterator[tuple[Platform, Gate]]:
+async def house(
+    ours: Certificates, own: tuple[Path, Path] | None = None
+) -> AsyncIterator[tuple[Platform, Gate]]:
     """The platform inside the app, with a gate."""
-    async with (
-        platform(ours.alone[0], in_house=True) as p,
-        Gate(p.paths.run, ours.alone) as gate,
-    ):
+    own = own or ours.alone
+    async with platform(own[0], in_house=True) as p, Gate(p.paths.run, own) as gate:
         yield p, gate
 
 
@@ -433,6 +433,19 @@ def test_the_uplink_as_a_program(tmp_path, certificates):
                     assert lines.count("dsp is connected to the platform") >= 1
                     assert lines.count("dsp has no connection to the platform") == 2
                     assert "Traceback" not in lines and key.key not in lines
+
+    run(check())
+
+
+def test_a_wrong_clock_is_named(tmp_path, certificates):
+    """A gateway without a battery for its clock starts somewhere in the past."""
+    ours, _ = certificates
+
+    async def check():
+        async with house(ours, ours.expired) as (p, gate):
+            code, _, err = await sdrctl_join(tmp_path / "node.json", await invited(p, gate))
+            assert code == os.EX_TEMPFAIL
+            assert "by the clock of this machine its certificate is not valid now" in err
 
     run(check())
 

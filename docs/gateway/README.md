@@ -112,7 +112,9 @@ reason is there, and in `cookie-jar/setup-error.txt` on the first partition of t
 3. Let the gateway in at the same place in the app.
 
 The text names the app's address, so use one that the gateway can reach and that stays.
-Names that end in `.local` do not work here. After a change of the address or of the
+Names that end in `.local` do not work here. If joining says that the certificate is not
+valid by the clock, look at `timedatectl` on the gateway: it takes its time from the network
+once it can reach a time server. After a change of the address or of the
 app's certificate, `sudo cookie-jar-link leave` and join again.
 
 After Home Assistant was restored from a backup, let the gateway in once more in the app. It
