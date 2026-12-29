@@ -170,6 +170,19 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt -r bridge/requirements.txt -r receiver/requirements.txt -r sdr/requirements.txt
 
+      # The tests of its way to MQTT start a broker of their own. Ubuntu confines Mosquitto to
+      # /etc/mosquitto, and it stays confined: see the job of the app.
+      - name: Install the MQTT broker for the tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends mosquitto
+          sudo systemctl disable --now mosquitto.service
+          if [ -f /etc/apparmor.d/mosquitto ]; then
+            echo 'owner /tmp/pytest-of-*/** rwk,' |
+              sudo tee /etc/apparmor.d/local/mosquitto >/dev/null
+            sudo apparmor_parser --replace /etc/apparmor.d/mosquitto
+          fi
+
       # The SDR platform is a third package. Its published schemas are compared
       # with the code by its own tests (sdr/tests/test_published_files.py).
       #
