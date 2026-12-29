@@ -41,7 +41,7 @@ jobs:
 
       - name: Install tooling
         # And what the gateway's own programs use, in the version of its Debian.
-        run: pip install -r requirements-dev.txt aiohttp==3.11.16
+        run: pip install -r requirements-dev.txt aiohttp==3.11.16 msgspec==0.19.0 numpy==2.2.4
 
       - name: Lint, format, types and security
         run: |
@@ -56,10 +56,9 @@ jobs:
       - name: Unit tests
         run: python -m pytest --config-file=/dev/null gateway/tests/unit
 
-      # They are older than those of the radio platform's own images (ADR-0085).
+      # Those libraries are older than those of the radio platform's own images (ADR-0085).
       - name: Radio services with the libraries of the gateway's Debian
         run: |
-          pip install aiohttp==3.11.16 msgspec==0.19.0 numpy==2.2.4
           cd sdr
           python -m pytest -q tests/test_agent.py tests/test_channel.py tests/test_demod.py \
             tests/test_ear.py tests/test_media.py tests/test_nodes.py tests/test_pipeline.py \
