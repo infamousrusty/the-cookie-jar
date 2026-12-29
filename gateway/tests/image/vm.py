@@ -13,9 +13,9 @@ import shlex
 import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
+import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -99,6 +99,8 @@ class Machine:
     process: subprocess.Popen[bytes] | None = None
     _control: socket.socket | None = field(default=None, repr=False)
     _events: list[str] = field(default_factory=list, repr=False)
+    #: How often the machine has reset itself since its power came on.
+    _resets: int = field(default=0, repr=False)
     _one_at_a_time: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
@@ -149,8 +151,7 @@ class Machine:
 
     def start(self) -> None:
         (self.folder / "monitor").unlink(missing_ok=True)
-        log = self.folder / "serial.log"
-        said_before = len(log.read_text(errors="replace")) if log.exists() else 0
+        started_before = self._firmware_starts()
         fast = os.access("/dev/kvm", os.R_OK | os.W_OK)
         self.process = subprocess.Popen(
             [
@@ -193,37 +194,63 @@ class Machine:
         self._control.connect(str(self.folder / "monitor"))
         self._lines = self._control.makefile("r", encoding="utf-8")
         self._lines.readline()
+        self._resets = 0
         self.monitor("qmp_capabilities")
         threading.Thread(
             target=self._help_the_firmware,
-            args=(self.process, 60 if fast else 180, said_before),
+            args=(self.process, 60 if fast else 180, started_before),
             daemon=True,
         ).start()
 
+    def _firmware_starts(self) -> int:
+        """How often the firmware has said that it hands over to a start program."""
+        log = self.folder / "serial.log"
+        return log.read_bytes().count(b"BdsDxe: starting Boot") if log.exists() else 0
+
     def _help_the_firmware(
-        self, process: subprocess.Popen[bytes], patience: float, seen: int
+        self, process: subprocess.Popen[bytes], patience: float, before: int
     ) -> None:
         """Press reset when the firmware of the virtual machine does not get to the disk.
 
         On GitHub's machines, which are virtual themselves, 13 of 144 cold starts did not get
         there. Four ended in "No bootable option", with an NVMe disk, and the same disk
         started after a reset each time. Nine ended in nothing at all, eight of them with a
-        SATA disk. This is before the first byte of the image runs, and an image that has no
-        start program still fails, because this gives up.
+        SATA disk. Later one machine reset itself twice within its first start, and the
+        firmware was silent after that. This is before the first byte of the image runs, and
+        an image that has no start program still fails, because this gives up.
         """
-        log, presses = self.folder / "serial.log", 0
-        deadline: float | None = time.monotonic() + patience
-        while process.poll() is None and presses < 3:
-            time.sleep(1)
-            said = log.read_text(errors="replace")[seen:] if log.exists() else ""
-            if "starting Boot" in said:
-                deadline = None
-            if "No bootable option" in said or (deadline and time.monotonic() > deadline):
-                seen, presses = seen + len(said), presses + 1
+        log, presses, resets = self.folder / "serial.log", 0, 0
+        starts, wanted = before, before + 1
+        said_no = 0
+        deadline = time.monotonic() + patience
+        while process.poll() is None and self.process is process:
+            time.sleep(0.25)
+            try:
+                self.monitor("query-status")  # which also reads what has happened
+            except (RuntimeError, OSError, AssertionError, ValueError):
+                return  # its power is off
+            if self._resets != resets:
+                resets, wanted = self._resets, starts + 1
                 deadline = time.monotonic() + patience
-                print(f"the firmware did not start: {said[-200:]!r}", file=sys.stderr)
-                with contextlib.suppress(RuntimeError, OSError, AssertionError):
+            starts = self._firmware_starts()
+            if starts >= wanted:
+                presses = 0
+                continue
+            refusals = log.read_bytes().count(b"No bootable option") if log.exists() else 0
+            if presses < 3 and (refusals > said_no or time.monotonic() > deadline):
+                said_no, presses, wanted = refusals, presses + 1, starts + 1
+                deadline = time.monotonic() + patience
+                warnings.warn(
+                    f"the firmware did not start, reset pressed; so far: {self._history()}",
+                    stacklevel=1,
+                )
+                with contextlib.suppress(RuntimeError, OSError, AssertionError, ValueError):
                     self.monitor("system_reset")
+
+    def _history(self) -> str:
+        """What QEMU has told, such as each reset and whether the watchdog bit."""
+        told = self.folder / "events.log"
+        return "; ".join(told.read_text().splitlines()[-20:]) if told.exists() else "nothing"
 
     def monitor(self, command: str, **arguments: Any) -> Any:
         with self._one_at_a_time:
@@ -236,9 +263,15 @@ class Machine:
         self._control.sendall(json.dumps({"execute": command, "arguments": arguments}).encode())
         while True:
             answer = json.loads(self._lines.readline())
-            # Not those that did not come from the machine itself.
-            if "event" in answer and answer.get("data", {}).get("guest", True):
-                self._events.append(answer["event"])
+            if "event" in answer:
+                moment, name = answer["timestamp"]["seconds"], answer["event"]
+                about = json.dumps(answer.get("data", {}))
+                with (self.folder / "events.log").open("a") as told:
+                    told.write(f"{time.strftime('%H:%M:%S', time.gmtime(moment))} {name} {about}\n")
+                # Not those that did not come from the machine itself.
+                if answer.get("data", {}).get("guest", True):
+                    self._events.append(name)
+                    self._resets += name == "RESET"
             if "return" in answer:
                 return answer["return"]
             if "error" in answer:
@@ -264,10 +297,11 @@ class Machine:
         return target
 
     def disconnect(self) -> None:
-        if self._control:
-            self._lines.close()
-            self._control.close()
-            self._control = None
+        with self._one_at_a_time:
+            if self._control:
+                self._lines.close()
+                self._control.close()
+                self._control = None
 
     def cut_power(self) -> None:
         self.disconnect()

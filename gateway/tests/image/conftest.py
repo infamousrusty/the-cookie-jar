@@ -48,8 +48,9 @@ def machine(
 def keep(machine: vm.Machine, target: Path) -> None:
     """What explains a failure: the serial line, the journal and the last screen."""
     target.mkdir(parents=True, exist_ok=True)
-    for name in ("serial.log", "qemu.log"):
-        shutil.copy(machine.folder / name, target)
+    for name in ("serial.log", "qemu.log", "events.log"):
+        if (machine.folder / name).exists():
+            shutil.copy(machine.folder / name, target)
     screen = b""
     if machine.process and machine.process.poll() is None:
         screen = machine.screen("last").read_bytes()
@@ -59,6 +60,8 @@ def keep(machine: vm.Machine, target: Path) -> None:
     if machine.process is None:
         # Nobody got in. Then the reason stands at the end, and is wanted in the log as well,
         # which everybody can read who can see the run.
+        if (told := machine.folder / "events.log").exists():
+            print(told.read_text()[-3000:], file=sys.stderr)
         print((machine.folder / "serial.log").read_text(errors="replace")[-3000:], file=sys.stderr)
         print(f"the last screen, a PNG: {base64.b64encode(screen).decode()}", file=sys.stderr)
         print(machine.on_disk(), file=sys.stderr)
