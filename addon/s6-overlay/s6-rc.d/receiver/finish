@@ -16,6 +16,8 @@ case "$1" in
     ;;
 esac
 echo "receiver: exited unexpectedly (code $1, signal ${2:-0})" >&2
+# For the page "Upload nodes". receiver.sh takes it away when it starts the next one.
+echo crashed 2>/dev/null >/run/wardrive-receiver/stopped || true
 # A crash is restarted (s6 does that when this script exits 0). Five within a
 # minute is a crash loop: s6-permafailon says so and stops it, and leaves
 # the bridge running.

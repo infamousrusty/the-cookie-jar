@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Against a receiver that runs: `tools/test_with_receiver.py` starts one and sets the properties. */
@@ -49,5 +50,18 @@ class RealReceiverTest {
         // The certificate is for "localhost" only.
         val byNumber = assertNotNull(Address.of("https://127.0.0.1:${address.port}"))
         assertFailsWith<NotTrusted> { HttpsReceiver(byNumber, token, authority).ask() }
+    }
+
+    @Test
+    fun `a receiver with a certificate of its own is known by that alone`() {
+        val own = assertNotNull(HttpsReceiver.authority(File(System.getProperty("receiver.own")).readBytes()))
+        val byNumber = assertNotNull(Address.of(System.getProperty("receiver.own_address")))
+        // It does not know the token, which it could only say once it was trusted.
+        assertEquals("unauthorized", HttpsReceiver(byNumber, token, own).ask().code)
+        assertFailsWith<NotTrusted> { HttpsReceiver(byNumber, token, authority).ask() }
+        assertFailsWith<NotTrusted> { HttpsReceiver(byNumber, token, null).ask() }
+        assertFailsWith<NotTrusted> { HttpsReceiver(address, token, own).ask() }
+        // One that somebody else signed is not taken: it would be another one soon.
+        assertNull(HttpsReceiver.authority(File(System.getProperty("receiver.leaf")).readBytes()))
     }
 }

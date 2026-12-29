@@ -29,6 +29,7 @@ import {
   reveal,
   roomy,
   select,
+  sendFile,
   stat,
   storage,
   table,
@@ -920,6 +921,40 @@ async function uploadPanel(slot, upload, reload) {
   reveal(slot);
 }
 
+/** For whatever only writes a file, or cannot be told to trust the receiver's certificate. */
+function addFileCard(added) {
+  const file = h("input", { id: "add-file", attrs: { type: "file", accept: ".csv,.txt,.log,.json,.jsonl,.geojson,text/plain,text/csv,application/json" } });
+  const said = h("p", { class: "form-message", attrs: { role: "status", "aria-live": "polite" } });
+  const send = h("button", { class: "btn", text: "Add", attrs: { type: "submit" } });
+  const form = h("form", { class: "filters" }, [field("File from this device", file), h("div", { class: "row" }, [send])]);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!file.files.length) {
+      said.textContent = "Choose a file.";
+      return;
+    }
+    send.disabled = true;
+    said.textContent = "Reading it…";
+    const r = await sendFile("api/data/uploads", file.files[0]);
+    send.disabled = false;
+    if (!r.ok) {
+      said.textContent = r.error;
+      return;
+    }
+    said.textContent = r.data.status === "duplicate"
+      ? "This file is here already. Nothing was added."
+      : "Added, with " + formatNumber(r.data.records) + (r.data.records === 1 ? " observation." : " observations.");
+    form.reset();
+    added();
+  });
+  return h("div", { class: "card" }, [
+    h("h2", { class: "card-title", text: "Add a file" }),
+    h("p", { class: "muted", text: "A drive that something else has saved: WiGLE's CSV, a recording of a Biscuit, or JSON. This way needs no port, no token and no certificate." }),
+    form,
+    said,
+  ]);
+}
+
 async function uploadsView(main, params) {
   const filters = pick(params, ["query", "page"]);
   const page = Number(filters.get("page") || "1");
@@ -938,7 +973,8 @@ async function uploadsView(main, params) {
   const inspect = h("div");
   const results = h("div", { class: "card" }, [placeholder("Loading…")]);
   render(main, [
-    ...viewHeader("Uploads", "Every capture a node has sent, kept exactly as it arrived."),
+    ...viewHeader("Uploads", "Every capture a node has sent or you have added, kept exactly as it arrived."),
+    addFileCard(() => load()),
     h("div", { class: "card" }, [form]),
     inspect,
     results,

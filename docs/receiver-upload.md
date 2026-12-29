@@ -10,23 +10,38 @@ deletes what it gets is in
 
 In the app, by an administrator:
 
-1. **Switch the receiver on.** It needs a certificate under `/ssl`, the option
-   `receiver_enabled`, and a port of the host for `8443/tcp`
+1. **Switch the receiver on** under **Upload nodes**
    ([how](https://github.com/infamousrusty/the-cookie-jar/blob/main/addon/README.md#the-upload-receiver)).
    It speaks HTTPS and nothing else.
 2. **Add the node** under **Upload nodes**. Its token is shown once. Each node gets its own,
    so that one can be withdrawn without the others.
 
 The node needs three things: the address `https://<host>:<port>/api/biscuit_wardrive/v1/ingest`,
-its token, and a way to check the receiver's certificate. A certificate that the host got for
-its public name (Let's Encrypt) is checked like any website's. One from a certificate
-authority of your own has to be on the node. Do not switch the check off: the token would go
-to whoever answers.
+its token, and a way to check the receiver's certificate. **Upload nodes** shows all three.
+
+The receiver makes its own certificate, unless the administrator gave it one. No list has it,
+so the node is told which one it is, and then trusts that one and no other. That is a stricter
+check than a website gets, and it works with a number for an address. Most programs can do it:
+
+| Program | How |
+| --- | --- |
+| `curl` | `--insecure --pinnedpubkey "sha256//…"`, with the fingerprint from the page. `--insecure` leaves out the public list and the name; the fingerprint is still checked, and with another key `curl` stops before it sends anything |
+| Python | `ssl.create_default_context(cafile="cookie-jar-receiver.pem")`, and `check_hostname = False` on it: the file is the whole list |
+| ESP-IDF (from its documentation, not tried here) | `cert_pem` with the file, and `common_name` `the-cookie-jar.internal` |
+| Cookie Jar Phone | The file, in its settings |
+
+A certificate that the host got for its public name (Let's Encrypt) is checked like any
+website's, without any of this. Never switch the check off and leave it at that: the token
+would go to whoever answers.
+
+A program that can do neither is no node. Save its file, and add it in the app under
+**Uploads**.
 
 ## Send one file
 
 ```bash
 curl --fail-with-body \
+  --insecure --pinnedpubkey "$FINGERPRINT" \
   --header "Authorization: Bearer $TOKEN" \
   --header "Idempotency-Key: $(sha256sum drive.csv | cut -c1-64)" \
   --header "Content-Type: text/csv" \
@@ -96,7 +111,7 @@ The file stays on the node until the answer is `200`. The receiver deletes uploa
 ## What the node must not do
 
 - Keep the token where others can read it, or put it into an address, a file name or a log.
-- Accept any certificate.
+- Accept any certificate. `curl --insecure` without `--pinnedpubkey` does that.
 - Send to an address that it was given over the air.
 
 A token that may have been seen is replaced under **Upload nodes** (**Rotate**). The old one

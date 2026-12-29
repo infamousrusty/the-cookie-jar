@@ -38,7 +38,7 @@ from ..models import LABEL
 from ..notes import REVIEW_STATES
 from .errors import AdminError
 from .lookups import valid_id as valid_lookup_id
-from .receiver import Receiver
+from .receiver import IngestRejected, Receiver
 from .searches import MAX_SAVED_SEARCHES, SavedSearches
 from .searches import valid_id as valid_search_id
 
@@ -354,6 +354,38 @@ async def list_uploads(request: web.Request) -> web.Response:
     )
     result["items"] = [_upload_public(item) for item in result["items"]]
     return _no_store(result)
+
+
+async def add_upload(request: web.Request) -> web.Response:
+    """A file that somebody chose on the app's own page: the body is the file."""
+    receiver = _receiver(request)
+    if (refusal := receiver.refusal) is not None:
+        # Said before anything is read, as at the port.
+        raise AdminError(refusal.status, refusal.code)
+    limit = receiver.config.ingest.max_payload_bytes
+    body = bytearray()
+    async for chunk in request.content.iter_chunked(64 * 1024):
+        body.extend(chunk)
+        if len(body) > limit:
+            raise AdminError(413, "payload_too_large")
+    if not body:
+        raise AdminError(400, "empty_payload")
+    try:
+        result = await receiver.add_file(bytes(body), actor=_actor(request))
+    except IngestRejected as refused:
+        # Its status is meant for a node, its code for everybody.
+        status = refused.status if refused.status >= 500 else 400
+        raise AdminError(status, refused.code) from None
+    return _no_store(
+        {
+            "status": result.status,
+            "upload_id": result.upload_id,
+            "records": result.records,
+            "skipped": result.skipped,
+            "format": result.payload_format,
+        },
+        status=201 if result.status == "accepted" else 200,
+    )
 
 
 async def get_upload(request: web.Request) -> web.Response:
@@ -851,6 +883,7 @@ def add_data_routes(app: web.Application) -> None:
     app.router.add_get("/v1/data/rebuild", get_rebuild)
     app.router.add_post("/v1/data/rebuild", run_rebuild)
     app.router.add_get("/v1/data/uploads", list_uploads)
+    app.router.add_post("/v1/data/uploads", add_upload)
     app.router.add_get("/v1/data/uploads/{upload_id}", get_upload)
     app.router.add_post("/v1/data/uploads/{upload_id}/original", download_original)
     app.router.add_delete("/v1/data/uploads/{upload_id}", delete_upload)

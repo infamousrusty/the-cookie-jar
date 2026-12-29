@@ -160,3 +160,4 @@ nav:
       - 0084 A debug log: architecture/decisions/0084-a-debug-log-for-a-limited-time.md
       - 0085 Radio samples on the gateway: architecture/decisions/0085-work-out-radio-samples-on-the-gateway.md
       - 0090 A small app that Flock You feeds: architecture/decisions/0090-a-small-app-that-flock-you-feeds.md
+      - 0091 The receiver makes its own certificate: architecture/decisions/0091-the-receiver-makes-its-own-certificate.md

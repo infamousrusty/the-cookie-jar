@@ -26,7 +26,7 @@ tasks.test {
     // The contract that both ends are tested against.
     systemProperty("contract", rootDir.resolve("../tests/fixtures/phone_findings.v1.json").path)
     // Set by the test against a real receiver, and absent otherwise.
-    for (name in listOf("receiver.address", "receiver.token", "receiver.ca")) {
+    for (name in listOf("address", "token", "ca", "own", "own_address", "leaf").map { "receiver.$it" }) {
         providers.systemProperty(name).orNull?.let { systemProperty(name, it) }
     }
 }

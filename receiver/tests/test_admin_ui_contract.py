@@ -10,12 +10,17 @@ time (they ship as separate programs).
 
 from __future__ import annotations
 
+import asyncio
 import re
+import shutil
 import sqlite3
+import ssl
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
 import aiohttp
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from service_helpers import (
     CSV_UPLOAD,
@@ -41,7 +46,7 @@ from biscuit_bridge.webui import build_app
 from wardrive_receiver import security
 from wardrive_receiver.schema import DB_SCHEMA_VERSION
 from wardrive_receiver.service import admin as receiver_api
-from wardrive_receiver.service import errors, state
+from wardrive_receiver.service import certificate, errors, state
 from wardrive_receiver.service.server import Service
 from wardrive_receiver.service.settings import AdminConfig, EventsConfig
 
@@ -442,3 +447,141 @@ def test_the_ui_knows_every_refusal_the_receiver_can_send_it():
     assert sent - unreachable <= receiver_admin._KNOWN_ERRORS
     # Refusals raised by the credential registry rather than the API layer.
     assert {"maximum_sources"} <= receiver_admin._KNOWN_ERRORS
+
+
+def test_a_file_added_on_the_page_is_an_upload_like_any_other(tmp_path):
+    async def body(ui, _upload):
+        async def add(payload, content_type="application/octet-stream", headers=WRITE):
+            async with ui.post(
+                "/app/api/data/uploads",
+                data=payload,
+                headers={**headers, "Content-Type": content_type},
+            ) as resp:
+                return await _json(resp)
+
+        status, added = await add(CSV_UPLOAD)
+        assert (status, added["status"], added["records"]) == (201, "accepted", 2)
+        # The same file again is no second drive.
+        status, again = await add(CSV_UPLOAD)
+        assert (status, again["status"], again["upload_id"]) == (
+            200,
+            "duplicate",
+            added["upload_id"],
+        )
+        async with ui.get("/app/api/data/uploads") as resp:
+            _, page = await _json(resp)
+        assert [item["source_name"] for item in page["items"]] == ["Added in the app"]
+        async with ui.get("/app/api/data/audit") as resp:
+            _, trail = await _json(resp)
+        assert "upload_added" in [entry["action"] for entry in trail["items"]]
+        # It is nobody that could sign in, and is not listed as a node.
+        async with ui.get("/app/api/receiver") as resp:
+            assert (await resp.json())["sources"] == []
+
+        # What is wrong with a file is said, and what is not a file is not taken.
+        assert await add(b"hello\n") == (
+            400,
+            {"error": "file_refused", "reason": "unable_to_detect_payload_format"},
+        )
+        assert await add(b"") == (400, {"error": "empty_payload"})
+        assert await add(b"x" * 5000) == (400, {"error": "payload_too_large"})
+        assert (await add(CSV_UPLOAD, "text/csv"))[1] == {"error": "file_required"}
+        assert (await add(CSV_UPLOAD, headers={}))[0] == 403
+
+    _with_ui(tmp_path, body, max_payload_bytes=4096)
+
+
+def test_the_page_can_tell_a_sender_which_certificate_is_this_receivers(tmp_path):
+    make = (
+        "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2"
+        " -subj /CN=x -keyout key.pem -out cert.pem"
+    )
+    subprocess.run(
+        make.split(),
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+
+    async def body(ui, _upload):
+        async with ui.get("/app/api/receiver") as resp:
+            told = (await resp.json())["certificate"]
+        assert told["kind"] == "own"
+        assert told["pem"] == (tmp_path / "cert.pem").read_text(encoding="ascii")
+        key = subprocess.run(
+            "openssl x509 -pubkey -noout | openssl pkey -pubin -outform der"
+            " | openssl dgst -sha256 -binary | base64",
+            shell=True,
+            input=told["pem"],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        assert told["key_sha256"] == key.stdout.strip()
+
+    _with_ui(
+        tmp_path,
+        body,
+        tls_cert=tmp_path / "cert.pem",
+        tls_key=tmp_path / "key.pem",
+        certificate="own",
+    )
+
+
+def test_the_ways_to_check_the_certificate_are_as_documented(tmp_path):
+    """docs/receiver-upload.md has these two for a node that is given the certificate."""
+    for name in ("right", "wrong"):
+        make = (
+            "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2"
+            f" -subj /CN=x -addext basicConstraints=critical,CA:FALSE"
+            f" -keyout {name}.key -out {name}.pem"
+        )
+        subprocess.run(make.split(), cwd=tmp_path, check=True, capture_output=True)
+    config = make_config(
+        tmp_path, tls_cert=tmp_path / "right.pem", tls_key=tmp_path / "right.key", certificate="own"
+    )
+    root = short_directory()
+    config = replace(config, admin=AdminConfig(socket=root / "run" / "admin.sock"))
+
+    async def scenario():
+        service = Service(config)
+        await service.start()
+        url = f"https://127.0.0.1:{service.ingest_port}{INGEST_PATH}"
+        try:
+            for name, answer in (("right", 401), ("wrong", None)):
+                context = ssl.create_default_context(cafile=tmp_path / f"{name}.pem")
+                context.check_hostname = False
+                async with aiohttp.ClientSession() as session:
+                    try:
+                        async with session.get(url, ssl=context) as response:
+                            assert response.status == answer
+                    except aiohttp.ClientConnectorCertificateError:
+                        assert answer is None
+                if shutil.which("curl"):
+                    pin = certificate.describe(tmp_path / f"{name}.pem", "own")["key_sha256"]
+                    process = await asyncio.create_subprocess_exec(
+                        *("curl", "--silent", "--noproxy", "127.0.0.1", "--output", "/dev/null"),
+                        *("--write-out", "%{http_code}", "--insecure"),
+                        *("--pinnedpubkey", f"sha256//{pin}", url),
+                        stdout=subprocess.PIPE,
+                    )
+                    code, _ = await process.communicate()
+                    # 90 is curl's word for another key than the pinned one.
+                    assert (process.returncode, code) == ((0, b"401") if answer else (90, b"000"))
+        finally:
+            await service.stop()
+
+    try:
+        run(scenario())
+    finally:
+        cleanup(root)
+
+
+@pytest.mark.parametrize("cut", [0, 1, 40, 200])
+def test_half_a_certificate_says_nothing(tmp_path, cut):
+    der = bytes.fromhex("3082") + bytes(cut)
+    with pytest.raises(ValueError):
+        certificate.public_key(der)
+    (tmp_path / "x.pem").write_text("no certificate", encoding="ascii")
+    assert certificate.describe(tmp_path / "x.pem", "own") is None
+    assert certificate.describe(tmp_path / "missing.pem", "own") is None

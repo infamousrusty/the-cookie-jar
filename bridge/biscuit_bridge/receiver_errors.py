@@ -17,12 +17,14 @@ ARCHIVE_QUOTA_EXCEEDED = "archive_quota_exceeded"
 
 
 class ReceiverError(Exception):
-    """A request the receiver, or its client, refused. ``code`` is safe to show."""
+    """A request the receiver, or its client, refused. ``code`` is safe to show, and so is
+    ``reason``, which says more about it where there is more to say."""
 
-    def __init__(self, status: int, code: str) -> None:
+    def __init__(self, status: int, code: str, reason: str = "") -> None:
         super().__init__(code)
         self.status = status
         self.code = code
+        self.reason = reason
 
 
 class ReceiverUnavailable(ReceiverError):

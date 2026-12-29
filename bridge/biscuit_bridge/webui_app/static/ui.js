@@ -84,6 +84,15 @@ export const ERRORS = {
   source_not_found: "That node no longer exists.",
   maximum_sources: "The receiver already has its maximum number of nodes.",
   state_not_written: "The receiver could not save the change. Nothing was changed.",
+  no_supervisor: "Home Assistant's Supervisor is not there, so this app cannot change its own settings. Change receiver_enabled where you set this app up.",
+  supervisor_unavailable: "Home Assistant's Supervisor did not take the change. Try again, or switch receiver_enabled in this app's Configuration tab.",
+  port_taken: "Something else on this machine already listens on that port. Choose another one.",
+  invalid_port: "A port is a number from 1024 to 65535.",
+  file_required: "Choose a file.",
+  file_refused: "This file could not be read as a drive.",
+  payload_too_large: "The file is too large. The receiver takes 10 MiB at a time unless set otherwise: split it, for example by the day.",
+  empty_payload: "The file is empty.",
+  storage_error: "The file could not be written, and nothing of it is kept. Check the app log.",
   // The receiver as a whole.
   receiver_not_enabled: "The receiver is not enabled in this app's configuration.",
   receiver_unavailable: "The receiver is not answering. Check the app log.",
@@ -253,6 +262,32 @@ export async function api(method, path, body) {
   // stopped an attack); the Devices view words it from that.
   const reason = typeof data.reason === "string" ? data.reason : "";
   return { ok: false, code, reason, error: errorText(code, resp.status), data };
+}
+
+/** Send one file as it is. What it is, the receiver finds out. */
+export async function sendFile(path, file) {
+  let resp;
+  try {
+    resp = await fetch(path, {
+      method: "POST",
+      headers: { ...headersFor("POST"), "Content-Type": "application/octet-stream" },
+      cache: "no-store",
+      body: file,
+    });
+  } catch {
+    return { ok: false, error: "The file did not reach the app." };
+  }
+  let data = {};
+  try {
+    data = await resp.json();
+  } catch {
+    if (resp.ok) return { ok: false, error: "The app's answer could not be read." };
+  }
+  if (resp.ok) return { ok: true, data };
+  const code = typeof data.error === "string" ? data.error : "";
+  const reason = typeof data.reason === "string" ? " (" + data.reason.replaceAll("_", " ") + ")" : "";
+  // Home Assistant itself refuses a body that is too large for it, with a page of its own.
+  return { ok: false, error: errorText(code || (resp.status === 413 ? "payload_too_large" : ""), resp.status) + reason };
 }
 
 // A file name the server offered: plain characters only, or none at all.

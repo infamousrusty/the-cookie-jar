@@ -683,6 +683,7 @@ host = "127.0.0.1"            # default; an IP address to bind
 port = 8443
 tls_cert = "/ssl/fullchain.pem"   # serve TLS directly (both or neither)
 tls_key = "/ssl/privkey.pem"
+certificate = ""              # for the status: own, ssl or ssl_missing (addon/receiver.sh)
 require_https = true          # default
 trusted_proxies = []          # CIDR ranges whose X-Forwarded-* are believed
 max_payload_mib = 10          # 1 to 100

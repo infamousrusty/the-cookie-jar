@@ -39,7 +39,8 @@ ARG BUILD_ARCH
 # templating binary for Supervisor-style service scripts that this app never
 # runs, is removed from the runtime filesystem rather than carried with its
 # vulnerabilities.
-# The openssl program makes the certificate of the radio's gate (radio.sh). Its
+# The openssl program makes the certificates of the upload receiver (receiver.sh) and of
+# the radio's gate (radio.sh). Its
 # library is in the base and has just been brought up to date with it (DL3018
 # asks for a version, which Alpine would take away again with the next fix).
 # hadolint ignore=DL3017,DL3018

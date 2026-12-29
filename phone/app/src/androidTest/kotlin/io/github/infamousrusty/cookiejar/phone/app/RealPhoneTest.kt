@@ -84,4 +84,17 @@ class RealPhoneTest {
         }
         assertThrows(NotTrusted::class.java) { byAnyAuthority.ask() }
     }
+
+    @Test
+    fun aReceiverWithItsOwnCertificateIsKnownByThatAlone() {
+        val address = said.getString("own_address")
+        assumeNotNull(address)
+        app.settings.address = address!!
+        app.settings.token = said.getString("token")
+        app.settings.authority = String(Base64.decode(said.getString("own"), Base64.URL_SAFE))
+        // It does not know the token, which it could only say once it was trusted.
+        assertEquals("unauthorized", app.settings.receiver()!!.ask().code)
+        app.settings.authority = String(Base64.decode(said.getString("ca"), Base64.URL_SAFE))
+        assertThrows(NotTrusted::class.java) { app.settings.receiver()!!.ask() }
+    }
 }

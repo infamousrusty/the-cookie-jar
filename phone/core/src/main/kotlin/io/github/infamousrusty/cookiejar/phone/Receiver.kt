@@ -10,6 +10,7 @@ import java.security.KeyStore
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
@@ -77,7 +78,7 @@ interface Receiver {
 class HttpsReceiver(
     private val address: Address,
     private val token: String,
-    authority: X509Certificate?,
+    private val authority: X509Certificate?,
 ) : Receiver {
     private val sockets = authority?.let(::trustingOnly)?.socketFactory
 
@@ -94,6 +95,12 @@ class HttpsReceiver(
         val connection = address.url.toURL().openConnection() as HttpsURLConnection
         try {
             sockets?.let { connection.sslSocketFactory = it }
+            if (authority != null && authority.basicConstraints < 0) {
+                // The receiver's own certificate says more than any name in it could.
+                connection.hostnameVerifier = HostnameVerifier { _, session ->
+                    session.peerCertificates.firstOrNull() == authority
+                }
+            }
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
             connection.useCaches = false
@@ -141,15 +148,20 @@ class HttpsReceiver(
 
         fun isToken(text: String): Boolean = TOKEN.matches(text)
 
-        /** The one certificate in a PEM file, if it is an authority's and is valid now. */
+        /**
+         * The one certificate in a PEM file, if it is valid now and is an authority's, or one that a
+         * receiver made for itself. Any other is replaced sooner or later, and then nothing is sent.
+         */
         fun authority(pem: ByteArray): X509Certificate? = try {
             val all = CertificateFactory.getInstance("X.509").generateCertificates(ByteArrayInputStream(pem))
-            (all.singleOrNull() as? X509Certificate)?.takeIf { it.basicConstraints >= 0 }?.also { it.checkValidity() }
+            (all.singleOrNull() as? X509Certificate)
+                ?.takeIf { it.basicConstraints >= 0 || it.subjectX500Principal == it.issuerX500Principal }
+                ?.also { it.checkValidity() }
         } catch (_: CertificateException) {
             null
         }
 
-        /** Trusts what this authority signed, and nothing that the phone trusts otherwise. */
+        /** Trusts this certificate and what it signed, and nothing that the phone trusts otherwise. */
         private fun trustingOnly(authority: X509Certificate): SSLContext {
             val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
                 load(null, null)

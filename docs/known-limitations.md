@@ -96,8 +96,8 @@ them works from beginning to end.
 The receiver for uploads is off unless you switch it on, and is not part of the
 [first beta](beta.md).
 
-- **The upload receiver needs a certificate** in `/ssl`. It stays off until you
-  switch it on and have one.
+- **A program that cannot be told which certificate to trust** cannot send to the receiver,
+  which makes its own. Add its files in the app under **Uploads**.
 - **One file after the other.** A large file makes the next one wait.
 - **Few makers are known by name.** The lists that come with it are samples: two address
   prefixes, three Bluetooth companies and four Bluetooth services. For nearly every device

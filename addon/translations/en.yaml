@@ -143,11 +143,18 @@ configuration:
       Accept wardrive uploads from nodes over HTTPS on port 8443. Off by
       default. Also give the port a host port under Network, and register
       each node under "Upload nodes" in the app's interface to get its token.
+  receiver_certificate:
+    name: Which certificate the receiver uses
+    description: >-
+      You need none: the app makes its own ("own"), and Home Assistant itself
+      may well be without HTTPS. "ssl" takes the two files below. "auto" takes
+      them if they are there at the first start, else its own, and stays with
+      that. Senders have to be told when it changes.
   receiver_tls_cert:
     name: Receiver certificate
     description: >-
-      Path under /ssl of the certificate (full chain) the upload port serves.
-      The receiver serves HTTPS only and does not start without it.
+      Path under /ssl of your own certificate (full chain), if you have one
+      for this.
   receiver_tls_key:
     name: Receiver private key
     description: Path under /ssl of the private key for that certificate.

@@ -21,12 +21,25 @@ MIB = 1024 * 1024
 
 IpNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
+# "own": the app made it itself, and senders pin it. "ssl": the operator's. "ssl_missing": the
+# operator's is gone, and the app's own stands in. Empty where nobody says (no app).
+CERTIFICATES = ("", "own", "ssl", "ssl_missing")
+
 # sockaddr_un.sun_path is 108 bytes on Linux, including the terminator.
 MAX_SOCKET_PATH_BYTES = 100
 
 
 class ConfigError(ValueError):
     """The configuration file is missing, malformed or unsafe."""
+
+    #: What the app's page calls it (``cli.say_why``).
+    code = "configuration_refused"
+
+
+class CertificateError(ConfigError):
+    """The TLS certificate or its key cannot be used."""
+
+    code = "certificate_unusable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +53,8 @@ class IngestConfig:
     # Serve TLS directly. Both or neither.
     tls_cert: Path | None = None
     tls_key: Path | None = None
+    # Which certificate that is, for the status: one of :data:`CERTIFICATES`.
+    certificate: str = ""
     # Refuse an upload that did not arrive over TLS, before any credential is
     # read. Turning this off sends bearer tokens and captures in the clear.
     require_https: bool = True
@@ -193,6 +208,7 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
         "port",
         "tls_cert",
         "tls_key",
+        "certificate",
         "require_https",
         "trusted_proxies",
         "max_payload_mib",
@@ -211,6 +227,9 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
     tls_key = _optional_path(ingest, "ingest", "tls_key")
     if (tls_cert is None) != (tls_key is None):
         raise ConfigError("ingest.tls_cert and ingest.tls_key must be set together")
+    certificate = ingest.get("certificate", defaults.certificate)
+    if certificate not in CERTIFICATES:
+        raise ConfigError(f"ingest.certificate must be one of {', '.join(CERTIFICATES[1:])}")
     require_https = _bool(ingest, "ingest", "require_https", defaults.require_https)
     trusted_proxies = _networks(ingest, "ingest", "trusted_proxies")
     if require_https and tls_cert is None and not trusted_proxies:
@@ -224,6 +243,7 @@ def from_mapping(raw: dict[str, Any]) -> ServiceConfig:
         port=_int(ingest, "ingest", "port", defaults.port, 1, 65535),
         tls_cert=tls_cert,
         tls_key=tls_key,
+        certificate=certificate,
         require_https=require_https,
         trusted_proxies=trusted_proxies,
         max_payload_bytes=_int(ingest, "ingest", "max_payload_mib", 10, 1, 100) * MIB,

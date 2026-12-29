@@ -59,6 +59,7 @@ from ..security import (
 )
 from . import diagnostics, lookups, room, searches
 from .archive import ArchiveStore
+from .certificate import describe
 from .errors import (
     ARCHIVE_QUOTA_EXCEEDED,
     BACKUP_RUNNING,
@@ -145,6 +146,11 @@ class Source:
     source_id: str
     name: str
     quota_per_hour: int
+
+
+#: Where a file comes from that somebody chose on the app's own page. No node can have this
+#: id, because theirs are drawn at random, and nothing can sign in as it.
+BY_HAND = Source("0" * 16, "Added in the app", 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1047,11 +1053,28 @@ class Receiver:
             current = self.authenticate(token)
             if current is None or current.source_id != source.source_id:
                 raise IngestRejected(401, "unauthorized")
-            if self.refusal is not None:
-                raise IngestRejected.because(self.refusal)
-            result = await self._run(
-                self._accept_sync, current, payload, content_type, idempotency_key
-            )
+            return await self._store(current, payload, content_type, idempotency_key)
+
+    async def add_file(self, payload: bytes, *, actor: str | None = None) -> AcceptResult:
+        """Store a file that an administrator chose on the app's page. It is read as strictly
+        as any other, and what it is, the file says itself. The same file again is the same
+        upload."""
+        async with self._accept_lock:
+            result = await self._store(BY_HAND, payload, None, hashlib.sha256(payload).hexdigest())
+        if result.status == "accepted":
+            details: dict[str, Any] = {"records": result.records}
+            if actor:
+                details["actor"] = actor
+            await self._audit("upload_added", "upload", result.upload_id, details)
+        return result
+
+    async def _store(
+        self, source: Source, payload: bytes, content_type: str | None, idempotency_key: str | None
+    ) -> AcceptResult:
+        """For whoever holds the lock and has made sure of the source."""
+        if self.refusal is not None:
+            raise IngestRejected.because(self.refusal)
+        result = await self._run(self._accept_sync, source, payload, content_type, idempotency_key)
         if result.status == "accepted":
             self._accepted += 1
             _LOGGER.info(
@@ -1503,6 +1526,10 @@ class Receiver:
             # 1 while first-seen events are produced; the bridge offers the
             # Home Assistant event entity only then.
             "first_seen_events": 1 if self._first_seen is not None else 0,
+            # What a sender checks this receiver by. Read each time: it can be renewed.
+            "certificate": await self._ask(
+                describe, self.config.ingest.tls_cert, self.config.ingest.certificate
+            ),
         }
 
     def take_first_seen(self) -> dict[str, Any]:

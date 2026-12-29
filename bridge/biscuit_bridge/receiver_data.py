@@ -699,6 +699,24 @@ def project_stats(raw: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def project_added(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """What came of a file that was added in the interface."""
+    upload_id, status = raw.get("upload_id"), raw.get("status")
+    records, skipped = raw.get("records"), raw.get("skipped")
+    if (
+        status not in ("accepted", "duplicate")
+        or type(records) is not int
+        or type(skipped) is not int
+    ):
+        raise ReceiverUnavailable("receiver_bad_response")
+    return {
+        "upload_id": valid_upload_id(upload_id),
+        "status": status,
+        "records": records,
+        "skipped": skipped,
+    }
+
+
 def project_upload_detail(raw: Mapping[str, Any]) -> dict[str, Any]:
     return {
         **project_row(raw, UPLOAD_FIELDS),

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import http.client
 import json
 import logging
@@ -23,6 +24,8 @@ from .settings import AdminConfig, ConfigError, load
 from .state import StateError
 
 _DEFAULT_SOCKET = AdminConfig().socket
+#: The file beside the socket that says why there is no receiver (addon/receiver.sh).
+STOPPED = "stopped"
 _TIMEOUT = 15.0
 # A retention run answers when it has finished, and a backlog takes a while.
 # Giving up here does not stop the run: the service carries on.
@@ -163,7 +166,8 @@ def _hook(command: str, socket_path: Path) -> int:
         return 0  # It has been stopped since, or is starting, and holds nothing back.
     try:
         until = time.monotonic() + (_START_TIMEOUT if begins else 0.0)
-        while socket_path.parent.exists():
+        # One that was refused, or crashed, holds nothing back either.
+        while socket_path.parent.exists() and not (socket_path.parent / STOPPED).exists():
             try:
                 status, result = call(socket_path, "POST", _HOOKS[command], timeout=_BACKUP_TIMEOUT)
             except AdminUnavailable:
@@ -183,6 +187,19 @@ def _hook(command: str, socket_path: Path) -> int:
     return 0
 
 
+def say_why(folder: Path | None, code: str, text: str) -> None:
+    """Leave the reason why there is no receiver where the app's page finds it.
+
+    Beside the socket: the one place that only the app's own processes can read. Whoever
+    starts the receiver takes it away.
+    """
+    if folder is None:
+        return
+    with contextlib.suppress(OSError):
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (folder / STOPPED).write_text(f"{code}\n{text}\n", encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "serve":
@@ -192,15 +209,21 @@ def main(argv: list[str] | None = None) -> int:
         # Imported here so the client commands do not need aiohttp.
         from .server import run
 
+        # Where it is by default, for a configuration that cannot be read.
+        folder = _DEFAULT_SOCKET.parent if _DEFAULT_SOCKET.parent.is_dir() else None
         try:
-            asyncio.run(run(load(args.config)))
+            config = load(args.config)
+            folder = config.admin.socket.parent
+            asyncio.run(run(config))
         except (ConfigError, StateError) as err:
             # A configuration or state the service refuses to run with.
             print(f"error: {err}", file=sys.stderr)
+            say_why(folder, err.code, str(err))
             return 2
         except OSError as err:
             # Typically the port is taken or the data directory is not writable.
             print(f"error: cannot start: {err.strerror or err}", file=sys.stderr)
+            say_why(folder, "cannot_start", err.strerror or str(err))
             return 1
         return 0
 

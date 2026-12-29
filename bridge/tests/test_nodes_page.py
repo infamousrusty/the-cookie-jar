@@ -40,7 +40,10 @@ document.body.replaceChildren(page);
 await nodesView(page);
 
 const buttons = all(page, (e) => e.tagName === "BUTTON" && visible(e)).map((e) => e.textContent);
-assert.equal(buttons.includes("Register"), !locked);
+// The form is always there. What is in the way of it is said, and it is locked meanwhile.
+assert.ok(buttons.includes("Register"));
+const [register] = all(page, (e) => e.tagName === "BUTTON" && e.textContent === "Register");
+assert.equal(Boolean(register.disabled), locked);
 for (const name of ["Rotate token", "Disable", "Revoke"]) {
   assert.equal(buttons.includes(name), nodes && !locked, name);
 }

@@ -42,9 +42,11 @@ Design constraints (see ``docs/unified-ui.md`` and the approved UI framework):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -87,8 +89,16 @@ from ..receiver_admin import (
     ReceiverUnavailable,
     read_limited,
 )
+from ..receiver_switch import (
+    LOWEST_PORT,
+    USUAL_PORT,
+    PortTaken,
+    ReceiverSwitch,
+    why_stopped,
+)
 from ..scan_rota import HomeAssistantLine, Line, LocalLine, ScanError, ScanRota
 from ..scans import TOPIC_IDS, TOPICS, turns
+from ..supervisor import ServiceUnavailable
 from . import debug as debug_routes
 from .boards import BoardRoutes
 from .changes import Changelog
@@ -319,10 +329,15 @@ async def _json_object(
     return data
 
 
+def _in_a_thread(action: Callable[[], None]) -> None:
+    threading.Thread(target=action, daemon=True).start()
+
+
 def _receiver_routes(
     admin: ReceiverAdmin | None,
     connection: Callable[[], dict[str, object]] = lambda: {},
     access: Access | None = None,
+    switch: ReceiverSwitch | None = None,
 ) -> list[web.RouteDef]:
     """Upload-node management, proxied to the receiver's admin socket.
 
@@ -353,16 +368,54 @@ def _receiver_routes(
     async def overview(request: web.Request) -> web.StreamResponse:
         if (refused := _not_admin(request)) is not None:
             return refused
+        around = {"port": await port(), "can_switch": switch is not None and switch.is_there}
         if admin is None:
-            return answer({"enabled": False})
+            return answer({"enabled": False, **around})
         try:
-            return answer({"enabled": True, "reachable": True, **await admin.overview()})
+            return answer({"enabled": True, "reachable": True, **around, **await admin.overview()})
         except ReceiverUnavailable:
-            # Enabled but not answering: starting, stopped, or refused its
-            # configuration. The add-on log says which.
-            return answer({"enabled": True, "reachable": False})
+            # Enabled but not answering. Whoever stopped it says why; else it is starting.
+            why = await asyncio.to_thread(why_stopped, admin.socket_path)
+            return answer({"enabled": True, "reachable": False, "stopped": why, **around})
         except ReceiverError as err:
             return answer({"error": err.code}, err.status)
+
+    async def port() -> int | None:
+        """The port of the host. Not known is not worth an error: the page says so."""
+        if switch is None or not switch.is_there:
+            return None
+        try:
+            return await asyncio.to_thread(switch.port)
+        except ServiceUnavailable as err:
+            log.warning("the receiver's port is not known: %s", err)
+            return None
+
+    async def turn(request: web.Request) -> web.StreamResponse:
+        """Switch the receiver on or off. The app starts again, and this page with it."""
+        if (refused := _not_admin(request)) is not None:
+            return refused
+        if switch is None or not switch.is_there:
+            return answer({"error": "no_supervisor"}, 409)
+        try:
+            body = await _json_object(request, frozenset({"on", "port"}))
+        except ReceiverError as err:
+            return answer({"error": err.code}, err.status)
+        on, wanted = body.get("on"), body.get("port", USUAL_PORT)
+        if not isinstance(on, bool):
+            return answer({"error": "invalid_enabled"}, 400)
+        if type(wanted) is not int or not LOWEST_PORT <= wanted <= 65535:
+            return answer({"error": "invalid_port"}, 400)
+        try:
+            await asyncio.to_thread(*((switch.turn_on, wanted) if on else (switch.turn_off,)))
+        except PortTaken:
+            return answer({"error": "port_taken"}, 409)
+        except ServiceUnavailable as err:
+            log.warning("the receiver was not switched: %s", err)
+            return answer({"error": "supervisor_unavailable"}, 503)
+        log.info("the receiver was switched %s in the admin UI", "on" if on else "off")
+        # After the answer has left. The Supervisor ends this process, so nobody waits for it.
+        asyncio.get_running_loop().call_later(1.0, _in_a_thread, switch.restart)
+        return answer({"restarting": True}, 202)
 
     async def add(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         body = await _json_object(request, frozenset({"name", "quota_per_hour"}))
@@ -406,6 +459,7 @@ def _receiver_routes(
 
     return [
         web.get("/api/receiver", overview),
+        web.post("/api/receiver/switch", turn),
         web.post("/api/receiver/nodes", guarded(add)),
         web.post("/api/receiver/nodes/{source_id}/rotate", guarded(rotate)),
         web.patch("/api/receiver/nodes/{source_id}", guarded(update)),
@@ -1044,7 +1098,8 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
             try:
                 return await action(admin, request)
             except ReceiverError as err:
-                return answer({"error": err.code}, err.status)
+                said = {"reason": err.reason} if err.reason else {}
+                return answer({"error": err.code, **said}, err.status)
 
         return handler
 
@@ -1066,6 +1121,15 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
 
     async def uploads(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.uploads(request.rel_url.query))
+
+    async def add_upload(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
+        # Not a type that a form on another site could send, on top of the write guard.
+        if request.content_type != "application/octet-stream":
+            raise ReceiverError(415, "file_required")
+        added = await admin_.add_upload(
+            request.content.iter_chunked(_COPY_CHUNK), actor=_actor(request)
+        )
+        return answer(added, 201 if added["status"] == "accepted" else 200)
 
     async def upload(admin_: ReceiverAdmin, request: web.Request) -> web.Response:
         return answer(await admin_.upload(request.match_info["upload_id"]))
@@ -1221,6 +1285,7 @@ def _data_routes(admin: ReceiverAdmin | None) -> list[web.RouteDef]:
         web.get("/api/data/rebuild", guarded(rebuilt)),
         web.post("/api/data/rebuild", guarded(rebuild)),
         web.get("/api/data/uploads", guarded(uploads)),
+        web.post("/api/data/uploads", guarded(add_upload)),
         web.get("/api/data/uploads/{upload_id}", guarded(upload)),
         web.post("/api/data/uploads/{upload_id}/original", guarded(original)),
         web.delete("/api/data/uploads/{upload_id}", guarded(delete_upload)),
@@ -1553,6 +1618,7 @@ def build_shell_app(
                 receiver_admin,
                 lambda: _connection_view(runner.state_snapshot().get("connection") or {}),
                 access,
+                ReceiverSwitch(access) if access is not None else None,
             ),
             *_control_routes(runner, ha_devices, ha_setup, rota, boards),
             *BoardRoutes(boards, not_admin=_not_admin, json_object=_json_object).routes(),

@@ -329,7 +329,8 @@ update moves an install to plain MQTT.
 | `capture_enabled` | Off by default. When on, an administrator can record up to 2 minutes of what a Biscuit sends, under **Capture** in the app, to share for decoder development. Names, addresses and positions are replaced before anything is shown; nothing is written to disk |
 | `board_ports` | The USB ports of boards other than a Biscuit that are plugged into this machine. The app can use these and no other. Add the board under **Devices** afterwards. Empty by default. **Home Assistant does not start the app while a port on this list is missing**, so take a board off it before you unplug it for good. Boards reached over Bluetooth do not go here |
 | `receiver_enabled` | Run the upload receiver. Off by default. See below |
-| `receiver_tls_cert` / `receiver_tls_key` | The certificate (full chain) and key the upload port serves, under `/ssl`. Defaults `/ssl/fullchain.pem` and `/ssl/privkey.pem`, where the Let's Encrypt app writes them |
+| `receiver_certificate` | `auto` (default), `own` for a certificate that the app makes, or `ssl` for the two files in the next row. See [the upload receiver](#the-upload-receiver) |
+| `receiver_tls_cert` / `receiver_tls_key` | Your own certificate (full chain) and key for the upload port, if you have one, under `/ssl`. Defaults `/ssl/fullchain.pem` and `/ssl/privkey.pem`, where the Let's Encrypt app writes them |
 | `receiver_retention_days` | Uploads and what was indexed from them are deleted after this many days (1 to 365, default 14) |
 | `receiver_trusted_proxies` | Addresses or CIDR ranges of reverse proxies in front of the upload port. Only their `X-Forwarded-For` is believed. Empty by default |
 | `receiver_first_seen_events` | Off by default. When on, each upload's devices the receiver has not seen before become events of a "New device seen" entity in Home Assistant, at most 20 per upload. An event carries a pseudonymous device key (an HMAC under a key kept in the app's data), the radio, detection category, vendor, signal and time: never the address, network name, position or uploading node. A network whose name asks not to be mapped (`_nomap`, `_optout`) makes no event. **Home Assistant's recorder keeps these events for its own history period, outside the receiver's retention**: the receiver deleting an upload does not delete the events it caused |
@@ -430,17 +431,28 @@ its own listener: it is not part of the web UI and does not go through ingress.
 [`../receiver/README.md`](../receiver/README.md) describes what it checks and
 stores.
 
-It is off until you do three things:
+It is off until you do two things, both under **Upload nodes** in the app's interface:
 
-1. **Give it a certificate.** It serves HTTPS only; there is no option for
-   plain HTTP. Put a certificate and key under `/ssl` and point the two options
-   at them. Without them the receiver says so in the log and stays stopped,
-   and the rest of the app runs as before.
-2. **Set `receiver_enabled`** and, under **Network**, give port `8443/tcp` a
-   host port. Until you do, nothing outside the host can reach it.
-3. **Register each node** under **Upload nodes** in the app's interface. The
-   token is shown once: store it on the node. A lost token is replaced by
-   rotating it there.
+1. **Switch it on** there. That sets `receiver_enabled`, gives port `8443/tcp` a port of
+   the host, and starts the app again. The same two settings are on the app's
+   Configuration page in Home Assistant.
+2. **Register each node.** The page shows the token, once, with the address to send to and
+   what the node needs to check the certificate. A lost token is replaced by rotating it
+   there.
+
+**You need no certificate, and Home Assistant itself may be without HTTPS.** The receiver
+serves HTTPS only, and makes a certificate of its own for that. It is on no public list, so a
+node has to be told which one it is: the page has it as a file and as a fingerprint. If you
+have a certificate for the host's name, put it under `/ssl`: `receiver_certificate` set to
+`auto` takes it if both files are there at the first start of the receiver. After that it stays
+with the one it began with, because the nodes know that one. `own` and `ssl` choose by hand.
+The app's own certificate is in the app's data, so it is in your backups and comes back with them.
+
+**For a program that cannot be told to trust that certificate** there is **Add a file** under
+**Uploads**: save the drive there, and choose the file in the browser. That needs no port, no
+token and no certificate, only a receiver that is on.
+
+If the receiver does not run, **Upload nodes** says why.
 
 A node then uploads to
 `https://<host>:<port>/api/biscuit_wardrive/v1/ingest` with

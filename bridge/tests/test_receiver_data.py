@@ -396,6 +396,7 @@ DATA_ROUTES = [
     ("GET", "/app/api/data/rebuild"),
     ("POST", "/app/api/data/rebuild"),
     ("GET", "/app/api/data/uploads"),
+    ("POST", "/app/api/data/uploads"),
     ("GET", f"/app/api/data/uploads/{UPLOAD}"),
     ("POST", f"/app/api/data/uploads/{UPLOAD}/original"),
     ("DELETE", f"/app/api/data/uploads/{UPLOAD}"),
@@ -423,6 +424,7 @@ DATA_ROUTES = [
 # Answered by the bridge alone: the map's tile settings.
 BRIDGE_DATA_ROUTES = [("GET", "/app/api/data/map/config")]
 RECEIVER_ROUTES = [
+    ("POST", "/app/api/receiver/switch"),
     ("GET", "/app/api/receiver"),
     ("POST", "/app/api/receiver/nodes"),
     ("POST", "/app/api/receiver/nodes/0123456789abcdef/rotate"),

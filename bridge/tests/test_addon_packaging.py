@@ -49,8 +49,10 @@ S6 = ADDON / "s6-overlay"
 SERVICE = S6 / "s6-rc.d" / "receiver"
 
 # The receiver's own loader, to check what receiver.sh renders. It is a
-# separate package with no dependency beyond the standard library here.
+# separate package.
 sys.path.insert(0, str(REPO / "receiver"))
+from wardrive_receiver.service import certificate as receiver_certificate  # noqa: E402
+from wardrive_receiver.service import server as receiver_server  # noqa: E402
 from wardrive_receiver.service import settings as receiver_settings  # noqa: E402
 
 MANIFEST = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
@@ -480,6 +482,9 @@ def test_the_ports_are_for_uploads_and_radios_and_none_is_published():
 def test_the_receiver_is_off_by_default_and_has_no_plain_http_option():
     assert MANIFEST["options"]["receiver_enabled"] is False
     assert MANIFEST["schema"]["receiver_enabled"] == "bool"
+    # Nobody has to have a certificate: the app makes one.
+    assert MANIFEST["schema"]["receiver_certificate"] == "list(auto|own|ssl)"
+    assert MANIFEST["options"]["receiver_certificate"] == "auto"
     for name in ("receiver_tls_cert", "receiver_tls_key"):
         # Under the read-only /ssl share, like every other certificate.
         assert MANIFEST["schema"][name] == "match(^/ssl/.+$)"
@@ -489,6 +494,7 @@ def test_the_receiver_is_off_by_default_and_has_no_plain_http_option():
     receiver_options = {name for name in MANIFEST["schema"] if name.startswith("receiver_")}
     assert receiver_options == {
         "receiver_enabled",
+        "receiver_certificate",
         "receiver_tls_cert",
         "receiver_tls_key",
         "receiver_retention_days",
@@ -1069,7 +1075,7 @@ def receiver(tmp_path):
     the receiver would get.
     ``run.cert`` and ``run.key`` are files that exist, for the TLS options.
     """
-    for tool in ("bash", "jq"):
+    for tool in ("bash", "jq", "openssl"):
         assert shutil.which(tool), f"{tool} is required to test addon/receiver.sh"
 
     data = tmp_path / "data"
@@ -1091,6 +1097,7 @@ def receiver(tmp_path):
         "PATH": os.environ["PATH"],
         "COOKIE_JAR_DATA_DIR": str(data),
         "COOKIE_JAR_RECEIVER": str(stub),
+        "COOKIE_JAR_RECEIVER_STOPPED": str(tmp_path / "run" / "stopped"),
         "TZ": "Europe/London",
         # What the container has and the receiver must not get.
         "SUPERVISOR_TOKEN": "supervisor-token",
@@ -1114,6 +1121,7 @@ def receiver(tmp_path):
         return proc, started
 
     run.data, run.cert, run.key = data, cert, key
+    run.stopped = tmp_path / "run" / "stopped"
     return run
 
 
@@ -1241,13 +1249,100 @@ def test_tls_cannot_be_turned_off_from_the_options(receiver):
     assert ingest["tls_cert"] and ingest["tls_key"]
 
 
+def _ingest(receiver) -> dict:
+    return tomllib.loads((receiver.data / "receiver.toml").read_text(encoding="utf-8"))["ingest"]
+
+
+NOT_THERE = {"receiver_tls_cert": "/ssl/not-there.pem", "receiver_tls_key": "/ssl/nor-this.pem"}
+
+
+@pytest.mark.parametrize("missing", [["receiver_tls_cert"], ["receiver_tls_key"], list(NOT_THERE)])
+def test_without_a_certificate_the_app_makes_its_own_and_keeps_it(receiver, missing):
+    proc, started = receiver(_receiver_options(receiver, **{n: NOT_THERE[n] for n in missing}))
+    assert proc.returncode == 0 and started is not None, proc.stderr
+    own = receiver.data / "receiver" / "tls"
+    ingest = _ingest(receiver)
+    assert (ingest["tls_cert"], ingest["tls_key"]) == (
+        str(own / "certificate.pem"),
+        str(own / "key.pem"),
+    )
+    assert (ingest["certificate"], ingest["require_https"]) == ("own", True)
+    assert stat.S_IMODE((own / "key.pem").stat().st_mode) == 0o400
+    assert stat.S_IMODE(own.stat().st_mode) == 0o700
+    assert not receiver.stopped.exists()
+    # The receiver can load it, and what a sender is told is the same by openssl's reckoning.
+    receiver_server.build_tls_context(own / "certificate.pem", own / "key.pem")
+    shown = receiver_certificate.describe(own / "certificate.pem", "own")
+    look = "openssl x509 -noout -fingerprint -sha256 -ext subjectAltName -in certificate.pem"
+    text = subprocess.run(
+        look.split(),
+        cwd=own,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert shown["sha256"].upper() in text.replace(":", "")
+    assert "DNS:the-cookie-jar.internal" in text and "DNS:homeassistant.local" in text
+
+    # Senders know this one, so it stays, also when files appear under /ssl later on.
+    before = (own / "certificate.pem").read_bytes()
+    proc, _ = receiver(_receiver_options(receiver))
+    assert proc.returncode == 0, proc.stderr
+    assert (own / "certificate.pem").read_bytes() == before
+    assert _ingest(receiver)["certificate"] == "own"
+
+
+def test_a_certificate_that_is_there_at_the_first_start_is_the_one_from_then_on(receiver):
+    options = _receiver_options(receiver)
+    del options["receiver_certificate"]  # as an older release left them
+    proc, _ = receiver(options)
+    assert proc.returncode == 0, proc.stderr
+    assert _ingest(receiver)["certificate"] == "ssl"
+    assert not (receiver.data / "receiver" / "tls").exists()
+
+    # It goes away: the app's pages stay, and the page can say which one is used meanwhile.
+    receiver.key.unlink()
+    proc, started = receiver(options)
+    assert proc.returncode == 0 and started is not None
+    assert _ingest(receiver)["certificate"] == "ssl_missing"
+    assert "warning" in proc.stderr and str(receiver.key) in proc.stderr
+
+    receiver.key.write_text("key\n", encoding="utf-8")
+    proc, _ = receiver(options)
+    ingest = _ingest(receiver)
+    assert (ingest["certificate"], ingest["tls_cert"]) == ("ssl", str(receiver.cert))
+
+
+def test_the_operators_choice_of_a_certificate_goes_before_what_was_settled(receiver):
+    receiver(_receiver_options(receiver))
+    proc, _ = receiver(_receiver_options(receiver, receiver_certificate="own"))
+    assert proc.returncode == 0 and _ingest(receiver)["certificate"] == "own"
+    proc, _ = receiver(_receiver_options(receiver, receiver_certificate="ssl"))
+    assert proc.returncode == 0 and _ingest(receiver)["certificate"] == "ssl"
+
+
 @pytest.mark.parametrize("missing", ["receiver_tls_cert", "receiver_tls_key"])
-def test_a_missing_certificate_is_refused_in_words(receiver, missing):
-    proc, started = receiver(_receiver_options(receiver, **{missing: "/ssl/not-there.pem"}))
-    assert proc.returncode == 2  # refused: the finish script does not restart
-    assert started is None
-    assert missing in proc.stderr and "/ssl/not-there.pem" in proc.stderr
-    assert "HTTPS only" in proc.stderr
+def test_who_insists_on_a_file_that_is_not_there_is_told_which(receiver, missing):
+    proc, started = receiver(
+        _receiver_options(receiver, receiver_certificate="ssl", **{missing: NOT_THERE[missing]})
+    )
+    assert proc.returncode == 2 and started is None  # the finish script does not restart
+    assert NOT_THERE[missing] in proc.stderr
+    code, text = receiver.stopped.read_text(encoding="utf-8").splitlines()
+    assert code == "certificate_missing" and NOT_THERE[missing] in text
+    # And it is no longer so once it is put right.
+    proc, _ = receiver(_receiver_options(receiver))
+    assert proc.returncode == 0 and not receiver.stopped.exists()
+
+
+def test_a_certificate_that_was_made_by_half_is_made_again(receiver):
+    options = _receiver_options(receiver, **NOT_THERE)
+    receiver(options)
+    own = receiver.data / "receiver" / "tls"
+    (own / "certificate.pem").write_bytes(b"")
+    proc, _ = receiver(options)
+    assert proc.returncode == 0, proc.stderr
+    receiver_server.build_tls_context(own / "certificate.pem", own / "key.pem")
 
 
 @pytest.mark.parametrize(
@@ -1276,7 +1371,11 @@ def test_a_receiver_option_of_the_wrong_type_stops_the_start(receiver, option, v
     assert started is None
     # A bad option never replaces a good configuration, and leaves no debris.
     assert (receiver.data / "receiver.toml").read_bytes() == good
-    assert sorted(p.name for p in receiver.data.iterdir()) == ["options.json", "receiver.toml"]
+    assert sorted(p.name for p in receiver.data.iterdir()) == [
+        "options.json",
+        "receiver",
+        "receiver.toml",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1288,10 +1387,12 @@ def test_a_receiver_option_of_the_wrong_type_stops_the_start(receiver, option, v
     ],
 )
 def test_a_receiver_option_value_cannot_break_out_of_its_key(receiver, hostile):
-    proc, started = receiver(_receiver_options(receiver, receiver_tls_cert=hostile))
+    proc, started = receiver(
+        _receiver_options(receiver, receiver_tls_cert=hostile, receiver_certificate="ssl")
+    )
     # The file named does not exist, so the start is refused; what matters is
     # that the value stayed a value in what was rendered.
-    assert proc.returncode == 2 and started is None
+    assert proc.returncode == 2 and started is None, proc.stderr
     rendered = tomllib.loads((receiver.data / "receiver.toml").read_text(encoding="utf-8"))
     assert rendered["ingest"]["tls_cert"] == hostile
     assert rendered["ingest"]["require_https"] is True

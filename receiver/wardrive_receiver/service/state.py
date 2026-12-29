@@ -29,6 +29,9 @@ from ..files import replace_file
 class StateError(RuntimeError):
     """A state file could not be read or written."""
 
+    #: What the app's page calls it (``cli.say_why``).
+    code = "state_unusable"
+
 
 # What a newer release can have written. The names are part of the status answer.
 INDEX = "index"

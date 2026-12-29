@@ -263,7 +263,7 @@ not_as_locked="$(LC_ALL=C comm -23 <(printf '%s\n' "${locked}") <(printf '%s\n' 
 pass "every package in the lock is installed at the locked version ($(wc -l <<<"${locked}") packages)"
 
 # shellcheck disable=SC2016 # expanded by the shell inside the image
-in_image sh -c 'for t in bash jq od head curl; do command -v "$t" >/dev/null || { echo "missing $t" >&2; exit 1; }; done
+in_image sh -c 'for t in bash jq od head curl openssl; do command -v "$t" >/dev/null || { echo "missing $t" >&2; exit 1; }; done
   test -x /run.sh && test -x /usr/bin/with-contenv && test -x /usr/bin/bashio && test -x /init'
 pass "launcher prerequisites (s6 init, with-contenv, bashio, jq)"
 

@@ -19,7 +19,7 @@ from .confine import network_sockets_only
 from .errors import Unavailable
 from .ingest import build_ingest_app
 from .receiver import Receiver
-from .settings import ConfigError, ServiceConfig
+from .settings import CertificateError, ConfigError, ServiceConfig
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ def build_tls_context(certificate: Path, key: Path) -> ssl.SSLContext:
     try:
         context.load_cert_chain(certificate, key)
     except (OSError, ssl.SSLError) as err:
-        raise ConfigError(f"cannot load the TLS certificate or key: {err}") from err
+        raise CertificateError(f"cannot load the TLS certificate or key: {err}") from err
     return context
 
 

@@ -17,9 +17,10 @@ You need Android 10 or later, Flock You, and
    **Register a node** and press **Register**. Its token appears above, once: copy it now. If it is
    lost, **Rotate token** beside the phone gives another, and the old one stops working.
 2. Install this app and open it. Enter the receiver's address and the token.
-3. If the receiver's certificate comes from an authority of your own, choose that authority's
-   certificate (PEM). The app then trusts that one and no other. A certificate from Let's Encrypt
-   needs nothing here.
+3. Beside the token, press **Save the certificate**, and choose that file in this app. The app then
+   trusts that one and no other, under whatever address the receiver has. If you gave the receiver
+   a certificate from an authority of your own, choose that authority's (PEM). One from Let's
+   Encrypt needs nothing here.
 4. Switch on **Send what Flock You finds** and press **Save and test**. The app asks the
    receiver whether it knows this phone.
 5. In Flock You's settings, open **Automation**, under **Alerts**.

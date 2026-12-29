@@ -151,6 +151,7 @@ options:
   board_ports: []
   legal_region: "international"
   receiver_enabled: false
+  receiver_certificate: auto
   receiver_tls_cert: "/ssl/fullchain.pem"
   receiver_tls_key: "/ssl/privkey.pem"
   receiver_retention_days: 14
@@ -204,6 +205,9 @@ schema:
   # The wardrive upload receiver. HTTPS only: there is no option to serve
   # plain HTTP. Node tokens are issued in the admin UI ("Upload nodes").
   receiver_enabled: bool
+  # own: one that the app makes. ssl: the two files below. auto: those files if they are
+  # there when the receiver starts for the first time, else own; it stays with that.
+  receiver_certificate: list(auto|own|ssl)
   receiver_tls_cert: match(^/ssl/.+$)
   receiver_tls_key: match(^/ssl/.+$)
   # Uploads, and what was indexed from them, are deleted after this many days.

@@ -8,8 +8,8 @@
     <string name="token">Token, from The Cookie Jar under Upload nodes</string>
     <string name="token_kept">Token. One is saved. Type a new one to replace it.</string>
     <string name="authority_none">Certificate: one that Android trusts</string>
-    <string name="authority_own">Certificate: from your own authority, and no other</string>
-    <string name="authority_choose">Choose my own authority (PEM)</string>
+    <string name="authority_own">Certificate: the one you chose, and no other</string>
+    <string name="authority_choose">Choose the certificate from Upload nodes (PEM)</string>
     <string name="authority_remove">Use Android’s authorities</string>
 
     <string name="what_title">What is sent</string>
@@ -48,7 +48,7 @@
     <string name="test_refused">The receiver said no: %1$s</string>
     <string name="bad_address">This is no address of a receiver. It starts with https://.</string>
     <string name="bad_token">This is not a token of a receiver.</string>
-    <string name="bad_authority">This is not one valid certificate of an authority.</string>
+    <string name="bad_authority">This is neither the receiver’s own certificate nor one of an authority, or it is not valid now.</string>
     <string name="bad_home">Home has to be two numbers, such as 54.500, -31.500.</string>
     <string name="no_authority">The certificate could not be read.</string>
 
