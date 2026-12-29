@@ -178,8 +178,8 @@ if [ -n "${newly_settled}" ]; then
 fi
 
 # From here on there is a receiver, also while its socket is not there yet: a backup
-# that begins now waits for it (wardrive-receiver backup-begin).
-mkdir -p "${admin_socket%/*}"
+# that begins now waits for it (wardrive-receiver backup-begin). It is the folder of that socket.
+mkdir -p "${stopped%/*}"
 
 # s6 starts a service in its own service directory.
 cd /
