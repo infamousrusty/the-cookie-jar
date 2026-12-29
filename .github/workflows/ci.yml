@@ -208,7 +208,7 @@ jobs:
         run: >-
           SDR_TEST_NATIVE="${HOME}/radio-libraries"
           SDR_TEST_DECODERS="${HOME}/decoder-programs"
-          pytest sdr/tests --numprocesses auto
+          pytest sdr/tests --numprocesses auto --dist loadgroup
           --cov=cookie_jar_sdr
           --cov-report=term-missing
           --cov-fail-under=95

@@ -3,7 +3,7 @@
 ```bash
 pip install -r requirements-dev.txt -r bridge/requirements.txt -r sdr/requirements.txt
 sdr/native/build.sh ~/radio-libraries
-SDR_TEST_NATIVE=~/radio-libraries pytest sdr/tests --numprocesses auto --cov=cookie_jar_sdr --cov-fail-under=95
+SDR_TEST_NATIVE=~/radio-libraries pytest sdr/tests --numprocesses auto --dist loadgroup --cov=cookie_jar_sdr --cov-fail-under=95
 python scripts/export_sdr_schemas.py --check
 docker buildx bake --file sdr/docker/bake.hcl --load
 SDR_TEST_NATIVE=~/radio-libraries SDR_TEST_IMAGES=1 pytest sdr/tests/test_images.py sdr/tests/test_operator.py

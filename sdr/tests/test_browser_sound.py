@@ -21,6 +21,10 @@ from test_sound import FIRST, PLAN, SECOND, open_ears
 from cookie_jar_sdr.api.console import Console
 from cookie_jar_sdr.controller.notices import LISTENING
 
+#: A radio, a page and a loudspeaker at once are much work, and none of it may be late. So no
+#: two of these are run at the same time, if ``--dist loadgroup`` is said.
+pytestmark = pytest.mark.xdist_group("sound")
+
 ON_AIR = {
     "signals": [
         {"hz": 100_200_000, "dbfs": -40.0, "mode": "nfm", "tone_hz": 1_200.0},
@@ -137,7 +141,8 @@ class Listener:
         return np.frombuffer(base64.b64decode(text), "<f4"), rate
 
     async def hears_tone(self, hertz, *, above=25):
-        async with asyncio.timeout(10):
+        # As long as it takes: a machine that is busy with something else loses samples.
+        async with asyncio.timeout(30):
             while True:
                 sound, rate = await self.hears()
                 if steady(sound, rate, hertz) > above:
@@ -162,6 +167,7 @@ async def listening(*, ears=True, **description):
         await person.page.add_init_script(RECORD)
         await person.page.reload()
         await expect(person.reading("Level in the channel")).to_contain_text("dBFS")
+        await person.field("Sample rate").select_option("1024000")
         await tune(person, "100.2", "nfm")
         yield p, desk, visit, Listener(person)
 

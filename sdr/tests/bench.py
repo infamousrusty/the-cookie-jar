@@ -74,9 +74,6 @@ def full_disk() -> Iterator[None]:
 def run(work: Coroutine[Any, Any, None], patience_s: float = 60) -> None:
     async def limited() -> None:
         await asyncio.wait_for(work, patience_s)
-        # Playwright sends a last word without waiting for it. It has to have begun, or
-        # Python complains, in whatever test comes next, that nobody waited for it.
-        await asyncio.sleep(0)
 
     asyncio.run(limited())
 

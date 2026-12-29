@@ -13,3 +13,5 @@ for folder in (TESTS.parent, TESTS, TESTS.parents[1] / "scripts"):
 def pytest_configure(config):
     """A warning of today is an error of the next Python."""
     config.addinivalue_line("filterwarnings", "error")
+    # Also where pytest-xdist is not installed.
+    config.addinivalue_line("markers", "xdist_group(name): run one after the other")
