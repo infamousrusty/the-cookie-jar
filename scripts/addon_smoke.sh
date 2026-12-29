@@ -830,7 +830,7 @@ fi
 # The radio, switched on in the same options. Its stick is not there, as when
 # somebody has pulled it out: the agent runs and finds none.
 radio_ask() { # PATH [curl arguments...] -> the answer to an administrator, as ingress passes the request on
-  as_ingress curl -fsS -H "X-Remote-User-Id: $(printf '%032d' 7)" -H "X-Remote-User-Name: smoke" \
+  as_ingress curl -fsS -H "X-Remote-User-Groups: ${groups-system-users,system-admin}" -H "X-Remote-User-Id: $(printf '%032d' 7)" -H "X-Remote-User-Name: smoke" \
     "${@:2}" "http://${app}:8099/app/api/radio/v1/$1" 2>/dev/null
 }
 radio_node() { # The app's own machine, and not another one that has joined
@@ -839,7 +839,7 @@ radio_node() { # The app's own machine, and not another one that has joined
 wait_for "the radio's processes to find each other" radio_node
 [ "$(radio_ask me | jq -r '.role')" = "administrator" ] || fail "the radio does not know who asks"
 [ "$(radio_ask devices | jq -c '.radios')" = "[]" ] || fail "the radio has found a stick that is not there"
-if radio_ask me -H "X-Remote-User-Groups: system-users" >/dev/null; then
+if groups=system-users radio_ask me >/dev/null || groups="" radio_ask me >/dev/null; then
   fail "the radio answers somebody who is no administrator"
 fi
 pass "the radio's processes work together and answer the UI, for administrators only"
