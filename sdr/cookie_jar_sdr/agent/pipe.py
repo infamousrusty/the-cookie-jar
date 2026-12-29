@@ -64,6 +64,9 @@ class Configured(Part, frozen=True, kw_only=True, tag_field="type", tag="configu
 class Status(Part, frozen=True, kw_only=True, tag_field="type", tag="status"):
     """Once a second. The counts are those since this child opened the radio."""
 
+    #: When they were counted, by a clock that is the same for all programs of this machine and
+    #: is never set. A report can wait before it is read.
+    counted_ms: Count = 0
     samples: Count = 0
     dropped: Count = 0
     missing: Count = 0

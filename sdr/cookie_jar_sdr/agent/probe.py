@@ -276,7 +276,7 @@ class Probe:
     async def _play(self, run: _Run) -> None:
         """Listen for a while, and count."""
         await _until(lambda: run.last is not None or run.over.is_set(), 5)
-        first, began, used = run.last, time.monotonic(), _cpu_s(run)
+        first, used = run.last, _cpu_s(run)
         seconds = self._wishes.minutes * 60
         if first is not None and seconds > 60:
             self._report.ask(f"Listening for {self._wishes.minutes:g} minutes")
@@ -289,7 +289,7 @@ class Probe:
             why = _why(run.end) if run.end else "no samples"
             self._report.result("played", why, good=False)
             return
-        passed = time.monotonic() - began
+        passed = max(1, run.last.counted_ms - first.counted_ms) / 1000
         came = run.last.samples - first.samples
         lost = run.last.dropped + run.last.missing - first.dropped - first.missing
         rate = self._wanted.sample_rate_sps
@@ -310,7 +310,7 @@ class Probe:
             f" {came + lost} samples lost, {_cpu_s(run) - used:.1f} s of processor time",
             good=lost <= _LOST * (came + lost),
         )
-        # Reports come a few hundredths of a second early or late.
+        # Samples come in blocks, a few hundredths of a second early or late.
         doubt = 50_000 / passed
         self._report.result(
             "clock",

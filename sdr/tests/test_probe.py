@@ -179,26 +179,28 @@ def test_a_radio_that_loses_samples_or_goes_wrong_by_the_clock(sockets, monkeypa
     one = p.Probe(sockets.environment, p.Wishes(minutes=0.0005), report)
 
     class Played(p._Run):
+        """Ten minutes of samples, by the clock of whoever counts them. How long it takes to
+        say so is no matter."""
+
         def __init__(self, came, dropped):
             super().__init__()
-            self.last = p.Status()
-            asyncio.get_running_loop().call_later(
-                0.05, setattr, self, "last", p.Status(samples=came, dropped=dropped)
-            )
+            self.last = p.Status(counted_ms=5_000)
+            after = p.Status(counted_ms=605_000, samples=came, dropped=dropped)
+            asyncio.get_running_loop().call_later(0.05, setattr, self, "last", after)
 
     async def check():
-        await one._play(Played(120_000, 10_000))
+        await one._play(Played(1_430_000_000, 10_000_000))
         assert lines[-2].startswith("FAILED played")
-        assert "10000 of 130000 samples lost" in lines[-2]
-        monkeypatch.setattr(p, "_CLOCK_PPM", -(10**7))
-        await one._play(Played(120_000, 0))
-        assert lines[-2].startswith("ok     played")
-        assert lines[-1].startswith("FAILED clock")
+        assert "10000000 of 1440000000 samples lost" in lines[-2]
+        assert lines[-1].startswith("ok     clock: +0 ppm")
+        await one._play(Played(1_441_440_000, 0))
+        assert lines[-2].startswith("ok     played: 10.0 minutes at 2.4 MS/s")
+        assert lines[-1].startswith("FAILED clock: +1000 ppm")
         nothing = p._Run()
         monkeypatch.setattr(p, "_until", lambda *_: asyncio.sleep(0))
         await one._play(nothing)
         assert lines[-1] == "FAILED played: no samples"
-        strong = Played(120_000, 0)
+        strong = Played(1_440_000_000, 0)
         strong.overloads = 3
         await one._play(strong)
         assert lines[-1] == "note   the signal was too strong in 3 seconds"

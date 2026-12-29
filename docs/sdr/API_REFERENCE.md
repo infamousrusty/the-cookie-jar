@@ -134,7 +134,7 @@ says that they mean it, for the next five minutes.
 | `POST /decoders` | Let a decoder work with a radio, whenever no person has it | administrator |  |
 | `PATCH /decoders/{decoder_id}` | Change a decoder, stop it, or start it again | administrator |  |
 | `DELETE /decoders/{decoder_id}` | Forget a decoder. What it has understood stays until it is too old | administrator |  |
-| `GET /decoder-results` | What the decoders have understood, the newest first | viewer |  |
+| `GET /decoder-results` | What the decoders have understood, the newest first, or after a given one | viewer |  |
 
 `GET /audit`, `GET /sessions`, `GET /scan-jobs`, `GET /recordings`, `GET /events` and
 `GET /decoder-results` take `limit` (up to 500, for the last two 1,000) and `before`, the id

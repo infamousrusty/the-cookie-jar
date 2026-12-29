@@ -202,12 +202,15 @@ def test_what_others_do_leaves_a_line_alone():
             length = await going.get_by_role("cell").nth(3).inner_text()
             delete = row.get_by_role("button", name="Delete")
             await delete.click()
-            # The other one grows meanwhile, and ends.
+            # The other one grows meanwhile, and the question stays.
             await expect(going.get_by_role("cell").nth(3)).not_to_have_text(length)
-            await going.get_by_role("button", name="Stop").click()
-            await expect(going).to_contain_text("complete")
             sure = row.get_by_role("button", name="Delete it for good")
             await expect(sure).to_be_visible()
+            # A press elsewhere takes it back, and is not lost because the lines become narrower.
+            await going.get_by_role("button", name="Stop").click(delay=100)
+            await expect(sure).to_have_count(0)
+            await expect(going).to_contain_text("complete")
+            await delete.click()
             await sure.click()
             await expect(row).to_have_count(0)
             await expect(going).to_be_visible()

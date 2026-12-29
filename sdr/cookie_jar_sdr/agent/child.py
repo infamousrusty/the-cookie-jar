@@ -196,6 +196,7 @@ class Work:
         self._meter.look(at)
         self._pipe.say(
             Status(
+                counted_ms=int(at * 1000),
                 samples=self._meter.samples,
                 dropped=self._meter.dropped,
                 missing=self._meter.missing,
