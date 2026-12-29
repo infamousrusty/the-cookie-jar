@@ -16,6 +16,7 @@ import shutil
 import ssl
 import subprocess
 import tempfile
+import time
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -482,16 +483,18 @@ class Certificates:
 
     @property
     def expired(self) -> tuple[Path, Path]:
-        """The same, valid until yesterday."""
+        """The same, and over. It was valid for less than a second."""
         (made, key), out = self.alone, self.key.with_name("expired.pem")
         subprocess.run(
             [
                 *("openssl", "x509", "-in", str(made), "-signkey", str(key)),
-                *("-days", "-1", "-out", str(out)),
+                *("-days", "0", "-out", str(out)),
             ],
             check=True,
             capture_output=True,
         )
+        # An end before the beginning is refused by newer versions.
+        time.sleep(1.1)
         return out, key
 
     @staticmethod

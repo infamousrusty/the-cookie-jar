@@ -14,6 +14,7 @@ import numpy as np
 from signals import as_bytes
 
 from cookie_jar_sdr.contracts import DecoderLimits, ReceiverConfiguration, SampleFormat
+from cookie_jar_sdr.decoders import program as program_module
 from cookie_jar_sdr.decoders.service import decode_as
 from cookie_jar_sdr.dsp.pipeline import _Setting
 from cookie_jar_sdr.dsp.tap import Tap
@@ -26,6 +27,24 @@ from cookie_jar_sdr.runtime import Paths
 RADIO = "d_" + "0" * 26
 #: Where the real programs are, if they are there.
 PROGRAMS = os.environ.get("SDR_TEST_DECODERS")
+
+
+def _others():
+    """How much is at work here that has nothing to do with a decoder.
+
+    Each decoder has a user of its own, and the kernel counts all that a user has. In a test
+    that is also the test itself, and whatever else is at work on the machine."""
+    count = 0
+    for one in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):
+            if one.stat().st_uid == os.getuid():
+                count += len(os.listdir(one / "task"))
+    return count
+
+
+#: Room for them, and for what they still begin.
+OTHERS = _others() + 1000
+program_module._PROCESSES += OTHERS
 
 
 def channel_of(kind, at=0):

@@ -188,8 +188,7 @@ def test_how_loud_it_is_at_a_board_is_seen_without_a_spectrum():
             await desk.open(
                 centre_hz=2_442_000_000, sample_rate_sps=FAST, delivery="burst", gain=40.0
             )
-            await one.told(stream.RadioStatus, lambda m: m.status.level_dbfs)
-            status = (await one.told(stream.RadioStatus)).status
+            status = (await one.told(stream.RadioStatus, lambda m: m.status.level_dbfs)).status
             assert status.level_dbfs == pytest.approx(SIGNAL_DBFS, abs=1)
 
     run(check())

@@ -241,7 +241,7 @@ ALONE = """
 import asyncio, os, sys
 from pathlib import Path
 from bench import until
-from decoding import Way, work_of
+from decoding import OTHERS, Way, work_of
 from cookie_jar_sdr.decoders import strays
 from cookie_jar_sdr.link.decoders import written
 
@@ -254,7 +254,8 @@ async def main():
         pids = run / "pids"
         await until(lambda: pids.exists() and len(pids.read_text().split()) == 60)
         limits = Path(f"/proc/{pids.read_text().split()[0]}/limits").read_text()
-        print(next(line.split()[2] for line in limits.splitlines() if "processes" in line))
+        most = next(line.split()[2] for line in limits.splitlines() if "processes" in line)
+        print(int(most) - OTHERS)
         print(Path(f"/proc/{pids.read_text().split()[0]}/oom_score_adj").read_text().strip())
         way.workers.end(1)
         await until(lambda: not strays._children())
