@@ -110,6 +110,7 @@ In the add-on image it runs as an optional second service beside the bridge
 | `lookups.py` | Administrator-added lookup lists: fixed hosts, SHA-256 pinned, bounded fetch, owner-only JSON file |
 | `errors.py` | Why the receiver takes nothing now (`Refusal`: status, code and when to come back), and `AdminError`, the refusal shared by the socket's routes |
 | `diagnostics.py` | The support diagnostics document: every value in it is named there |
+| `live.py`, `live_port.py` | Lines that arrive while a device listens: sessions, numbered batches, repeats, and the link itself |
 | `server.py` | TLS, the two listeners, certificate reload, the retention timer, shutdown |
 | `confine.py` | Before the upload port opens, the process gives up every socket but those to the network (a seccomp filter, on 64-bit x86 and Arm Linux) |
 | `cli.py` | `serve`, and the client commands for the admin socket |
@@ -171,6 +172,7 @@ Properties worth knowing:
 | --- | --- |
 | `csv` | A first line that names a column known here, such as `MAC`, `SSID` or `CurrentLatitude`, or WiGLE's own line before it (`WigleWifi-…`). Also [an export of this receiver](#a-file-that-is-uploaded-again) |
 | `biscuit_stream` | A record, `DATA:…`, at the start of a line, with at most 100 lines before it that a Biscuit does not say of itself |
+| `cookie_jar_lines` | A first line that names the schema `cookiejar.lines`: [device lines](../docs/ingest/device-lines.md), from a file or a [live link](../docs/ingest/live-data.md) |
 | `json` | `{` or `[` at the start: a `biscuit-observations` file, a list of records, an object with such a list, or one record; an export of this receiver; or [findings of the phone app](#findings-of-the-phone-app) |
 
 A file sent as `application/json` is read as JSON and as nothing else. With any other

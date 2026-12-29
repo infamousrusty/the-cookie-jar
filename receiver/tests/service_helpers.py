@@ -20,7 +20,8 @@ from typing import Any
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from wardrive_receiver.service.ingest import INGEST_PATH, build_ingest_app
+from wardrive_receiver.service.ingest import INGEST_PATH
+from wardrive_receiver.service.live_port import build_port_app
 from wardrive_receiver.service.receiver import Receiver
 from wardrive_receiver.service.settings import (
     AdminConfig,
@@ -101,7 +102,7 @@ async def with_ingest(
     """Start a receiver and its upload endpoint, run ``body``, tear both down."""
     receiver = Receiver(config)
     await receiver.start()
-    client = TestClient(TestServer(build_ingest_app(receiver, config.ingest)))
+    client = TestClient(TestServer(build_port_app(receiver, config.ingest)))
     await client.start_server()
     try:
         return await body(client, receiver)

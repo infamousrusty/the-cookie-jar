@@ -46,6 +46,7 @@ READS = {
     "integrity_check_sync": {},
     "look_over_sync": {},
     "size_sync": {},
+    "oldest_upload_sync": {"fmt": "csv", "but_not_from": "nobody"},
     "stats_sync": {},
     "lookup_sets_sync": {},
     "list_uploads_sync": {},

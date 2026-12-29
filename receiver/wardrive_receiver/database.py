@@ -28,7 +28,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
-from . import exchange, json_text, notes, phone
+from . import exchange, json_text, lines, notes, phone
 from .cells import TECHNOLOGIES, read_cell
 from .classification import (
     SHIPPED_RULES,
@@ -1886,7 +1886,7 @@ class WardriveDatabase:
         """
         payload = path.read_bytes()
         fmt = str(metadata.get("format", path.suffix.lstrip("."))).lower()
-        if fmt not in {"csv", "json", "biscuit_stream"}:
+        if fmt not in {"csv", "json", "biscuit_stream", lines.FORMAT}:
             suffix = path.suffix.lower()
             fmt = (
                 "json"
@@ -2581,6 +2581,16 @@ class WardriveDatabase:
         """Return the id of every indexed upload, in one query."""
         with self._read() as db:
             return {str(row[0]) for row in db.execute("SELECT upload_id FROM uploads")}
+
+    def oldest_upload_sync(self, fmt: str, but_not_from: str) -> str | None:
+        """The upload of this format that was received first."""
+        with self._read() as db:
+            row = db.execute(
+                "SELECT upload_id FROM uploads INDEXED BY idx_upload_date "
+                "WHERE format=? AND source_id IS NOT ? ORDER BY received_at LIMIT 1",
+                (fmt, but_not_from),
+            ).fetchone()
+        return None if row is None else str(row[0])
 
     def uploads_received_before_sync(
         self, cutoff: datetime, limit: int = 100

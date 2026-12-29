@@ -30,7 +30,7 @@ import stat
 import threading
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import parse_qsl, urlencode
 
+from .. import lines
 from ..database import (
     NewerIndexError,
     ObservationChanged,
@@ -74,6 +75,7 @@ from .errors import (
 from .first_seen import KEY_FILE as FIRST_SEEN_KEY
 from .first_seen import FirstSeenEvents
 from .hold import Hold
+from .live import MAX_BATCH_BYTES, Live, LiveRefused, Session, Taken
 from .lookups import Fetch, LookupLists
 from .rebuild import Rebuild, discard_sync, settle_sync
 from .settings import ServiceConfig
@@ -193,6 +195,10 @@ MAX_SIGNATURES_SHOWN = 500
 AUDIT_KEY = "audit_key.json"
 # Entries of the audit trail are kept for so long.
 AUDIT_DAYS = 365
+# The part of the archive's limit above which the oldest live data goes, and how many of
+# its parts at once.
+LIVE_SHARE = 0.9
+MAX_ROOM_STEPS = 50
 
 
 def idempotent_upload_id(source_id: str, idempotency_key: str) -> str:
@@ -276,6 +282,8 @@ class Receiver:
         self._nothing_goes = asyncio.Event()
         self._nothing_goes.set()
         self._hold = Hold()
+        #: What devices send while they listen.
+        self.live = Live(self._data_dir / "live", run=self._run, store=self._store_live)
         self._erasing: asyncio.Task[None] | None = None
         self._checking: asyncio.Task[None] | None = None
         self._looking: asyncio.Task[None] | None = None
@@ -417,6 +425,7 @@ class Receiver:
             )
         self._open_soon()
         self._look_soon(is_first=True)
+        self.live.start()
         _LOGGER.info(
             "receiver ready: sources=%d archive_bytes=%d recovered=%d quarantined=%d "
             "left_for_retry=%d archive_missing=%d",
@@ -518,7 +527,10 @@ class Receiver:
             self._newer = self._newer_files_sync()
             self._first_seen = self._first_seen_sync()
             self._audit_key = self._audit_key_sync()
-            return self._open_sync()
+            recovery = self._open_sync()
+            if not self._is_newer(INDEX):
+                self.live.recover_sync()
+            return recovery
         finally:
             os.umask(previous_umask)
 
@@ -952,6 +964,7 @@ class Receiver:
 
     async def stop(self) -> None:
         self._is_stopping = True
+        await self.live.stop()
         pools = self._executor, self._readers, self._checkers
         self._executor = self._readers = self._checkers = None
         for task in (
@@ -1067,6 +1080,62 @@ class Receiver:
                 details["actor"] = actor
             await self._audit("upload_added", "upload", result.upload_id, details)
         return result
+
+    async def take_live(self, session: Session, number: int, batch: Sequence[Any]) -> Taken:
+        """Write a batch of a live link to the disk, if there is room for what it will become."""
+        if (refusal := self.refusal) is not None:
+            raise LiveRefused(refusal.code, refusal.retry_after)
+        if not await self.has_room(MAX_BATCH_BYTES):
+            raise LiveRefused(NOT_ENOUGH_DISK_SPACE.code, NOT_ENOUGH_DISK_SPACE.retry_after)
+        return await self.live.take(session, number, batch)
+
+    async def take_from_app(
+        self, kind: str, one: str, name: str, key: str, number: int, batch: Sequence[Any]
+    ) -> tuple[int | None, Taken]:
+        """The same for what the app itself is told: by its Biscuits, boards and radios.
+
+        They are no nodes and have no token. ``one`` stays the same for one of them, and so
+        does the id that is made of it, which no node can have as well: theirs are drawn at
+        random.
+        """
+        source_id = hashlib.sha256(f"app\0{kind}\0{one}".encode()).hexdigest()[:16]
+        first = {"schema": lines.SCHEMA, "v": lines.VERSION, "t": lines.HELLO, "session": key}
+        session = await self.live.join(source_id, name, first)
+        taken = await self.take_live(session, number, batch)
+        return session.next, taken
+
+    async def _store_live(self, source_id: str, name: str, payload: bytes, key: str) -> bool:
+        """Store a closed part of live data. Return whether that is done.
+
+        It was confirmed when it arrived, so it is stored also when its device has been
+        withdrawn since.
+        """
+        try:
+            await self._make_room_for_live(len(payload))
+            async with self._accept_lock:
+                await self._store(Source(source_id, name, 0), payload, None, key)
+        except (IngestRejected, Unavailable) as err:
+            if isinstance(err, IngestRejected) and err.status < 500:
+                raise ValueError(err.code) from None
+            return False
+        return True
+
+    async def _make_room_for_live(self, more: int) -> None:
+        """Delete the oldest live data where the archive is nearly full.
+
+        A device that listens all day would fill it, and then nothing could be stored any
+        more. What somebody uploaded as a file stays until its time is up.
+        """
+        most = int(self.config.storage.max_archive_bytes * LIVE_SHARE)
+        for _ in range(MAX_ROOM_STEPS):
+            held = self._archive_bytes + await self._run(self._index.size_sync)
+            if held + room.UPLOAD_FACTOR * more <= most:
+                return
+            oldest = await self._run(
+                self._index.oldest_upload_sync, lines.FORMAT, BY_HAND.source_id
+            )
+            if oldest is None or not await self.delete_upload(oldest, action="live_made_room"):
+                return
 
     async def _store(
         self, source: Source, payload: bytes, content_type: str | None, idempotency_key: str | None
@@ -1362,6 +1431,7 @@ class Receiver:
             is_clear = self._archive.clear_staging_sync()
             expired, failed = self._archive.expire_quarantine_sync(quarantine_cutoff)
             self._archive.prune_empty_days_sync()
+            self.live.expire_sync(quarantine_cutoff.timestamp())
         except OSError as err:
             _LOGGER.error("retention could not tidy the archive: error=%s", err.strerror)
             return 0, False
@@ -1423,6 +1493,8 @@ class Receiver:
             # row could not be written would hide a token that now works, so the
             # gap is logged instead.
             await self._audit(action, "source", target, details)
+        if action in ("source_rotated", "source_revoked") or details.get("enabled") is False:
+            self.live.cut(target)
         return outcome
 
     async def add_source(
@@ -1691,7 +1763,9 @@ class Receiver:
             return False
         return True
 
-    async def delete_upload(self, upload_id: str, *, actor: str | None = None) -> bool:
+    async def delete_upload(
+        self, upload_id: str, *, actor: str | None = None, action: str = "delete_upload"
+    ) -> bool:
         """Delete one upload: its archived bytes, then its index rows. Audited.
 
         Returns ``False`` if there is no such upload. Takes the accept lock for the file,
@@ -1704,7 +1778,7 @@ class Receiver:
             async with self._asked_for(), self._accept_lock:
                 if not await self._run(self._delete_original_sync, upload_id):
                     return False
-            while not await self._run(self._delete_indexed_sync, upload_id, actor):
+            while not await self._run(self._delete_indexed_sync, upload_id, actor, action):
                 await self._erased()
         await self._erased()
         return True
@@ -1733,13 +1807,13 @@ class Receiver:
         self._count_bytes(-released)
         return True
 
-    def _delete_indexed_sync(self, upload_id: str, actor: str | None) -> bool:
+    def _delete_indexed_sync(self, upload_id: str, actor: str | None, action: str) -> bool:
         """Delete some of an upload's rows. Return whether nothing of it is left."""
         database = self._index
         try:
             if not database.delete_rows_sync(upload_id, time.monotonic() + DELETE_SECONDS):
                 return False
-            database.delete_upload_sync(upload_id, action="delete_upload", actor=actor)
+            database.delete_upload_sync(upload_id, action=action, actor=actor)
         except sqlite3.Error as err:
             self._suspect(err)
             _LOGGER.error(
@@ -1748,7 +1822,7 @@ class Receiver:
                 type(err).__name__,
             )
             raise AdminError(500, "index_not_updated") from None
-        _LOGGER.info("upload deleted by an operator: upload_id=%s", upload_id)
+        _LOGGER.info("upload deleted: action=%s upload_id=%s", action, upload_id)
         return True
 
     async def original(self, upload_id: str, *, actor: str | None = None) -> OriginalPayload:

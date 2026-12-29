@@ -75,7 +75,8 @@ nav:
   - Ways in:
       - Overview and order: ingest/README.md
       - Bluetooth gateway firmware (design): ingest/bluetooth-gateway.md
-      - Device lines, JSON by schema version (design): ingest/device-lines.md
+      - Live data, sent while a device listens: ingest/live-data.md
+      - Device lines, JSON by schema version: ingest/device-lines.md
       - Signed files and duplicates (design): ingest/signed-files.md
       - Software radio (design): ingest/sdr.md
   - Gateway for remote devices:
@@ -161,3 +162,4 @@ nav:
       - 0085 Radio samples on the gateway: architecture/decisions/0085-work-out-radio-samples-on-the-gateway.md
       - 0090 A small app that Flock You feeds: architecture/decisions/0090-a-small-app-that-flock-you-feeds.md
       - 0091 The receiver makes its own certificate: architecture/decisions/0091-the-receiver-makes-its-own-certificate.md
+      - 0092 Live data in confirmed batches: architecture/decisions/0092-live-data-in-confirmed-batches.md

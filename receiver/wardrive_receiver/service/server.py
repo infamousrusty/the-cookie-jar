@@ -17,7 +17,7 @@ from aiohttp import web
 from .admin import build_admin_app
 from .confine import network_sockets_only
 from .errors import Unavailable
-from .ingest import build_ingest_app
+from .live_port import build_port_app
 from .receiver import Receiver
 from .settings import CertificateError, ConfigError, ServiceConfig
 
@@ -130,7 +130,7 @@ class Service:
                 )
 
         self._ingest_runner = web.AppRunner(
-            build_ingest_app(self.receiver, ingest),
+            build_port_app(self.receiver, ingest),
             # No access log: it would record every client address. The service
             # logs what it accepts and what it locks out.
             access_log=None,

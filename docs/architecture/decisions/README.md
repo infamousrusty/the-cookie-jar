@@ -71,3 +71,4 @@ index with `python scripts/adr.py index` (see CONTRIBUTING.md).
 | 0085 | [Work out a radio's samples on the gateway](0085-work-out-radio-samples-on-the-gateway.md) | proposed | 2026-12-28 |
 | 0090 | [A small app that Flock You feeds, and findings of others as weak evidence](0090-a-small-app-that-flock-you-feeds.md) | proposed | 2026-12-28 |
 | 0091 | [The receiver makes its own certificate, and nobody has to have one](0091-the-receiver-makes-its-own-certificate.md) | proposed | 2026-12-29 |
+| 0092 | [Live data arrives in confirmed batches and is stored as files](0092-live-data-in-confirmed-batches.md) | proposed | 2026-12-29 |

@@ -6,6 +6,9 @@ board, a phone, a script. The first half is how to do it; the second half is
 deletes what it gets is in
 [its own description](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/README.md).
 
+A device that is on the network while it listens can send at once instead, with the same token:
+[live data](ingest/live-data.md).
+
 ## Before the first upload
 
 In the app, by an administrator:
@@ -70,10 +73,11 @@ One request is one file. The receiver looks at the file to see which it is:
 | WiGLE's CSV, or another table with a line of column names | `MAC`, `SSID`, `CurrentLatitude` and so on. WiGLE's own first line (`WigleWifi-1.6,…`) may stand before it | `text/csv` |
 | A recording of a Biscuit | Its lines as it printed them: `DATA:AP:…`, one to a line | `text/plain` |
 | JSON | A `biscuit-observations` file, a list of records, an export of this receiver, or [findings of the phone app](https://github.com/infamousrusty/the-cookie-jar/blob/main/phone/README.md) | `application/json` |
+| [Device lines](ingest/device-lines.md) | One JSON object a line, for own boards and scripts | `application/x-ndjson` |
 
 A file has to say who was heard, or where. Send the bytes as they are: a compressed body
 (`Content-Encoding`) and a form upload (`multipart/form-data`) are refused.
-[Every detail of the three formats](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/README.md#what-a-file-may-be).
+[Every detail of the formats](https://github.com/infamousrusty/the-cookie-jar/blob/main/receiver/README.md#what-a-file-may-be).
 
 **How much.** 10 MiB and 100,000 records in a file; split a longer drive, for example by the
 day. 60 files an hour for a node, unless the administrator set another number.
@@ -185,12 +189,14 @@ The same headers and the same refusals up to `receiver_rate_limited`, without th
 hourly number. **`200`**:
 
 ```json
-{"status": "ok", "max_payload_bytes": 10485760, "quota_per_hour": 60, "phone_versions": [1]}
+{"status": "ok", "max_payload_bytes": 10485760, "quota_per_hour": 60, "phone_versions": [1],
+ "lines_versions": [1]}
 ```
 
 `phone_versions` has the versions of [the phone app's](https://github.com/infamousrusty/the-cookie-jar/blob/main/phone/README.md)
 format that this receiver reads. One without it stores such a file as a record that says nothing,
-so the app sends only to a receiver that names its version.
+so the app sends only to a receiver that names its version. `lines_versions` says the same of
+[device lines](ingest/device-lines.md), and that there is a [live link](ingest/live-data.md).
 
 ### What every answer has
 

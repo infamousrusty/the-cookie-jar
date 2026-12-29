@@ -156,6 +156,9 @@ def classify(
         "THREAD": ("THREAD_DEVICE", 0.40, "builtin.thread-transport"),
         "LORA": ("LORA_DEVICE", 0.40, "builtin.lora-transport"),
         "ADS_B": ("ADS_B_TRANSPONDER", 0.45, "builtin.adsb-transport"),
+        "ISM": ("ISM_SENSOR", 0.40, "builtin.ism-transport"),
+        "AIS": ("SHIP", 0.45, "builtin.ais-transport"),
+        "APRS": ("AMATEUR_STATION", 0.45, "builtin.aprs-transport"),
     }
     if tech in fallback:
         category, confidence, rule_id = fallback[tech]

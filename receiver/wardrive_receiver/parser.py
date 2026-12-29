@@ -7,6 +7,7 @@ Supported input families:
 * What this project exports itself, as CSV and as JSON (``exchange.py``)
 * What the phone app sends of another detector's findings, as JSON (``phone.py``)
 * A recording of the lines that a Biscuit prints (``device_lines.py``)
+* Device lines: what our own boards, scripts and this app write (``lines.py``)
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from itertools import chain, repeat
 from math import isfinite
 from typing import Any
 
-from . import exchange, phone
+from . import exchange, lines, phone
 from .device_lines import ABOUT_ITSELF, TELEMETRY, NoObservation, read_line
 from .fields import NAME, TIME, fold, fold_any, names_who_or_where, says_who_or_where
 
@@ -193,6 +194,8 @@ def detect_format(payload: bytes, content_type: str | None) -> str:
     """
     if not payload or payload.isspace():
         raise PayloadError("empty_payload")
+    if lines.is_lines(next(_openings(payload), "")):
+        return lines.FORMAT
     media_type = (content_type or "").split(";", 1)[0].strip().lower()
     if media_type in JSON_TYPES or media_type.endswith("+json"):
         return "json"
@@ -335,7 +338,8 @@ def parse_upload(
         if first is not None and exchange.is_own_table(headers):
             metadata = _about_own_file(first[headers.index(exchange.PROFILE_COLUMN)])
     else:
-        count, skipped = _count_stream(payload, limits)
+        found = (_device_lines if fmt == lines.FORMAT else _stream_lines)(payload, limits)
+        count, skipped = _count_stream(found)
         if skipped:
             metadata[SKIPPED_LINES] = skipped
     records_again = _Reread(partial(iter_records, payload, fmt, limits))
@@ -346,11 +350,11 @@ def parse_upload(
 SKIPPED_LINES = "skipped_lines"
 
 
-def _count_stream(payload: bytes, limits: ParserLimits) -> tuple[int, int]:
+def _count_stream(lines_found: Iterable[dict[str, Any] | ValueError]) -> tuple[int, int]:
     """How many lines of a recording hold an observation, and how many do not."""
     count = skipped = 0
     why = "no_supported_records"
-    for found in _stream_lines(payload, limits):
+    for found in lines_found:
         if isinstance(found, dict):
             count += 1
             continue
@@ -371,6 +375,8 @@ def iter_records(
     have been given by then.
     """
     limits = limits or DEFAULT_LIMITS
+    if payload_format == lines.FORMAT:
+        return (found for found in _device_lines(payload, limits) if isinstance(found, dict))
     if payload_format == "json":
         return iter(_json_records(_load_json(payload, limits), limits))
     if payload_format == "csv":
@@ -761,6 +767,30 @@ def _csv_records(payload: bytes, limits: ParserLimits) -> Iterator[dict[str, Any
         record.setdefault("_source_format", "csv")
         record.setdefault("_source_row_number", number)
         yield record
+
+
+def _device_lines(payload: bytes, limits: ParserLimits) -> Iterator[dict[str, Any] | ValueError]:
+    """For each line of a file of device lines that has something to say, what it says."""
+
+    def each() -> Iterator[str]:
+        text = _open_recording(payload)
+        number = 0
+        while line := text.readline(limits.max_line_bytes + 2):
+            number += 1
+            if number > limits.max_lines:
+                raise PayloadError("too_many_lines")
+            yield line
+
+    count = 0
+    try:
+        for found in lines.read(each()):
+            if isinstance(found, dict):
+                count += 1
+                _enforce_record_cap(count, limits)
+                found["_source_row_number"] = count
+            yield found
+    except lines.BadLine as err:
+        raise PayloadError(str(err)) from err
 
 
 def _stream_records(payload: bytes, limits: ParserLimits) -> Iterator[dict[str, Any]]:

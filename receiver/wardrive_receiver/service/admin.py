@@ -13,6 +13,7 @@ creates or rotates them. They are never stored and cannot be read back.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sqlite3
@@ -27,6 +28,7 @@ from ..security import (
 )
 from .data_api import RECEIVER, add_data_routes, json_body
 from .errors import BACKUP_RUNNING
+from .live import MAX_BATCH_BYTES, MAX_BATCH_LINES, LiveRefused
 from .receiver import AdminError, Receiver
 from .state import StateError
 
@@ -37,6 +39,7 @@ _MAX_BODY_BYTES = 16 * 1024
 _BEGIN_BACKUP, _END_BACKUP = "/v1/backup/begin", "/v1/backup/end"
 _TAKE_FIRST_SEEN = "/v1/events/first-seen/take"
 _DIAGNOSTICS = "/v1/diagnostics"
+LIVE = "/v1/live"
 
 
 def _fail(status: int, code: str) -> web.Response:
@@ -166,6 +169,47 @@ async def remove_source(request: web.Request) -> web.Response:
     return web.json_response({"source_id": source_id})
 
 
+async def get_live(request: web.Request) -> web.Response:
+    """Who sends while it listens, and what was heard last. Personal data: names, addresses."""
+    return web.json_response(request.app[RECEIVER].live.snapshot())
+
+
+async def add_live(request: web.Request) -> web.Response:
+    """What one of the app's own devices heard: a batch as at the port (``live_port.py``)."""
+    receiver = request.app[RECEIVER]
+    body = bytearray()
+    async for chunk in request.content.iter_chunked(64 * 1024):
+        body.extend(chunk)
+        if len(body) > MAX_BATCH_BYTES:
+            raise AdminError(413, "payload_too_large")
+    try:
+        said = json.loads(bytes(body))
+        kind, one, key, number = said["kind"], said["id"], said["session"], said["n"]
+        batch = said["lines"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise AdminError(400, "invalid_batch") from None
+    if (
+        not all(isinstance(text, str) and 0 < len(text) <= 128 for text in (kind, one, key))
+        or type(number) is not int
+        or number < 0
+        or not isinstance(batch, list)
+        or len(batch) > MAX_BATCH_LINES
+    ):
+        raise AdminError(400, "invalid_batch")
+    try:
+        following, taken = await receiver.take_from_app(kind, one, _name(said), key, number, batch)
+    except LiveRefused as err:
+        raise AdminError(409 if err.after is None else 503, err.code) from None
+    return web.json_response(
+        {
+            "next": following,
+            "kept": taken.kept,
+            "thinned": taken.thinned,
+            "skipped": taken.skipped,
+        }
+    )
+
+
 def build_admin_app(receiver: Receiver) -> web.Application:
     app = web.Application(middlewares=[_errors], client_max_size=_MAX_BODY_BYTES)
     app[RECEIVER] = receiver
@@ -175,6 +219,8 @@ def build_admin_app(receiver: Receiver) -> web.Application:
     app.router.add_post(_END_BACKUP, end_backup)
     app.router.add_post("/v1/retention/run", run_retention)
     app.router.add_post(_TAKE_FIRST_SEEN, take_first_seen)
+    app.router.add_get(LIVE, get_live)
+    app.router.add_post(LIVE, add_live)
     app.router.add_get("/v1/sources", list_sources)
     app.router.add_post("/v1/sources", add_source)
     app.router.add_post("/v1/sources/{source_id}/rotate", rotate_source)

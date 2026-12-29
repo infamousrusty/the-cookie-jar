@@ -87,6 +87,7 @@ ACTOR_HEADER = "X-Cookie-Jar-Actor"
 _KNOWN_ERRORS = frozenset(
     {
         "invalid_name",
+        "invalid_batch",
         "invalid_quota",
         "invalid_enabled",
         "no_changes",

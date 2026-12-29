@@ -39,7 +39,12 @@ from typing import Any
 from ..files import fsync_directory
 from ..notes import is_written_on
 
-PAYLOAD_EXTENSIONS = {"json": "json", "csv": "csv", "biscuit_stream": "txt"}
+PAYLOAD_EXTENSIONS = {
+    "json": "json",
+    "csv": "csv",
+    "biscuit_stream": "txt",
+    "cookie_jar_lines": "jsonl",
+}
 
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 _QUARANTINE_STAMP = "%Y%m%dT%H%M%SZ"

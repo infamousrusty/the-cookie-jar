@@ -47,7 +47,12 @@ MAX_SEARCH_NAME = 64
 PAGE_SIZE = {"uploads": 100, "observations": 100, "devices": 100, "audit": 100}
 REVIEW_STATES = frozenset({"new", "reviewed", "interesting", "ignored"})
 # The payload formats the receiver archives, and the extension each is saved as.
-PAYLOAD_EXTENSIONS = {"json": "json", "csv": "csv", "biscuit_stream": "txt"}
+PAYLOAD_EXTENSIONS = {
+    "json": "json",
+    "csv": "csv",
+    "biscuit_stream": "txt",
+    "cookie_jar_lines": "jsonl",
+}
 
 # Longest text value passed to a browser from one field. Advertising and
 # manufacturer data are hex and can be long; nothing legitimate is longer.

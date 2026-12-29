@@ -104,6 +104,7 @@ def _version(index: Path) -> int:
 _NOT_IN_THE_INDEX = {
     ("GET", "/v1/status"),
     ("GET", "/v1/diagnostics"),
+    ("GET", "/v1/live"),
     ("GET", "/v1/sources"),
     ("GET", "/v1/data/lookups"),
     ("GET", "/v1/data/searches"),
@@ -130,6 +131,10 @@ _PARAMS = {
     "/v1/data/map/tracks": _AREA,
 }
 _BODIES = {
+    ("POST", "/v1/live"): {
+        **{"kind": "board", "id": "1", "name": "Board", "session": "s" * 16, "n": 0},
+        "lines": [],
+    },
     ("POST", "/v1/sources"): {"name": "two"},
     ("PATCH", "/v1/sources/{source_id}"): {"enabled": False},
     ("DELETE", "/v1/data/uploads/{upload_id}"): {"confirm": "a" * 32},

@@ -78,6 +78,7 @@ export const SEE_DEVICES = " Devices says what to do.";
 export const ERRORS = {
   // Upload nodes.
   invalid_name: "Give it a name of 1 to 64 printable characters.",
+  invalid_batch: "The receiver did not understand what the app handed it. Please report this.",
   invalid_quota: "The quota must be a whole number from 1 to 10000 uploads per hour.",
   invalid_enabled: "That change was not understood.",
   no_changes: "Nothing to change.",

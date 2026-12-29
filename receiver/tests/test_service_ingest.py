@@ -694,6 +694,7 @@ async def _looked_over(receiver):
 
 
 async def _index_bytes(_client, receiver):
+    await _looked_over(receiver)
     return receiver.database.size_sync()
 
 
