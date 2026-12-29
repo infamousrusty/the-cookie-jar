@@ -337,7 +337,8 @@ class Radio:
 
     async def _file(self, request: web.Request) -> web.StreamResponse:
         """A recording, or a part of it, as it comes."""
-        if not self._socket:
+        path = request.match_info["path"]
+        if not self._socket or not _PATH.match(path):
             return _refused(404, "not_found")
         if request.rel_url.raw_query_string:
             return _refused(400, "bad_record")
@@ -345,7 +346,7 @@ class Radio:
         for name in _OF_A_PART:
             if name in request.headers:
                 headers[name] = request.headers[name]
-        url = URL(_BASE + request.match_info["path"], encoded=True)
+        url = URL(_BASE + path, encoded=True)
         try:
             async with self._session().get(
                 url, headers=headers, allow_redirects=False, timeout=_FILE_TIMEOUT

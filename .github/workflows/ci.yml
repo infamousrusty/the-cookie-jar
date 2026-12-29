@@ -297,6 +297,15 @@ jobs:
       - name: Install what the receiver needs
         run: pip install -r receiver/requirements.txt
 
+      # Maven Central refuses who asks too often, and every run asked for all of it anew.
+      - name: Libraries of the build (cache)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('phone/**/*.gradle.kts', 'phone/gradle/**', 'phone/gradle.properties') }}
+
       - name: Tests, against a real receiver too
         run: python phone/tools/test_with_receiver.py
 
