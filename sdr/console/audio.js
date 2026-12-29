@@ -152,6 +152,8 @@ class Run {
   constructor(context, to) {
     this.context = context;
     this.waiting = new Set();
+    /** When the last piece begins to fade away. */
+    this.fades = 0;
     // Two of them, because one can be at work when the other one is needed.
     [this.end, this.cut] = [context.createGain(), context.createGain()];
     this.end.connect(this.cut);
@@ -168,8 +170,12 @@ class Run {
     piece.start(start);
     this.waiting.add(piece);
     const end = start + buffer.length / buffer.sampleRate;
-    gain.cancelScheduledValues(context.currentTime);
-    gain.setValueAtTime(1, Math.max(start, end - FADE_S));
+    // The piece before does not fade away. If the sound card was faster than this page and it
+    // has, then this one is heard nevertheless, and so nothing planned before that is undone.
+    gain.cancelScheduledValues(this.fades);
+    gain.setValueAtTime(1, start);
+    this.fades = Math.max(start, end - FADE_S);
+    gain.setValueAtTime(1, this.fades);
     gain.linearRampToValueAtTime(0, end);
   }
 

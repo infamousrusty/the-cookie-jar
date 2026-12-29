@@ -173,10 +173,10 @@ class Context {
 }
 
 /** What there is to hear of the pieces of one run at this time, from 0 to 1. */
-function heardOf(gain, moment) {
-  let [before, at] = [1, -Infinity];
+function heardOf(gain, moment, first = 1) {
+  let [before, at] = [first, -Infinity];
   for (const [value, when] of gain.plans) {
-    if (moment < when) return before === value ? value : before + ((value - before) * (moment - at)) / (when - at);
+    if (moment < when) return before === value || at === -Infinity ? before : before + ((value - before) * (moment - at)) / (when - at);
     [before, at] = [value, when];
   }
   return before;
@@ -241,6 +241,23 @@ test("nothing is played before somebody has pressed something, and then without 
   t.mock.timers.tick(80);
   assert.ok(context.closed);
   player.close();
+});
+
+test("what has faded away is heard again with the next piece, and stays so", () => {
+  const { context, player } = loud();
+  player.start();
+  const play = (n) => {
+    context.currentTime = 1 + n * 0.06;
+    assert.equal(player.play(tone(440, 48_000, 2880, n * 2880), 48_000), false);
+  };
+  for (let n = 0; n < 5; n += 1) play(n);
+  // The computer has much to do. The sound card is already past the end of what it was given,
+  // and has dealt with all that was planned, when the page still takes it for some time away.
+  const { gain } = player.run.end;
+  gain.plans.length = 0;
+  for (let n = 5; n < 10; n += 1) play(n);
+  const heard = context.played.slice(5).map(({ at }) => heardOf(gain, at + 0.001, 0));
+  assert.deepEqual(heard, [1, 1, 1, 1, 1]);
 });
 
 test("a break ends what still waits, and another rate begins anew", () => {

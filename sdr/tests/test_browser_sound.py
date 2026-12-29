@@ -29,19 +29,27 @@ ON_AIR = {
     "noise_dbfs": -70,
 }
 #: Everything that goes to the loudspeaker is written down, too: in the thread of the sound
-#: card, so that nothing of it is missed while the page has much to do.
+#: card, so that nothing of it is missed while the page has much to do. The loudspeaker begins
+#: only when that is ready, or the beginning of the sound would be missed.
 RECORD = """
-const connect = AudioNode.prototype.connect;
+const { connect } = AudioNode.prototype;
+const { resume } = AudioContext.prototype;
+const ready = new WeakMap();
+AudioContext.prototype.resume = async function () {
+  await ready.get(this);
+  return resume.call(this);
+};
 window.heard = [];
 AudioNode.prototype.connect = function (to, ...more) {
   if (to instanceof AudioDestinationNode && this instanceof GainNode) {
     const { context } = this;
     window.loudspeaker = context;
-    context.audioWorklet.addModule("/assets/tape.js").then(() => {
+    context.suspend();
+    ready.set(context, context.audioWorklet.addModule("/assets/tape.js").then(() => {
       const tape = new AudioWorkletNode(context, "tape");
       tape.port.onmessage = ({ data }) => window.heard.push(data);
       connect.call(connect.call(this, tape), to);
-    });
+    }));
   }
   return connect.call(this, to, ...more);
 };
@@ -50,7 +58,8 @@ TAPE = """
 registerProcessor("tape", class extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.held = new Float32Array(4096);
+    // When the loudspeaker stops, what is still held here is lost: a hundredth of a second.
+    this.held = new Float32Array(512);
     this.length = 0;
   }
   process([[samples]]) {
@@ -159,17 +168,20 @@ async def listening(*, ears=True, **description):
 
 def steady(sound, rate, hertz):
     """How clear this tone is in the worst quarter of a second. It is played a trace faster
-    or slower, so its frequency is looked for."""
-    length = int(rate / 8)
-    turned = np.exp(-2j * np.pi * hertz / rate * np.arange(2 * length))
+    or slower, so its frequency is looked for: from one sixteenth to the next, because in a
+    longer time it can turn by more than half a wave, which looks like the other way."""
+    length = int(rate / 16)
+    turned = np.exp(-2j * np.pi * hertz / rate * np.arange(4 * length))
     found = []
-    for place in range(0, len(sound) - 2 * length, length):
-        piece = sound[place : place + 2 * length]
+    for place in range(0, len(sound) - 4 * length, 2 * length):
+        piece = sound[place : place + 4 * length]
         if not piece.any():
             return -math.inf
-        first, second = (piece * turned).reshape(2, length).mean(axis=1)
-        beside = np.angle(second * np.conj(first)) / 2 / np.pi / length * rate
-        assert abs(beside) < 0.006 * hertz + 1, beside
+        parts = (piece * turned).reshape(4, length).mean(axis=1)
+        beside = np.angle(np.vdot(parts[:-1], parts[1:])) / 2 / np.pi / length * rate
+        if abs(beside) > 0.006 * hertz + 1:
+            # Another tone, or one that begins or ends here.
+            return -math.inf
         found.append(tone_in(piece, rate, hertz + beside)[1])
     return min(found)
 
@@ -474,11 +486,11 @@ def test_the_sound_begins_and_ends_without_a_crack():
                 sound, quietest = np.zeros(0, "<f4"), 1.0
                 async with asyncio.timeout(10):
                     # Until there is a beginning, or an end, in it.
-                    while quietest > 1e-4 or np.abs(sound).max() < 0.05:
+                    while quietest > 1e-4 or np.abs(sound).max(initial=0) < 0.05:
                         more, rate = await one.hears(0.6, anew=False)
                         sound = np.concatenate((sound, more))
-                        parts = np.array_split(sound, len(sound) // 100)
-                        quietest = min(np.abs(part).max() for part in parts)
+                        whole = sound[: len(sound) // 100 * 100].reshape(-1, 100)
+                        quietest = np.abs(whole).max(axis=1).min(initial=1)
                 bend = np.abs(np.diff(sound, 2)).max()
                 return bend / (np.abs(sound).max() * (2 * math.pi * 1_200 / rate) ** 2)
 
